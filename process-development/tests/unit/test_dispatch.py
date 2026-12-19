@@ -28,12 +28,16 @@ class DispatchTests(unittest.TestCase):
 
     def test_five_per_stage(self):
         for stage in sorted(STAGES):
+            # A Requirement review's five turns are for one written state: its cause names that state.
+            state = "requirement/d/after/" if stage == "requirement-review" else ""
             for i in range(5):
-                self.complete(stage, str(i))
+                self.complete(stage, state + str(i))
             snapshot = copy.deepcopy(self.state)
             with self.assertRaises(BudgetExhausted):
-                self.reserve(stage=stage, cause="six")
+                self.reserve(stage=stage, cause=state + "six")
             self.assertEqual(self.state, snapshot)
+            if state:
+                self.assertEqual(self.reserve(stage=stage, cause="requirement/e/after/5")["ordinal"], 1)
         self.state = new_state("repo1")
         self.state["epoch"] = 3
         for remaining in ({},{"plan":6},{"plan":True}):

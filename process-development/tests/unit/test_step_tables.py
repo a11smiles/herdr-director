@@ -59,7 +59,8 @@ class BuildSteps(unittest.TestCase):
 
 class ReviewSteps(unittest.TestCase):
     # reconcile-final-review is the Director's own step on a review limit, shown in its context (context.py).
-    OTHER = {"completed-work-review", "delivery-review", "reconcile-final-review"}
+    # owner-decision is the stage of a Task whose spent review is stopped for the Governor, not a step of the job.
+    OTHER = {"completed-work-review", "delivery-review", "reconcile-final-review", "owner-decision"}
 
     def test_every_delivery_review_step_is_in_the_one_table_and_an_unknown_one_is_refused(self):
         from unittest.mock import Mock

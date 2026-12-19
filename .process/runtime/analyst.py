@@ -201,8 +201,61 @@ for written criteria that are missing, vague or wrong, for Tasks that are missin
 recorded answer."""
 
 
+WAITS={"await-requirement-review":"Requirement #%(requirement)d: its review %(review)s is out; its Tasks start when it settles ready",
+       "refresh-requirement-review":"Requirement #%(requirement)d: its review is sent again for the text it has now",
+       "resolve-requirement-review":("Requirement #%(requirement)d: five reviews of its present text ended without a verdict; "
+                                     "its owner is asked, and any change to it or its Tasks is reviewed anew")}
+SPENT="requirement-review/"
+
+
+def ask_spent(cfg,store,state,requirement,digest):
+    """Ask the owner once about a Requirement whose present text five reviews left without a verdict."""
+    from .alerts import queue_question
+    evidence=(f"Requirement #{requirement} keeps its Tasks from starting: five reviews of its present text ended without "
+              "a verdict, so the process sends no more for this text. Change the Requirement or one of its Tasks and "
+              "the process reviews it again by itself.")
+    packet=dict(project=state["project"],issue=requirement,action=SPENT+str(requirement),category="implementation",criteria=[],
+                risk="unknown",options=["I changed the Requirement","Leave this Requirement for now"],evidence=evidence,
+                measurement=digest)
+    return queue_question(cfg,store,state["epoch"],packet,
+                          dict(route="owner",reason=f"Requirement #{requirement} has no review verdict after five reviews of its present text"))
+
+
+def advise(cfg,store,binding,enabled,requirement,result,*,checkout=review_checkout,comment=None,out=None):
+    """Tell the program manager once, on the Requirement, what the process measured about the size and placement of
+    its existing issues. Nothing is held for it. The lines said, or None when there is nothing new to say."""
+    from .requirement_context import ADVISORY_MARK
+    from .requirement_review import ADVISED
+    lines=sorted({f"#{note['issue']}: {note['reason']}" for note in result.get("notes",[]) if note.get("owner")==ADVISED})
+    key=hashlib.sha256(canonical(lines)).hexdigest()
+    _,state=store.read()
+    if not lines or key in state.get("requirementAdvisories",{}).get(str(requirement),{}).get("said",[]):
+        return None
+    text=("Program manager: "+"; ".join(lines)+". The process measured this about issues that already exist. It holds "
+          "neither this Requirement nor its Tasks for it and it splits, moves and closes none of them: their size and "
+          "placement are yours to change.\n\n"+ADVISORY_MARK+key+" -->")
+    if comment is None:
+        from .planning_filing import edit_issue
+        with checkout(binding) as source:
+            edit_issue(source,"comment",requirement,text=text)
+    else:
+        comment(requirement,text)
+    for _ in range(8):
+        tip,live=owned_state(cfg,store,binding,enabled)
+        row=live.setdefault("requirementAdvisories",{}).setdefault(str(requirement),{})
+        row.update(said=sorted({*row.get("said",[]),key}),lines=lines)
+        try:
+            store.append(tip,live)
+            break
+        except Conflict:
+            continue
+    print(f"Requirement #{requirement} advisory, told to the program manager, holds nothing: "+"; ".join(lines),
+          file=out or __import__("sys").stderr,flush=True)
+    return lines
+
+
 def assess(cfg,store,binding,number,enabled,capacity,*,observe=requirement_context,checkout=review_checkout,send=None,
-           behalf=None):
+           behalf=None,comment=None):
     if send is None:
         from .reviewer_launch import send_reviewer
         send=send_reviewer
@@ -218,8 +271,28 @@ def assess(cfg,store,binding,number,enabled,capacity,*,observe=requirement_conte
     stage="requirement-review"
     history=state["stages"].get(f"{number}/{stage}",[])
     last=state["actions"][history[-1]] if history else None
+    if last and last.get("evidence") and last.get("contextDigest")!=context["digest"]:
+        # What the process itself wrote since (its marked comments) and what follows from delivering a Task are no
+        # new writing: the Requirement stands as its last review found it, under that review's digest.
+        from .requirement_context import same_writing
+        try:
+            before=json.loads(read_plan(archive,last["evidence"]))["context"]
+        except (OSError,ValueError,KeyError,Refused):
+            before=None
+        if before and same_writing(before,context):
+            context=dict(context,digest=last["contextDigest"])
     def pending(action,reason):
-        return dict(requirement=number,ready=False,next=reason,receipt=action["id"],digest=context["digest"])
+        return dict(requirement=number,ready=False,next=reason,receipt=action["id"],digest=context["digest"],
+                    waits=WAITS[reason]%dict(requirement=number,review=action["id"][:12]))
+    def spent(action):
+        # Nothing the process can do is left: the owner is asked once, and any change to the Requirement or its Tasks
+        # writes a state that is reviewed anew.
+        try:
+            ask_spent(cfg,store,state,number,context["digest"])
+        except (Refused,Conflict,OSError,KeyError,TypeError,ValueError) as error:
+            import sys
+            print(f"Requirement #{number} review question pending: {type(error).__name__} {str(error)[:200]}",file=sys.stderr,flush=True)
+        return pending(action,"resolve-requirement-review")
     def dispatch(source,packet,row):
         spec=cfg["targets"][stage]
         command=launch_argv(spec["harness"],spec["role"],BRIEF,spec.get("model"))
@@ -259,10 +332,20 @@ def assess(cfg,store,binding,number,enabled,capacity,*,observe=requirement_conte
             if result.get("splitDeliveries"):
                 record_transfers(cfg,store,binding,enabled,number,last,result["splitDeliveries"])
             digests={str(r["number"]):hashlib.sha256(canonical(r["criteria"])).hexdigest() for r in context["tasks"]}
+            try:
+                advise(cfg,store,binding,enabled,number,result,checkout=checkout,comment=comment)
+            except (Refused,Conflict,OSError,KeyError,TypeError,ValueError,subprocess.SubprocessError) as error:
+                import sys
+                print(f"Requirement #{number} sizing note pending: {type(error).__name__} {str(error)[:200]}",file=sys.stderr,flush=True)
             return dict(result,receipt=last["id"],taskCriteria=digests,next="ready" if result["ready"] else "correct-requirement")
     failed_send=last and last.get("disposition")=="not-delivered"
-    if last and ((last["ordinal"]>=5 and not unstarted(last)) or (last["contextDigest"]==context["digest"] and not changed_source and not failed_send)):
-        return pending(last,"resolve-requirement-review")
+    # Five turns bound the review of one written state. A state written since the last review is reviewed: a Task
+    # filed under the Requirement, a corrected criterion and a delivered Task each write one, and none of them is a
+    # failed attempt. A review of the present state that ended without a verdict is sent again within those five.
+    tried=[key for key in history if state["actions"][key].get("contextDigest")==context["digest"]
+           and not unstarted(state["actions"][key])]
+    if last and len(tried)>=5:
+        return spent(last)
     # A review asked for a Task that a held Task waits on takes the slot kept for that Task.
     require_capacity(state,capacity,number,behalf=behalf)
     with checkout(binding) as source:
@@ -289,7 +372,7 @@ def assess(cfg,store,binding,number,enabled,capacity,*,observe=requirement_conte
                         admit=admit)
         except BudgetExhausted:
             if last:
-                return pending(last,"resolve-requirement-review")
+                return spent(last)
             raise
     return pending(row,"await-requirement-review")
 

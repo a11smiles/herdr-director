@@ -155,6 +155,19 @@ def criterion_delivery_gaps(number, index, row, tasks, retired, verify_existing)
 
 
 INDEPENDENT="holds independent outcomes; an existing Requirement or Task is never split"
+# What the process measures about the size and placement of issues that already exist. It is said to the program
+# manager and holds nothing: an existing Requirement is never split and an existing Task never moved to make it fit.
+ADVISORY=("Iteration has ","Requirement sizing failed (")
+ADVISED="program-manager"
+# A reviewer's own finding about the number of existing Tasks or their fit in the iteration is the same advice,
+# whatever report it stands in: the brief asks for it in notes, and a report written before that cannot hold.
+SIZE_FINDING=re.compile(r"overLimit|more than ten (?:direct )?Tasks|fit the (?:measured |working )?iteration|availableSlots|"
+                        r"available Task slots|iteration(?:'s)? (?:Task )?(?:cap|capacity|limit)",re.I)
+
+
+def advisory(gap):
+    from .split_coverage import SINGLE
+    return gap["reason"].startswith(ADVISORY) or gap["reason"]==SINGLE
 
 
 def evaluate(context,report,verify_existing,*,split_sources=()):
@@ -181,7 +194,9 @@ def evaluate(context,report,verify_existing,*,split_sources=()):
     failures=[]
     if "conflicts" in fields:
         failures.extend(scope_conflicts(items,report["conflicts"],tasks))
-    failures.extend(iteration_gaps(context))
+    measured=iteration_gaps(context)
+    failures.extend(gap for gap in measured if not advisory(gap))
+    advice=[gap for gap in measured if advisory(gap)]
     size=context["size"]
     capacity=context.get("capacity")
     work=context.get("workload",{})
@@ -227,13 +242,20 @@ def evaluate(context,report,verify_existing,*,split_sources=()):
         if (not isinstance(gap,dict) or set(gap)!={"issue","reason"} or type(gap["issue"])!=int
                 or gap["issue"] not in items.keys()|question_ids or not description(gap["reason"])):
             raise Refused("analyst gaps must name an affected issue and its missing result or decision")
-        failures.append(gap)
+        if SIZE_FINDING.search(gap["reason"]):
+            advice.append(gap)
+        else:
+            failures.append(gap)
+    gaps=[gap for gap in gaps if gap not in advice]
     for note in report.get("notes",[]) if isinstance(report.get("notes",[]),list) else [None]:
         if (not isinstance(note,dict) or set(note)!={"issue","reason"} or type(note["issue"])!=int
                 or note["issue"] not in items.keys()|question_ids or not description(note["reason"])):
             raise Refused("analyst notes must name an issue and what was observed")
         notes.append(note)
-    failures.extend(split_failures)
+    failures.extend(gap for gap in split_failures if not advisory(gap))
+    # An existing Task that holds more than one outcome keeps its shape: said, in the words of that rule.
+    advice.extend(dict(issue=gap["issue"],reason=INDEPENDENT) for gap in split_failures if advisory(gap))
+    notes.extend(dict(gap,owner=ADVISED) for gap in advice)
     proposals=[]
     if report.get("newTasks") is not None:
         from .planning_filing import verify_tasks

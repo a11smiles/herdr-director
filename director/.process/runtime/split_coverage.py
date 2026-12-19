@@ -48,6 +48,9 @@ def peers(edges,slug):
             and row["rule"] in {"question","same-parent-peer"}}
 
 
+SINGLE="each original outcome needs a distinct single-outcome delivery Task and verification evidence"
+
+
 def assignment_gap(source,row,tasks,outcomes,slug):
     issue=source["issue"]
     if not isinstance(row,dict) or set(row)!={"issue","receipt","owners"} or row["receipt"]!=source["receipt"]:
@@ -68,7 +71,7 @@ def assignment_gap(source,row,tasks,outcomes,slug):
         if (type(n)!=int or n not in tasks or n in used or type(index)!=int or not 1<=index<=count
                 or index in results or len(outcomes[n]["results"])!=1 or not isinstance(owner["evidence"],str)
                 or not owner["evidence"].strip()):
-            return "each original outcome needs a distinct single-outcome delivery Task and verification evidence"
+            return SINGLE
         used.add(n)
         results.add(index)
         if not isinstance(owner["criteria"],list) or not owner["criteria"]:

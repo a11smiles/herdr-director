@@ -252,6 +252,50 @@ def observe_missing_verdict(cfg,store,receipt,enabled,*,read=None,clock=None,pro
     raise Conflict("review terminal readback changed")
 
 
+GONE_REVIEWS=("security","delivery-review")
+
+
+def end_gone_review(cfg,store,receipt,enabled,memory,*,read=None,clock=time.time,wait=120):
+    """End a security or delivery review whose worker terminal finished or no longer exists and left no verdict. It
+    is acted on only when two passes at least `wait` seconds apart find it so. True when the turn was ended."""
+    from .herdr import launch_info
+    from .idle_worker import end_turn
+    from .worker_receipts import action_area
+    _,state=store.read()
+    row=state["actions"][receipt]
+    owner=state.get("owner") or {}
+    def out(live):
+        action=live["actions"][receipt]
+        return (enabled() and owner.get("machine")==cfg["machine"] and live["owner"]==owner and live["epoch"]==action["epoch"]
+                and not live.get("retirement") and action["stage"] in GONE_REVIEWS and action["status"] in {"launched","acknowledged"}
+                and action.get("terminal") and not action.get("architectRequest",{}).get("selfStage"))
+    area=action_area(cfg,receipt)
+    if not out(state) or (area/"outbox/settle.json").exists() or (area/"received-settle").exists():
+        memory.pop(receipt,None)
+        return False
+    info=(read or launch_info)(*terminal_identity(state,receipt),cfg["worktree"])
+    if info and (info.get("address")!=row["terminal"] or info.get("state")!="finished"):
+        memory.pop(receipt,None)
+        return False
+    now=int(clock())
+    first=memory.setdefault(receipt,now)
+    if now-first<wait:
+        return False
+    for _ in range(8):
+        tip,live=store.read()
+        if not out(live):
+            return False
+        end_turn(live,live["actions"][receipt],now,False)
+        live["actions"][receipt]["idleClosed"]["workerGone"]="finished" if info else "absent"
+        try:
+            store.append(tip,live)
+            memory.pop(receipt,None)
+            return True
+        except Conflict:
+            continue
+    raise Conflict("review terminal readback changed")
+
+
 def release_absent_qa(cfg,store,receipt,pending,awaiting,clock):
     """Close an adopted-PR QA turn whose worker terminal no longer exists, so the same evidence can be assigned again."""
     from .worker_receipts import action_area
@@ -274,17 +318,26 @@ def release_absent_qa(cfg,store,receipt,pending,awaiting,clock):
 
 
 def release_lost_send(cfg,store,receipt,*,find=find_launch,clock=time.time,grace=300):
-    """Close an existing-PR repair whose launch was claimed but never reached Herdr, so the architect can send it again."""
-    from .herdr import worker_launch_parent
+    """Close a launch that was claimed but never reached Herdr, so it is sent again. A send that failed with anything
+    but a refused executable leaves its row reserved with the send claimed and no terminal: nothing else ends that."""
+    from .effects import SENDING,fail_launch
+    from .herdr import terminal_identity
+    if receipt in SENDING:
+        return False
+    from .worker_receipts import action_area
     for _ in range(8):
         tip,state=store.read()
         action=state["actions"].get(receipt,{})
         if (action.get("status")!="reserved" or action.get("transport")!="send-claimed" or action.get("terminal")
-                or not action.get("repairPr") or action.get("epoch")!=state["epoch"]
-                or clock()<action.get("sendClaimedAt",0)+grace
-                or find(receipt,worker_launch_parent(state,receipt),cfg["worktree"]) is not None):
+                or action.get("epoch")!=state["epoch"] or type(action.get("issue")) is not int
+                or action.get("stage") in {"governor","issue-team"}
+                or clock()<action.get("sendClaimedAt",0)+grace):
             return False
-        action.update(status="settled",disposition="not-delivered",transport="exec-refused",settledAt=int(clock()))
+        # A stage the lead runs itself is attached in the lead's own terminal; every other worker has its own.
+        attached=(not action.get("architectRequest",{}).get("selfStage") or (action_area(cfg,receipt)/"attached-in-lead").is_file())
+        if attached and find(*terminal_identity(state,receipt),cfg["worktree"]) is not None:
+            return False
+        fail_launch(state,action,"the launch was claimed and no worker terminal exists after %d seconds"%grace)
         try:
             store.append(tip,state)
             return True
@@ -298,6 +351,7 @@ class DeliveryWatch:
         self.cfg,self.store,self.enabled,self.send=cfg,store,enabled,send
         self.pool=ThreadPoolExecutor(max_workers=1)
         self.future=None
+        self.gone_reviews={}
         self.next=0
         self.next_cleanup=0
         self.session_timers = session_timers or (lambda: cfg.get("sessionTimersEnabled") is True)
@@ -363,10 +417,18 @@ class DeliveryWatch:
                     observe_missing_verdict(self.cfg,self.store,key,self.enabled)
                 except (ValueError,RuntimeError,OSError,subprocess.SubprocessError) as error:
                     print("Reviewer readback pending",key,type(error).__name__,file=sys.stderr,flush=True)
-            if row["status"]=="reserved" and row.get("transport")=="send-claimed" and row.get("repairPr"):
+            if row["stage"] in GONE_REVIEWS and row["status"] in {"launched","acknowledged"}:
+                try:
+                    if end_gone_review(self.cfg,self.store,key,self.enabled,self.gone_reviews):
+                        print(f"{row['stage']} of #{row['issue']} ended without a verdict ({key[:12]}): its worker terminal is gone; "
+                              "the stage is free for its next turn",file=sys.stderr,flush=True)
+                except (ValueError,RuntimeError,OSError,subprocess.SubprocessError) as error:
+                    print("Reviewer readback pending",key,type(error).__name__,file=sys.stderr,flush=True)
+            if row["status"]=="reserved" and row.get("transport")=="send-claimed" and not row.get("terminal"):
                 try:
                     if release_lost_send(self.cfg,self.store,key):
-                        print("Lost repair launch released",key,file=sys.stderr,flush=True)
+                        print(f"Lost launch of {row['stage']} for #{row['issue']} released ({key[:12]}): no worker terminal exists; "
+                              "no turn is counted and it is sent again",file=sys.stderr,flush=True)
                 except (ValueError,RuntimeError,OSError,subprocess.SubprocessError) as error:
                     print("Lost launch readback pending",key,type(error).__name__,file=sys.stderr,flush=True)
             started=row.get("reservedAt",row.get("firstObservedAt"))
