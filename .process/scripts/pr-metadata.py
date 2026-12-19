@@ -1739,7 +1739,7 @@ def block_failures(value, computed, settings):
     elif confidence in CEILINGS and CEILINGS.index(confidence) > CEILINGS.index(ceiling):
         failures.append("assessments.confidence.level %s is above the ceiling %s" % (confidence, ceiling))
     band_now = computed["attribution"]["contributionBand"]
-    if settings["enforceAttribution"] and get("attribution.contributionBand") != band_now:
+    if settings["enforceAttribution"] and get("attribution.contributionBand") not in (MISSING, band_now):
         failures.append("attribution.contributionBand %s differs from the computed %s"
                         % (json.dumps(get("attribution.contributionBand")), band_now))
     failures += lane_failures(risk, computed)

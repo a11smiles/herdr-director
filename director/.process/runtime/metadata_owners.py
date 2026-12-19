@@ -1,14 +1,19 @@
 """Who owns each reason a pull request's metadata block is refused, and what a train does about it.
 
-Every refusal the validator (scripts/pr-metadata.py) can give has one of three owners: the process, which rewrites the
-block from the notes and the recorded verdicts; a role, whose turn the process dispatches; or nobody, and then the
-member leaves the train with the reason. A train never waits on a block without an owner, and it waits on an owned
-one for a bounded number of passes."""
+Every refusal the validator (scripts/pr-metadata.py) can give has one of three owners. The process rewrites the block
+from the notes and the recorded verdicts; one it cannot repair in BOUND passes is a process defect, and nobody's code
+is wrong. A role owes a turn the process dispatches (a security review): the pull request stays Ready and complete,
+and rides a later train once the review has passed. What neither can repair is wrong in the description its author
+wrote: the member is returned Not Ready with the reason, as for a failed check. In each case the member leaves this
+train; a train never waits on a block without an owner."""
+import json
 import re
 import subprocess
 import sys
 
 from .dispatch import Refused
+
+AUTHOR = "author"
 
 PROCESS, ROLE, DROP = "process", "role", "drop"
 
@@ -22,7 +27,8 @@ KINDS = (
     ("several-lanes", r"the PR body has \d+ Lane: lines ", DROP),
     ("no-block", r"(?:the description has|#\d+ has) no pr-metadata block", PROCESS),
     ("stale-block", r"pr-metadata block is stale at ", PROCESS),
-    ("schema-version", r"schemaVersion is .*, not 1", PROCESS),
+    # The writer keeps the version a block states, so a wrong one is its author's to correct.
+    ("schema-version", r"schemaVersion is .*, not 1", DROP),
     ("missing-key", r"the key \S+ is missing", PROCESS),
     ("domain-unknown", r"assessments\.risk\.domains has .*, which isn't in the domain vocabulary", PROCESS),
     ("domain-missing", r"assessments\.risk\.domains lacks the computed domain ", PROCESS),
@@ -69,38 +75,83 @@ def rewrite(cfg, state, binding, member, fence):
                            fence=fence, log=lambda line: print(line, file=sys.stderr, flush=True))
 
 
+def defect_file(cfg, pr):
+    from .defects import folder
+    return folder(cfg) / ("member-metadata-%d.json" % pr)
+
+
+def raise_defect(cfg, member, lines, passes, *, clock=None):
+    """Record that the process could not repair its own part of a block. `places` lists it until the block validates."""
+    import time
+    words = ("the process could not repair the metadata block of PR #%d at %s in %d passes (%s); the pull request stays "
+             "Ready and is left out of the train until its block validates" % (member["pr"], member["head"][:12], passes,
+                                                                             "; ".join(lines)[:400]))
+    try:
+        path = defect_file(cfg, member["pr"])
+        try:
+            before = json.loads(path.read_text())
+        except (OSError, ValueError):
+            before = {}
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        path.write_text(json.dumps(dict(key=path.stem, step="member metadata", text=words, head=member["head"],
+                                        since=before.get("since") or int((clock or time.time)())), sort_keys=True))
+        if before.get("text") == words:
+            return
+    except (OSError, KeyError, TypeError):
+        pass
+    print("Process defect: " + words, file=sys.stderr, flush=True)
+
+
+def end_defect(cfg, pr):
+    """The block validates again: the defect ends."""
+    try:
+        path = defect_file(cfg, pr)
+        if path.exists():
+            path.unlink()
+            print("Process defect ended: the metadata block of PR #%d validates" % pr, file=sys.stderr, flush=True)
+    except (OSError, KeyError, TypeError):
+        pass
+
+
 def settle(cfg, state, binding, preparation, previous, *, fence=lambda: None, repair=rewrite):
-    """The preparation to record for a train whose members' blocks are refused. The process rewrites what is its own
-    now; a role's turn is waited for; a member nobody can repair, or one still refused after BOUND passes, is
-    dropped from the train with the reason, through the step that drops a member for a failed check."""
+    """The preparation to record for a train whose members' blocks are refused, by the owner of each refusal.
+    Nobody's: the member is returned Not Ready with the reason, to the author of its description. A role's: the
+    member leaves this train at once and nothing about its Task changes. The process's: the block is rewritten on
+    each pass, and at BOUND passes the member leaves this train and a process defect says why."""
     members = preparation.get("blockedMembers") or []
     again = (previous.get("next") == "repair-included-metadata"
              and previous.get("invalidMetadata") == preparation.get("invalidMetadata"))
     passes = (previous.get("metadataPasses", 0) if again else 0) + 1
-    failed = {}
+    returned, held = {}, {}
     for member in members:
         lines, whose = member["reasons"], owner(member["reasons"])
-        if whose == DROP or passes >= BOUND:
-            why = ("neither the process nor a role repairs this" if whose == DROP else
-                   "the process did not repair this in %d passes" % passes if whose == PROCESS else
-                   "its %s review did not come in %d passes" % (ROLES.get((kind(lines[0]) or ("",))[0], "role's"), passes))
-            failed[str(member["pr"])] = dict(pr=member["pr"], issue=member["issue"], head=member["head"],
-                                             message="its metadata block is refused (%s): %s" % (why, "; ".join(lines)[:600]))
+        if whose == DROP:
+            returned[str(member["pr"])] = dict(
+                pr=member["pr"], issue=member["issue"], head=member["head"], owner=AUTHOR,
+                message="its metadata block is refused for what only the description's author can correct: %s. Correct "
+                        "the pull request description; the process rewrites the rest of the block itself"
+                        % "; ".join(lines)[:600])
             continue
-        outcome = None
-        if whose == PROCESS:
+        role = ROLES.get(next((kind(line)[0] for line in lines if (kind(line) or (None, None))[1] == ROLE), ""), "role")
+        if whose == ROLE:
+            held[str(member["pr"])] = dict(head=member["head"], owner=role, reason="; ".join(lines)[:600])
+            said, words = (member["head"], role), "it leaves this train and stays Ready; it rides a train once its %s review has passed" % role
+        else:
             try:
                 outcome = repair(cfg, state, binding, member, fence)
             except (Refused, OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
                 outcome = "not rewritten (%s)" % (str(error)[:200] or type(error).__name__)
-        said = (member["head"], whose, outcome)
+            if passes >= BOUND:
+                held[str(member["pr"])] = dict(head=member["head"], owner=PROCESS, reason="; ".join(lines)[:600])
+                raise_defect(cfg, member, lines, passes)
+                continue
+            said, words = (member["head"], PROCESS, outcome), "the process rewrote its block: %s; it leaves this train at pass %d if still refused" % (outcome, BOUND)
         if SAID.get(member["pr"]) != said:
             SAID[member["pr"]] = said
-            print("Train member PR #%d metadata refused: %s; %s; it leaves the train if still refused at pass %d"
-                  % (member["pr"], lines[0][:300],
-                     "the process rewrote its block: %s" % outcome if whose == PROCESS else
-                     "it waits for its %s review" % ROLES.get((kind(lines[0]) or ("",))[0], "role's"), BOUND),
-                  file=sys.stderr, flush=True)
-    if failed:
-        return dict(next="drop-failed-member-checks", failedMembers=failed)
+            print("Train member PR #%d metadata refused: %s; %s" % (member["pr"], lines[0][:300], words), file=sys.stderr, flush=True)
+    if returned:
+        # The members held for another owner are found again by the preparation that follows the drop.
+        return dict(next="drop-failed-member-checks", failedMembers=returned)
+    if held:
+        return dict(next="refresh-train-assembly", metadataHeld=held)
     return dict(preparation, metadataPasses=passes)

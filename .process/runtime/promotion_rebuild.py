@@ -119,8 +119,10 @@ def _refresh_step(run):
     checked = json.loads(read_plan(storage,screened["evidence"]))
     allowed = {(r["pr"],r["head"]) for r in checked["screen"]["joined"]}
     drops = candidate.get("buildDrops",{})
+    # A member whose metadata block waits on a role or on a process repair leaves this train and stays Ready.
+    held = candidate.get("metadataHeld",{})
     rows = [r for r in checked["ready"]["candidates"] if (r["pr"],r["head"]) in allowed and
-            drops.get(str(r["pr"]),{}).get("head")!=r["head"]]
+            drops.get(str(r["pr"]),{}).get("head")!=r["head"] and held.get(str(r["pr"]),{}).get("head")!=r["head"]]
     packet = run.capture(run.binding,run.slot,rows,promotion=run.observation)
     if packet["prs"]!=[dict(pr=r["pr"],head=r["head"]) for r in rows]:
         raise Refused("promotion Ready inventory changed during capture")

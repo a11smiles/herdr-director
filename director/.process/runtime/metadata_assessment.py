@@ -624,6 +624,9 @@ class MetadataSweep:
                         say("PR #%d metadata not read, tried again in %d minutes: %s"%(pr,UNREAD_SECONDS//60,str(error)[:400]))
                     else:
                         say("PR #%d metadata invalid: %s"%(pr,str(error)[:200] or type(error).__name__))
+                if outcome in ("valid","repaired") and not is_train:
+                    from .metadata_owners import end_defect
+                    end_defect(self.cfg,pr)
                 if outcome=="ungrounded" and issue is not None:
                     self.flagged.add(str(issue))
                 results.append((pr,outcome))

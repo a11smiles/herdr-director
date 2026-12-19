@@ -468,30 +468,64 @@ class MemberMetadataRefusedAtPromotion(test_promotion_steps.StepCase):
         metadata_owners.SAID.clear()
         rewritten, previous, seen = [], {}, []
         for _ in range(count):
-            previous = metadata_owners.settle({}, {}, {}, self.blocked(reason), previous,
+            previous = metadata_owners.settle(self.cfg, {}, {}, self.blocked(reason), previous,
                                               repair=lambda cfg, state, binding, member, fence: rewritten.append(member["pr"]) or "invalid")
             seen.append(previous["next"])
         return seen, rewritten, previous
 
-    def test_each_refusal_has_an_owner_and_the_member_leaves_the_train_in_bounded_passes(self):
+    def test_the_process_repairs_its_own_part_and_a_block_it_cannot_repair_is_a_process_defect(self):
         import io
         from contextlib import redirect_stderr
+        from kit.runtime import defects, metadata_owners
         said = io.StringIO()
         with redirect_stderr(said):
-            # the process's own: rewritten on each pass it waits, dropped at the third
             seen, rewritten, last = self.passes(self.STALE, 3)
-            self.assertEqual((seen, rewritten), (["repair-included-metadata"]*2+["drop-failed-member-checks"], [9, 9]))
-            self.assertEqual({key: last["failedMembers"]["9"][key] for key in ("pr", "issue", "head")}, dict(pr=9, issue=1, head="9"*40))
-            self.assertIn("the process did not repair this in 3 passes", last["failedMembers"]["9"]["message"])
-            self.assertEqual(said.getvalue().count("Train member PR #9 metadata refused"), 1)   # said once
-            # a role's: waited for, never rewritten, dropped at the third
-            seen, rewritten, last = self.passes(self.OWED, 3)
-            self.assertEqual((seen, rewritten), (["repair-included-metadata"]*2+["drop-failed-member-checks"], []))
-            self.assertIn("its security review did not come in 3 passes", last["failedMembers"]["9"]["message"])
-            # nobody's: dropped at once with the reason
+        # rewritten on every pass; at the third the member leaves this train, and nothing is returned to development
+        self.assertEqual((seen, rewritten), (["repair-included-metadata"]*2+["refresh-train-assembly"], [9, 9, 9]))
+        self.assertEqual(last, dict(next="refresh-train-assembly", metadataHeld={"9": dict(head="9"*40, owner="process", reason=self.STALE)}))
+        self.assertEqual(said.getvalue().count("Train member PR #9 metadata refused"), 1)   # said once
+        import json
+        folder = Path(self.cfg["witness"]).with_suffix(".defects")
+        [row] = [json.loads(path.read_text()) for path in folder.glob("*.json")]
+        self.assertIn("Process defect: the process could not repair the metadata block of PR #9 at 999999999999 in 3 passes",
+                      defects.line(row))
+        self.assertIn("stays Ready", row["text"])
+        with redirect_stderr(said):
+            metadata_owners.end_defect(self.cfg, 9)
+        self.assertEqual(list(folder.glob("*.json")), [])
+
+    def test_a_member_that_owes_a_role_its_turn_leaves_the_train_and_its_task_is_not_touched(self):
+        import io
+        from contextlib import redirect_stderr
+        from kit.runtime import promotion_rebuild
+        from kit.runtime.plans import read_plan
+        with redirect_stderr(io.StringIO()) as said:
+            seen, rewritten, last = self.passes(self.OWED, 1)
+        # no drop, so no Not Ready and no development turn: the security review is the completion gate's to dispatch
+        self.assertEqual((seen, rewritten), (["refresh-train-assembly"], []))
+        self.assertEqual(last["metadataHeld"], {"9": dict(head="9"*40, owner="security", reason=self.OWED)})
+        self.assertNotIn("failedMembers", last)
+        self.assertIn("stays Ready; it rides a train once its security review has passed", said.getvalue())
+        # the train is assembled again without it, though it is still Ready
+        ready = dict(candidates=[dict(pr=9, head="9"*40), dict(pr=3, head="3"*40)])
+        screen = dict(joined=[dict(pr=9, head="9"*40), dict(pr=3, head="3"*40)])
+        captured = []
+        run = promotion_rebuild._Run(candidate=last, storage=self.storage, fence=lambda: None, binding={}, lock=None, slot="s",
+                                     observation=dict(branch="train/x"),
+                                     screen=lambda *a: dict(evidence=save_bytes(self.storage, canonical(dict(ready=ready, screen=screen)))),
+                                     capture=lambda binding, slot, rows, **kw: captured.append(rows) or dict(prs=[dict(pr=r["pr"], head=r["head"]) for r in rows]))
+        _, after = promotion_rebuild._refresh_step(run)
+        self.assertEqual(([row["pr"] for row in captured[0]], after["next"]), ([3], "assemble-promotion"))
+
+    def test_what_only_the_author_can_correct_returns_the_member_with_the_reason_in_the_same_pass(self):
+        import io
+        from contextlib import redirect_stderr
+        with redirect_stderr(io.StringIO()):
             seen, rewritten, last = self.passes(self.BROKEN, 1)
             self.assertEqual((seen, rewritten), (["drop-failed-member-checks"], []))
-            self.assertIn("neither the process nor a role repairs this): "+self.BROKEN, last["failedMembers"]["9"]["message"])
+            row = last["failedMembers"]["9"]
+            self.assertEqual({key: row[key] for key in ("pr", "issue", "head", "owner")}, dict(pr=9, issue=1, head="9"*40, owner="author"))
+            self.assertIn("only the description's author can correct: "+self.BROKEN, row["message"])
             # the promotion runs the drop in the pass that decides it
             ran = []
             run = self.run_for(prepare=unittest.mock.Mock(return_value=self.blocked(self.BROKEN)))
