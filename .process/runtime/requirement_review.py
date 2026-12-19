@@ -73,7 +73,12 @@ def scope_conflicts(items,rows,tasks):
     return failures
 
 
-def verify_prerequisites(dependencies, tasks, repository, verify_existing):
+def verify_prerequisites(dependencies, tasks, repository, verify_existing, *, delivered=(), reviewed=None):
+    """Check each reviewed prerequisite against the native edge and both written criteria. The edge on a producer
+    that was delivered since the review closes with that Task: it counts as it stood in the reviewed context."""
+    held=lambda rows,p:any(edge["number"]==p and edge["rule"]=="same-parent-peer"
+                           and edge["repository"].casefold()==repository.casefold() for edge in rows)
+    before={row["number"]:row for row in (reviewed or {}).get("tasks",[])}
     if not isinstance(dependencies,list):
         raise Refused("prerequisite evidence must identify individual Task relationships")
     verified=set()
@@ -94,9 +99,8 @@ def verify_prerequisites(dependencies, tasks, repository, verify_existing):
         if proof["input"] not in proof["source"].get("quote",""):
             refuse("input must appear character for character inside source.quote; "
                    "use the identifier or text the source line itself contains")
-        if not any(edge["number"]==p and edge["rule"]=="same-parent-peer"
-                   and edge["repository"].casefold()==repository.casefold()
-                   for edge in tasks[n].get("dependencies",[])):
+        if not held(tasks[n].get("dependencies",[]),p) and not (
+                p in delivered and held((before.get(n) or {}).get("dependencies",[]),p)):
             refuse(f"#{n} has no native dependency on #{p}; report an unrecorded dependency in conflicts or gaps instead")
         verify_existing(proof["source"])
         verified.add((n,p))
@@ -170,7 +174,7 @@ def advisory(gap):
     return gap["reason"].startswith(ADVISORY) or gap["reason"]==SINGLE
 
 
-def evaluate(context,report,verify_existing,*,split_sources=()):
+def evaluate(context,report,verify_existing,*,split_sources=(),reviewed=None):
     root=context["requirement"]
     number=root["number"]
     if not isinstance(report,dict) or report.get("digest")!=context["digest"]:
@@ -189,7 +193,8 @@ def evaluate(context,report,verify_existing,*,split_sources=()):
     if set(report) not in (fields,fields|{"splitCoverage"}):
         raise Refused("invalid coverage assessment fields")
     tasks={row["number"]:row for row in context["tasks"]}
-    verify_prerequisites(report.get("prerequisites",[]), tasks, context.get("repository"), verify_existing)
+    verify_prerequisites(report.get("prerequisites",[]), tasks, context.get("repository"), verify_existing,
+                         delivered=set(context.get("delivered",[])), reviewed=reviewed)
     items={number:root,**tasks}
     failures=[]
     if "conflicts" in fields:
