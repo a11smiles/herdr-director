@@ -34,6 +34,7 @@ FILES_LISTED=400
 HARNESS={"claude":("claude-code","Claude Code"),"codex":("codex","Codex"),"copilot":("copilot-cli","GitHub Copilot CLI")}
 DEFAULT_MODEL={"codex":"gpt-6.2-astra"}
 SWEEP_SECONDS=1800
+UNREAD_SECONDS=300
 RISK_LEVELS=("R0: localized UI, copy, styling, docs or test-only; no auth, data-handling or external-contract change. "
              "R1: business logic in non-sensitive areas, additive API changes, non-security dependency additions, "
              "limited-scope configuration. R2: authentication or authorization, personal data, schema or data "
@@ -584,7 +585,14 @@ class MetadataSweep:
                                      fence=self.fence)
                 except (Refused,OSError,ValueError,KeyError,subprocess.SubprocessError) as error:
                     outcome="invalid"
-                    say("PR #%d metadata invalid: %s"%(pr,str(error)[:200] or type(error).__name__))
+                    if isinstance(error,Refused) and " unavailable (exit " in str(error):
+                        # The validator could not read its evidence: nothing was found wrong with the pull request.
+                        # It is read again after five minutes instead of a full interval, and the line says so.
+                        outcome="unread"
+                        self.checked[(pr,head)]=self.clock()-self.every+UNREAD_SECONDS
+                        say("PR #%d metadata not read, tried again in %d minutes: %s"%(pr,UNREAD_SECONDS//60,str(error)[:400]))
+                    else:
+                        say("PR #%d metadata invalid: %s"%(pr,str(error)[:200] or type(error).__name__))
                 if outcome=="ungrounded" and issue is not None:
                     self.flagged.add(str(issue))
                 results.append((pr,outcome))

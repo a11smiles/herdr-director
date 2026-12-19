@@ -309,11 +309,17 @@ class HostedPrincipalTest(unittest.TestCase):
         self.assertEqual(attempt(moved("head changed"), failed("gh api failed"), moved("head changed"), signed),
                          (signed, [0.5, 1.0, 2.0], 0))
         # a journal that keeps moving is read six times and a failing host three times before the evidence is refused
-        unavailable = "authenticated principal evidence unavailable or invalid"
-        self.assertEqual(attempt(*[moved("head changed")] * 7), ((unavailable, "JournalMoved"), [0.5, 1.0, 2.0, 4.0, 4.0], 1))
-        self.assertEqual(attempt(*[failed("gh api failed")] * 4), ((unavailable, "Failure"), [0.5, 1.0], 1))
-        # evidence that is wrong, not late, is refused at once
-        self.assertEqual(attempt(ValueError("invalid journal provenance"), signed), ((unavailable, "ValueError"), [], 1))
+        unavailable = "authenticated principal evidence unavailable or invalid: "
+        again = "; the evidence itself was not found wrong, and the same check reads it again"
+        self.assertEqual(attempt(*[moved("head changed")] * 7), ((
+            unavailable + "the project journal took a new commit during each of six reads, so no read saw one commit whole"
+            + again, "JournalMoved"), [0.5, 1.0, 2.0, 4.0, 4.0], 1))
+        self.assertEqual(attempt(*[failed("gh api failed")] * 4), ((
+            unavailable + "GitHub failed three reads of the project journal (Failure: gh api failed)" + again, "Failure"),
+            [0.5, 1.0], 1))
+        # evidence that is wrong, not late, is refused at once, with what is wrong
+        self.assertEqual(attempt(ValueError("invalid journal provenance"), signed), ((
+            unavailable + "the signed project journal does not verify (ValueError: invalid journal provenance)", "ValueError"), [], 1))
 
 
     def test_a_fetch_whose_connection_was_refused_is_run_again_and_other_git_commands_are_not(self):

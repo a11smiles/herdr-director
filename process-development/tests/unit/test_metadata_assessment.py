@@ -2,7 +2,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from kit.runtime import metadata_assessment as assessment
 from kit.runtime.dispatch import Refused
@@ -296,12 +296,26 @@ class SweepTests(unittest.TestCase):
         now[0] = 1900
         task.side_effect = Refused("gh unavailable")
         self.assertEqual(run(), [(1, "repaired"), (2, "invalid")])
+        # A validator that could not read its evidence found nothing wrong: the pull request is read again after five
+        # minutes, not a full interval, and the line says so.
+        now[0] = 1961
+        task.side_effect = Refused("pr-metadata --validate unavailable (exit 2): pr-metadata: authenticated principal evidence "
+                                   "unavailable or invalid: GitHub failed three reads of the project journal (x)")
+        with patch.object(assessment, "announce") as said:
+            self.assertEqual(run(), [(3, "unread")])
+        self.assertIn("PR #3 metadata not read, tried again in 5 minutes: pr-metadata --validate unavailable", said.call_args[0][0])
+        now[0] = 1961 + 299
+        self.assertEqual(run(), [])
+        now[0] = 1961 + 360
+        task.side_effect = None
+        self.assertEqual(run(), [(3, "valid")])
+        task.side_effect = Refused("gh unavailable")
         # A host that cannot list the pull requests is asked again only after a full interval.
         failing = Mock(side_effect=Refused("GitHub unavailable"))
-        now[0] = 2000
+        now[0] = 2500
         with self.assertRaises(Refused):
             sweep.run(dict(root="/r"), dict(), pulls=failing)
-        now[0] = 3000
+        now[0] = 3500
         self.assertEqual(sweep.run(dict(root="/r"), dict(), pulls=failing), [])
         failing.assert_called_once()
         idle = assessment.MetadataSweep(dict(), None, lambda: False)

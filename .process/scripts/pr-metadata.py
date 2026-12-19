@@ -1834,8 +1834,11 @@ def signed_project_state(slug, default_branch, *, wait=time.sleep):
 
     The journal takes a new commit whenever the process records a step, so a read can find its head moved, and
     GitHub can fail one request. Neither is missing evidence: the read is made again, six times for a moved head and
-    three for a failed request, before the evidence is called unavailable."""
+    three for a failed request, before the evidence is called unavailable. The refusal names which of the two it
+    was, or the fault in the evidence itself, so a reader knows whether to read again or to repair something."""
     moved = failed = 0
+    def cause(error):
+        return " ".join(f"{type(error).__name__}: {error}".split())[:240]
     while True:
         try:
             return read_signed_state(slug, default_branch)
@@ -1846,9 +1849,15 @@ def signed_project_state(slug, default_branch, *, wait=time.sleep):
             failed += 1
             problem, again = error, failed < 3
         except (KeyError, TypeError, AttributeError, ValueError, OSError, subprocess.SubprocessError) as error:
-            raise BadInput("authenticated principal evidence unavailable or invalid") from error
+            raise BadInput("authenticated principal evidence unavailable or invalid: the signed project journal "
+                           f"does not verify ({cause(error)})") from error
         if not again:
-            raise BadInput("authenticated principal evidence unavailable or invalid") from problem
+            raise BadInput("authenticated principal evidence unavailable or invalid: " + (
+                "the project journal took a new commit during each of six reads, so no read saw one commit whole; "
+                "the evidence itself was not found wrong, and the same check reads it again"
+                if isinstance(problem, JournalMoved) else
+                f"GitHub failed three reads of the project journal ({cause(problem)}); the evidence itself was not "
+                "found wrong, and the same check reads it again")) from problem
         wait(min(4.0, 0.5 * 2 ** (moved + failed - 1)))
 
 
