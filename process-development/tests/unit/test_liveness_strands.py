@@ -1905,6 +1905,36 @@ class DescriptionLineTheDeliveryCheckFaulted(unittest.TestCase):
             stop_rulings.rule(dict(machine="m", witness="/nonexistent/w"), store, Mock(), evaluate=Mock(return_value=dict(route="await-evidence")), clock=lambda: 900)
         self.assertIn("Task #340 was held as a process defect and is examined again: the kit release changed", lines.getvalue())
 
+    def test_a_scope_stop_for_a_referral_loop_that_was_undone_without_a_decision_is_recorded_again_at_once(self):
+        """13:09Z: the stop for four files was written and the next owner-decision pass refunded the Task back to its
+        conformance review. The turns the stop had set aside no longer added up to a stop."""
+        from kit.runtime import owner_stop, scope_amendment
+        head, plan = "e" * 40, "4" * 64
+        asked = ["infra/tests/keyvault_wiring.tftest.hcl", "infra/modules/compute/README.md"]
+        said = {"class": "scope", "files": asked, "reason": "The test needs a file outside the plan."}
+        turns = {name: dict(id=name, issue=432, stage="development", status="settled", disposition="referred-to-owner", inputHead=head, plan=plan, ordinal=index)
+                 for index, name in enumerate(("d1", "d2", "d3"), 5)}
+        review = dict(id="c5", issue=432, stage="conformance", status="settled", disposition="revision-required", finding="f", ordinal=5,
+                      cause="recheck/d3", inputHead=head, settledAt=9)
+        state = dict(project="r", epoch=1, landedTasks={}, actions=dict(turns, c5=review),
+                     stages={"432/development": ["d1", "d2", "d3"], "432/conformance": ["c5"]},
+                     tasks={"432": dict(stage="conformance", active=None, approvedPlan=plan, slotWait=7,
+                                        resources=dict(files=["infra/main.tf"], sql=False, heavy=False))})
+        task, read, cfg = state["tasks"]["432"], (lambda cfg, ident: said), dict(machine="m")
+        self.assertIsNone(scope_amendment.looped(cfg, state, "432", task, read=read), "an ordinary review after referrals is nobody's stop yet")
+        turns["d2"]["referralLoop"], turns["d3"]["referralLoop"], review["referralLoop"] = "d3", "d2", "d2"
+        last, found, extra = scope_amendment.looped(cfg, state, "432", task, read=read)
+        self.assertEqual((last["id"], found["files"], [turn["id"] for turn in extra]), ("d3", asked, ["d2", "d3"]))
+        self.assertEqual(scope_amendment.unloop(cfg, state, "432", task, 900, read=read), asked)
+        own = task["ownerDecision"]
+        self.assertEqual((task["stage"], own["scope"], own["governor"], own["resume"]), ("owner-decision", asked, "stop", "development"))
+        self.assertIsNone(owner_stop.refundable(state, 432, task), "the stop is not refunded back to the review a second time")
+        self.assertIsNone(scope_amendment.looped(cfg, state, "432", task, read=read), "stopped once")
+        # a review of that head that is out is left to end first
+        task.update(stage="conformance", active="c6")
+        task.pop("ownerDecision")
+        self.assertIsNone(scope_amendment.looped(cfg, state, "432", task, read=read))
+
     def test_a_gate_correction_left_by_a_succeeded_plan_never_refuses_the_dispatch_the_process_names(self):
         """A scope decision clears the Task's correction and leaves its gate finding. The development dispatch after
         the successor was approved was refused: "delivery gate correction belongs to another task head"."""

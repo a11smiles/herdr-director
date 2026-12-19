@@ -565,7 +565,9 @@ def looped(cfg, state, key, task, *, read=None):
     Nobody decided the files; more turns and reviews could only repeat."""
     from .referral import classify, decided, written
     own = task.get("ownerDecision") or {}
-    if (task.get("stage") != "owner-decision" or own.get("scope") or key in state.get("landedTasks", {})
+    stopped = task.get("stage") == "owner-decision"
+    if ((not stopped and (task.get("stage") not in ("conformance", "qa") or task.get("active") or own))
+            or own.get("scope") or key in state.get("landedTasks", {})
             or any(own.get(name) for name in ("productQuestion", "ownerChoice", "ownerGrant", "held", "waitsOn", "waitsOnTasks"))):
         return None
     trail = []
@@ -575,6 +577,11 @@ def looped(cfg, state, key, task, *, read=None):
             break
         trail.append(turn)
     if len(trail) < 2 or trail[0].get("plan") != task.get("approvedPlan") or trail[0].get("repairPr"):
+        return None
+    if not stopped and not any(turn.get("referralLoop") for turn in trail):
+        # Idle at a review stage with no stop: only a Task whose loop was already found and set aside is taken up
+        # here. Its stop was recorded and then ended without a decision (an earlier release refunded it back to the
+        # review), and the turns it left uncounted would never add up to a stop again.
         return None
     said = (read or written)(cfg, trail[0]["id"]) if cfg else None
     found = classify(said, (task.get("resources") or {}).get("files") or []) if said is not None else None

@@ -421,9 +421,20 @@ def assess_qa(env):
     from .carried_checks import carried
     task=state["tasks"][str(action["issue"])]
     from .metadata_assessment import CONFIDENCE_FILE
-    verify_qa_report(state,action,json.loads(raw),json.loads(case_file.read_bytes()) if case_file.exists() else None,
-                     {row["check"] for row in carried(cfg,state,action["issue"],task)},
+    from .carried_checks import unrunnable
+    report=json.loads(raw)
+    known={row["check"] for row in carried(cfg,state,action["issue"],task)}
+    fresh=unrunnable(task,report,known)
+    verify_qa_report(state,action,report,json.loads(case_file.read_bytes()) if case_file.exists() else None,
+                     known|{row["check"] for row in fresh},
                      confidence=(env.area/"grant"/CONFIDENCE_FILE).exists())
+    if fresh:
+        # Recorded with the report that is accepted, so every later reviewer is told and the delivery says it.
+        head=state["actions"][task["artifact"]]["head"]
+        task.setdefault("unavailableProbes",[]).extend(dict(row,receipt=action["id"],head=head) for row in fresh)
+        print(f"Task #{action['issue']} carries "+", ".join(row["check"] for row in fresh)+" as not run: its QA reviewer "
+              f"{action['id'][:12]} cannot run it ("+"; ".join(str(row["reason"])[:200] for row in fresh)+"). The pull request "
+              "says so, a backlog item asks for the run and the delivery review decides the criterion",file=sys.stderr,flush=True)
     return save_bytes(witness_area(cfg,".qa-evidence"),raw)
 
 
@@ -686,7 +697,7 @@ def reconsider_refused_proof(cfg, store, area, action_id, *, clock=time.time, se
     digest=str(refused.get("settlement"))
     reason=str(refused.get("reason"))
     probe="is inconclusive for criterion" in reason
-    if (refused.get("receipt")!=action_id or "example" in refused or not ("proof" in reason or probe)
+    if (refused.get("receipt")!=action_id or ("example" in refused and not probe) or not ("proof" in reason or probe)
             or not re.fullmatch("[0-9a-f]{64}",digest) or (area/("reconsidered-"+digest)).exists()):
         return None
     _,state=store.read()
@@ -709,14 +720,14 @@ def reconsider_refused_proof(cfg, store, area, action_id, *, clock=time.time, se
     if probe:
         from .carried_checks import carried
         task=state.get("tasks",{}).get(str(action["issue"]),{})
-        names={row["check"] for row in carried(cfg,state,action["issue"],task)}
+        named=reason.split("probe ",1)[-1].split(" is inconclusive",1)[0]
         example={row["id"]:probe_examples(row,action.get("inputHead"),True)["unavailable"]
-                 for row in task.get("probeContracts",[]) if row["id"] in names}
+                 for row in task.get("probeContracts",[]) if row["id"]==named}
         if not example:
             return None
-        reason=("The QA report was refused under a rule that has since been relaxed. A probe this Task carries as not "
-                "runnable in the worker image is accepted with the field unavailable, one sentence naming what this "
-                "worker lacks, in place of its observation. Accepted in the probes field: "
+        reason=("The QA report was refused under a rule that has since been relaxed. A probe this worker cannot run "
+                "is accepted with the field unavailable, one sentence naming what this worker lacks, in place of its "
+                "observation; the Task then carries the check. Accepted in the probes field: "
                 +json.dumps(example,separators=(",",":")))
     else:
         example=proof_examples(action["proofAssignment"],action.get("head"))

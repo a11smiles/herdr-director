@@ -237,8 +237,9 @@ def assess(contract,rows,head):
 class ProbeRefused(Refused):
     """A refused probe matrix says what is accepted and carries a valid example for the same probe."""
     def __init__(self,detail,contract,head,carried):
-        self.example=probe_examples(contract,head,carried)
-        shown=self.example.get("unavailable") or self.example["observed"]
+        # The file holds both shapes for every probe; the line shows the observation unless the Task carries the check.
+        self.example=probe_examples(contract,head,True)
+        shown=self.example["unavailable"] if carried else self.example["observed"]
         super().__init__(f"{detail} Accepted for this probe: "+json.dumps({contract["id"]:shown},separators=(",",":"))
                          +" The example field of settle-refused.json holds every accepted shape.")
 
@@ -291,7 +292,8 @@ def verify_probes(contracts,reported,head,carried=()):
                 f"observation at head {head} with entry, target, postcondition, prerequisites and actions copied from the "
                 "plan's probe, ownedTarget equal to observedTarget, beforeTeardown true, windowObserved true and holds true"
                 +(", and a red observation of the defect at an earlier commit." if row["redRequired"] else "."))
-        if row["id"] in carried:
-            detail+=(" This Task carries the check as not runnable in the worker image: a row with the field unavailable, "
-                     "one sentence naming what this worker lacks, is accepted in place of the observation.")
+        # Said for every probe: a reviewer that cannot make the observation has one answer that ends the turn.
+        detail+=(" When this worker cannot run the probe at all, a row with the field unavailable, one sentence naming "
+                 "what this worker lacks, is accepted in place of the observation: the Task then carries the check as "
+                 "not run, and its delivery review decides the criterion.")
         raise ProbeRefused(detail,row,head,row["id"] in carried)
