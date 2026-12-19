@@ -152,6 +152,46 @@ class OneLine(unittest.TestCase):
         self.assertFalse(scope_intake.stamp_iterations(store, 1, lambda: True, queue), "written once")
         self.assertFalse(scope_intake.stamp_iterations(store, 1, lambda: True, dict(iteration="i1", issues=[])))
 
+    def test_a_waiter_without_a_seat_loses_its_turn_for_files_when_it_is_not_next_for_a_seat(self):
+        from kit.runtime import admission
+        wait = lambda lead, since: dict(lead=lead, role="developer", files=["a.ts"], since=since)
+        yielded = lambda at, start: dict(stage="development", slotWait=at, slotYielded=at, iterationStart=start,
+                                         seatYields=[dict(kind="files", at=at, mark="m")])
+        state = dict(project="o/r", epoch=1, landedTasks={}, issueTeams={"7": "gone", "8": "gone8"}, migrationInventory={},
+                     actions=dict(gone=dict(id="gone", issue=7, stage="issue-team", status="settled"),
+                                  gone8=dict(id="gone8", issue=8, stage="issue-team", status="settled")),
+                     tasks={"7": yielded(100, "2026-12-01"), "8": yielded(200, "2026-12-01")},
+                     fileWaits={"7": wait("gone", 50), "8": wait("gone8", 150)})
+        # both gave their seat up for a.ts, which is free: #7 asked first and is first for a seat, so #8 waits for it
+        self.assertEqual((admission.files_free(state, 7, ["a.ts"], 500), admission.files_free(state, 8, ["a.ts"], 500)), (True, False))
+        # #7 belongs to a later iteration: it is seated after #8, so #8 does not wait for it
+        state["tasks"]["7"]["iterationStart"] = "2026-12-15"
+        self.assertTrue(admission.files_free(state, 8, ["a.ts"], 500))
+        # the process holds the dispatch of #7: it takes no seat, and its place holds nobody back meanwhile
+        state["tasks"]["7"].update(iterationStart="2026-12-01", dispatchWait=dict(kind="LaunchHeld", reason="held", at="dispatch", since=90))
+        from kit.runtime import dispatch_wait
+        self.assertTrue(dispatch_wait.unseated(state, 7))
+        self.assertTrue(admission.files_free(state, 8, ["a.ts"], 500))
+
+    def test_a_task_between_two_leads_has_its_seat_and_is_no_task_without_a_place(self):
+        state = stranded()
+        state["tasks"]["341"].pop("slotWait")
+        state["actions"]["dev"]["status"] = "settled"
+        import time
+        from liveness_world import place_of
+        ended = int(time.time()) - 90
+        state["actions"]["old"].update(settledAt=ended, kitReplaced=dict(kit="a", release="b", at=ended))
+        state["actions"]["old"].pop("seatYield")
+        self.assertEqual(place_of(state, 341)[:2], (
+            "seated", "its lead ended 1 minute(s) ago and its replacement is being seated; its team is at development"))
+        # a replacement that has not come within the bound is a Task without a place
+        self.assertEqual((places.replacing(state, 341, ended + 90), places.replacing(state, 341, ended + places.REPLACE_WITHIN)), (90, None))
+        state["actions"]["old"]["settledAt"] = ended - places.REPLACE_WITHIN
+        self.assertEqual(place_of(state, 341)[:2], ("none", "tracked at development with no team seated in this epoch"))
+        # a lead that gave its seat up is not being replaced
+        state["actions"]["old"].update(settledAt=ended, seatYield=dict(step="s", at=ended))
+        self.assertIsNone(places.replacing(state, 341, ended + 90))
+
     def test_a_measured_pull_request_keeps_its_wait_and_its_iteration(self):
         previous = dict(next="resume-existing-pr", pr=461, head="h", slotWait=70, slotResumed=True, observedAt=30)
         receipt = dict(next="resume-existing-pr", pr=461, head="h", observedAt=90)

@@ -109,6 +109,21 @@ def held_note(own):
             if own.get("defect") else "")
 
 
+REPLACE_WITHIN=600
+
+
+def replacing(state,issue,now):
+    """The seconds since this Task's lead ended as one the team service replaces (its container went, its kit was
+    older than the release, it was interrupted), or None: there is no such lead, it gave its seat up, or the
+    replacement has not come within REPLACE_WITHIN, which is then a Task without a place."""
+    lead=state.get("actions",{}).get(state.get("issueTeams",{}).get(str(issue))) or {}
+    if (lead.get("status")!="settled" or lead.get("disposition")!="interrupted" or lead.get("seatYield")
+            or lead.get("epoch")!=state.get("epoch") or not lead.get("settledAt")):
+        return None
+    since=int(now-lead["settledAt"])
+    return since if 0<=since<REPLACE_WITHIN else None
+
+
 def task_place(state,issue,*,cap=None,seated=None):
     """(place, detail, position) of one Task's open pull request, or ("none", why, None)."""
     from .director import teamed_issues
@@ -146,6 +161,11 @@ def task_place(state,issue,*,cap=None,seated=None):
             return "process","the process is at "+stage,None
         if issue in seated:
             return "seated","its team is at "+str(stage),None
+        ended=replacing(state,issue,time.time())
+        if ended is not None:
+            # Between the end of a lead and the seating of its replacement the Task has its seat and no lead: that
+            # is the team service's next step, not a Task without a place.
+            return "seated","its lead ended %d minute(s) ago and its replacement is being seated; its team is at %s"%(ended//60,stage),None
         return "none","tracked at %s with no team seated in this epoch"%stage,None
     if entry:
         own=entry.get("ownerDecision") or {}

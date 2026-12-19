@@ -5,6 +5,7 @@ import json
 import re
 from pathlib import Path, PurePosixPath
 import subprocess
+import time
 
 from .config import project_binding
 from .dispatch import Refused
@@ -89,14 +90,29 @@ def held_by(state,issue,files):
     return None
 
 
-def can_take(state,number,wait):
-    """Whether this waiter could take the files it waits for in this pass: nobody else edits them, and it is seated
-    or waits for a seat with its work still to do. A place in the line refuses nobody while its own wait cannot end."""
+def can_take(state,number,wait,asking=None,now=None):
+    """Whether this waiter's place in the line holds `asking` back in this pass: nobody else edits the files it waits
+    for, and it is seated, or it waits for a seat it is given before `asking` would be. A place refuses nobody while
+    its own wait cannot end: a waiter without a seat whose dispatch the process holds, or that stands behind `asking`
+    for a seat (a later iteration, a shorter wait), loses its turn to the next Task that can use the files and has it
+    back once it is seated."""
     task=state.get("tasks",{}).get(str(number)) or {}
-    return task.get("stage") not in RELEASED and held_by(state,number,wait.get("files",[])) is None
+    if task.get("stage") in RELEASED or held_by(state,number,wait.get("files",[])) is not None:
+        return False
+    if any(issue==int(number) for issue,_ in file_waits(state)):
+        return True
+    from .dispatch_wait import unseated
+    if unseated(state,number):
+        return False
+    if asking is None:
+        return True
+    from .director import wait_order
+    mine=state.get("tasks",{}).get(str(asking)) or {}
+    now=time.time() if now is None else now
+    return wait_order(task,task.get("slotWait") or 0,int(number))<=wait_order(mine,mine.get("slotWait") or now,int(asking))
 
 
-def waiting_ahead(state,issue,files):
+def waiting_ahead(state,issue,files,now=None):
     """The Task that asked for some of these files earlier, still waits for them and could take them now, or None.
     Files go to whoever waited longest, so a launch that overlaps many Tasks is never passed again and again. The
     line orders only Tasks that do not hold the files: the further turns of the Task that edits them (a correction
@@ -109,15 +125,15 @@ def waiting_ahead(state,issue,files):
             return None
         # What this Task edits itself is not waited for, unless its claim is the idle one that gives way (behind).
         wanted=set(files) if behind(state,issue,number) else set(files)-held
-        if wanted.intersection(wait.get("files",[])) and can_take(state,number,wait):
+        if wanted.intersection(wait.get("files",[])) and can_take(state,number,wait,issue,now):
             return number
     return None
 
 
-def files_free(state,issue,files):
+def files_free(state,issue,files,now=None):
     """Whether a dispatch of this Task for these files would be admitted now, as far as the journal tells: nobody
     else edits them and nobody who can take them stands before it in the line."""
-    return held_by(state,issue,files) is None and waiting_ahead(state,issue,files) is None
+    return held_by(state,issue,files) is None and waiting_ahead(state,issue,files,now) is None
 
 
 def behind(state,holder,issue):
