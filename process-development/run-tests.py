@@ -79,6 +79,74 @@ def left_behind(scratch):
     return sorted(entry.name for entry in os.scandir(scratch) if entry.name not in LASTING)
 
 
+SHORT_PATH = 24
+SETTLE_SECONDS = 20
+
+
+def short_folder(scratch):
+    """A folder whose path is short enough for a unix socket under it (104 bytes on macOS). The run's temporary
+    folder serves when it is short itself; otherwise one small folder under /tmp holds the sockets and the few
+    installations that bind one under their home."""
+    if len(str(Path(scratch).resolve())) <= SHORT_PATH:
+        return Path(scratch)
+    return Path(tempfile.mkdtemp(prefix="pt-", dir="/tmp" if os.path.isdir("/tmp") else None))
+
+
+def marks(roots):
+    return sorted({str(path) for root in roots for path in (Path(root), Path(root).resolve())})
+
+
+def left_processes(roots, *, run=subprocess.run):
+    """The processes the run started that are still alive: their command line or their environment names one of the
+    run's temporary folders. Returns {pid: command}. The runner and its parent are not counted.
+
+    A process that merely has a file open there is not the run's: a container runtime's virtual machine holds a
+    bind-mounted test folder open, serves every container on the machine, and must never be counted or stopped."""
+    found = marks(roots)
+    own = {os.getpid(), os.getppid()}
+    pids = set()
+    listing = run(["ps", "-axEo", "pid=,command="], capture_output=True, text=True, errors="replace")
+    for line in listing.stdout.splitlines():
+        pid, _, command = line.strip().partition(" ")
+        if pid.isdigit() and any(mark in command for mark in found) and " -axEo pid=,command=" not in command:
+            pids.add(int(pid))
+    rows = {}
+    for pid in sorted(pids - own):
+        shown = run(["ps", "-o", "command=", "-p", str(pid)], capture_output=True, text=True, errors="replace").stdout.strip()
+        if shown:
+            rows[pid] = shown[:300]
+    return rows
+
+
+def stop_left(rows):
+    """End what was left, so that a failed run still leaves nothing behind."""
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        for pid in rows:
+            try:
+                os.kill(pid, sig)
+            except (ProcessLookupError, PermissionError):
+                pass
+        time.sleep(1)
+
+
+def require_nothing_left(suite, folders, roots, *, settle=SETTLE_SECONDS, processes=left_processes, stop=stop_left):
+    """Fail the run, naming them, when a suite left a process pointing into the run's temporary folders or an entry
+    in them. A helper that a test detached is given a short time to end by itself."""
+    deadline = time.monotonic() + settle
+    rows = processes(roots)
+    while rows and time.monotonic() < deadline:
+        time.sleep(1)
+        rows = processes(roots)
+    entries = [str(Path(folder)/name) for folder in dict.fromkeys(map(str, folders)) for name in left_behind(folder)]
+    if not rows and not entries:
+        return
+    stop(rows)
+    lines = [f"The {suite} tests left {len(rows)} processes and {len(entries)} temporary entries behind."]
+    lines += [f"  process {pid}: {command}" for pid, command in rows.items()]
+    lines += ["  entry " + entry for entry in entries[:40]]
+    raise SystemExit("\n".join(lines))
+
+
 def main():
     args = arguments()
     source = Path(__file__).resolve().parent
@@ -99,9 +167,16 @@ def main():
                    PROCESS_GITHUB_GATEWAY_UNPACED="1")
         # Every test writes its temporary files under one short folder of this run. It is removed with the run, and
         # the unit suite fails when a test leaves anything in it.
-        scratch = Path(tempfile.mkdtemp(prefix="pt-",dir="/tmp" if os.path.isdir("/tmp") else None))
+        # the unit suite fails when a test leaves anything in it. It is made under the caller's TMPDIR, so a caller
+        # chooses the volume. A path too long for a unix socket gets one small short folder beside it.
+        scratch = Path(tempfile.mkdtemp(prefix="pt-"))
         stack.callback(shutil.rmtree,scratch,ignore_errors=True)
+        short = short_folder(scratch)
+        stack.callback(shutil.rmtree,short,ignore_errors=True)
         env["TMPDIR"] = str(scratch)
+        env["PROCESS_TEST_SHORT"] = str(short)
+        def nothing_left(suite):
+            require_nothing_left(suite,(scratch,short),(scratch,short,root))
         def run(*command):
             subprocess.run(command,cwd=root,env=env,check=True)
         def case_command(suite):
@@ -115,9 +190,7 @@ def main():
                 subprocess.run([sys.executable, "-B", "-m", "unittest", "discover", "-s", "tests",
                                 "-p", "test_public_runner.py", "-v"], cwd=source, env=env, check=True)
             run(*case_command("unit"))
-            left = left_behind(scratch)
-            if left:
-                raise SystemExit("The unit tests left "+str(len(left))+" temporary entries behind: "+", ".join(left[:40]))
+            nothing_left("unit")
         if args.suite in ("integration","offline","all"):
             # Keep Docker Desktop's selected endpoint and installed builder available
             # inside the test home without copying credentials or desktop settings.
@@ -132,6 +205,7 @@ def main():
                 plugin_dir.mkdir(parents=True)
                 (plugin_dir/"docker-buildx").symlink_to(Path(builder).resolve(strict=True))
             run(*case_command("integration"))
+            nothing_left("integration")
         if args.suite in ("retained","offline","all"):
             bindings=json.loads((root/"kit/policy/executables.json").read_bytes())
             bound_suites = {case.removeprefix("retained.") for cases in bindings.values() for case in cases
@@ -143,6 +217,7 @@ def main():
                 folder = carried / ("adapters/codex/scripts/tests" if name in codex_suites else "scripts/tests")
                 print(f"Retained suite {name}", flush=True)
                 run(sys.executable,"-IB",folder/("run_"+name.replace("-","_")+".py"),"-v")
+            nothing_left("retained")
         if args.suite == "adoption":
             adoption(source, root, env, args)
         if args.suite in ("provider","all"):
