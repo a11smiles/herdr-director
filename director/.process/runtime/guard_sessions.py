@@ -6,7 +6,7 @@ import subprocess
 
 from .dispatch import Refused
 from .herdr import owned_session
-from .journal import Conflict
+from .journal import Conflict, turns
 from .worker_receipts import action_area
 
 
@@ -53,7 +53,7 @@ def measured_container(cfg,receipt,run):
 
 
 def reap_worker(cfg,store,owner,receipt,*,observe=owned_session,run=subprocess.run,enabled=lambda:True):
-    for _ in range(8):
+    for _ in turns(store, 8):
         tip,state=store.read()
         if not enabled():raise Refused("project dispatch is paused")
         worker=observe(cfg,state,owner,receipt)

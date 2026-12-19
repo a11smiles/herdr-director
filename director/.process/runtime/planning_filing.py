@@ -4,7 +4,7 @@ from pathlib import Path
 import re
 
 from .dispatch import Refused
-from .journal import Conflict
+from .journal import Conflict, turns
 from .plans import read_plan
 from .issue_ownership import check_ownership
 from .requirement_context import native
@@ -208,7 +208,7 @@ def run_task_batch(cfg,store,binding,parent,receipt,enabled,*,observe=None,find=
         return []
     spec=context["filing"]
     def record(status,numbers,writing=None):
-        for _ in range(8):
+        for _ in turns(store, 8):
             tip,live,_=current()
             batches=live.setdefault("plannedTaskBatches",{})
             previous=batches.get(str(parent),{})

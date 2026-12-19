@@ -7,7 +7,7 @@ import re
 
 from .authority import canonical
 from .dispatch import Refused, check_epoch
-from .journal import Conflict
+from .journal import Conflict, turns
 from .plans import read_plan, save_bytes
 
 
@@ -103,7 +103,7 @@ def prepare_window(cfg, store, epoch, slot):
     if instant.utcoffset() != timedelta(0):
         raise Refused("coaching slot requires its UTC schedule instant")
     end = int(instant.timestamp())
-    for _ in range(8):
+    for _ in turns(store, 8):
         tip, state = store.read()
         check_epoch(state, epoch)
         if state["project"] != cfg["project"] or (state.get("owner") or {}).get("machine") != cfg["machine"]:

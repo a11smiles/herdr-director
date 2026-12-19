@@ -45,6 +45,25 @@ def settle(store, change, *, tries=8):
     raise Conflict("journal busy: a write lost every turn")
 
 
+def turns(store, tries=8):
+    """The turns of a loop that reads the journal, measures something slow (the tracker, Herdr, a container) and
+    writes what it found: `for _ in turns(store, 8): tip, state = store.read() ... store.append(tip, state)`.
+
+    The first turn runs as any reader does. A turn that follows a lost write runs under the journal's writer hold,
+    as `settle` does: this host's other writers wait for its read, its measurement and its append, so a journal the
+    broker keeps writing costs such a loop one turn and never the run. Without this every write that came after a
+    slow call found the journal moved, the loop used its turns up and the pass ended in a Conflict with the outside
+    effect already made and its record left for a later pass. The hold ends when the turn does, however the loop
+    is left."""
+    hold = getattr(store, "hold", None)
+    for turn in range(tries):
+        if turn and hold:
+            with hold():
+                yield turn
+        else:
+            yield turn
+
+
 class RemoteUnavailable(RuntimeError):
     """The journal's remote gave no answer after every retry."""
 

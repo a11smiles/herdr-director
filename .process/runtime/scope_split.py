@@ -5,7 +5,7 @@ import json
 import runpy
 from .blockers import blocker_report
 from .dispatch import Refused,check_epoch
-from .journal import Conflict
+from .journal import Conflict, turns
 from .requirement_size import task_sizing
 from .scope_intake import check_registration_target
 from .worker_receipts import load_review
@@ -142,7 +142,7 @@ def route_split(cfg,store,binding,owner,epoch,receipt,targets,*,size=task_sizing
             or len(set(targets))!=len(targets)):
         raise Refused("name distinct existing delivery Tasks")
     targets=sorted(targets)
-    for _ in range(8):
+    for _ in turns(store, 8):
         tip,state=store.read()
         check_epoch(state,epoch)
         issue=state["actions"].get(receipt,{}).get("issue")

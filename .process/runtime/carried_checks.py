@@ -10,7 +10,7 @@ import sys
 
 from .authority import canonical
 from .dispatch import Refused,check_epoch
-from .journal import Conflict
+from .journal import Conflict, turns
 from .plans import read_plan,save_bytes
 
 
@@ -118,7 +118,7 @@ def record_delivered(cfg,store,binding,snapshot,enabled,*,post=post_comment):
             if not rows:
                 continue
             post(binding,pr,comment(rows))
-            for _ in range(8):
+            for _ in turns(store, 8):
                 tip,state=store.read()
                 check_epoch(state,snapshot["epoch"])
                 if not enabled() or state["owner"]!=snapshot["owner"] or key not in state.get("tasks",{}):

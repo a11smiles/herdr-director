@@ -1,4 +1,5 @@
 """Apply a verified Business Analyst scope amendment through the registered issue writer."""
+from .journal import turns
 import hashlib
 import json
 from pathlib import Path
@@ -178,7 +179,7 @@ def link_existing_owners(cfg,store,binding,issue,receipt,enabled,*,read=query,wr
             for n,r in landed.items():
                 if contribution_owners(binding,n,r["merge"],read,merged=True)!=r["tasks"]:
                     raise Refused("native merged contribution ownership changed before publication")
-        for _ in range(8):
+        for _ in turns(store, 8):
             tip,live=owned_state(cfg,store,binding,enabled)
             records=live.setdefault("existingOwnerLinks",{})
             item=records.get(key)
@@ -239,7 +240,7 @@ def reconcile_task(cfg,store,binding,issue,receipt,enabled,*,read=query,write=ed
             raise Refused("Task moved or progressed beyond backlog reconciliation")
         return preparation_task(binding,scope,issue,read=read)
     with requirement_lock(cfg,issue):
-        for _ in range(8):
+        for _ in turns(store, 8):
             tip,state=owned()
             action=state["actions"].get(receipt) or {}
             if (action.get("issue")!=issue or action.get("stage")!="prior-work-review" or action.get("disposition")!="approved"

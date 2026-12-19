@@ -8,7 +8,7 @@ from .debt_filing import criterion_of,file_native,filing_child,requirement_child
 from .config import registered_program
 from .dispatch import Refused
 from .feature_review import feature_packet,verify_feature
-from .journal import Conflict
+from .journal import Conflict, turns
 from .issue_ownership import check_ownership
 from .plans import read_plan
 from .pull_review import review_checkout
@@ -122,7 +122,7 @@ def run_feature_batch(cfg,store,binding,receipt,enabled,*,observe=feature_packet
     def inventory():
         return feature_ownership(packet,proposals,observe(binding,feature,packet["revision"]))
     def save(status,position=None,numbers=None):
-        for _ in range(8):
+        for _ in turns(store, 8):
             tip,state=live()
             entries=state.setdefault("featureFilings",{})
             old=entries.get(str(feature),{})

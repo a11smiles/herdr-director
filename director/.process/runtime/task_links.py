@@ -7,7 +7,7 @@ from pathlib import Path
 from .alerts import queue_question
 from .authority import canonical
 from .dispatch import Refused
-from .journal import Conflict
+from .journal import Conflict, turns
 from .requirement_size import requirement_size
 from .tracker import query
 
@@ -90,7 +90,7 @@ def link_task(cfg,store,binding,parent,child,enabled,*,measure=requirement_size,
     def owned():
         return owned_state(cfg, store, binding, enabled)
     with requirement_lock(cfg,parent):
-        for _ in range(12):
+        for _ in turns(store, 12):
             tip,state=owned()
             if key in state.get("pendingTaskCreates",{}):
                 raise Refused("reconcile the outstanding Task creation before attaching another Task")

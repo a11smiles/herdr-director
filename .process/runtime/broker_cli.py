@@ -40,7 +40,7 @@ from .debt_filing import DebtService,open_debt_requirement
 from .handoff import package
 from .handoff_transport import restore_retirement
 from .effects import reconcile_launch,send_herdr,NotDelivered
-from .journal import Conflict, Journal, SignedJournal
+from .journal import Conflict, Journal, SignedJournal, turns
 from .machine_capacity import MachineJournal
 from .job_cli import collect_due
 from .receipts import ObservedHead
@@ -480,7 +480,7 @@ def attach_director(cfg,store,terminal):
     import secrets
     if os.environ.get("HC_TERMINAL_ID") != terminal:
         raise Refused("Director attachment requires the calling Herdr terminal")
-    for _ in range(8):
+    for _ in turns(store, 8):
         revision,state=store.read()
         if not state:
             raise Refused("commission project before starting Director")

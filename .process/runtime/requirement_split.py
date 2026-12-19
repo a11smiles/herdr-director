@@ -4,7 +4,7 @@ from pathlib import Path
 
 from .dispatch import Refused
 from .iteration_fit import dependency_fit
-from .journal import Conflict
+from .journal import Conflict, turns
 from .plans import read_plan
 from .requirement_context import requirement_context,written_scope
 from .task_links import owned_state,requirement_lock
@@ -166,7 +166,7 @@ def file_siblings(cfg,store,binding,parent,receipt,enabled,*,observe=requirement
             guard(state)
             return tip,state
         def checkpoint(status,numbers):
-            for _ in range(8):
+            for _ in turns(store, 8):
                 tip,state=live()
                 entries=state.setdefault("requirementSplits",{})
                 previous=entries.get(str(parent),{})

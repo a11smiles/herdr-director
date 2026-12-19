@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from .coaching_changes import inspect_changes
 from .config import board_action_enabled, project_binding, registered_program
 from .dispatch import Refused
-from .journal import Conflict
+from .journal import Conflict, turns
 from .plans import read_plan
 from .pull_review import review_checkout
 from .tracker import query
@@ -169,7 +169,7 @@ def publish_tree(binding,intent,report,policy,*,read=query,fence):
 def publish_review(director,slot,enabled,*,read=query,publish=publish_tree):
     cfg,store=director.cfg,director.store
     archive = Path(cfg["witness"]).with_suffix(".coaching-evidence")
-    for _ in range(8):
+    for _ in turns(store, 8):
         tip,state = store.read()
         epoch,owner = state["epoch"],state["owner"]
         if owner["machine"]!=cfg["machine"] or state["project"]!=cfg["project"] or not enabled():

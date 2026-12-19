@@ -8,7 +8,7 @@ import subprocess
 from .authority import canonical
 from .directions import effective
 from .dispatch import Refused
-from .journal import Conflict
+from .journal import Conflict, turns
 from .plans import extract_scope,read_plan
 from .pull_review import review_checkout
 from .task_completion import task_status
@@ -193,7 +193,7 @@ def live_publication(cfg,store,binding,enabled,epoch,plan):
 
 
 def record_publication(store,live,key,plan,n,result):
-    for _ in range(8):
+    for _ in turns(store, 8):
         tip,state=live()
         ledger=state.setdefault("iterationPublications",{}).setdefault(key,{})
         entry=ledger.setdefault(plan["digest"],{})
@@ -270,7 +270,7 @@ def publish_iteration(cfg,store,binding,scope,report,packets,enabled,*,read=quer
 
 def recover_observations(cfg,store,binding,key,enabled,status):
     """A lost final writer response can leave no Todo target on the next inventory."""
-    for _ in range(8):
+    for _ in turns(store, 8):
         tip,state=owned_state(cfg,store,binding,enabled)
         changed=False
         for entry in state.get("iterationPublications",{}).get(key,{}).values():
