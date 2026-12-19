@@ -326,8 +326,25 @@ def recommend(queue, claimed, ready):
     return dict(iteration=queue["iteration"], next="no-eligible-task")
 
 
+MEASURED={}  # (checkout, Task) -> the conditions its last readiness check failed, in the check's own words
+
+
 def ready_in_checkout(root, issue):
-    return task_readiness(root,issue)["ready"]
+    MEASURED.pop((str(root),int(issue)),None)
+    found=task_readiness(root,issue)
+    MEASURED[(str(root),int(issue))]=[gap["reason"] for gap in found["gaps"]]
+    return found["ready"]
+
+
+def unready_words(root, issue):
+    """Why selection passes a Task over whose readiness check failed: each failed condition as the check wrote it,
+    with the issues it names, and in plain words what the Task waits on when that is an open Question."""
+    reasons=[" ".join(str(reason).split()).rstrip(".") for reason in MEASURED.get((str(root),int(issue)),[])]
+    if not reasons:
+        return "its readiness check failed and named no condition"
+    asked=[found.group(1) for found in (re.match(r"Condition 2 failed: open Questions?: (.+)$",reason) for reason in reasons) if found]
+    waits=f"it waits on the owner's answer to open Question {', '.join(asked)}; " if asked else ""
+    return waits+"its readiness check failed: "+"; ".join(reasons)
 
 
 def started_gaps(root, issue):

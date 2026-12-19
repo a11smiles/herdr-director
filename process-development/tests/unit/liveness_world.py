@@ -304,6 +304,7 @@ class FreshWorld(World):
         self.start = self.now = 1797600000
         self.stop_at, self.checks_after, self.checks, self.acts, self.publisher = stop_at, checks_after, [], [], None
         self.ready, self.board, self.placed, self.seats, self.more = True, {}, {}, None, []
+        self.measure = None  # issue -> the conditions the project's readiness check fails for it now
         self.began = None  # the commit the project's start command says the Task's branch began from
 
     def binding(self, cwd=None):
@@ -313,7 +314,7 @@ class FreshWorld(World):
 
     @contextlib.contextmanager
     def installed(self):
-        from kit.runtime import director_channel, scope_intake
+        from kit.runtime import director_channel, scope_intake, tracker
         from kit.runtime.plans import save_bytes
         from kit.runtime.task_publication import TaskPublication
         row = dict(issue=FRESH, status="Todo", parent=70, item="ITEM_700")
@@ -323,8 +324,16 @@ class FreshWorld(World):
         register = scope_intake.register_selected
         def registered(cfg, store, binding, queue, claimed, epoch, enabled, **options):
             return register(cfg, store, binding, queue, claimed, epoch, enabled,
-                            observe=lambda binding, row: (dict(task), ["It works."]), ready=lambda root, issue: issue != FRESH or self.ready, **options)
+                            observe=lambda binding, row: (dict(task), ["It works."]),
+                            ready=tracker.ready_in_checkout if self.measure else (lambda root, issue: issue != FRESH or self.ready),
+                            **options)
         kept = {name: getattr(director_channel, name) for name in ("selection_queue", "selected_iteration", "register_selected")}
+        readiness = tracker.task_readiness
+        if self.measure:
+            # the project's readiness check as the host answers it: the conditions it fails, in its own words
+            tracker.task_readiness = lambda root, issue, **options: dict(
+                issue=issue, ready=not self.measure(issue), gaps=[dict(issue=issue, reason=line) for line in self.measure(issue)],
+                notes=[], size=None)
         with super().installed():
             director_channel.selection_queue = lambda *a, **k: dict(iteration="MVP1", issues=[dict(row, **self.placed), *self.more], existing=[],
                                                                     finished=[], others=[], **self.board)
@@ -352,6 +361,7 @@ class FreshWorld(World):
             finally:
                 for name, value in kept.items():
                     setattr(director_channel, name, value)
+                tracker.task_readiness = readiness
                 self.publisher.close()
 
     def capacity(self):
