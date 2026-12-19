@@ -112,7 +112,7 @@ class SnapshotRunTests(unittest.TestCase):
             self.snapshot(rows=["codeql"])
         self.assertEqual(self.runs, [])
         self.result = (7, b"boom")
-        with self.assertRaisesRegex(Refused, r"could not measure the train \(exit 7, log " + archive(b"boom")):
+        with self.assertRaisesRegex(Refused, r"could not measure the train \(exit 7, log " + archive(b"boom") + r"\): boom$"):
             self.snapshot()
         self.result = (0, b"")
         self.tar = package([("evidence.md", EVIDENCE.replace("- Result: PASS", "- Result: PASS\n- Result: FAIL").encode())])

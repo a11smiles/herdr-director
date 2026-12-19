@@ -1,3 +1,4 @@
+import runtime_loaded  # noqa: F401  (before anything here replaces a runtime name)
 import io
 import time
 import unittest
@@ -63,7 +64,7 @@ class AdvanceInspectionTests(WatchFixture):
 
     def test_settled_worker_sessions_are_reaped_only_when_herdr_no_longer_holds_them(self):
         self.action("done", status="settled")
-        director = SimpleNamespace(cfg=self.cfg, enabled=lambda: True)
+        director = SimpleNamespace(cfg=self.cfg, enabled=lambda: True, store=self.store)
         cfg = dict(automaticSources=True)
         with patch("kit.runtime.guard_sessions.cleanup_candidates", return_value=["a", "b", "c"]), \
                 patch("kit.runtime.herdr.owned_session", side_effect=[dict(herdr="absent"), dict(herdr="live"),
@@ -110,7 +111,7 @@ class AdvanceInspectionTests(WatchFixture):
 
 class DirectorDutiesTests(WatchFixture):
     def test_an_attached_director_observes_exits_dependencies_refills_recovery_and_repairs(self):
-        director = SimpleNamespace(cfg=self.cfg, enabled=lambda: True)
+        director = SimpleNamespace(cfg=self.cfg, enabled=lambda: True, store=self.store)
         self.action("exited", status="settled")
         state = self.store.state
         state.update(workerRefills={"r1": dict(next="select-replacement"), "r2": dict(next="done")},
@@ -153,7 +154,7 @@ class DirectorDutiesTests(WatchFixture):
         quiet.assert_not_called()
 
     def test_coaching_windows_advance_only_through_the_step_their_state_allows(self):
-        director = SimpleNamespace(cfg=self.cfg, enabled=lambda: True)
+        director = SimpleNamespace(cfg=self.cfg, enabled=lambda: True, store=self.store)
         watch = self.watch(director=director, cfg=dict(automaticSources=True), session_timers=lambda: True)
         try:
             with patch("kit.runtime.coaching.launch_window") as window, patch("kit.runtime.coaching.launch_coaching_qa") as qa, \

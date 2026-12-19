@@ -174,6 +174,8 @@ def failed_completion_gates(packet):
         return not packet[key].get("required") or packet[key]["passed"]
     gates = dict(checks=not hosted_checks_failed(pull), criteria=not packet["task"]["criterionProblems"], threads=not pull["unresolved"],
                  mergeable=pull["mergeable"]=="MERGEABLE", reviewed=pull["reviewedHead"],
+                 # A delivery review cannot say Ready on a draft (delivery_review.verify_assessment): it is measured here.
+                 draft=not pull.get("draft"),
                  metadata=packet["metadata"]["current"] and packet["metadata"]["valid"],
                  qa=satisfied("qaGate"), trunk=satisfied("trunk"),
                  exemptions=not packet["exemptions"]["required"] or packet["exemptions"]["eligible"],

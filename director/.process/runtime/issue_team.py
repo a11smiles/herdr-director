@@ -1,6 +1,7 @@
 """Keep an issue architect and its bounded command mailbox alive across specialist turns."""
 import hashlib
 import json
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -8,6 +9,7 @@ import time
 
 from .authority import canonical
 from .broker import CapacityFull
+from .admission import FilesHeld
 from .dispatch import Refused,check_epoch
 from .journal import Conflict
 from .effects import deliver,send_herdr,team_request
@@ -17,6 +19,7 @@ from .hosted_worker import governed_command
 from .inference import provision
 from .worker import worker_argv
 from .worker_receipts import action_area,granted_launch,issue_grant
+from .seat_yield import fault
 
 
 def intake_blocks_member(state,issue):
@@ -38,6 +41,8 @@ def admit_team(channel,state,issue,epoch):
         raise Refused("team assignment requires a selected issue")
     from .owner_park import parked
     if not task and parked(prior):
+        if prior["ownerDecision"].get("governor"):
+            raise Refused("existing PR waits for the Governor's ruling on its stop: no team is assigned meanwhile")
         raise Refused("existing PR waits for its owner: its turn budget is used up")
     from .owner_stop import parked as task_parked
     if task_parked(task):
@@ -74,10 +79,20 @@ def admit_team(channel,state,issue,epoch):
         if channel.broker.capacity:
             from .director import occupied_issues
             limit,observed=channel.broker.capacity()
-            from .director import require_slot
-            require_slot(state,occupied_issues(state,observed),limit,issue)
+            from .director import require_slot,seat_held
+            occupied=occupied_issues(state,observed)
+            if not seat_held(state,issue,observed):
+                # Earlier work of this issue is no seat: a lead for it is admitted like any other new team.
+                occupied=occupied-{issue}
+            from .dispatch_wait import seat_refusal
+            held=seat_refusal(channel,state,issue)
+            if held:
+                raise held
+            require_slot(state,occupied,limit,issue)
         # The lead being admitted takes the slot the Task waited for.
-        task.pop("slotWait",None)
+        for waited in (task,prior):
+            waited.pop("slotWait",None)
+            waited.pop("slotResumed",None)
         verify_iteration=getattr(channel.broker,"check_iteration",None)
         if verify_iteration:
             verify_iteration(issue)
@@ -141,6 +156,8 @@ def assign(channel,issue,state):
                "the broker has not asked for. A product question a worker files stops this Task until the product owner "
                "answers it: never continue on its recommended default. When waiting for a worker, finish this response and stay available "
                "for the broker's resume message. Never declare a result for a specialist.")
+        from .seat_yield import brief_note
+        brief+=brief_note(live,issue,cfg)
         from .question_hold import answers_for
         for text in answers_for(cfg,live,issue):
             brief+="\nBinding owner instruction: "+text
@@ -181,6 +198,9 @@ def member_request(channel,area,state,lead,packet):
         status=team_status(channel,state,issue)
         status["feedback"]=team_feedback(channel.cfg,[a for a in state["actions"].values() if a.get("issue")==issue])
         return status
+    if packet["operation"]=="amend-plan-scope" and packet.get("issue")==issue:
+        from .scope_amendment import decide
+        return decide(channel,area,state,lead,packet)
     if packet["operation"]!="dispatch-role" or packet.get("issue")!=issue:
         raise Refused("architect mailbox is limited to its own issue")
     context=dict(lead=lead["id"],nonce=packet["nonce"])
@@ -218,9 +238,19 @@ def delegate_security(channel,state,issue):
         if (not channel.enabled() or current["owner"]!=state["owner"] or current["epoch"]!=state["epoch"]
                 or current["tasks"].get(str(issue))!=task):
             raise Refused("published security assignment changed")
+    head=task["publication"]["head"]
+    before=set(state.get("stages",{}).get(f"{issue}/security",[]))
     run_task_security(cfg,channel.store,channel.broker.capacity,channel.enabled,project_binding(cfg["worktree"]),
                       state,issue,Path(cfg["witness"]).with_suffix(".pr-evidence"),fence)
-    return dict(issue=issue,stage="security",head=task["publication"]["head"])
+    result=dict(issue=issue,stage="security",head=head)
+    # The review it reserved is named in the answer: the process that sent this dispatch for an idle lead reads the
+    # turn from it, and without one it said "answered without a turn" of a review that was out.
+    _,current=channel.store.read()
+    turns=[key for key in (current or {}).get("stages",{}).get(f"{issue}/security",[])
+           if key not in before and (current["actions"].get(key) or {}).get("head")==head]
+    if turns:
+        result.update(id=turns[-1],sentNow=True)
+    return result
 
 
 def performs_in_lead(targets,stage,lane):
@@ -263,12 +293,57 @@ def base_conflict(entry):
     return (entry.get("next")=="resume-existing-pr" and (entry.get("delivery") or {}).get("mergeable")=="CONFLICTING")
 
 
+LEDGER_QA=dict(ledger=True,status="settled",disposition="approved")
+
+
+def adopted_qa(state,issue,prior):
+    """The evidence that QA is done on this existing PR head, or None: its approved QA turn, or LEDGER_QA when the
+    Task's own ledger verifies every criterion on this exact head and no QA turn judged it (evidence from before the
+    journal). It is the rule the QA dispatch applies, read by every place that asks whether QA is still owed."""
+    recheck=adopted_qa_recheck(state,issue,prior)
+    listed=state.get("stages",{}).get(f"{issue}/qa",[])
+    judged=[row for key,row in state.get("actions",{}).items()
+            if (key in listed or (row.get("issue")==issue and row.get("stage")=="qa"))
+            and (row.get("existingPr"),row.get("inputHead"))==(prior.get("pr"),prior.get("head"))
+            and row.get("disposition")!="interrupted"]
+    for row in judged:
+        if row["status"]=="settled" and row.get("disposition")=="approved" and (not recheck or row.get("recheckVerdict")==recheck):
+            return row
+    delivery=prior.get("delivery") or {}
+    if not judged and not recheck and delivery.get("missingQa")==[] and delivery.get("qaWithoutExactHead")==[]:
+        return LEDGER_QA
+    return None
+
+
+def existing_stage(state,issue,prior):
+    """(the stage this existing PR head needs next, whether that is answering review comments). One order for the
+    lead's status and for the park of a used-up stage: a rejection, a base conflict, a head that does not conform,
+    review comments, then QA, security and the completion the process verifies."""
+    from .review_repair import merge_referred,owed_threads,rejection_for_assignment,thread_turn_due
+    qa=adopted_qa(state,issue,prior)
+    if rejection_for_assignment(state,dict(prior,issue=issue)) or rejected_criterion(state,issue,prior):
+        return "development",False
+    if base_conflict(prior) and not (merge_referred(state,issue,prior) and thread_turn_due(state,issue,prior)):
+        # Nothing is reviewed on a head that no longer merges with the default branch. A merge its developer
+        # referred to the owner waits for the owner, and the head's review comments are answered meanwhile.
+        return "development",False
+    if qa and (gate:=prior.get("planGate") or {}).get("approved") and gate.get("scope") and gate.get("conforms") is False:
+        return "conformance",False
+    if owed_threads(state,issue,prior):
+        # Review comments nobody resolved are the developer's to answer at whatever stage the head is in: QA
+        # and security then run once, on the head that answers them.
+        return "development",True
+    from .migration_completion import owed_security
+    return ("security" if qa and owed_security(prior) else "await-publication-verification" if qa else "qa"),False
+
+
 def team_status(channel,state,issue):
     from .director_channel import correction_for_head
     from .workflow import draft_cause
     from .review_repair import rejection_for_assignment
     task=state.get("tasks",{}).get(str(issue),{})
     prior=state.get("migrationInventory",{}).get(str(issue),{})
+    answering=False
     rows=[a for a in state["actions"].values() if a["issue"]==issue and a["stage"]!="issue-team"]
     stage=task.get("stage")
     if stage=="verify-task-completion" and (task.get("completionCheck") or {}).get("next")=="review-task-security":
@@ -278,20 +353,7 @@ def team_status(channel,state,issue):
     elif task and (stage=="recover-development" or (not task.get("active") and correction_for_head(state,issue,task))):
         stage="development"
     elif not task and prior.get("pr"):
-        recheck=adopted_qa_recheck(state,issue,prior)
-        qa=next((row for row in rows if row.get("existingPr")==prior["pr"] and row.get("inputHead")==prior["head"]
-                 and (not recheck or row.get("recheckVerdict")==recheck)
-                 and row["stage"]=="qa" and row["status"]=="settled" and row.get("disposition")=="approved"),None)
-        if rejection_for_assignment(state,dict(prior,issue=issue)) or rejected_criterion(state,issue,prior):
-            stage="development"
-        elif base_conflict(prior):
-            # Nothing is reviewed on a head that no longer merges with the default branch.
-            stage="development"
-        elif qa and (gate:=prior.get("planGate") or {}).get("approved") and gate.get("scope") and gate.get("conforms") is False:
-            stage="conformance"
-        else:
-            from .migration_completion import owed_security
-            stage="security" if qa and owed_security(prior) else "await-publication-verification" if qa else "qa"
+        stage,answering=existing_stage(state,issue,prior)
     from .scope_intake import delivery_lane
     lane=delivery_lane(channel.cfg,task) if stage=="qa" and task else None
     local=bool(task and performs_in_lead(channel.cfg["targets"],stage,lane))
@@ -309,15 +371,28 @@ def team_status(channel,state,issue):
             stage,role="owner-decision",None
             next_action=dict(next="route-owner-decision",issue=issue,head=prior["head"],
                              stage="development",reason="development turn budget exhausted")
-    if not next_action and not task and stage=="development" and base_conflict(prior) and not (
+    if not next_action and not answering and not task and stage=="development" and base_conflict(prior) and not (
             rejection_for_assignment(state,dict(prior,issue=issue)) or rejected_criterion(state,issue,prior)):
         next_action=dict(next="correct-existing-pr-base",issue=issue,pr=prior["pr"],head=prior["head"],role=role,
                          reason=f"PR #{prior['pr']} no longer merges with the default branch. Dispatch development with "
                                 f"process-director dispatch-role {issue} {role}: the developer resolves the merge the "
                                 "process prepared, and QA, security and delivery review then run on the corrected head.")
+    if not next_action and answering:
+        next_action=dict(next="correct-existing-pr-threads",issue=issue,pr=prior["pr"],head=prior["head"],role=role,
+                         reason=f"PR #{prior['pr']} has review comments nobody resolved. Dispatch development with "
+                                f"process-director dispatch-role {issue} {role}: the developer corrects or answers each "
+                                "comment in one commit, QA and security then run on that head, and the process "
+                                "resolves each corrected comment and posts the reason on each of the others itself.")
     if (not next_action and stage in {"await-publication-verification","security"} and not task
             and prior.get("completionCheck",{}).get("next")=="resolve-existing-pr-gates"):
         next_action=prior["completionCheck"]
+        if stage=="security" and role:
+            # The lead is told what to send, not only that gates failed: the security review is its step.
+            next_action=dict(next_action,reason=(
+                f"PR #{prior['pr']} is QA-approved on {str(prior.get('head'))[:12]} and its completion fails "
+                f"{', '.join(next_action.get('failed',[]))}. Dispatch the security review of this head now with "
+                f"process-director dispatch-role {issue} {role}. The process publishes its verdict and measures the "
+                "completion again."))
     refusal=prior.get("verificationRefusal") or {}
     from .migration_completion import REFUSALS
     if (not next_action and not task and stage=="await-publication-verification" and refusal.get("count",0)>=REFUSALS
@@ -326,6 +401,18 @@ def team_status(channel,state,issue):
                          reason=f"The process could not verify PR #{prior.get('pr')} for completion {REFUSALS} times: "
                                 f"{refusal['reason']}. Read it, correct what it names on the Task or the PR, or report it "
                                 "to the Director as a blocker; the process measures the PR again by itself.")
+    returned=None if next_action or task or stage!="await-publication-verification" else returned_review(state,issue,prior)
+    if returned:
+        spent=returned["spent"]
+        next_action=dict(next="await-process-defect-repair" if spent else "await-delivery-review",issue=issue,
+                         pr=prior.get("pr"),head=prior.get("head"),review=returned["action"],
+                         reason=(f"The delivery review of PR #{prior.get('pr')} at {str(prior.get('head'))[:12]} said Not Ready "
+                                 "although every criterion passed: it named a delivery gate, not a correction. "+
+                                 ("The process measured the gates again and ran the review again, and it still says Not "
+                                  "Ready: that is a defect in the process and is logged as one. " if spent else
+                                  "The process measures the gates again and runs the review again by itself at the next "
+                                  "hourly review. ")+
+                                 "Nothing is owed by you: do not dispatch development or QA for it."))
     from .workflow import carried_review
     carried=carried_review(state,issue,task) if task else None
     if not next_action and carried:
@@ -341,6 +428,8 @@ def team_status(channel,state,issue):
                          reason="The developer answered the last finding without a code change. Dispatch "
                                 f"{disputed['stage']} on this head now; do not dispatch development. The reviewer "
                                 "receives the finding and the developer's response.")
+    if not next_action and task and stage=="conformance":
+        next_action=risk_step(state,task,issue,role)
     from .base_merge import lead_step
     if not next_action and task and stage=="development":
         next_action=lead_step(task,issue,role)
@@ -354,9 +443,23 @@ def team_status(channel,state,issue):
                 selfStage=local,assignment=own,reviewVerdict=(state["actions"].get(
                     state.get("issueTeams",{}).get(str(issue)),{})).get("reviewVerdict"),
                 pr=publication.get("pr"),head=publication.get("head") or artifact.get("head"),
-                criteria=task.get("criteria",[]),
+                criteria=task.get("criteria") or granted_criteria(channel.cfg,state,issue,rows),
                 actions=[{k:a[k] for k in ("id","stage","status","disposition","terminal","inputHead","head","finding")
                           if k in a} for a in rows])
+
+
+def granted_criteria(cfg,state,issue,rows):
+    """The criteria of a Task the process holds no record of, as an adopted pull request's Task: those its lead was
+    granted, else those its last delegated worker was given."""
+    from .worker_receipts import action_area
+    lead=state.get("issueTeams",{}).get(str(issue))
+    try:
+        found=json.loads((action_area(cfg,lead)/"grant/criteria.json").read_text())
+        if isinstance(found,list) and found and all(isinstance(text,str) for text in found):
+            return found
+    except (OSError,ValueError,KeyError,TypeError,RuntimeError):
+        pass
+    return next((row["criteria"] for row in reversed(rows) if row.get("criteria")),[])
 
 
 def development_handoff(task,issue,role):
@@ -460,7 +563,9 @@ def delegate_adopted_security(channel,state,issue,*,describe=None):
 def record_team_verdict(state,issue,receipt,*,approved):
     team=state.get("issueTeams",{}).get(str(issue))
     lead=state["actions"].get(team)
-    if not lead or lead["epoch"]!=state["epoch"] or lead["status"]=="settled":
+    from .review_wait import STOOD_DOWN
+    # A lead stood down while its finished Task waited for this review still receives the verdict.
+    if not lead or lead["epoch"]!=state["epoch"] or (lead["status"]=="settled" and lead.get("disposition")!=STOOD_DOWN):
         return
     lead["reviewVerdict"]=receipt
     if approved:
@@ -483,7 +588,7 @@ def ci_wakeup(channel,area):
         pr=inspect_pull(project_binding(channel.cfg["worktree"]),wait["pr"],wait["head"])
     except ReviewTargetChanged:
         return wait["nonce"]
-    if not pr["draft"] and pr["checkRollup"] in {"SUCCESS","FAILURE","ERROR"} and not pr["pendingChecks"]:
+    if pr["checkRollup"] in {"SUCCESS","FAILURE","ERROR"} and not pr["pendingChecks"]:
         return wait["nonce"]
 
 
@@ -496,13 +601,36 @@ def refused_receipt_step(action):
     reason=action["receiptRefusal"]["reason"]
     worker=f"the {action['stage']} worker {action['id'][:12]}"
     if "plan scope" in reason:
+        issue=action["issue"]
+        named=" ".join("--add "+name for name in (action.get("scopeRefusal") or {}).get("files") or []) or "--add <path> [--add <path> ...]"
         return (f"amend-plan-scope: the process refused the handoff of {worker}: {reason}. Decide it now. If the Task "
-                "needs those files, revise the approved plan's scope to admit them, with the reason, and the handoff "
-                "is accepted on the next pass. If it does not, tell the developer to revert those changes and settle "
-                "again. This is your decision, not the owner's")
+                f"needs those files, run process-director amend-plan-scope {issue} {named} "
+                "--reason \"<why the criteria need them>\". That records the scope decision, ends the refused turn "
+                "without counting it and returns the Task to plan: you then draft the successor plan with the same "
+                "criteria and those files in its Scope, dispatch its plan review, and development follows. If the Task "
+                f"does not need them, run process-director amend-plan-scope {issue} --revert --reason \"<why>\": the "
+                "developer is told to revert those changes and settle again. This is your decision, not the owner's")
     return (f"resolve-refused-handoff: the process refused the handoff of {worker} {action['receiptRefusal']['count']} "
-            f"times: {reason}. Read it, have the worker correct what it names and settle again, or report it to the "
-            "Director as a blocker")
+            f"times: {reason}. Read it, have the worker correct what it names and settle again. If it "
+            "cannot be corrected, do nothing more: the process stops this turn for a ruling and frees the seat")
+
+
+def owed_step_of(cfg,state,own):
+    """The step of a lead whose own assignment is open in its session. A draft refused for files beyond the recorded
+    scope decision names the command that admits them: the lead decides that, nobody else is asked."""
+    text=(f"your {own['stage']} assignment {own['id'][:12]} is ready in this session: read "
+          f"{stage_packet(own['id'])['instructions']}, carry it out and settle it")
+    from .scope_amendment import command,draft_gap
+    files=draft_gap(cfg,state,own)
+    if files:
+        text+=(f". Its settle was refused because the draft adds {', '.join(files)} to the recorded scope decision. You "
+               f"are the scope authority for this: if the criteria need them, run {command(own['issue'],files)} now and "
+               "settle the draft again; the review count is kept")
+    elif own.get("receiptRefusal"):
+        # Its own handoff keeps being refused: the lead is told why, as it would be told of a worker's.
+        from .refused_handoff import own_step
+        return own_step(own)
+    return text
 
 
 def owed_step(channel,state,lead):
@@ -513,8 +641,7 @@ def owed_step(channel,state,lead):
           and row.get("stage") not in ("issue-team","backlog-filing")]
     own=[row for row in rows if row.get("architectRequest",{}).get("selfStage") and row.get("terminal")==lead["terminal"]]
     if own:
-        return (f"your {own[0]['stage']} assignment {own[0]['id'][:12]} is ready in this session: read "
-                f"{stage_packet(own[0]['id'])['instructions']}, carry it out and settle it")
+        return owed_step_of(channel.cfg,state,own[0])
     refused=next((row for row in rows if row.get("receiptRefusal")),None)
     if refused:
         return refused_receipt_step(refused)
@@ -522,14 +649,42 @@ def owed_step(channel,state,lead):
         return None
     status=team_status(channel,state,issue)
     step=status["nextAction"]
+    stuck=unowned_existing(state,issue,status)
+    if stuck:
+        # Nothing here is the lead's to do: it is not reminded, and the process says once that the Task cannot move.
+        no_admissible_step(issue,status["stage"],None,why=stuck)
+        return None
+    if step and step.get("next")=="dispatch-role" and not step.get("reason"):
+        # The project has started the Task: what the lead owes is the development dispatch itself. It is named as
+        # every other dispatch is, with its command, so a reminder says what to run and the process can send it
+        # for an idle lead.
+        step=None
     if step:
         if step.get("next") in PROCESS_HELD or str(step.get("next","")).startswith("await"):
             return None
-        return step["next"]+(": "+" ".join(str(step["reason"]).split()) if step.get("reason") else "")
+        from .admission import file_waits
+        if any(number==issue for number,_ in file_waits(state)):
+            # Its dispatch waits for files another Task is editing: the process sends it, the lead is not asked again.
+            return None
+        failed=unstarted_run(state,issue)
+        if failed and launch_waits(state,issue):
+            # The process allows no launch yet: the lead is not asked for a dispatch it would be refused.
+            return None
+        text=step["next"]+(": "+" ".join(str(step["reason"]).split()) if step.get("reason") else "")
+        if failed:
+            # Named with what changed, the step is a new one: a lead that stopped after a refusal is told again.
+            last=state["actions"][state["stages"][f"{issue}/development"][-1]]
+            text+=(f" (an earlier refusal of this step no longer holds: the last {failed} launches failed before the "
+                   f"worker started, none is counted as a turn, and a launch is allowed again since "
+                   f"{time.strftime('%H:%M:%SZ',time.gmtime(last.get('settledAt',0)+launch_delay(failed)))})")
+        return text
     if status["role"] and status["stage"] in channel.cfg.get("targets",{}):
-        from .workflow import stage_admitted
-        if not stage_admitted(state,issue,status["stage"]):
-            # A dispatch the broker would refuse is never asked for: the stall watch reports a Task that cannot move.
+        from .director_channel import dispatch_refusal
+        refused=dispatch_refusal(channel,state,issue,status["stage"])
+        if refused:
+            # A dispatch the broker would refuse is never asked for. A lead is not reminded of a step it cannot
+            # take: that the Task cannot move is a defect of the process, and it is said once in the log.
+            no_admissible_step(issue,status["stage"],refused)
             return None
         step=f"dispatch {status['stage']} with process-director dispatch-role {issue} {status['role']}"
         task=state.get("tasks",{}).get(str(issue)) or {}
@@ -542,14 +697,158 @@ def owed_step(channel,state,lead):
     return None
 
 
+def risk_step(state,task,issue,role):
+    """What the lead is told while its conformance reviewer owes the risk verdict the process asked for, or None."""
+    from .workflow import risk_recheck_owed
+    delivered=(state["actions"].get(task.get("artifact")) or {}).get("head")
+    if task.get("active") or not risk_recheck_owed(task,delivered):
+        return None
+    named=", ".join(task["riskRecheck"].get("named") or ["files outside the change"])
+    return dict(next="dispatch-role",issue=issue,role=role,head=delivered,
+                reason=f"the published risk rationale named {named}, which the pull request does not change. Dispatch "
+                       f"conformance now for a fresh risk verdict on the same head {str(delivered)[:12]}: this dispatch is "
+                       "admitted although the head already has an approved review, an earlier refusal of it no longer "
+                       "holds, and it is not charged. Do not dispatch development. The completion check takes the "
+                       "verdict and the pull request is reviewed again.")
+
+
+def unstarted_run(state,issue,stage="development"):
+    """How many launches in a row, up to the stage's last, failed before their worker started."""
+    from .dispatch import unstarted
+    failed=0
+    for key in reversed(state.get("stages",{}).get(f"{issue}/{stage}",[])):
+        if not unstarted(state["actions"][key]):
+            break
+        failed+=1
+    return failed
+
+
+def launch_delay(failed):
+    from .dispatch import LAUNCH_WAITS
+    return LAUNCH_WAITS[min(failed,len(LAUNCH_WAITS))-1]
+
+
+def launch_waits(state,issue,stage="development",*,clock=None):
+    """Whether the stage's next launch still waits after launches that never started."""
+    from .dispatch import LaunchWaits,launch_wait
+    try:
+        launch_wait(state,state.get("stages",{}).get(f"{issue}/{stage}",[]),(clock or time.time)())
+    except LaunchWaits:
+        return True
+    return False
+
+
+def retry_unstarted_launch(channel,state,lead,*,clock=time.time,merge=None):
+    """Launch again, for the lead that asked for it, the developer of a prepared merge whose launch failed before the
+    worker started. The lead already decided the dispatch and the failure was the process's: nothing is asked of the
+    lead. True when a launch was tried."""
+    from .dispatch import unstarted
+    from .effects import NotDelivered,team_request
+    issue=lead["issue"]
+    history=state.get("stages",{}).get(f"{issue}/development",[])
+    last=state["actions"].get(history[-1]) if history else None
+    asked=(last or {}).get("architectRequest") or {}
+    if (not channel.enabled() or lead["status"]!="acknowledged" or not unstarted(last) or not last.get("baseMerge")
+            or asked.get("lead")!=lead["id"] or asked.get("selfStage") or last.get("epoch")!=state.get("epoch")
+            or state.get("issueTeams",{}).get(str(issue))!=lead["id"] or launch_waits(state,issue,clock=clock)
+            or any(row.get("issue")==issue and row.get("status")!="settled" and row.get("stage") not in ("issue-team","backlog-filing")
+                   for row in state["actions"].values())):
+        return False
+    if merge is None:
+        from .review_repair import delegate_base_merge as merge
+    token=team_request.set(dict(lead=lead["id"],nonce=asked["nonce"]))
+    try:
+        result=merge(channel,issue)
+    except NotDelivered:
+        # Recorded with its reason by the delivery itself; the next try waits longer.
+        return True
+    except Refused as error:
+        print(f"Launch for #{issue} not tried again: {' '.join(str(error).split())[:300]}",file=sys.stderr,flush=True)
+        return False
+    finally:
+        team_request.reset(token)
+    if result:
+        print(f"Launch for #{issue} tried again by the process after {unstarted_run(state,issue)} that never started: "
+              f"{str(result.get('id') or result.get('receipt'))[:12]} {result.get('status')}",file=sys.stderr,flush=True)
+    return bool(result)
+
+
+STUCK={}
+STUCK_AFTER=300
+
+
+def no_admissible_step(issue,stage,refused,*,clock=time.monotonic,out=None,why=None):
+    """Log once, after it has stood five minutes, that a Task has no step its lead could take."""
+    key=(issue,stage,refused or why)
+    first=STUCK.setdefault(key,[clock(),False])
+    if first[1] or clock()-first[0]<STUCK_AFTER:
+        return False
+    first[1]=True
+    why=why or (f"dispatching {stage} is refused ({refused}); every other stage is refused because {stage} is the "
+                "registered next stage")
+    print(f"Task #{issue} has no admissible next step at {stage}: {why}",file=out or sys.stderr,flush=True)
+    return True
+
+
+def returned_review(state,issue,entry):
+    """The Not Ready delivery review of this completed existing PR head that failed no criterion, with whether the
+    process has used up its own re-runs of it; None when there is none."""
+    actions=state.get("actions",{})
+    lead=actions.get(state.get("issueTeams",{}).get(str(issue)),{})
+    verdict=lead.get("reviewVerdict") or {}
+    if ((entry.get("completionCheck") or {}).get("next")!="complete" or verdict.get("status")=="Ready" or not verdict.get("action")
+            or (verdict.get("pr"),verdict.get("head"))!=(entry.get("pr"),entry.get("head"))
+            or verdict["action"] in (lead.get("criterionRejection"),lead.get("qaRecheck"))):
+        return None
+    from .delivery_review import RERUNS
+    history=state.get("stages",{}).get(f"{issue}/delivery-review",[])
+    last=actions.get(history[-1],{}) if history else {}
+    spent=(len(entry.get("reviewExtensions",[]))>=RERUNS and last.get("disposition")=="exhausted"
+           and last.get("id") not in entry.get("reviewExtensions",[]) and last.get("head")==entry.get("head"))
+    return dict(action=verdict["action"],spent=spent)
+
+
+def unowned_existing(state,issue,status):
+    """Why an existing PR that waits on publication verification has no step for anyone, or None while the process
+    is measuring it or a gate it failed has an owner."""
+    entry=state.get("migrationInventory",{}).get(str(issue)) or {}
+    if status.get("stage")!="await-publication-verification" or str(issue) in state.get("tasks",{}) or not entry.get("pr"):
+        return None
+    check=entry.get("completionCheck") or {}
+    if not entry.get("verifyCompletion"):
+        from .migration_completion import unmeasured
+        return f"PR #{entry['pr']} is QA-approved and its completion is not measured: {unmeasured(entry)}"
+    returned=returned_review(state,issue,entry)
+    if returned and returned["spent"]:
+        return (f"the delivery review of PR #{entry['pr']} at {str(entry.get('head'))[:12]} still says Not Ready for a "
+                "delivery gate after the process measured the gates and ran the review again")
+    if check.get("next")=="resolve-existing-pr-gates" and check.get("head")==entry.get("head"):
+        return (f"PR #{entry['pr']}'s completion fails {', '.join(check.get('failed',[]))} on {str(entry.get('head'))[:12]} "
+                "and no role has a step for it")
+    return None
+
+
 def unanswered_request(area):
     """Whether the lead still waits on the broker for a request it sent."""
     return any(not (area/"grant/team-replies"/path.name[len("request-"):]).exists()
                for path in (area/"outbox").glob("request-*"))
 
 
+LATER_EVERY=1800
+LATER_DEFECT=4
+
+
+def reminder_due(count,last,now):
+    """Whether an idle lead is told its owed step again. The first reminders come as soon as it idles; after them
+    it is told once every half hour for as long as the step is owed, so a seat is never held in silence."""
+    return count<LEAD_REMINDERS or now-last>=LATER_EVERY
+
+
 def remind_idle_lead(channel,area,state,lead,*,clock=time.time,observe=launch_info,send=None):
-    """Tell a lead that sits idle what its Task waits on, twice at most for each step. A lead is never closed here."""
+    """Tell a lead that sits idle what its Task waits on: twice for each step, then once every half hour while the
+    step is still owed. A step is first told in the check where its lead is idle with it, whether the lead was
+    seated with it or it appeared later: the lead's time for the step counts from there. A lead is never closed
+    here."""
     from .idle_worker import REMIND_AFTER,idle_since
     if not channel.enabled() or lead["status"]!="acknowledged" or unanswered_request(area):
         return False
@@ -558,17 +857,18 @@ def remind_idle_lead(channel,area,state,lead,*,clock=time.time,observe=launch_in
     try:
         step=owed_step(channel,state,lead)
     except (KeyError,TypeError,ValueError):
-        step=None
+        return False
     if not step:
         return False
     key=hashlib.sha256(step.encode()).hexdigest()[:16]
     record=lead.get("idleReminders") or {}
     count=record.get("count",0) if record.get("step")==key else 0
-    if count>=LEAD_REMINDERS:
+    now=int(clock())
+    if not reminder_due(count,record.get("at",0),now):
         return False
     since=idle_since(lead,observe(lead["id"],worker_launch_parent(state,lead["id"]),channel.cfg["worktree"]))
-    now=int(clock())
-    if since is None or now-since<REMIND_AFTER:
+    # The first delivery of a step does not wait for the idle interval; the reminders after it do.
+    if since is None or (count and now-since<REMIND_AFTER):
         return False
     tip,live=channel.store.read()
     current=live["actions"].get(lead["id"],{})
@@ -577,11 +877,19 @@ def remind_idle_lead(channel,area,state,lead,*,clock=time.time,observe=launch_in
             or (current.get("idleReminders") or {})!=record):
         return False
     # The reminder is claimed in the journal first, so a restart never repeats it.
-    current["idleReminders"]=dict(step=key,count=count+1,at=now)
+    # `first` is when this step was first delivered to this lead: its idle time for the step counts from there
+    # (seat_yield.delivered).
+    current["idleReminders"]=dict(step=key,count=count+1,at=now,first=record.get("first",record.get("at",now)) if count else now)
     try:
         channel.store.append(tip,live)
     except Conflict:
         return False
+    if count+1==LEAD_REMINDERS+LATER_DEFECT:
+        print(f"Task #{lead['issue']} lead {lead['id'][:12]} has not acted on its owed step after {count+1} reminders: "
+              f"{step[:200]}. This is a defect in the process",file=sys.stderr,flush=True)
+    lifted=lifted_refusal(area,step)
+    if lifted:
+        step+=lifted
     text=(f"resume. Task #{lead['issue']} waits on you: {step}. A request that timed out earlier has been answered "
           "since; run process-director resume for the current state and act on it now.")
     (send or (lambda terminal,text:subprocess.run(["hc","send",terminal,text],check=True,capture_output=True,timeout=15)))(lead["terminal"],text)
@@ -621,6 +929,9 @@ def wake_architect(channel,area,state,lead):
     if task.get("baseMerge"):
         # The default branch moved under the delivered head: the merge to resolve is the lead's cue to dispatch.
         wake.append(["base-merge",task["baseMerge"]["digest"],bool(task.get("gateCorrection"))])
+    if task.get("trainConflict"):
+        # A train left the delivered head out for a conflict with another member: the repair is the lead's cue.
+        wake.append(["train-conflict",task["trainConflict"]["digest"],bool(task.get("gateCorrection"))])
     adopted=state.get("migrationInventory",{}).get(str(lead["issue"]),{})
     gate=adopted.get("planGate")
     if gate:
@@ -665,16 +976,25 @@ def service(channel):
     _,state=channel.store.read()
     for key,job in list(channel.mailbox_jobs.items()):
         if job.done():
+            # The same outcome of the same lead is said once, not on every pass.
+            said=channel.__dict__.setdefault("mailboxSaid",{})
             if job.exception():
-                print("Issue architect mailbox",key,type(job.exception()).__name__,
-                      str(job.exception()) if isinstance(job.exception(),(Refused,Conflict)) else "",file=sys.stderr,flush=True)
+                failed=job.exception()
+                # A refusal is worded by the process; any other error is named with what it missed and where.
+                text=(fault(failed),str(failed)) if isinstance(failed,(Refused,Conflict)) else (fault(failed),"")
+                if said.get(key)!=text:
+                    said[key]=text
+                    print("Issue architect mailbox",key,*text,file=sys.stderr,flush=True)
+            else:
+                said.pop(key,None)
             del channel.mailbox_jobs[key]
     for key in (state or {}).get("issueTeams",{}).values():
         lead=state["actions"][key]
-        if (lead.get("readyReceipt") or lead.get("disposition")=="owner-decision") and lead["status"]=="settled":
+        from .review_wait import STOOD_DOWN
+        if (lead.get("readyReceipt") or lead.get("disposition") in ("owner-decision",STOOD_DOWN)) and lead["status"]=="settled":
             area=action_area(channel.cfg,key)
             if area.is_dir() and not (area/"received-settle").exists():
-                if lead.get("disposition")=="owner-decision":
+                if lead.get("disposition") in ("owner-decision",STOOD_DOWN):
                     # A parked Task leaves no session open: its lead's terminal closes before the grant is released.
                     from .owner_stop import close_lead
                     if not close_lead(channel.cfg,state,lead):
@@ -697,11 +1017,34 @@ def service_lead(channel,state,lead):
     checks=channel.__dict__.setdefault("leadIdleChecks",{})
     if time.monotonic()>=checks.get(lead["id"],0):
         checks[lead["id"]]=time.monotonic()+60
+        from .seat_yield import fault,yield_idle_seat
+        said=channel.__dict__.setdefault("leadCheckSaid",{})
+        failure=None
         try:
-            if remind_idle_lead(channel,area,state,lead):
+            from .kit_refresh import replace_stale_lead
+            if replace_stale_lead(channel,area,state,lead):
+                return
+            if retry_unstarted_launch(channel,state,lead) or send_waiting_dispatch(channel,area,state,lead):
+                return
+            if send_owed_dispatch(channel,area,state,lead):
+                return
+        except Exception as error:
+            # An error here must not switch off the idle seat rule for this lead: the seat is judged all the same.
+            failure=fault(error)
+        try:
+            if yield_idle_seat(channel,area,state,lead,failure=failure):
+                said.pop(lead["id"],None)
+                return
+            if failure is None and remind_idle_lead(channel,area,state,lead):
                 print("Idle lead",lead["id"],"reminded",file=sys.stderr,flush=True)
-        except (OSError,RuntimeError,ValueError,KeyError,TypeError,subprocess.SubprocessError) as error:
-            print("Idle lead check pending",lead["id"],type(error).__name__,file=sys.stderr,flush=True)
+        except Exception as error:
+            failure=failure or fault(error)
+        if said.get(lead["id"])!=failure:
+            # Said once per lead until it changes, with its place.
+            if failure:
+                print(f"Idle lead check of #{lead['issue']} pending: {failure}. The seat is judged by the idle rule "
+                      f"all the same. This is a defect in the process (lead {lead['id'][:12]})",file=sys.stderr,flush=True)
+            said[lead["id"]]=failure
 
 
 def reconcile_lead_exit(channel,state,lead,*,observe=launch_info):
@@ -727,6 +1070,284 @@ def reconcile_lead_exit(channel,state,lead,*,observe=launch_info):
     return True
 
 
+def change_file_waits(channel,change):
+    from .journal import Conflict
+    for _ in range(8):
+        tip,live=channel.store.read()
+        before=json.dumps(live.get("fileWaits",{}),sort_keys=True)
+        change(live.setdefault("fileWaits",{}),live)
+        if not live["fileWaits"]:
+            live.pop("fileWaits")
+        if json.dumps(live.get("fileWaits",{}),sort_keys=True)==before:
+            return False
+        try:
+            channel.store.append(tip,live)
+            return True
+        except Conflict:
+            continue
+    return False
+
+
+def queue_file_wait(channel,lead,packet,held,*,clock=time.time):
+    """Record a dispatch refused because another Task edits its files. The wait is said once; a repeated refusal
+    keeps its place in the order."""
+    key=str(lead["issue"])
+    def change(waits,live):
+        prior=waits.get(key) or {}
+        if prior.get("lead")!=lead["id"] or prior.get("role")!=packet.get("role"):
+            prior=dict(since=int(clock()))
+        waits[key]=dict(prior,lead=lead["id"],role=packet.get("role"),files=held.files,reason=str(held))
+    _,before=channel.store.read()
+    known=(before.get("fileWaits",{}).get(key) or {})
+    change_file_waits(channel,change)
+    if (known.get("lead"),known.get("reason"))!=(lead["id"],str(held)):
+        print(f"Dispatch for #{key} ({packet.get('role')}) waits for files: {held}. The process sends it when they are free",
+              file=sys.stderr,flush=True)
+
+
+def end_file_wait(channel,issue):
+    _,live=channel.store.read()
+    if str(issue) in live.get("fileWaits",{}):
+        change_file_waits(channel,lambda waits,_:waits.pop(str(issue),None))
+
+
+HELD_WORDS=("write scope overlaps","write scope reserved","hot-file claim held")
+
+
+def adopt_refused_wait(channel,area,state,lead,*,clock=time.time):
+    """Queue the developer dispatch a lead was last refused for files before refusals were queued, so that the
+    process sends it. The developer is the only member whose dispatch claims files. True when one was queued."""
+    issue=lead["issue"]
+    if area is None or str(issue) in state.get("fileWaits",{}) or lead["status"]!="acknowledged":
+        return False
+    replies=sorted((path for path in (area/"grant/team-replies").glob("*") if path.is_file()),
+                   key=lambda path:path.stat().st_mtime)
+    try:
+        last=json.loads(replies[-1].read_bytes()) if replies else {}
+    except (OSError,ValueError):
+        return False
+    reason=str((last.get("stop") or {}).get("reason") or "") if isinstance(last,dict) else ""
+    marker=area/"file-wait-adopted"
+    if (last.get("accepted") is not False or not reason.startswith(HELD_WORDS)
+            or (marker.is_file() and marker.read_text()==replies[-1].name)):
+        return False
+    # One refusal is adopted once: after its dispatch was sent the same reply queues nothing again.
+    marker.write_text(replies[-1].name)
+    role=channel.cfg["targets"]["development"]["role"]
+    queue_file_wait(channel,lead,dict(role=role),FilesHeld(reason,[]),clock=clock)
+    return True
+
+
+OWED_DISPATCH=re.compile(r"dispatch (\S+) with (process-director dispatch-role (\d+) (\S+))$")
+
+
+def lifted_refusal(area,step):
+    """Words for a lead whose last request was refused and whose owed step is a dispatch the process admits now. A
+    lead that saw a refusal does not try again on a bare reminder: it is told the refusal no longer applies."""
+    found=OWED_DISPATCH.match(step)
+    if not found or area is None:
+        return ""
+    try:
+        replies=sorted((path for path in (area/"grant/team-replies").glob("*") if path.is_file()),
+                       key=lambda path:path.stat().st_mtime,reverse=True)
+    except OSError:
+        return ""
+    reason=""
+    for path in replies[:12]:
+        try:
+            last=json.loads(path.read_bytes())
+        except (OSError,ValueError):
+            continue
+        if not isinstance(last,dict) or last.get("accepted") and "nextAction" in (last.get("result") or {}):
+            # A resume the lead read since changes nothing: the refusal is still the last answer to a dispatch.
+            continue
+        if last.get("accepted") is False:
+            reason=" ".join(str((last.get("stop") or {}).get("reason") or "").split())
+        break
+    if not reason:
+        return ""
+    return f". The refusal '{reason[:300]}' no longer applies: run {found.group(2)} now"
+
+
+# Steps that are one dispatch with its role known: nothing in them is the lead's to decide.
+ROLE_NAMED=("dispatch-role","correct-existing-pr-base","correct-existing-pr-threads")
+
+
+def sent_role(status,step):
+    """The role the process dispatches for this step, or None when the step is not one dispatch with a known role.
+    Besides the steps that carry their role: the security review an existing pull request's completion waits for,
+    and the review of a delivered head (a check its developer could not run, a finding answered without a change),
+    whose role is its stage's."""
+    named=status.get("nextAction") or {}
+    kind=str(named.get("next") or "")
+    if not kind or not step.startswith(kind):
+        return None
+    if kind in ROLE_NAMED:
+        return named.get("role")
+    if kind=="resolve-existing-pr-gates" and status.get("stage")=="security":
+        return status.get("role")
+    if kind=="dispatch-review-of-delivered-head" and named.get("stage")==status.get("stage"):
+        return status.get("role")
+    if kind=="dispatch-approved-candidate" and named.get("stage")==status.get("stage"):
+        # The review of a corrected candidate that the adjudication admitted: its stage's own reviewer, nothing to decide.
+        return status.get("role")
+    return None
+
+
+def send_owed_dispatch(channel,area,state,lead,*,clock=time.time,observe=launch_info):
+    """Send the dispatch a lead owes as soon as the lead is idle: a dispatch with its role named needs no judgement,
+    so the process admits it in the check where it appears and no seat is held waiting for a lead to type it. The
+    step is either the stage's own dispatch or one of the steps sent_role knows (a gate correction, a base merge, a
+    risk verdict, an existing pull request's base, comments or security review, the review of a delivered head). A
+    stage the lead performs in its own session is left to it. True when the dispatch
+    reserved a turn or its refusal stopped the Task. An answer that names no turn, or a turn that has already
+    settled, changed nothing: it is said once and not asked for again while the step is the same."""
+    from .idle_worker import idle_since
+    issue=lead["issue"]
+    if not channel.enabled() or lead["status"]!="acknowledged" or area is None or unanswered_request(area):
+        return False
+    try:
+        step=owed_step(channel,state,lead)
+    except (KeyError,TypeError,ValueError):
+        step=None
+    if not step:
+        return False
+    found=OWED_DISPATCH.match(step)
+    status=team_status(channel,state,issue)
+    named=status.get("nextAction") or {}
+    role=found.group(4) if found and int(found.group(3))==issue else sent_role(status,step)
+    if not role or status.get("selfStage"):
+        return False
+    if idle_since(lead,observe(lead["id"],worker_launch_parent(state,lead["id"]),channel.cfg["worktree"])) is None:
+        return False
+    key=hashlib.sha256(step.encode()).hexdigest()[:16]
+    record=lead.get("idleReminders") or {}
+    unmoved=channel.__dict__.setdefault("owedUnmoved",{})
+    if unmoved.get(lead["id"])==key:
+        return False
+    packet=dict(operation="dispatch-role",issue=issue,role=role,
+                nonce=hashlib.sha256(canonical([lead["id"],"owed-dispatch",key,
+                                                record.get("at",0) if record.get("step")==key else 0])).hexdigest()[:32])
+    try:
+        result=member_request(channel,area,state,lead,packet)
+    except FilesHeld as held:
+        queue_file_wait(channel,lead,packet,held)
+        return False
+    except Refused as error:
+        from .refused_handoff import stop_refused_dispatch
+        print(f"Dispatch for #{issue} ({role}) that its lead owed was refused when the process sent it: "
+              f"{' '.join(str(error).split())[:300]}",file=sys.stderr,flush=True)
+        return stop_refused_dispatch(channel,lead,packet,error)
+    turn=result.get("id") or result.get("receipt")
+    other=result.get("role")
+    if not turn and other and other!=role and str(result.get("next") or "").startswith("correct-"):
+        # The answer names the role whose turn the head needs first (a failed hosted check, a merge to resolve): the
+        # process sends that dispatch as well, instead of asking again for the one that cannot start.
+        first=result["next"]
+        packet=dict(packet,role=other,nonce=hashlib.sha256(canonical([packet["nonce"],"named-role",other])).hexdigest()[:32])
+        try:
+            result=member_request(channel,area,state,lead,packet)
+        except FilesHeld as held:
+            queue_file_wait(channel,lead,packet,held)
+            return False
+        except Refused as error:
+            from .refused_handoff import stop_refused_dispatch
+            print(f"Dispatch for #{issue} ({other}) that {role}'s dispatch named ({first}) was refused when the process "
+                  f"sent it: {' '.join(str(error).split())[:300]}",file=sys.stderr,flush=True)
+            unmoved[lead["id"]]=key
+            return stop_refused_dispatch(channel,lead,packet,error)
+        print(f"Dispatch for #{issue} ({role}) was answered with {first}: the process sent {other} instead",
+              file=sys.stderr,flush=True)
+        role=other
+        turn=result.get("id") or result.get("receipt")
+    if not turn:
+        unmoved[lead["id"]]=key
+        print(f"Dispatch for #{issue} ({role}) sent by the process was answered without a turn "
+              f"({' '.join(str(result.get('next') or 'no next step').split())[:120]}): nothing changed, and its seat is "
+              "judged by the idle rule",file=sys.stderr,flush=True)
+        return False
+    from .dispatch import unstarted
+    store=getattr(channel,"store",None)
+    sent=(store.read()[1]["actions"].get(turn) if store else None) or result
+    if sent.get("status")=="settled" and not unstarted(sent) and not result.get("sentNow"):
+        # The answer is a turn that ended before this request: no worker was sent for it.
+        unmoved[lead["id"]]=key
+        print(f"Dispatch for #{issue} ({role}) sent by the process was answered with the turn {str(turn)[:12]}, which "
+              f"settled {sent.get('disposition')} earlier: no worker was sent and nothing changed. This is a defect in "
+              "the process, and its seat is judged by the idle rule",file=sys.stderr,flush=True)
+        return False
+    if unstarted(sent):
+        # The launch failed before any worker started: no turn is out, and the same request would only be answered
+        # with that failed launch again. Nothing changed, so the seat is judged by the idle rule.
+        unmoved[lead["id"]]=key
+        print(f"Dispatch for #{issue} ({role}) that the process sent for its idle lead was not launched "
+              f"({' '.join(str(sent.get('launchError') or 'the launch failed before the worker started').split())[:200]}): "
+              "no turn is out, and its seat is judged by the idle rule",file=sys.stderr,flush=True)
+        return False
+    unmoved.pop(lead["id"],None)
+    print(f"Dispatch for #{issue} ({role}) sent by the process for its idle lead: {str(turn)[:12]}",file=sys.stderr,flush=True)
+    return True
+
+
+def send_waiting_dispatch(channel,area,state,lead):
+    """Send, for the lead that asked, the dispatch that waited for files, once they are free and no Task that waited
+    longer wants them. True when it was sent."""
+    from .admission import file_waits
+    issue=lead["issue"]
+    if adopt_refused_wait(channel,area,state,lead):
+        _,state=channel.store.read()
+    wait=next((row for number,row in file_waits(state) if number==issue),None)
+    if (not wait or wait.get("lead")!=lead["id"] or lead["status"]!="acknowledged" or not channel.enabled()
+            or any(row.get("issue")==issue and row.get("status")!="settled" and row.get("stage") not in ("issue-team","backlog-filing")
+                   for row in state["actions"].values())):
+        return False
+    packet=dict(operation="dispatch-role",issue=issue,role=wait["role"],
+                nonce=hashlib.sha256(canonical([lead["id"],"file-wait",wait["since"]])).hexdigest()[:32])
+    try:
+        result=member_request(channel,area,state,lead,packet)
+    except FilesHeld as held:
+        queue_file_wait(channel,lead,packet,held)
+        return False
+    except Refused as error:
+        # The step changed while it waited: the lead is told its step afresh by the usual reminder.
+        end_file_wait(channel,issue)
+        print(f"Dispatch for #{issue} that waited for files is no longer sent: {' '.join(str(error).split())[:300]}",
+              file=sys.stderr,flush=True)
+        return False
+    end_file_wait(channel,issue)
+    print(f"Dispatch for #{issue} ({wait['role']}) sent by the process once its files were free: "
+          f"{str(result.get('id') or result.get('receipt') or result.get('next'))[:12]}",file=sys.stderr,flush=True)
+    return True
+
+
+TRANSIENT_TRIES=3
+
+
+def failed_request(channel,lead,packet,error):
+    """Answer a lead request the process itself failed on. Unanswered, it would stay first in the lead's queue and
+    switch off the reminder, the owed dispatch and the idle seat rule for that lead. An error that may pass (the
+    journal moved, a command or the network failed) is tried again on the next passes before it is answered."""
+    import traceback
+    from .refused_handoff import stop_refused_dispatch
+    name=fault(error)
+    tries=channel.__dict__.setdefault("requestFailures",{})
+    key=(lead["id"],packet["nonce"])
+    tries[key]=tries.get(key,0)+1
+    if isinstance(error,(Conflict,OSError,subprocess.SubprocessError)) and tries[key]<TRANSIENT_TRIES:
+        raise error
+    tries.pop(key,None)
+    said=f"the process failed on this request with {name}"
+    print(f"Lead request of #{lead['issue']} ({packet.get('operation')} {packet.get('role') or ''}) answered as refused: {said}: "
+          f"{' '.join(str(error).split())[:200]}. This is a defect in the process",file=sys.stderr,flush=True)
+    try:
+        stop_refused_dispatch(channel,lead,packet,Refused(said))
+    except (OSError,KeyError,TypeError,ValueError,RuntimeError):
+        pass
+    return dict(nonce=packet["nonce"],accepted=False,
+                stop=dict(issue=lead["issue"],reason=f"{said}. Nothing in your request is wrong and sending it again changes "
+                          "nothing: the process stops the Task for a ruling or gives up the seat by itself."))
+
+
 def service_request(channel,area,state,lead):
     from .director_channel import request_at
     from .worker_receipts import publish_grant_reply
@@ -747,10 +1368,25 @@ def service_request(channel,area,state,lead):
     try:
         result=member_request(channel,area,state,lead,packet)
         reply=dict(nonce=packet["nonce"],accepted=True,result=result)
+        if packet.get("operation")=="dispatch-role" and str(packet.get("issue")) in state.get("fileWaits",{}):
+            end_file_wait(channel,packet["issue"])
+    except FilesHeld as held:
+        queue_file_wait(channel,lead,packet,held)
+        # This refusal is queued here: it is never taken for one from before refusals were queued.
+        (area/"file-wait-adopted").write_text(packet["nonce"])
+        reply=dict(nonce=packet["nonce"],accepted=False,
+                   stop=dict(issue=lead["issue"],next="await-project-admission",
+                             reason=f"{held}. Only one Task edits a file at a time. Your dispatch is queued: the process "
+                                    "sends it by itself as soon as the files are free, in the order Tasks asked. Do "
+                                    "not dispatch it again."))
     except Refused as error:
+        from .refused_handoff import stop_refused_dispatch
+        stop_refused_dispatch(channel,lead,packet,error)
         _,live=channel.store.read()
         reply=dict(nonce=packet["nonce"],accepted=False,
                    stop=stop_guidance(live,lead["issue"]) or dict(reason=str(error)))
+    except Exception as error:
+        reply=failed_request(channel,lead,packet,error)
     publish_grant_reply(path,reply)
     if request.name!="request":
         request.unlink(missing_ok=True)

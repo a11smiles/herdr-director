@@ -1,3 +1,5 @@
+import contextlib
+import io
 import hashlib
 from contextlib import nullcontext
 from pathlib import Path
@@ -49,6 +51,32 @@ class MigrationCompletionTests(unittest.TestCase):
         self.packet["pull"]=dict(self.pr,unresolved=[dict(thread="new")])
         self.assertEqual(self.advance()["failed"],["threads"])
         self.writer.assert_called_once()
+
+    def test_a_draft_with_every_other_gate_met_is_marked_ready_and_a_refused_write_carries_its_reason(self):
+        self.packet["pull"] = dict(self.pr, draft=True)
+        marked, fence = [], Mock()
+
+        def run(ready):
+            with contextlib.redirect_stderr(io.StringIO()) as said:
+                result = complete_existing(self.config, 7, self.pull, self.root / "evidence", fence, measure=lambda *_: self.packet,
+                                           inspect=lambda *_, **kw: self.pr, evidence=lambda *_: self.task,
+                                           status=lambda *_: self.current, write=self.writer, checkout=nullcontext, ready=ready)
+            return result, said.getvalue()
+        result, said = run(lambda slug, pr: marked.append((slug, pr)))
+        self.assertEqual((result["next"], result["failed"], result["markedReady"], marked),
+                         ("resolve-existing-pr-gates", ["draft"], True, [("r", 8)]))
+        self.assertIn("Task #7: PR #8 was a draft with every other delivery gate met", said)
+        fence.assert_called()
+        self.writer.assert_not_called()
+
+        def refused(slug, pr):
+            raise Refused("the pull request could not be marked ready for review: HTTP 403")
+        result, _ = run(refused)
+        self.assertEqual((result["failed"], result["problems"], "markedReady" in result),
+                         (["draft"], ["the pull request could not be marked ready for review: HTTP 403"], False))
+        self.packet["pull"] = dict(self.pr, draft=True, unresolved=[dict(thread="new")])
+        result, _ = run(lambda slug, pr: marked.append((slug, pr)))
+        self.assertEqual((result["failed"], len(marked)), (["threads", "draft"], 1), "another failed gate comes first")
 
     def test_failed_ci_after_qa_keeps_the_existing_task_out_of_complete(self):
         self.pr["checkRollup"] = "FAILURE"

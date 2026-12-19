@@ -64,20 +64,50 @@ class LeadReminderTests(unittest.TestCase):
             state["tasks"] = {}
             self.assertIsNone(owed())
 
-    def test_an_idle_lead_is_reminded_twice_for_a_step_and_again_for_the_next_step(self):
-        self.now = 9_000 + REMIND_AFTER - 1
+    def test_a_step_that_appears_for_an_idle_lead_that_had_none_is_told_at_once(self):
+        # As it stood for #413: seated before its completion was measured, its lead stopped with no step named.
+        owed, self.status = self.status, dict(stage="verify-task-completion", role=None, nextAction=None)
+        self.now = 9_000 + 30
         self.assertFalse(self.remind())
-        self.now += 1
+        self.status = owed
+        self.now += 60
         self.assertTrue(self.remind())
+        self.assertIn("waits on you: dispatch completion with process-director dispatch-role 7 architect", self.sent[0][1])
+        # It is one of the two reminders of that step: the next comes at the idle interval, as before.
+        self.assertFalse(self.remind())
+        self.assertEqual(self.store.state["actions"]["lead"]["idleReminders"]["count"], 1)
+        # A lead that is working is not interrupted with it.
+        self.setUp()
+        self.status = dict(stage="verify-task-completion", role=None, nextAction=None)
+        self.assertFalse(self.remind())
+        self.status, self.idle = owed, dict(self.idle, status=dict(state="working"))
+        self.assertFalse(self.remind())
+
+    def test_an_idle_lead_is_reminded_twice_for_a_step_and_again_for_the_next_step(self):
+        # A lead seated with its step already owed is told it in the first check that finds it idle: its time for
+        # the step counts from there. The reminders after that keep the idle interval.
+        self.now = 9_000 + 1
+        self.assertTrue(self.remind())
+        self.assertEqual(self.store.state["actions"]["lead"]["idleReminders"]["first"], self.now)
+        self.now += REMIND_AFTER - 1
+        self.assertFalse(self.remind())
+        self.now += 1 - REMIND_AFTER
         terminal, text = self.sent[0]
         self.assertEqual(terminal, "t2")
         self.assertTrue(text.startswith("resume. Task #7 waits on you: dispatch completion with process-director dispatch-role 7 architect."))
         self.assertFalse(self.remind())
         self.now += REMIND_AFTER
         self.assertTrue(self.remind())
-        self.now += 10 * REMIND_AFTER
+        self.now += 1799
         self.assertFalse(self.remind())
         self.assertEqual(self.store.state["actions"]["lead"]["idleReminders"]["count"], 2)
+        with self.subTest("a step still owed is named again every half hour: the seat is never held in silence"):
+            self.now += 1
+            self.assertTrue(self.remind())
+            self.assertFalse(self.remind())
+            self.assertEqual(self.store.state["actions"]["lead"]["idleReminders"]["count"], 3)
+            self.sent.pop()
+            self.now += REMIND_AFTER
         self.assertEqual(self.store.state["actions"]["lead"]["status"], "acknowledged")
         self.status = dict(self.status, nextAction=dict(next="dispatch-verified-correction"))
         self.assertTrue(self.remind())

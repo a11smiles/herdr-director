@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import Mock
 
 from kit.runtime.dispatch import Refused
-from kit.runtime.requirement_review import evaluate,question_routes,scope_conflicts,verify_source
+from kit.runtime.requirement_review import INDEPENDENT,evaluate,question_routes,scope_conflicts,verify_source
 
 
 class RequirementReviewTests(unittest.TestCase):
@@ -88,7 +88,7 @@ class RequirementReviewTests(unittest.TestCase):
                 dict(outcome="Archive an expired record.",criteria=[2],tasks=[8])]
         self.report["requirementSplit"]=groups
         result=evaluate(self.ctx,self.report,Mock())
-        self.assertFalse(result["ready"])
+        self.assertEqual([note["issue"] for note in result["notes"]],[2])
         self.assertEqual(result["requirementSplit"]["groups"],groups)
         self.assertEqual(result["requirementSplit"]["feature"],1)
         from kit.runtime.requirement_split import sibling_scopes
@@ -132,8 +132,13 @@ class RequirementReviewTests(unittest.TestCase):
         groups=[dict(outcome="Return the recorded value",criteria=[1],tasks=list(range(3,13))),
                 dict(outcome="Read format 13",criteria=[],tasks=[13],supports=[dict(original=1,task=13,criterion=1)])]
         self.report["requirementSplit"]=groups
+        # A report written before the brief asked for notes names the count as a gap: it is advice all the same.
+        self.report["gaps"]=[dict(issue=2,reason="The size result reports overLimit:true with 11 direct Tasks.")]
         result=evaluate(self.ctx,self.report,Mock())
-        self.assertFalse(result["ready"])
+        # Eleven existing Tasks hold nothing back: their number is said to the program manager.
+        self.assertTrue(result["ready"])
+        self.assertEqual([note["owner"] for note in result["notes"]],["program-manager"]*2)
+        self.assertNotIn("findings",result)
         retained,support=result["requirementSplit"]["siblings"]
         self.assertEqual(retained["originalCriteria"],[1])
         self.assertEqual(len(retained["tasks"]),10)
@@ -212,7 +217,7 @@ class RequirementReviewTests(unittest.TestCase):
         with self.assertRaisesRegex(Refused, "scope conflict"):
             scope_conflicts({}, [invalid], {})
 
-    def test_independent_outcomes_are_refused_by_their_count_not_their_wording_for_a_requirement_and_a_task(self):
+    def test_independent_outcomes_are_noted_by_their_count_not_their_wording_and_never_block_a_requirement_or_a_task(self):
         both=["Release the interrupted slow-driver runner.","Record the first stop signal."]
         one=["Reject empty input and accept valid input with the same parser."]
         wordings=[("original title with and","[tooling] Fix slow-runner cleanup and back-to-back stops",both),
@@ -237,8 +242,10 @@ class RequirementReviewTests(unittest.TestCase):
                     if results is one:
                         self.assertTrue(verdict["ready"])
                     else:
-                        self.assertEqual(verdict["gaps"],[dict(issue=issue,reason="split independent outcomes",outcomes=both)])
-                        self.assertFalse(verdict["ready"])
+                        # an issue that exists is never split: its outcomes are noted and hold nothing back
+                        self.assertEqual(verdict["notes"],[dict(issue=issue,reason=INDEPENDENT,outcomes=both)])
+                        self.assertEqual(verdict["gaps"],[])
+                        self.assertTrue(verdict["ready"])
 
     def test_compound_results_missing_task_coverage_and_oversize_each_name_the_affected_issue(self):
         self.report["outcomes"][1]["results"]=["Release the interrupted slow-driver runner.","Honor the first signal."]
@@ -247,8 +254,10 @@ class RequirementReviewTests(unittest.TestCase):
         self.ctx["size"]["proposedCount"]=11
         result=evaluate(self.ctx,self.report,Mock())
         self.assertFalse(result["ready"])
-        self.assertEqual([gap["issue"] for gap in result["gaps"]],[2,3,2])
-        self.assertEqual(result["gaps"][1]["outcomes"],self.report["outcomes"][1]["results"])
+        # The missing coverage holds. The size of what already exists is advice to the program manager.
+        self.assertEqual([(gap["issue"],gap["reason"]) for gap in result["gaps"]],[(2,"missing verification coverage")])
+        self.assertEqual(result["notes"],[dict(issue=3,reason=INDEPENDENT,outcomes=self.report["outcomes"][1]["results"]),
+                                          dict(issue=2,reason="Requirement sizing failed (11 Tasks, other iteration [])",owner="program-manager")])
         self.report["criteria"][0]["implementation"]=[dict(task=999,criterion=1)]
         with self.assertRaisesRegex(Refused,"direct Task"):
             evaluate(self.ctx,self.report,Mock())

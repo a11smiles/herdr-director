@@ -1,5 +1,26 @@
 """Read the configured board's ten-task In Progress limit for launch admission."""
 from collections.abc import Mapping
+import os
+
+
+PARKED = "PROCESS_PARKED_TASKS"
+
+
+def parked_tasks(environ=None):
+    """This repository's Tasks that the process reports as In Progress with nobody at work: parked for their owner,
+    held on a Question or on another Task, or held by the process. The broker names them when it runs the start
+    (task_start.parked_env). In Progress means agents are working on it now, and the limit bounds that work: a Task
+    that holds no team seat is not counted until it resumes. The limit itself stays where it is."""
+    text = (os.environ if environ is None else environ).get(PARKED, "")
+    return {int(part) for part in text.split(",") if part.strip().isdigit()}
+
+
+def refusal_text(number, working, waiting, cap=10):
+    listed = ", ".join('#%d "%s"' % task for task in working[:cap])
+    left = ("; %d more %s In Progress, parked for the owner or held by the process, and not counted: %s"
+            % (len(waiting), "is" if len(waiting) == 1 else "are", ", ".join("#%d" % task for task, _ in waiting))) if waiting else ""
+    return ("Refused: #%d can't start: %d Tasks are In Progress (cap %d); the first %d by number: %s%s; "
+            "nothing was changed." % (number, len(working), cap, cap, listed, left))
 
 
 ISSUE_PROJECTS = """
@@ -100,13 +121,12 @@ class TaskLimit:
         return sorted(found,key=lambda item:(item[1],item[0]))
 
     def cap_refusal(self, number, timeout=None):
-        others = [(issue,title) for repo,issue,title in self.in_progress_tasks(timeout)
-                  if (repo.casefold(),issue) != (self.REPOSITORY.casefold(),number)]
-        if len(others) >= 10:
-            listed = ", ".join('#%d "%s"' % task for task in others[:10])
-            return (f"Refused: #{number} can't start: {len(others)} Tasks are In Progress (cap 10); "
-                    f"the first 10 by number: {listed}; nothing was changed.")
-        return None
+        mine = self.REPOSITORY.casefold()
+        rows = [(repo,issue,title) for repo,issue,title in self.in_progress_tasks(timeout) if (repo.casefold(),issue) != (mine,number)]
+        parked = parked_tasks()
+        working = [(issue,title) for repo,issue,title in rows if not (repo.casefold() == mine and issue in parked)]
+        waiting = [(issue,title) for repo,issue,title in rows if repo.casefold() == mine and issue in parked]
+        return refusal_text(number,working,waiting) if len(working) >= 10 else None
 
     def start_refusal(self, number, timeout=None):
         kind = self.issue(number,timeout).get("type")

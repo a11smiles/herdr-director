@@ -134,6 +134,9 @@ class RetainedCommandTests(unittest.TestCase):
         observed = []
 
         def record(argv, **kwargs):
+            if not any(str(arg).endswith(".py") for arg in argv):
+                # The runner's own listing of what a suite left behind: nothing was started here.
+                return subprocess.CompletedProcess(argv, 0, "", "")
             path = Path(next(str(arg) for arg in argv if str(arg).endswith(".py")))
             self.assertIn("-v",argv[argv.index(path)+1:])
             self.assertTrue(path.is_file(), path)
@@ -144,3 +147,60 @@ class RetainedCommandTests(unittest.TestCase):
             with patch("subprocess.run", side_effect=record):
                 runpy.run_path(str(runner))["main"]()
         self.assertCountEqual(observed, ["run_loop_usage.py", "run_set_verdict.py"])
+
+
+class NothingLeftTests(unittest.TestCase):
+    """A suite that leaves a process or an entry behind fails its run, and what it left is named and ended."""
+    def setUp(self):
+        self.runner = runpy.run_path(str(Path(__file__).resolve().parents[1]/"run-tests.py"))
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.root = Path(scratch.name)
+
+    def sleeper(self, **options):
+        process = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"], **options)
+        self.addCleanup(process.wait)
+        self.addCleanup(process.kill)
+        return process
+
+    def test_a_process_is_found_by_its_environment_and_one_that_only_holds_a_file_open_is_never_counted_or_stopped(self):
+        named = self.sleeper(env=dict(os.environ, HOME=str(self.root/"home")))
+        with open(self.root/"held", "w") as held:
+            # What a container runtime's virtual machine looks like to the run: a file open there, nothing else.
+            holder = self.sleeper(stdout=held)
+            other = self.sleeper()
+            deadline = time.monotonic() + 10
+            rows = {}
+            while named.pid not in rows and time.monotonic() < deadline:
+                rows = self.runner["left_processes"]([self.root])
+            self.assertIn(named.pid, rows)
+            self.assertNotIn(holder.pid, rows)
+            self.assertNotIn(other.pid, rows)
+            self.assertNotIn(os.getpid(), rows)
+            with self.assertRaises(SystemExit) as failed:
+                self.runner["require_nothing_left"]("unit", [], [self.root], settle=0)
+            self.assertNotIn(f"process {holder.pid}", str(failed.exception))
+            self.assertIsNone(holder.poll(), "a process the run did not start is left running")
+        self.assertNotIn("lsof", (Path(__file__).resolve().parents[1]/"run-tests.py").read_text())
+
+    def test_a_run_that_leaves_a_process_or_an_entry_fails_naming_it_and_ends_the_process(self):
+        left = self.sleeper(env=dict(os.environ, TMPDIR=str(self.root)))
+        (self.root/"tmpleft").mkdir()
+        (self.root/"herdr-context").mkdir()
+        with self.assertRaises(SystemExit) as failed:
+            self.runner["require_nothing_left"]("unit", [self.root], [self.root], settle=0)
+        text = str(failed.exception)
+        self.assertIn("The unit tests left 1 processes and 1 temporary entries behind.", text)
+        self.assertIn(f"process {left.pid}: ", text)
+        self.assertIn("entry "+str(self.root/"tmpleft"), text)
+        self.assertNotIn("herdr-context", text)
+        self.assertIsNotNone(left.wait(timeout=10))
+
+    def test_a_clean_run_passes_and_a_helper_still_ending_is_waited_for(self):
+        seen = iter([{7: "helper"}, {}])
+        self.runner["require_nothing_left"]("unit", [self.root], [self.root], settle=5, processes=lambda roots: next(seen),
+                                            stop=lambda rows: self.fail("nothing was left to stop"))
+        self.assertEqual(self.runner["short_folder"](Path("/tmp")), Path("/tmp"))
+        short = self.runner["short_folder"](self.root/("long"*10))
+        self.addCleanup(os.rmdir, short)
+        self.assertLessEqual(len(str(short.resolve())), 40)

@@ -12,6 +12,7 @@ from .authority import canonical
 from .dispatch import Refused,check_epoch
 from .journal import Conflict
 from .plans import read_plan,save_bytes
+from .seat_yield import fault
 
 
 MARK="<!-- process-unverified-check %s -->"
@@ -23,6 +24,10 @@ def carried(cfg,state,issue,task):
     for row in task.get("unverifiedChecks",[]):
         if row.get("check"):
             rows.setdefault(row["check"],dict(check=row["check"],criterion=row.get("criterion")))
+    for row in task.get("unavailableProbes",[]):
+        # A QA reviewer reported the approved probe as one its worker cannot run (unrunnable).
+        if row.get("check"):
+            rows.setdefault(row["check"],dict(check=row["check"],criterion=row.get("criterion"),reason=row.get("reason")))
     for key in state.get("stages",{}).get(f"{issue}/development",[]):
         action=state["actions"][key]
         proof=action.get("proofAssignment") or {}
@@ -36,6 +41,21 @@ def carried(cfg,state,issue,task):
             row=rows.setdefault(proof["check"],dict(check=proof["check"],criterion=proof.get("criterion")))
             row["reason"]=" ".join(report["unavailable"].split())
     return list(rows.values())
+
+
+def unrunnable(task,report,known=()):
+    """The approved probes a QA report gives as unavailable, with its reason, that the Task does not carry yet. A
+    probe may need what no worker has before the Task is delivered (a run of a hosted workflow on the main branch
+    against a real environment). Refusing that report again and again asks the reviewer for an observation it
+    cannot make, and nobody else is asked. The Task carries the probe instead: its pull request says so, a backlog
+    item asks for the run where it can be made, and the delivery reviewer must decide the criterion as passed or
+    failed from what it can read (decided). A defect that was observed is never excused (verify_probes)."""
+    from .probe_evidence import unavailable_reason
+    reported=report.get("probes") if isinstance(report,dict) else None
+    if not isinstance(reported,dict):
+        return []
+    return [dict(check=row["id"],criterion=row.get("criterion"),reason=why) for row in task.get("probeContracts",[])
+            if row["id"] not in known and (why:=unavailable_reason(reported.get(row["id"])))]
 
 
 def decided(rows,criteria,results):
@@ -133,5 +153,5 @@ def record_delivered(cfg,store,binding,snapshot,enabled,*,post=post_comment):
                 except Conflict:
                     continue
         except (OSError,KeyError,TypeError,ValueError,RuntimeError,subprocess.SubprocessError) as error:
-            print(f"Task #{key} unverified-check note pending: {type(error).__name__}: {error}",file=sys.stderr,flush=True)
+            print(f"Task #{key} unverified-check note pending: {fault(error)}: {error}",file=sys.stderr,flush=True)
     return changed

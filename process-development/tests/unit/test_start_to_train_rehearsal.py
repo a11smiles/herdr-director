@@ -13,13 +13,12 @@ import os
 import re
 from pathlib import Path
 import subprocess
-import tempfile
 import time
 import unittest
 from unittest.mock import patch
 
 import kit
-from rehearsal_fixture import Rehearsal, SLUG
+from rehearsal_fixture import Rehearsal, SLUG, short_root
 import hashlib
 
 SOURCE = Path(list(kit.__path__)[0])
@@ -47,9 +46,10 @@ def launches(rehearsal):
 
 class Journey(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(dir="/tmp", ignore_cleanup_errors=True)
+        self.temp = short_root()
         self.addCleanup(self.temp.cleanup)
         self.rehearsal = Rehearsal(self.temp.name, SOURCE)
+        self.addCleanup(self.rehearsal.end_strays)
 
     def type_start(self):
         rh = self.rehearsal

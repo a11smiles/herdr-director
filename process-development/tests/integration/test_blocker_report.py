@@ -58,7 +58,13 @@ else: sys.exit(91)
             failed=report()
             self.assertNotEqual(failed.returncode,0)
             self.assertNotIn("relationships",failed.stdout)
-            self.assertEqual(len((root/"calls").read_text().splitlines()),6)
+            # The GitHub gateway reads the budget once (a free call); every request of a report is made exactly once,
+            # the failed read included: a plain failure is never sent again.
+            calls=[json.loads(line) for line in (root/"calls").read_text().splitlines()]
+            requests=[call for call in calls if call!=["api","rate_limit"]]
+            self.assertEqual(len(requests),6)
+            self.assertLessEqual(len(calls)-len(requests),1)
+            self.assertEqual(sum(call[-1].endswith("/dependencies/blocked_by?per_page=100") for call in requests),3)
             (root/"fail").unlink()
             graph={n:dict(issue=issue(n,"Task",2280),peers=peers) for n,peers in
                    [(2363,[14,15,16]),(14,[]),(15,[17]),(16,[2363]),(17,[])]}

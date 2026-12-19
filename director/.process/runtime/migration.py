@@ -208,28 +208,36 @@ def linked_pull_inventory(binding,issue,*,read=query):
                 or (repository.get("defaultBranchRef") or {}).get("name")!=binding["branch"]
                 or task.get("number")!=issue or (task.get("issueType") or {}).get("name")!="Task" or not task.get("id")):
             raise Refused("migration could not confirm the registered Task")
-        page=task["closedByPullRequestsReferences"]
-        observed=(task["id"],task["state"],page["totalCount"])
-        if (identity and observed!=identity) or type(observed[2])!=int or observed[2]<0:
-            raise Refused("migration inventory changed during pagination")
-        identity=observed
-        for pr in page["nodes"]:
-            number,head=pr["number"],pr["headRefOid"]
-            if (type(number)!=int or number<1 or number in pulls or not SHA.fullmatch(head)
-                    or pr["state"] not in {"OPEN","CLOSED","MERGED"} or type(pr["isDraft"])!=bool):
-                raise Refused("ambiguous migration PR inventory")
-            pulls[number]=dict(pr=number,head=head,branch=pr["headRefName"],base=pr["baseRefName"],state=pr["state"],
-                               createdAt=pr.get("createdAt"),
-                               draft=pr["isDraft"],merge=(pr["mergeCommit"] or {}).get("oid"),
-                               headRepository=(pr["headRepository"] or {}).get("nameWithOwner"),
-                               baseRepository=(pr["baseRepository"] or {}).get("nameWithOwner"))
-        info=page["pageInfo"]
-        if info["hasNextPage"] is False:
-            break
-        cursor=info["endCursor"]
-        if info["hasNextPage"] is not True or not cursor or cursor in cursors:
-            raise Refused("incomplete migration PR pagination")
-        cursors.add(cursor)
+        # The host can answer with a field missing or null while a PR is changing: that is an incomplete read,
+        # refused and read again, never a fault of the reader.
+        try:
+            page=task["closedByPullRequestsReferences"]
+            observed=(task["id"],task["state"],page["totalCount"])
+            if (identity and observed!=identity) or type(observed[2])!=int or observed[2]<0:
+                raise Refused("migration inventory changed during pagination")
+            identity=observed
+            for pr in page["nodes"]:
+                number,head=pr["number"],pr["headRefOid"]
+                if (type(number)!=int or number<1 or number in pulls or not SHA.fullmatch(head)
+                        or pr["state"] not in {"OPEN","CLOSED","MERGED"} or type(pr["isDraft"])!=bool
+                        # A branch that is not text would be an error no caller words where it compares the name.
+                        or type(pr["headRefName"])!=str or type(pr["baseRefName"])!=str):
+                    raise Refused("ambiguous migration PR inventory")
+                pulls[number]=dict(pr=number,head=head,branch=pr["headRefName"],base=pr["baseRefName"],state=pr["state"],
+                                   createdAt=pr.get("createdAt"),
+                                   draft=pr["isDraft"],merge=(pr["mergeCommit"] or {}).get("oid"),
+                                   headRepository=(pr["headRepository"] or {}).get("nameWithOwner"),
+                                   baseRepository=(pr["baseRepository"] or {}).get("nameWithOwner"))
+            info=page["pageInfo"]
+            if info["hasNextPage"] is False:
+                break
+            cursor=info["endCursor"]
+            if info["hasNextPage"] is not True or not cursor or cursor in cursors:
+                raise Refused("incomplete migration PR pagination")
+            cursors.add(cursor)
+        except (KeyError,TypeError,AttributeError) as error:
+            from .seat_yield import fault
+            raise Refused("incomplete migration PR inventory: the host left out "+fault(error)) from error
     if len(pulls)!=identity[2]:
         raise Refused("missing migration PRs")
     return dict(project=slug,issue=issue,node=identity[0],state=identity[1],

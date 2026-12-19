@@ -44,6 +44,15 @@ class TrainCleanupTests(unittest.TestCase):
         with self.assertRaisesRegex(Refused, "incomplete list"):
             train_cleanup.superseded_trains(BINDING, self.STATE, read=Mock(return_value=dict(errors=[1])))
 
+    def test_an_empty_draft_is_closed_with_its_reason_and_a_refused_close_is_raised(self):
+        run = Mock(return_value=Mock(returncode=0, stderr=""))
+        self.assertEqual(train_cleanup.close_empty_train(BINDING, 671, run=run), 671)
+        argv = run.call_args.args[0]
+        self.assertEqual(argv[:4], ["gh", "pr", "close", "671"])
+        self.assertIn("every pull request it carried left the Ready inventory", argv[-1])
+        with self.assertRaisesRegex(train_cleanup.Refused, "empty train #671 could not be closed: denied"):
+            train_cleanup.close_empty_train(BINDING, 671, run=Mock(return_value=Mock(returncode=1, stderr="denied")))
+
     def test_each_superseded_draft_is_closed_with_one_comment_and_nothing_is_deleted(self):
         read = Mock(return_value=page(pull(502, "train/2026-12-17-0130")))
         run = Mock(return_value=Mock(returncode=0, stderr=""))

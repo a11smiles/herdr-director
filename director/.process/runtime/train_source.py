@@ -3,20 +3,33 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import stat
 import subprocess
 import tempfile
 
 from .delivery import SHA
 from .dispatch import Refused
+from . import remote_retry
+
+
+class Unreachable(Refused):
+    """The remote gave no answer after every retry. Nothing about the repository was decided."""
 
 
 def git(repository, *args):
-    result = subprocess.run(["git", "--no-replace-objects", "-c", "core.hooksPath=/dev/null",
-                             "-C", repository, *args], stdin=subprocess.DEVNULL, capture_output=True,
-                            text=True, timeout=300)
+    result = remote_retry.run(["git", "--no-replace-objects", "-c", "core.hooksPath=/dev/null",
+                               "-C", repository, *args], stdin=subprocess.DEVNULL, capture_output=True,
+                              text=True, timeout=300)
     if result.returncode:
-        raise Refused("unable to verify promotion Git source")
+        if remote_retry.unreachable(result.stderr):
+            raise Unreachable("the project's remote could not be reached; nothing was decided and the step runs again")
+        # Git's own last line names what failed (a missing commit, a ref that is not there); a credential a remote
+        # address may carry is never repeated.
+        lines = [" ".join(line.split()) for line in (result.stderr or "").splitlines() if line.strip()]
+        why = re.sub(r"://[^/@\s]+@","://",lines[-1])[:240] if lines else "git said nothing"
+        raise Refused(f"unable to verify promotion Git source: git {args[0] if args else ''} failed "
+                      f"(exit {result.returncode}): {why}")
     return result.stdout.strip()
 
 

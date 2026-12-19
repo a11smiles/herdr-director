@@ -14,6 +14,22 @@ from test_effects import MemoryStore
 ACTION = "a" * 64
 
 
+class EarlyAcknowledgmentTests(unittest.TestCase):
+    def test_an_acknowledgment_that_beat_its_launch_record_is_not_a_refusal_and_any_other_is(self):
+        store = MemoryStore()
+        store.state["actions"][ACTION] = dict(id=ACTION, status="reserved", transport="send-claimed", sendClaimedAt=100)
+        early = Refused(wr.EARLY_ACK)
+        waits = lambda at=130, error=early: wr.launch_unrecorded(store, ACTION, error, clock=lambda: at)
+        self.assertTrue(waits())
+        # a launch that is still unrecorded five minutes on, another refusal, and a recorded terminal are all said
+        self.assertFalse(waits(at=100 + wr.LAUNCH_RECORD_SECONDS))
+        self.assertFalse(waits(error=Refused("target action mismatch")))
+        self.assertFalse(waits(error=KeyError("terminal")))
+        store.state["actions"][ACTION].update(status="launched", terminal="t9")
+        self.assertFalse(waits())
+        self.assertFalse(wr.launch_unrecorded(None, ACTION, early))
+
+
 class OutboxTests(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()

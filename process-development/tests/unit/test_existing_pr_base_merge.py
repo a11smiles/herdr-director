@@ -40,7 +40,8 @@ class AdoptedMergeTests(unittest.TestCase):
         with patch("sys.stderr") as log:
             self.assertIsNone(review_repair.existing_base_conflict({}, binding, 421, dict(pr=438, head=HEAD),
                                                                   measure=Mock(side_effect=RuntimeError("no remote"))))
-        self.assertIn("Existing PR #438 merge with main not measured: RuntimeError: no remote", "".join(c.args[0] for c in log.write.call_args_list))
+        self.assertRegex("".join(c.args[0] for c in log.write.call_args_list),
+                         r"Existing PR #438 merge with main not measured: RuntimeError at review_repair\.py:\d+ in \w+: no remote")
 
     def test_the_corrected_head_is_compared_with_the_prepared_merge_and_markers_are_refused(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -131,10 +132,16 @@ class DelegationTests(unittest.TestCase):
             with patch("kit.runtime.issue_team.rejected_criterion", return_value=None), \
                     patch("kit.runtime.review_repair.rejection_for_assignment", return_value=None), \
                     patch("kit.runtime.issue_team.team_status", return_value=dict(stage="security", nextAction=None)), \
+                    patch("kit.runtime.review_repair.delegate_thread_repair", return_value="answering") as threads, \
                     patch("kit.runtime.review_repair.delegate_base_merge", return_value="merging") as merge:
                 self.assertEqual(channel.dispatch_member(Path(scratch), dict(issue=5, nonce="n", role="dev"), state), "merging")
                 merge.assert_called_once_with(channel, 5)
+                threads.assert_not_called()
+                # a head that merges and has review comments nobody resolved: the developer answers them next
                 merge.return_value = None
+                self.assertEqual(channel.dispatch_member(Path(scratch), dict(issue=5, nonce="n", role="dev"), state), "answering")
+                threads.assert_called_once_with(channel, 5)
+                threads.return_value = None
                 with self.assertRaisesRegex(Refused, "security review requires the configured security role"):
                     channel.dispatch_member(Path(scratch), dict(issue=5, nonce="n", role="dev"), state)
 
@@ -164,8 +171,16 @@ class NextOwnerTests(unittest.TestCase):
         # a head that merges goes on to what its completion still owes
         entry["delivery"]["mergeable"] = "MERGEABLE"
         self.assertFalse(issue_team.base_conflict(entry))
+        # review comments nobody resolved are the developer's, before the security review of the head
         entry["completionCheck"] = dict(next="resolve-existing-pr-gates", pr=442, head=HEAD, failed=["threads", "security"])
-        self.assertEqual(issue_team.owed_step(self.channel, self.state, lead), "resolve-existing-pr-gates")
+        owed = issue_team.owed_step(self.channel, self.state, lead)
+        self.assertTrue(owed.startswith("correct-existing-pr-threads: PR #442 has review comments nobody resolved."), owed)
+        self.assertIn("process-director dispatch-role 412 developer", owed)
+        entry["completionCheck"]["failed"] = ["security"]
+        owed = issue_team.owed_step(self.channel, self.state, lead)
+        self.assertTrue(owed.startswith("resolve-existing-pr-gates: PR #442 is QA-approved on " + HEAD[:12]
+                                        + " and its completion fails security. Dispatch the security review"), owed)
+        self.assertIn("process-director dispatch-role 412 security-analyst", owed)
         self.assertFalse(issue_team.base_conflict(dict(entry, next="verify-landed-task", delivery=dict(mergeable="CONFLICTING"))))
 
     def test_a_readback_of_an_existing_pr_is_not_logged_as_a_selection(self):

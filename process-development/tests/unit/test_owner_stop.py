@@ -1,7 +1,7 @@
 """A Task never strands at owner-decision: a development referral goes on to review, every other stop parks the
 Task with its team released, one notice and one Alert, and the owner's answer resumes it."""
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from kit.runtime import owner_stop
 from kit.runtime.alerts import apply_answer, question_is_stale, question_text
@@ -205,49 +205,48 @@ class ParkTests(unittest.TestCase):
         self.post.assert_not_called()
         self.ask.assert_not_called()
 
-    def test_a_spent_stage_parks_the_task_releases_its_team_and_tells_its_owner_once_with_one_alert(self):
+    def test_a_spent_stage_parks_the_task_releases_its_team_and_asks_nobody(self):
         last = self.exhaust()
         self.assertEqual(self.task["stage"], "owner-decision")
         self.state["reviewAssignments"] = {last["id"]: dict(issue=31)}
         self.assertTrue(self.advance())
         own = self.task["ownerDecision"]
-        self.assertEqual({k: own[k] for k in ("stage", "resume", "receipt", "reason", "ask")},
-                         dict(stage="conformance", resume="conformance", receipt=last["id"],
-                              reason="the conformance turn budget is used up", ask=True))
+        self.assertEqual({k: own[k] for k in ("stage", "resume", "asked", "stopped", "governor", "ask")},
+                         dict(stage="conformance", resume="conformance", asked=last["id"],
+                              stopped="the conformance turn budget is used up", governor="stop", ask=False))
+        self.assertIn("the Governor decides how it goes on", own["reason"])
         self.assertEqual((self.lead["status"], self.lead["disposition"]), ("settled", "owner-decision"))
         self.assertEqual(self.state["reviewAssignments"], {})
         self.task["slotEpoch"] = 1
         self.assertEqual(seated(self.state), set())
-        self.post.assert_not_called()
-        self.assertTrue(self.advance())
-        self.assertTrue(self.advance())
         self.assertFalse(self.advance())
-        self.assertEqual((self.post.call_count, self.ask.call_count), (1, 1))
-        issue, body = self.post.call_args.args[1:]
-        self.assertEqual((issue, self.task["ownerDecision"]["question"]), (31, "q" * 64))
-        for words in (owner_stop.MARK % last["id"], "Product owner", "stopped at conformance", "Answer the Alert"):
-            self.assertIn(words, body)
+        self.assertEqual((self.post.call_count, self.ask.call_count), (0, 0))
+        self.assertTrue(question_is_stale(self.state, dict(issue=31), dict(action="owner-stop/" + last["id"])))
         with self.subTest("no new team is admitted while the Task is parked"):
             channel = Mock(cfg=dict(machine="m"), enabled=lambda: True)
             self.task["scope_evidence"] = "s"
             with self.assertRaisesRegex(Refused, "waits for its owner"):
                 admit(channel, self.state)
 
-    def test_a_failed_notice_is_tried_again_before_the_alert_is_queued(self):
-        self.exhaust()
+    def test_a_stop_the_governor_could_not_move_is_told_once_as_a_defect_and_a_failed_notice_is_tried_again(self):
+        from kit.runtime import stop_rulings
+        last = self.exhaust()
+        self.task["governorRulings"] = [dict(stage="stop", case=f"stop/task/{last['id']}/{n}", at=n, choice=stop_rulings.RESUME_TURNS)
+                                        for n in range(stop_rulings.RULINGS)]
         self.advance()
+        self.assertTrue(self.task["ownerDecision"]["defect"])
         self.post.side_effect = Refused("the Task's comments could not be read")
-        self.assertFalse(self.advance())
+        with patch("builtins.print"):
+            self.assertFalse(self.advance())
+            self.post.side_effect = None
+            self.assertTrue(self.advance())
+            self.assertFalse(self.advance())
+        self.assertIn("no answer is needed", self.post.call_args.args[2])
         self.ask.assert_not_called()
-        self.post.side_effect = None
-        self.assertTrue(self.advance())
-        self.assertTrue(self.advance())
-        self.assertEqual(self.ask.call_count, 1)
 
     def test_the_alert_is_one_line_names_real_routes_and_ends_when_the_task_moves(self):
         last = self.exhaust()
-        self.advance()
-        own = self.task["ownerDecision"]
+        own = self.task["ownerDecision"] = describe(self.state, 31, self.task, last, 1)
         case = packet(self.state, 31, self.task, own)
         self.assertEqual((case["action"], case["options"], case["category"]),
                          ("owner-stop/" + last["id"], [RESUME, HOLD], "implementation"))
@@ -302,8 +301,9 @@ class ParkTests(unittest.TestCase):
             self.exhaust()
             self.task["ownerDecision"] = dict(stage="conformance", resume="conformance", receipt="x")
             resume(self.state, 31, self.task)
-            self.exhaust()
-            with self.assertRaises(BudgetExhausted):
+            self.assertEqual(self.exhaust()["disposition"], "exhausted")
+            self.assertEqual(self.task["stage"], "owner-decision")
+            with self.assertRaises(Refused):
                 next_turn(self.state)
 
     def test_each_kind_of_stop_is_described_with_its_reason_resume_stage_and_whether_the_owner_is_asked(self):
@@ -319,8 +319,12 @@ class ParkTests(unittest.TestCase):
             ("a launch that failed on the last turn", dict(exhaustedLaunch="a" * 64), row("qa"),
              ("qa", "qa", True, "could not be launched")),
             ("a plan limit with no stopping turn", dict(approvedPlan=None), None, ("plan", "plan", True, "plan review used all its turns")),
-            ("an unanswered delivery gate keeps its own Alert", dict(gateDecision=dict(digest="g" * 64, reason="stage limit")),
-             row("qa"), ("completion", "completion", False, "delivery gate needs your decision: stage limit")),
+            ("a delivery gate the process holds is the Governor's to rule on, and a resumption measures the gates again",
+             dict(gateDecision=dict(digest="g" * 64, reason="stage limit")),
+             row("qa"), ("completion", "verify-task-completion", True, "its delivery gate is held and the process has no route left: stage limit")),
+            ("a hold the Governor already kept is not put to the Governor again",
+             dict(gateDecision=dict(digest="g" * 64, reason="outside scope", held="The Governor kept the delivery hold: Hold it")),
+             row("qa"), ("completion", "completion", False, "the Governor kept the delivery hold and nobody else is asked")),
             ("a hold the owner chose asks nothing more", dict(gateDecision=dict(digest="g" * 64, ownerAnswer="x")), row("qa"),
              ("completion", "completion", False, "you kept the delivery hold")),
         )

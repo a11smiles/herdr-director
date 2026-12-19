@@ -212,9 +212,10 @@ class OwnershipTests(unittest.TestCase):
         state["migrationInventory"]={"15":dict(pr=6,completionCheck=dict(next="merge"))}
         state["tasks"]["14"]=dict(stage="development",scope_evidence="x")
         got=occupied_issues(state,Terminals({"t5","t6"}))
-        self.assertEqual(got,{1,8,12,13,14,15})
-        state["directorHandoffs"]={"2":{"e":"already-finished"}}
-        self.assertNotIn(15,occupied_issues(state,Terminals({"t5","t6"})))
+        # the settled turn "e" on existing PR #6 seats nobody; its open lead does
+        self.assertEqual(got,{1,8,12,13,14})
+        state["actions"]["l"]=dict(status="acknowledged",epoch=2,issue=15,stage="issue-team",id="l")
+        self.assertIn(15,occupied_issues(state,Terminals({"t5","t6"})))
         with self.subTest("a repaired issue retains its slot until its publication is settled"):
             repair=dict(id="repair",epoch=1,issue=413,repairPr=440,status="settled",
                         terminal="qa-repair",repairPublication="pending")

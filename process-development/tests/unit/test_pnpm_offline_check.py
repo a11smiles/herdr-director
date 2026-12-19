@@ -1,3 +1,4 @@
+import runtime_loaded  # noqa: F401  (before anything here replaces a runtime name)
 import os
 from pathlib import Path
 import subprocess

@@ -6,7 +6,7 @@ import subprocess
 
 from .dispatch import Refused
 from .herdr import owned_session
-from .journal import Conflict
+from .journal import Conflict, turns
 from .worker_receipts import action_area
 
 
@@ -27,6 +27,11 @@ def cleanup_candidates(cfg,state,owner,run=subprocess.run):
     return sorted(found)
 
 
+def worker_images(cfg):
+    """The registered worker image and the ones it replaced: a worker that started before a rebuild keeps its image."""
+    return {cfg["workerImage"],*cfg.get("retiredWorkerImages",[])}
+
+
 def measured_container(cfg,receipt,run):
     def docker(*args):
         return run(["docker",*args],timeout=20,capture_output=True,text=True,check=True).stdout
@@ -39,7 +44,7 @@ def measured_container(cfg,receipt,run):
     info,=json.loads(docker("inspect","--type","container",ident))
     labels=info["Config"]["Labels"]
     grant=(action_area(cfg,receipt)/"grant").resolve()
-    if (info["Id"]!=ident or info["Image"]!=cfg["workerImage"] or labels.get("process.worker")!=receipt
+    if (info["Id"]!=ident or info["Image"] not in worker_images(cfg) or labels.get("process.worker")!=receipt
             or labels.get("process.worker.project")!=cfg["project"] or not info["State"]["Running"]
             or not any(m["Destination"]=="/run/process-grant" and m["RW"] is False and
                        Path(m["Source"]).resolve()==grant for m in info["Mounts"])):
@@ -48,7 +53,7 @@ def measured_container(cfg,receipt,run):
 
 
 def reap_worker(cfg,store,owner,receipt,*,observe=owned_session,run=subprocess.run,enabled=lambda:True):
-    for _ in range(8):
+    for _ in turns(store, 8):
         tip,state=store.read()
         if not enabled():raise Refused("project dispatch is paused")
         worker=observe(cfg,state,owner,receipt)

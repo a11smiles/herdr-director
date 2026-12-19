@@ -18,6 +18,10 @@ from .train_source import git
 from .tracker import query
 
 
+class Stale(Refused):
+    """The default branch or a member moved after the train was assembled: the assembly is made again."""
+
+
 def build_record(assembly,build,at):
     record = assembly["record"]
     if (not record["included"] or not build["passed"] or not build["checks"]
@@ -108,7 +112,7 @@ def check_publication_refs(binding,assembly,record):
     refs = {ref:sha for sha,ref in (line.split("\t") for line in lines)}
     if (refs.get(default)!=record["base"] or refs.get(branch) not in {assembly["refs"].get(branch),record["head"]}
             or any(refs.get(ref)!=sha for ref,sha in pulls.items())):
-        raise Refused("train publication refs changed since assembly")
+        raise Stale("train publication refs changed since assembly")
 
 
 def read_draft(binding,number,branch,head,read,*,require_draft=True):
@@ -171,7 +175,7 @@ def publish_build(binding,packet,storage,saved,slot,lock,*,read=query):
         raise Refused("train is under promotion or belongs to a different slot")
     ready = {r["pr"]:r["head"] for r in packet["prs"]}
     if any(ready.get(r["pr"])!=r["head"] for r in record["included"]):
-        raise Refused("a train participant left the Ready inventory")
+        raise Stale("a train participant left the Ready inventory")
     bundle = storage/saved["bundle"]
     if file_digest(bundle)!=saved["bundle"]:
         raise Refused("stored build bundle changed")
@@ -181,7 +185,7 @@ def publish_build(binding,packet,storage,saved,slot,lock,*,read=query):
         directory = Path(tmp)
         ref = "refs/heads/"+branch
         if git(root,"rev-parse","HEAD")!=record["base"]:
-            raise Refused("default branch advanced before train publication")
+            raise Stale("default branch advanced before train publication")
         git(root,"-c","fetch.fsckObjects=true","fetch","--no-tags",bundle,"refs/process/assembled:"+ref)
         body = directory/"record.json"
         body.write_bytes(canonical(record))

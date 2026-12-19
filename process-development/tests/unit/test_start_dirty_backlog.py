@@ -5,11 +5,10 @@ Each case damages the rehearsal board in one way a real project shows, types `st
 import hashlib
 import json
 from pathlib import Path
-import tempfile
 import unittest
 
 import kit
-from rehearsal_fixture import Rehearsal
+from rehearsal_fixture import Rehearsal, short_root
 
 SOURCE = Path(list(kit.__path__)[0])
 START = SOURCE.parent / "director/bin/director-start"
@@ -39,9 +38,10 @@ def unreadable(board):
 
 class DirtyStart(unittest.TestCase):
     def start(self, **options):
-        temp = tempfile.TemporaryDirectory(dir="/tmp", ignore_cleanup_errors=True)
+        temp = short_root()
         self.addCleanup(temp.cleanup)
         rh = Rehearsal(temp.name, SOURCE).install(managed=True, **options)
+        self.addCleanup(rh.end_strays)
         rh.serve()
         self.addCleanup(rh.stop)
         reply = rh.run([START, "--claude-prompt"], {}, cwd=rh.project, input=json.dumps(dict(prompt="start", cwd=str(rh.project))))

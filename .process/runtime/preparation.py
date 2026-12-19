@@ -221,9 +221,10 @@ def preparation_reviews(cfg,store,binding,selected,enabled,capacity,*,task=None,
                     continue
             row=(assess or assess_requirement)(cfg,store,binding,n,enabled,capacity)
             compact={k:row[k] for k in ("requirement","ready","next","receipt","gaps","questionRoutes") if k in row}
-            if row.get("requirementSplit"):
-                compact["siblings"]=(split_filing or transfer)(cfg,store,binding,n,row["receipt"],enabled)
-                compact["next"]="verify-sibling-hierarchy"
+            # A Requirement that exists is never split: a partition an assessment offers is not filed. One whose
+            # siblings were already being filed when this rule came is finished above.
+            if row.get("notes"):
+                compact["notes"]=row["notes"]
             if row.get("taskProposals"):
                 compact["filedTasks"]=(filing or file_missing_tasks)(cfg,store,binding,n,row["receipt"],enabled)
                 compact["next"]="verify-filed-coverage"

@@ -21,7 +21,7 @@ from kit.runtime.plans import read_plan
 class OwnerAlertTests(unittest.TestCase):
     def test_one_real_alert_survives_restart_and_keeps_the_answer_private(self):
         source = Path(__file__).resolve().parents[2]
-        with tempfile.TemporaryDirectory(dir="/tmp",prefix="owner-alert-") as tmp:
+        with tempfile.TemporaryDirectory(dir=os.environ.get("PROCESS_TEST_SHORT") or "/tmp",prefix="owner-alert-") as tmp:
             root = Path(tmp)
             env = dict(os.environ,HOME=tmp,HC_SESSION="owner-alert",HC_SOCKET=str(root/"hc"))
             env.pop("HC_TERMINAL_ID",None)
@@ -146,8 +146,13 @@ class OwnerAlertTests(unittest.TestCase):
                 proposal=root/"decision.json"
                 proposal.write_text(json.dumps(dict(criterion=criterion,options=["stage the rollout","single rollout"])))
                 def high(case):
-                    return dict(ruling=dict(case,actor="codex-governor",model="gpt-6.2-astra",impact="high",
-                                            impactEvidence=criterion,indeterminate=False),signature="fixture")
+                    # The first reading rates the impact high; the ruling then finds that the options differ in what
+                    # the criterion delivers, which alone is the owner's to answer.
+                    answer=(dict(impact="high",impactEvidence=criterion) if case["risk"]=="unknown" else
+                            dict(choice="ask-the-owner-a-product-difference",criterion=criterion,nextActor="developer",
+                                 closure="A staged rollout reaches users in two steps.",decidingEvidence=criterion))
+                    return dict(ruling=dict(case,actor="codex-governor",model="gpt-6.2-astra",indeterminate=False,**answer),
+                                signature="fixture")
                 model=Mock(side_effect=high)
                 with subprocess.Popen([cmd,"choice",proposal],env=worker_env,stdout=subprocess.PIPE,text=True) as cli:
                     try:
@@ -160,7 +165,7 @@ class OwnerAlertTests(unittest.TestCase):
                     finally:
                         if cli.poll() is None:
                             cli.kill()
-                self.assertEqual(referral["route"],"owner")
+                self.assertEqual((referral["route"],referral["product"]),("owner",True))
                 alert=advance_question(cfg,store,referral["question"],run)
                 for _ in range(80):
                     if "Type a number" in hc("read",alert["terminal"]):
@@ -183,7 +188,7 @@ class OwnerAlertTests(unittest.TestCase):
                 restored=json.loads(subprocess.check_output([cmd,"decision",referral["request"]],env=worker_env,text=True))
                 self.assertEqual(restored,decision)
                 self.assertEqual(store.state["questions"],original_questions)
-                model.assert_called_once()
+                self.assertEqual(model.call_count,2,"the first reading and the ruling, once each")
             finally:
                 if (root/"hc").exists():
                     hc("server","stop")

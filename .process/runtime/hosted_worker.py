@@ -1,4 +1,5 @@
 """Connect the authenticated harness to one disconnected worker over Docker exec stdio."""
+import fcntl
 import hashlib
 import json
 from contextlib import contextmanager, nullcontext
@@ -8,14 +9,26 @@ from pathlib import Path
 import pwd
 import re
 import secrets
+import shlex
 import shutil
 import sqlite3
+import stat
 import subprocess
 import sys
 import tempfile
 import threading
 import time
 import uuid
+try:
+    from .seat_yield import fault
+except ImportError:
+    # The host supervisor runs this file by its path, outside the package: the same words are made here.
+    def fault(error):
+        import traceback
+        frames = traceback.extract_tb(error.__traceback__)
+        place = f"{Path(frames[-1].filename).name}:{frames[-1].lineno} in {frames[-1].name}" if frames else "an unknown place"
+        missed = " " + " ".join(str(error).split())[:80] if isinstance(error, LookupError) and str(error) else ""
+        return f"{type(error).__name__}{missed} at {place}"
 
 
 # A stored conversation past this size has been compacted several times by its harness; the role starts again from a
@@ -123,7 +136,7 @@ def save_conversation(plan, tmp, cwd, env):
     store.mkdir(parents=True,mode=0o700,exist_ok=True)
     rollout = None
     if plan["harness"]=="claude":
-        files = sorted(project_folder(Path(tmp)/".claude",cwd).glob("*.jsonl"),key=lambda file:file.stat().st_mtime)
+        files = sorted(project_folder(claude_home(tmp,env),cwd).glob("*.jsonl"),key=lambda file:file.stat().st_mtime)
         if not files or files[-1].is_symlink():
             return None
         source = files[-1]
@@ -314,6 +327,26 @@ def codex_endpoint(docker, container, outage=None):
             thread.join()
 
 
+def claude_binary(env=None, *, run=subprocess.run):
+    """The user's own Claude, by absolute path: the first file `type -a claude` names in the user's login shell, as a
+    terminal Herdr opens would find it; else ~/.local/bin/claude. The supervisor's inherited PATH never chooses it."""
+    env = os.environ if env is None else env
+    try:
+        shell = env.get("SHELL") or pwd.getpwuid(os.getuid()).pw_shell or "/bin/sh"
+        found = run([shell,"-lic","type -a claude"],capture_output=True,text=True,timeout=20,stdin=subprocess.DEVNULL)
+        for line in found.stdout.splitlines():
+            # "claude is /path/to/claude"; an alias or a function names no file and is passed by.
+            path = line.strip().rsplit(" ",1)[-1]
+            if Path(path).is_absolute() and os.access(path,os.X_OK) and Path(path).name=="claude":
+                return path
+    except (OSError,subprocess.SubprocessError,KeyError,TypeError):
+        pass
+    own = Path(env.get("HOME") or Path.home())/".local/bin/claude"
+    if own.is_file() and os.access(own,os.X_OK):
+        return str(own)
+    return "claude"
+
+
 def provider_command(harness, model, brief, docker, container, *, endpoint=None, interactive=False, director=False):
     if not Path(docker).is_absolute() or not re.fullmatch(r"[a-f0-9]{64}",container):
         raise ValueError("an absolute Docker executable and immutable container ID are required")
@@ -325,8 +358,17 @@ def provider_command(harness, model, brief, docker, container, *, endpoint=None,
     if harness == "claude":
         config = json.dumps({"mcpServers":{"worker":server}})
         mode = [] if interactive else ["-p","--no-session-persistence","--output-format","stream-json","--verbose"]
-        return ["claude","--dangerously-skip-permissions",*mode,"--setting-sources","","--settings",
-                '{"disableAllHooks":true,"disableClaudeAiConnectors":true,"skipDangerousModePermissionPrompt":true}',
+        settings = {"disableAllHooks":True,"disableClaudeAiConnectors":True,"skipDangerousModePermissionPrompt":True}
+        if interactive and identity_folder(harness,os.environ) is not None:
+            # With the account's own folder Claude starts fast enough to send its first message before the worker
+            # tool has connected, and a first message without the tool ends the turn. This one start-up step, the
+            # only hook a worker has, makes the same connection itself and so outlasts Claude's own.
+            listing = shlex.quote(json.dumps({"jsonrpc":"2.0","id":1,"method":"tools/list"}))
+            wait = (f"printf '%s\\n' {listing} | {shlex.join([str(docker),*args])} >/dev/null 2>&1; sleep 1")
+            settings = {**settings,"disableAllHooks":False,
+                        "hooks":{"SessionStart":[{"hooks":[{"type":"command","command":wait,"timeout":30}]}]}}
+        return [claude_binary(),"--dangerously-skip-permissions",*mode,"--setting-sources","","--settings",
+                json.dumps(settings,separators=(",",":")),"--no-chrome",
                 "--strict-mcp-config","--mcp-config",config,"--tools","","--allowedTools","mcp__worker__workspace",
                 *(["--disable-slash-commands"] if not interactive else []),*selection,"--",prompt]
     if harness == "copilot":
@@ -434,6 +476,13 @@ def interactive_metrics(grant,home,harness,cwd,env,stopped):
                     if file.suffix!=".jsonl" or not file.is_relative_to(original):
                         raise ValueError("native transcript is outside the assigned session store")
                     shutil.copyfile(file,logs/file.name)
+            if harness=="claude" and claude_home(home,env)!=home/".claude":
+                # The session log is in the account's folder. Only this controller's own is copied to be measured.
+                logs=project_folder(home/".claude",cwd)
+                logs.mkdir(parents=True,exist_ok=True)
+                for file in project_folder(claude_home(home,env),cwd).glob("*.jsonl"):
+                    if not file.is_symlink():
+                        shutil.copyfile(file,logs/file.name)
             script="require(process.argv[1]).collect(process.argv[2],process.argv[3]).then(r=>console.log(JSON.stringify(r)))"
             run=subprocess.run(["node","-e",script,monitor,home,harness],capture_output=True,timeout=20,check=True)
             record=json.loads(run.stdout)
@@ -509,8 +558,158 @@ def base_environment(harness):
     return env
 
 
-def trust_controller_home(harness, env, tmp, cwd, interactive):
-    """Copilot and Claude trust only the freshly-created, private controller session folder."""
+SLOTS = "process-hosted-claude"  # the session folders' parent while they lived in the temporary folder
+HELD = "hosted-slots"  # the same beneath the installed state folder
+HOLDER = ".holder"
+SLOT_SESSIONS = r"-(?:process-hosted-claude|hosted-slots)-slot-\d+-session$"  # Claude's own name for a slot's sessions
+
+
+def state_home():
+    """The installed process home's state folder when this supervisor runs from a kit beneath it, else None. The
+    system empties the temporary folder of files nothing has read for a few days whoever still holds them, so an
+    installed worker keeps its folders here; a run from a checkout or from the tests keeps to the temporary folder."""
+    home = Path(pwd.getpwuid(os.getuid()).pw_dir).resolve()/".process"/"state"
+    return home if home in Path(__file__).resolve().parents else None
+
+
+def private_folder(folder):
+    folder.mkdir(mode=0o700,exist_ok=True)
+    found = os.lstat(folder)
+    if not stat.S_ISDIR(found.st_mode) or found.st_uid!=os.getuid() or found.st_mode&0o022:
+        raise RuntimeError(f"the hosted worker folder {folder.name} is not this user's private folder")
+    return folder
+
+
+def hosted_folder(home=None):
+    """Where a turn's own folder is made: beneath the installed state folder, else None for the temporary folder."""
+    home = state_home() if home is None else home
+    return None if home is None else private_folder(Path(home)/"hosted")
+
+
+def claude_home(tmp, env):
+    """The config folder this turn's Claude runs with: the selected account's own, else the private one in `tmp`."""
+    return Path(env.get("CLAUDE_CONFIG_DIR") or Path(tmp)/".claude")
+
+
+def identity_folder(harness, env):
+    """The selected account's Claude config folder the supervisor was started with, or None for the default account."""
+    folder = env.get("CLAUDE_SECURESTORAGE_CONFIG_DIR") if harness=="claude" else None
+    return Path(folder) if folder and Path(folder).is_absolute() and Path(folder).is_dir() else None
+
+
+def slots_folder(home=None):
+    """The one folder every hosted Claude of a selected account works beneath. Claude records trust by folder and a
+    trusted folder covers what is under it, so this one entry serves every worker. A worker started before the
+    folders moved keeps the one it holds in the temporary folder; the two never meet."""
+    home = state_home() if home is None else home
+    try:
+        return private_folder(Path(tempfile.gettempdir()).resolve()/SLOTS if home is None else Path(home)/HELD)
+    except RuntimeError:
+        raise RuntimeError("the hosted Claude session folder is not this user's private folder") from None
+
+
+def process_started(pid, *, run=subprocess.run):
+    """When the process started, as ps prints it, or None when it is gone."""
+    try:
+        reply = run(["ps","-o","lstart=","-p",str(pid)],capture_output=True,text=True,timeout=15,env=dict(os.environ,LC_ALL="C"))
+    except (OSError,subprocess.SubprocessError):
+        return None
+    return " ".join(reply.stdout.split()) or None
+
+
+def slot_holder(slot, *, started=process_started):
+    """The other live process recorded as holding the slot, or None. The record names a process and when it started,
+    so the number of one that ended, given to a new process, holds nothing."""
+    try:
+        record = json.loads((Path(slot)/HOLDER).read_text())
+        pid,begun = int(record["pid"]),record["started"]
+    except (OSError,ValueError,KeyError,TypeError):
+        return None
+    if pid==os.getpid() or not begun or started(pid)!=begun:
+        return None
+    return pid
+
+
+@contextmanager
+def session_slot(parent):
+    """A working folder no other running worker holds, reused once it is free: Claude keeps a record for every
+    folder it runs in, so a new folder for each turn would grow the account's own configuration without end. A slot
+    is held twice over: by a lock on its lock file, and by a record of the live process that took it. A lock file
+    that was removed under its holder is made again unlocked, and the record alone still keeps the slot."""
+    for number in range(1,1000):
+        slot = Path(parent)/f"slot-{number}"
+        slot.mkdir(mode=0o700,parents=True,exist_ok=True)
+        handle = open(slot/".lock","a")
+        try:
+            fcntl.flock(handle,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except OSError:
+            handle.close()
+            continue
+        if slot_holder(slot) is not None:
+            handle.close()
+            continue
+        record = slot/HOLDER
+        try:
+            fresh = slot/f"{HOLDER}.{os.getpid()}"
+            fresh.write_text(json.dumps(dict(pid=os.getpid(),started=process_started(os.getpid()))))
+            fresh.replace(record)
+            cwd = slot/"session"
+            shutil.rmtree(cwd,ignore_errors=True)
+            cwd.mkdir(mode=0o700)
+            yield cwd
+        finally:
+            shutil.rmtree(slot/"session",ignore_errors=True)
+            record.unlink(missing_ok=True)
+            handle.close()
+        return
+    raise RuntimeError("no hosted Claude session folder is free")
+
+
+def trust_slots(home, parent):
+    """Record once, in the account's own .claude.json, that the session folder is trusted. Claude has no flag for it:
+    a worker in an unrecorded folder stops at the trust question. Nothing else in the file is changed, the entry is
+    only ever added, and the file is replaced whole only if it has not changed since it was read."""
+    path, key = Path(home)/".claude.json", str(parent)
+    for _ in range(5):
+        before = path.stat()
+        data = json.loads(path.read_text())
+        if not isinstance(data,dict) or not isinstance(data.setdefault("projects",{}),dict):
+            raise ValueError("the account's Claude configuration is not in the expected shape")
+        entry = data["projects"].setdefault(key,{})
+        if not isinstance(entry,dict):
+            raise ValueError("the account's Claude configuration is not in the expected shape")
+        if entry.get("hasTrustDialogAccepted") is True:
+            return False
+        entry["hasTrustDialogAccepted"] = True
+        fresh = path.with_name(f".claude.json.process-{os.getpid()}")
+        try:
+            fresh.write_text(json.dumps(data,indent=2))
+            fresh.chmod(stat.S_IMODE(before.st_mode))
+            after = path.stat()
+            if (after.st_mtime_ns,after.st_size,after.st_ino)==(before.st_mtime_ns,before.st_size,before.st_ino):
+                fresh.replace(path)
+                return True
+        finally:
+            fresh.unlink(missing_ok=True)
+        time.sleep(.2)
+    raise RuntimeError("the account's Claude configuration kept changing; the session folder could not be trusted")
+
+
+def forget_sessions(home, cwd):
+    """Remove what this turn's Claude left in the account's folder for its session folder: the transcripts, which the
+    process keeps in its own store, and their per-session folders."""
+    folder = project_folder(home,cwd)
+    if folder.is_symlink() or not folder.is_dir() or not re.search(SLOT_SESSIONS,folder.name):
+        return
+    for log in folder.glob("*.jsonl"):
+        for name in ("session-env","file-history","todos"):
+            shutil.rmtree(Path(home)/name/log.stem,ignore_errors=True)
+    shutil.rmtree(folder,ignore_errors=True)
+
+
+def trust_controller_home(harness, env, tmp, cwd, interactive, *, director=False):
+    """Copilot trusts only the freshly-created, private controller session folder. Claude runs with the selected
+    account's own config folder, as the Director Herdr starts does; the default account keeps a private one."""
     if harness=="copilot":
         env["COPILOT_HOME"]=str(Path(tmp)/".copilot")
         if interactive:
@@ -519,6 +718,18 @@ def trust_controller_home(harness, env, tmp, cwd, interactive):
             home.mkdir(mode=0o700)
             (home/"config.json").write_text(json.dumps({"trusted_folders":[str(cwd.resolve())]}))
     if harness=="claude":
+        account=identity_folder(harness,env)
+        if account is not None:
+            # The account's own folder is what signs the session in and what its usage is counted against. The
+            # owner's settings, hooks, connectors, memory files and auto-memory there stay out of a worker.
+            env["CLAUDE_CONFIG_DIR"]=str(account)
+            env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"]="1"
+            if not director:
+                env["CLAUDE_CODE_DISABLE_CLAUDE_MDS"]="1"
+            env["PROCESS_HOSTED_SESSIONS"]=str(project_folder(account,cwd))
+            trust_slots(account,cwd.resolve().parents[1])
+            forget_sessions(account,cwd)
+            return
         # Keep native credential lookup in the operator's existing scope. Trust and
         # onboarding belong to the private controller home, never the user's settings.
         env.setdefault("CLAUDE_SECURESTORAGE_CONFIG_DIR",env.get("CLAUDE_CONFIG_DIR",""))
@@ -579,7 +790,7 @@ def converse(plan, harness, model, docker, ident, url, grant, tmp, cwd, env, *, 
     try:
         meta,reason = resumable(plan,env)
     except Exception as error:  # the stored conversation is only ever an optimisation
-        meta,reason = None,"the stored conversation could not be read ("+type(error).__name__+")"
+        meta,reason = None,"the stored conversation could not be read ("+fault(error)+")"
     if harness=="codex":
         # Codex records the directory a session ran in; one stable private directory per conversation keeps a
         # resumed session in the place it expects.
@@ -590,9 +801,9 @@ def converse(plan, harness, model, docker, ident, url, grant, tmp, cwd, env, *, 
             cwd,meta,reason = Path(tmp)/"session",None,"the conversation folder could not be made"
     if meta:
         try:
-            restore_conversation(plan,meta,Path(tmp)/".claude",cwd)
+            restore_conversation(plan,meta,claude_home(tmp,env),cwd)
         except (OSError,ValueError,KeyError,TypeError) as error:
-            meta,reason = None,"the stored conversation could not be restored ("+type(error).__name__+")"
+            meta,reason = None,"the stored conversation could not be restored ("+fault(error)+")"
     status = None
     if meta:
         say(f"resuming {meta['session']} for {plan['role']} on issue {plan['issue']}")
@@ -614,7 +825,7 @@ def converse(plan, harness, model, docker, ident, url, grant, tmp, cwd, env, *, 
         if kept:
             result.update(session=kept["session"],sha256=kept["sha256"],bytes=kept["bytes"],turns=kept["turns"])
     except Exception as error:
-        say(f"not kept for {plan['role']} on issue {plan['issue']}: {type(error).__name__}")
+        say(f"not kept for {plan['role']} on issue {plan['issue']}: {fault(error)}")
     try:
         record = Path(grant).parent/"conversation-result.json"
         record.write_text(json.dumps(result))
@@ -637,9 +848,15 @@ def supervise(mode, harness, model, grant, image, options):
     docker = shutil.which("docker")
     if not docker or not re.fullmatch(r"sha256:[a-f0-9]{64}",image):
         raise ValueError("an installed Docker executable and registered worker image are required")
-    with tempfile.TemporaryDirectory(prefix="process-hosted-") as tmp:
-        cwd = Path(tmp)/"session"
-        cwd.mkdir(mode=0o700)
+    import runpy
+    cleanup = runpy.run_path(str(Path(__file__).with_name("temp_cleanup.py")))
+    account = identity_folder(harness,os.environ)
+    # A closed terminal or a stop request leaves through the same exit as a finished turn: the worker container is
+    # released and this folder is removed.
+    with tempfile.TemporaryDirectory(prefix="process-hosted-",dir=hosted_folder()) as tmp, cleanup["ending_on_signals"](), \
+            (session_slot(slots_folder()) if account is not None else nullcontext(Path(tmp)/"session")) as cwd:
+        cleanup["claim"](tmp)
+        cwd.mkdir(mode=0o700,exist_ok=True)
         cid = Path(tmp)/"cid"
         # Docker keeps stdin open for cat. Losing the host supervisor closes this pipe.
         holder = subprocess.Popen([docker,"run","--cidfile",str(cid),*options,image,"/bin/cat"],
@@ -653,7 +870,7 @@ def supervise(mode, harness, model, grant, image, options):
                     env.update(CODEX_EXEC_SERVER_URL="none",PROCESS_WORKER_MCP_TOKEN=token)
                 director = mode=="director"
                 interactive = director or sys.stdin.isatty()
-                trust_controller_home(harness,env,tmp,cwd,interactive)
+                trust_controller_home(harness,env,tmp,cwd,interactive,director=director)
                 if director:
                     install_director_instructions(harness,cwd,grant)
                 plan = conversation_plan(grant,harness,model) if interactive and not director else None
@@ -663,8 +880,17 @@ def supervise(mode, harness, model, grant, image, options):
                 if interactive:
                     return run_interactive(cmd,harness,director,grant,tmp,cwd,env)
                 return run_headless(cmd,grant,harness,cwd,env)
+        except SystemExit:
+            # Stopped before the turn ended: its transcript leaves the temporary home before the home is removed.
+            try:
+                cleanup["keep_conversations"](tmp,Path(grant).parent/"recovered-conversations")
+            except Exception:
+                pass
+            raise
         finally:
             release_holder(holder)
+            if account is not None:
+                forget_sessions(account,cwd)
 
 
 if __name__ == "__main__":

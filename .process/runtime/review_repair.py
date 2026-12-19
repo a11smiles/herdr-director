@@ -2,7 +2,9 @@
 from pathlib import Path
 import hashlib
 import json
+import re
 import sys
+import time
 
 from .authority import canonical
 from .dispatch import Refused, check_epoch
@@ -12,6 +14,12 @@ from .migration import linked_pull_inventory
 from .plans import read_plan, save_bytes
 from .iteration import selected_iteration
 from .tracker import query,selection_queue,status_queue
+from .seat_yield import fault
+
+
+# What QA's record says about a criterion's box. A developer sent back to correct a delivered change builds from the
+# written criteria; whether QA ticked or recorded a box is settled when QA reviews the corrected head.
+TICK_RECORD = re.compile(r"criterion \d+ (isn't ticked|is ticked but QA didn't record it|was ticked by |changed after QA ticked it)")
 
 
 class RepairCriteriaMissing(Refused):
@@ -106,11 +114,21 @@ def repair_cause(state,issue,cause):
 
 def conflict_reference(storage, rejection):
     from .task_source import validate_source
+    # A drop made when a promotion rebuilt its train is recorded with the promotion's evidence, not the build's.
+    storage = Path(storage)
+    if not (storage/rejection["record"]).exists():
+        storage = storage.with_suffix(".matrix-evidence")
     packet = json.loads(read_plan(storage, rejection["record"]))
     record = packet.get("record", packet)
     if record["train"] != rejection["train"]:
         raise Refused("repair comparison belongs to a different train")
     return validate_source(dict(ref="refs/heads/"+record["train"], revision=record["head"]))
+
+
+def granted_files(state,number):
+    """The files a Governor ruling added to this pull request's repair scope."""
+    from .referral import granted
+    return granted(state.get("migrationInventory",{}).get(str(number)))
 
 
 def reserve_repair_files(binding, state, issue, rejection, epoch):
@@ -141,10 +159,13 @@ def prepare_repair_checkout(cfg, action):
             or (pulls[0]["headRepository"] or "").casefold()!=cfg["project"].casefold()):
         raise Refused("repair checkout requires the registered task's current PR head")
     criterion_repair = bool(action.get("qaRejection") or action.get("deliveryRejection") or action.get("conformanceRejection")
-                            or action.get("securityRejection") or action.get("ciRejection") or action.get("baseMerge"))
+                            or action.get("securityRejection") or action.get("ciRejection") or action.get("baseMerge")
+                            or action.get("threadRejection"))
     task = task_evidence(binding, action["issue"], action["repairPr"], action["inputHead"], require_ticked=not criterion_repair)
-    if task["criterionProblems"] or not task["criteria"]:
-        raise RepairCriteriaMissing("repair requires the linked Task's written acceptance criteria")
+    problems = [text for text in task["criterionProblems"] if not (criterion_repair and TICK_RECORD.match(text))]
+    if problems or not task["criteria"]:
+        raise RepairCriteriaMissing("repair requires the linked Task's written acceptance criteria: "
+                                    + ("; ".join(problems) if problems else "none are written"))
     pinned = materialize_source(cfg, dict(ref=f"refs/pull/{action['repairPr']}/head", revision=action["inputHead"]))
     if criterion_repair:
         return dict(root=pinned["repository"],branch=pulls[0]["branch"],criteria=[row["text"] for row in task["criteria"]])
@@ -198,7 +219,12 @@ def delegate_criterion_repair(channel,issue,verdict):
     security=verdict["stage"]=="security"
     storage=Path(cfg["witness"]).with_suffix({ "delivery-review":".review-evidence","security":".pr-evidence",
                 "native-review":".native-reviews","qa":".qa-evidence"}[verdict["stage"]])
-    report=json.loads(read_plan(storage,verdict["assessment"]))
+    try:
+        report=json.loads(read_plan(storage,verdict["assessment"]))
+    except (OSError,ValueError) as error:
+        # A report the process stored and cannot read is named: a crash here would repeat on every pass.
+        raise Refused(f"the stored {verdict['stage']} report {str(verdict.get('assessment'))[:12]} of pull request "
+                      f"#{pull.get('pr')} cannot be read ({fault(error)}), so its repair cannot be assigned") from error
     if native:
         from .native_review_worker import verify_verdict
         from .native_review_permits import stopped_native
@@ -253,11 +279,18 @@ def delegate_criterion_repair(channel,issue,verdict):
         raise Refused("QA correction requires the approved plan's file scope")
     if not files:
         raise Refused("QA correction requires the PR's changed files")
-    paths=resource_scope(dict(files=files,sql=False,heavy=False))["files"]
+    paths=resource_scope(dict(files=sorted({*files,*granted_files(state,issue)}),sql=False,heavy=False))["files"]
     from .scope_intake import commit_instructions,delivery_lane
     lane=delivery_lane(cfg,pull)
     kind="conformance" if native else "delivery" if delivery else "security" if security else "qa"
     cause=repair_cause(state,issue,kind+"-correction/"+verdict["id"])
+    try:
+        # Review comments on the same head are answered in this turn: they never cost a turn of their own.
+        rider=thread_rider(cfg,binding,state,issue,pull)
+    except (Refused,OSError,KeyError,TypeError,ValueError) as error:
+        rider=None
+        print(f"Existing PR #{pull['pr']} review comments not added to its correction: {fault(error)}: {error}",
+              file=sys.stderr,flush=True)
     def admit(live,number,stage,reason,epoch):
         prior=live["migrationInventory"][str(number)]
         if (not channel.enabled() or live["owner"]!=state["owner"] or rejected_criterion(live,number,prior)!=verdict):
@@ -268,6 +301,8 @@ def delegate_criterion_repair(channel,issue,verdict):
         action[kind+"Rejection"]=verdict["id"]
         action.update(repairPr=prior["pr"],inputHead=prior["head"],
                       criteria=criteria,approvedRepairFiles=paths,repairFiles=claims,deliveryLane=lane)
+        if rider and prior["head"]==pull["head"]:
+            action["threadRejection"]=rider[0]
         return action
     def send(action):
         source=verified_repair_source(cfg,action)
@@ -282,11 +317,17 @@ def delegate_criterion_repair(channel,issue,verdict):
                "report: hosted CI and independent QA run it. Settle referred-to-owner only when a finding cannot be "
                "corrected inside the file scope at all, with a report that names it and the reason. A check, tool, SDK, service or network "
                "missing from this worker is never that case: deliver what you corrected and settle approved.")
+        riding=rider if action.get("threadRejection") else None
+        if riding:
+            brief+=riding[2]
+        from .referral import BRIEF as referral_brief
+        brief+=referral_brief
         brief+=commit_instructions(action.get("deliveryLane"),issue)
         command=launch_argv(spec["harness"],spec["role"],brief,spec.get("model"))
         return send_reviewer(cfg,store,channel.enabled,source,action["inputHead"],spec,command,
                              {"packet.json":canonical({"deliveryReview" if delivery else kind:report,
-                                                       "files":paths,"plan":gate.get("plan")})},action,writable=True)
+                                                       "files":paths,"plan":gate.get("plan"),
+                                                       **({"threads":riding[1]} if riding else {})})},action,writable=True)
     return deliver(store,issue,"development",cause,state["epoch"],send,admit=admit)
 
 
@@ -327,7 +368,7 @@ def outside_ci_failure(channel,binding,issue,pr,head,*,settle=None,clock=None):
         outcome=(settle or outside_failure)(binding,pr,head,reran=channel.__dict__.setdefault("ciReruns",set()),
                                            extra=1 if measured.get("landed") and measured.get("head")==head else 0)
     except (Refused,OSError,KeyError,TypeError,ValueError,subprocess.SubprocessError) as error:
-        print(f"Existing PR #{pr} failed checks not measured: {type(error).__name__}: {error}",file=sys.stderr,flush=True)
+        print(f"Existing PR #{pr} failed checks not measured: {fault(error)}: {error}",file=sys.stderr,flush=True)
         return None
     debt=(outcome or {}).get("debt") or []
     now=int((clock or time.time)())
@@ -401,7 +442,7 @@ def delegate_ci_repair(channel,issue,*,logs=failed_check_logs):
         return settled
     gate=pull.get("planGate") or {}
     files=gate["files"] if gate.get("approved") and gate.get("files") else correction_scope(pull_files(binding,pull["pr"]))
-    paths=resource_scope(dict(files=files,sql=False,heavy=False))["files"]
+    paths=resource_scope(dict(files=sorted({*files,*granted_files(state,issue)}),sql=False,heavy=False))["files"]
     criteria=[row["text"] for row in task_evidence(binding,issue,pull["pr"],pull["head"],require_ticked=False)["criteria"]]
     report=dict(issue=issue,pr=pull["pr"],head=pull["head"],checks=logs(binding,pull["pr"]))
     digest=save_bytes(Path(cfg["witness"]).with_suffix(".pr-evidence"),canonical(report))
@@ -431,10 +472,159 @@ def delegate_ci_repair(channel,issue,*,logs=failed_check_logs):
                "report. Settle referred-to-owner only when a failure cannot be corrected inside the file scope at "
                "all, with a report that names it and the reason. A check, tool, SDK, service or network "
                "missing from this worker is never that case: deliver what you corrected and settle approved.")
+        from .referral import BRIEF as referral_brief
+        brief+=referral_brief
         brief+=commit_instructions(action.get("deliveryLane"),issue)
         command=launch_argv(spec["harness"],spec["role"],brief,spec.get("model"))
         return send_reviewer(cfg,store,channel.enabled,source,action["inputHead"],spec,command,
                              {"packet.json":canonical({"ci":report,"files":paths})},action,writable=True)
+    return deliver(store,issue,"development",cause,state["epoch"],send,admit=admit)
+
+
+THREAD_CAUSE="thread-correction/"
+
+
+def thread_correction(state,issue,entry):
+    """The published correction of review comments that produced this existing PR's head, or None."""
+    for receipt in reversed(state.get("stages",{}).get(f"{issue}/development",[])):
+        row=state["actions"][receipt]
+        if (row.get("threadRejection") and row.get("repairPublication")=="published"
+                and (row.get("repairPr"),row.get("head"))==(entry.get("pr"),entry.get("head"))):
+            return row
+    return None
+
+
+def owed_threads(state,issue,entry):
+    """Whether this existing PR head fails its completion on review comments nobody answered. They are the
+    developer's correction. A head that already is that correction waits for the process to resolve them."""
+    from .review_threads import recorded
+    check=entry.get("completionCheck") or {}
+    answered=thread_correction(state,issue,entry)
+    if entry.get("next")!="resume-existing-pr" or not entry.get("pr") or not entry.get("head"):
+        return False
+    measured=(check.get("next")=="resolve-existing-pr-gates" and "threads" in check.get("failed",[])
+              and (check.get("pr"),check.get("head"))==(entry.get("pr"),entry.get("head")))
+    # The comments the process read on this head are owed whatever stage the PR is in, measured or not.
+    # Comments that are still open after the process resolved this head's answers arrived later: they are owed again.
+    return bool((measured or recorded(state,entry["pr"],entry["head"]))
+                and (answered is None or "threadsResolved" in answered))
+
+
+def thread_turn_due(state,issue,entry):
+    """Whether this existing PR head has review comments and no developer has been sent them yet. Such a head is
+    not parked and takes a seat for that one turn, also when its merge was referred or its budget is used up."""
+    return bool(owed_threads(state,issue,entry) and not any(
+        row.get("threadRejection") and (row.get("repairPr"),row.get("inputHead"))==(entry["pr"],entry["head"])
+        for row in (state["actions"][r] for r in state.get("stages",{}).get(f"{issue}/development",[]))))
+
+
+def merge_referred(state,issue,entry):
+    """Whether the developer referred the merge of this head with the default branch to the owner."""
+    history=state.get("stages",{}).get(f"{issue}/development",[])
+    last=state["actions"][history[-1]] if history else {}
+    return bool(last.get("baseMerge") and last.get("disposition")=="referred-to-owner"
+                and (last.get("repairPr"),last.get("inputHead"))==(entry.get("pr"),entry.get("head")))
+
+
+def thread_rider(cfg,binding,state,issue,pull,*,comments=None,inspect=None):
+    """(digest, numbered comments, brief text) that adds this head's review comments to another correction of the
+    same head, so one development turn answers both. None when no comment is owed."""
+    from .gate_findings import thread_comments
+    from .pull_review import inspect_pull
+    from .review_threads import ANSWER_FORMS
+    if not owed_threads(state,issue,pull):
+        return None
+    threads=(comments or thread_comments)(binding,(inspect or inspect_pull)(binding,pull["pr"],pull["head"])["unresolved"])
+    if not threads:
+        return None
+    numbered=[dict(row,number=index) for index,row in enumerate(threads,1)]
+    digest=save_bytes(Path(cfg["witness"]).with_suffix(".pr-evidence"),canonical(dict(
+        gate="threads",issue=issue,pr=pull["pr"],head=pull["head"],checks=[],threads=threads,numbered=True)))
+    return digest,numbered,(" The PR also has review comments nobody resolved. packet.json lists each under threads "
+                            "with its number, file, line, author and text. Answer every one in the same commit. "
+                            +ANSWER_FORMS)
+
+
+def delegate_thread_repair(channel,issue,*,comments=None):
+    """Send the unresolved review comments of an existing PR to its developer as a correction on the PR branch, as
+    a registered Task's are sent. None when no comment is owed, so its caller goes on to the next correction."""
+    from .admission import check_files,resource_scope
+    from .broker import require_capacity
+    from .config import project_binding
+    from .dispatch import reserve
+    from .effects import deliver
+    from .gate_findings import finding_files,thread_comments
+    from .harness import launch_argv
+    from .migration import correction_scope,pull_files
+    from .pull_review import inspect_pull,task_evidence
+    from .review_threads import ANSWER_FORMS
+    from .reviewer_launch import send_reviewer
+    from .scope_intake import commit_instructions,delivery_lane
+    cfg,store=channel.cfg,channel.store
+    _,state=store.read()
+    pull=state.get("migrationInventory",{}).get(str(issue),{})
+    if not owed_threads(state,issue,pull):
+        return None
+    binding=project_binding(cfg["worktree"])
+    live_pulls=[p for p in linked_pull_inventory(binding,issue)["pulls"] if p["state"]=="OPEN"]
+    if len(live_pulls)!=1 or (live_pulls[0]["pr"],live_pulls[0]["head"])!=(pull["pr"],pull["head"]):
+        raise Refused("review comment correction requires the registered PR head")
+    cause=repair_cause(state,issue,THREAD_CAUSE+pull["head"])
+    prior=next((a for a in state["actions"].values() if a["cause"]==cause and a["issue"]==issue),None)
+    if prior and prior.get("transport")!="not-sent":
+        return dict(next="await-existing-pr-thread-correction",issue=issue,pr=pull["pr"],head=pull["head"],
+                    receipt=prior["id"],status=prior["status"],terminal=prior.get("terminal"))
+    threads=(comments or thread_comments)(binding,inspect_pull(binding,pull["pr"],pull["head"])["unresolved"])
+    if not threads:
+        raise Refused("no unresolved review comment remains on the PR; the process measures it again by itself")
+    storage=Path(cfg["witness"]).with_suffix(".pr-evidence")
+    report=dict(gate="threads",issue=issue,pr=pull["pr"],head=pull["head"],checks=[],threads=threads,numbered=True)
+    digest=save_bytes(storage,canonical(report))
+    gate=pull.get("planGate") or {}
+    files=gate["files"] if gate.get("approved") and gate.get("files") else correction_scope(pull_files(binding,pull["pr"]))
+    # The correction may change the files the comments sit on, whatever the rest of its scope lists.
+    paths=resource_scope(dict(files=sorted({*files,*finding_files(storage,digest),*granted_files(state,issue)}),sql=False,heavy=False))["files"]
+    criteria=[row["text"] for row in task_evidence(binding,issue,pull["pr"],pull["head"],require_ticked=False)["criteria"]]
+    lane=delivery_lane(cfg,pull)
+    def admit(live,number,stage,reason,epoch):
+        current=live["migrationInventory"][str(number)]
+        if (not channel.enabled() or live["owner"]!=state["owner"]
+                or (current.get("pr"),current.get("head"))!=(pull["pr"],pull["head"])):
+            raise Refused("review comment correction lost its owning issue or revision")
+        require_capacity(live,channel.broker.capacity,number)
+        claims,_=check_files(binding,live,number,paths)
+        action=reserve(live,number,stage,reason,epoch,qa_repair=True)
+        action.update(threadRejection=digest,repairPr=current["pr"],inputHead=current["head"],criteria=criteria,
+                      approvedRepairFiles=paths,repairFiles=claims,deliveryLane=lane)
+        return action
+    def send(action):
+        source=verified_repair_source(cfg,action)
+        spec=cfg["targets"]["development"]
+        brief=("Acknowledge your assignment with process-worker ack. Read packet.json in the grant. The assigned PR "
+               "has review comments nobody resolved. packet.json lists each under threads with its number, file, "
+               "line, author and text. Judge every comment against the code at the assigned head. Where a comment is "
+               "right, correct the code on the assigned PR branch within the approved file scope. Where a comment is "
+               "already addressed at this head, or is wrong, change nothing for it. Commit once on top of the "
+               "assigned head; when no comment needs a change, commit with git commit --allow-empty. "
+               +ANSWER_FORMS+" Run the affected checks and submit the commit with process-worker settle approved. "
+               "For pnpm projects use the image's /opt/process-pnpm-store offline cache as shown in "
+               "/run/process-kit/scripts/pnpm-offline-check. The worker has no network. Nobody answers questions in "
+               "this terminal, so never wait for an answer. A scope entry that names a directory covers every file "
+               "in it. When a check cannot run in this worker, deliver the commit and name that check in its "
+               "message. Settle referred-to-owner only when a comment is right and cannot be corrected inside the "
+               "file scope at all, with the comment and the reason. A check, tool, SDK, service or network missing "
+               "from this worker is never that case.")
+        ruled=pull.get("governorBinding") or {}
+        if ruled.get("head")==pull["head"]:
+            brief+=" A Governor ruling returned this pull request to work. What this turn must do: "+ruled["statement"]
+        from .referral import BRIEF as referral_brief
+        brief+=referral_brief
+        brief+=commit_instructions(action.get("deliveryLane"),issue)
+        command=launch_argv(spec["harness"],spec["role"],brief,spec.get("model"))
+        numbered=[dict(row,number=index) for index,row in enumerate(threads,1)]
+        return send_reviewer(cfg,store,channel.enabled,source,action["inputHead"],spec,command,
+                             {"packet.json":canonical({"threads":numbered,"pr":pull["pr"],"head":pull["head"],"files":paths})},
+                             action,writable=True)
     return deliver(store,issue,"development",cause,state["epoch"],send,admit=admit)
 
 
@@ -447,7 +637,7 @@ def existing_base_conflict(cfg,binding,issue,pull,*,measure=None):
     try:
         return measure(cfg,binding,issue,pull["pr"],pull["head"])
     except (OSError,ValueError,KeyError,RuntimeError,subprocess.SubprocessError) as error:
-        print(f"Existing PR #{pull['pr']} merge with {binding.get('branch')} not measured: {type(error).__name__}: {error}",
+        print(f"Existing PR #{pull['pr']} merge with {binding.get('branch')} not measured: {fault(error)}: {error}",
               file=sys.stderr,flush=True)
         return None
 
@@ -483,7 +673,7 @@ def delegate_base_merge(channel,issue,*,measure=None):
                     receipt=prior["id"],status=prior["status"],terminal=prior.get("terminal"))
     gate=pull.get("planGate") or {}
     files=gate["files"] if gate.get("approved") and gate.get("files") else correction_scope(pull_files(binding,pull["pr"]))
-    paths=resource_scope(dict(files=sorted({*files,*merge["files"]}),sql=False,heavy=False))["files"]
+    paths=resource_scope(dict(files=sorted({*files,*merge["files"],*granted_files(state,issue)}),sql=False,heavy=False))["files"]
     criteria=[row["text"] for row in task_evidence(binding,issue,pull["pr"],pull["head"],require_ticked=False)["criteria"]]
     lane=delivery_lane(cfg,pull)
     record=dict(base=merge["base"],merge=merge["merge"],files=merge["files"],head=pull["head"])
@@ -597,7 +787,12 @@ def deliver_repair(channel, issue, rejection):
     return handoff(receipt)
 
 
-def publish_repair(binding, action, observe, push):
+# How often, and how far apart in seconds, the pull request is read again after the push before its head counts as
+# not read back: the host reports the new head a moment after it accepts the push.
+READBACKS,READBACK_WAIT=5,3
+
+
+def publish_repair(binding, action, observe, push, *, wait=time.sleep):
     def pull():
         observed = observe(binding, action["issue"])["pulls"]
         if any(p["pr"]==action["repairPr"] and p["state"] in {"CLOSED","MERGED"} for p in observed):
@@ -618,9 +813,14 @@ def publish_repair(binding, action, observe, push):
     if prior["head"] != action["inputHead"]:
         raise RepairSuperseded("another writer advanced the issue branch before repair")
     push("refs/heads/"+prior["branch"], prior["head"], action["head"])
-    current = pull()
-    if (current["branch"], current["head"]) != (prior["branch"], action["head"]):
-        raise Refused("repair requires readback of the corrected PR head")
+    for attempt in range(READBACKS):
+        current = pull()
+        if (current["branch"], current["head"]) == (prior["branch"], action["head"]):
+            return
+        if current["head"] != prior["head"] or attempt == READBACKS-1:
+            # Another head, or still the old one after every read: the next pass reads it again before any push.
+            raise Refused("repair requires readback of the corrected PR head")
+        wait(READBACK_WAIT)
 
 
 def repair_record(storage, job):
@@ -645,16 +845,27 @@ def repair_record(storage, job):
                                                  if r["run"] == run and r["reason"] in {"conflict","build"}])
 
 
+def train_records(state):
+    """The jobs that hold the published record of a train, newest slot first, each with the evidence folder its
+    record lies in: every finished build, and every promotion that rebuilt or finished its train. A promotion that
+    rebuilds its train on a moved default branch assembles it again and can leave a member out for a conflict, like
+    a build."""
+    rows = []
+    for slot, job in state.get("jobs", {}).items():
+        if job["job"] == "train-build" and job["state"] == "complete":
+            rows.append((slot.rsplit("/", 1)[-1], slot, ".build-evidence", job))
+        elif job["job"] == "train-promotion" and (job.get("publication") or {}).get("promotion"):
+            rows.append((slot.rsplit("/", 1)[-1], slot, ".matrix-evidence", job))
+    return [(suffix, job) for _, _, suffix, job in sorted(rows, key=lambda row: row[:2], reverse=True)]
+
+
 def published_conflicts(cfg, state, pulls):
-    storage = Path(cfg["witness"]).with_suffix(".build-evidence")
     candidates = {(pull["pr"], pull["head"]): pull for pull in pulls}
     found = {}
-    for _, job in sorted(state.get("jobs", {}).items(), reverse=True):
+    for suffix, job in train_records(state):
         if not candidates:
             break
-        if job["job"] != "train-build" or job["state"] != "complete":
-            continue
-        observed = repair_record(storage, job)
+        observed = repair_record(Path(cfg["witness"]).with_suffix(suffix), job)
         if not observed:
             continue
         digest, record = observed

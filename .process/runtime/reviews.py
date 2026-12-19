@@ -12,7 +12,7 @@ from pathlib import Path
 from .plans import read_plan,extract_scope
 import tempfile
 
-from .dispatch import Refused, check_epoch
+from .dispatch import Refused, check_epoch, review_receipts
 from .journal import Conflict
 from .directions import applicable,effective
 
@@ -241,15 +241,25 @@ def measured_diff(repository,base,head,limit,*,alternate=None):
         return diff.read().decode(errors="replace"),size,paths
 
 
-def rejected_sequence(state,issue,stage,plans,load_finding,*,approved_plan=None,current=None):
-    sequence=[]
-    for key in reversed(state["stages"].get(f"{issue}/{stage}",[])):
-        prior=state["actions"][key]
-        if key==current or prior.get("disposition")=="not-delivered":
+def open_rejections(state,issue,stage,*,approved_plan=None,current=None):
+    """The receipts of this stage's rejections that no later approval has answered, oldest first. The history a
+    revised plan's reviewer is given and the resolutions its approval owes are both this list, so the gate never
+    asks for a reference the grant did not carry. A turn that ended without a verdict hides nothing."""
+    found=[]
+    for key,prior in reversed(review_receipts(state,issue,stage)):
+        if key==current:
             continue
         if (prior.get("disposition") not in {"revision-required","exhausted"} or not prior.get("finding")
                 or (stage=="conformance" and prior.get("plan")!=approved_plan)):
             break
+        found.append(key)
+    return found[::-1]
+
+
+def rejected_sequence(state,issue,stage,plans,load_finding,*,approved_plan=None,current=None):
+    sequence=[]
+    for key in open_rejections(state,issue,stage,approved_plan=approved_plan,current=current):
+        prior=state["actions"][key]
         entry=dict(receipt=key,finding=load_finding(prior))
         if stage=="plan":
             entry.update(plan=prior["plan"],reviewedPlan=read_plan(plans,prior["plan"]).decode())
@@ -257,7 +267,7 @@ def rejected_sequence(state,issue,stage,plans,load_finding,*,approved_plan=None,
         else:
             entry["head"]=prior["inputHead"]
         sequence.append(entry)
-    return list(reversed(sequence))
+    return sequence
 
 
 def finding_references(receipt,finding):
@@ -382,6 +392,12 @@ def verify_plan_resolutions(action,report,prior_finding):
         expected.remove(row["reference"])
 
 
+def handoff_scope(plans, state, action, *, read=read_plan, extract=extract_scope):
+    """The files a developer's turn may change by its plan: the scope of the plan the turn was reserved under. The
+    receipt admits a head by it, and a stopped review judges the corrective diff of that head by it."""
+    return extract(read(plans, action["plan"]).decode(), state["tasks"][str(action["issue"])]["criteria"])
+
+
 def stopped_review_case(cfg, state, issue, finding_file, artifact_source,*,inspect=False):
     task = state["tasks"][str(issue)]
     stop = task.get("reviewStop")
@@ -421,8 +437,16 @@ def stopped_review_case(cfg, state, issue, finding_file, artifact_source,*,inspe
         # Git runs only in the broker-verified artifact, never a worker-writable checkout.
         alternate=artifact_source(cfg,state,stop["sourceIssue"])["repository"] if stop.get("sourceIssue") else None
         patch,size,names=measured_diff(repo,review,corrected,100000,alternate=alternate)
-        approved=read_plan(plans,task["approvedPlan"]).decode() if stop.get("sourceIssue") else facts["reviewedPlan"]
-        scope={p.encode() for p in extract_scope(approved,task["criteria"])}
+        made=state["actions"].get(task.get("artifact") or "") or {}
+        if stop.get("sourceIssue"):
+            scope=extract_scope(read_plan(plans,task["approvedPlan"]).decode(),task["criteria"])
+        elif made.get("head")==corrected and made.get("plan"):
+            # The corrected head was received under the plan of its own turn. A scope widened after the review
+            # stopped is the scope of this correction: the reviewed plan's list would refuse what the receipt admitted.
+            scope=[*handoff_scope(plans,state,made),*(made.get("outOfPlan") or [])]
+        else:
+            scope=extract_scope(facts["reviewedPlan"],task["criteria"])
+        scope={p.encode() for p in scope}
         if patch is None:
             facts["evidenceLimit"]=("Verified predecessor commit is unavailable for comparison." if alternate and not size
                                     else "Corrective diff exceeds the Governor packet limit.")
@@ -529,6 +553,19 @@ def review_steps(plan,criteria):
             if part.strip("` .!?;"):
                 entries.update((part,part.strip("`"),part.rstrip(".!?;")))
     return sorted(entries)
+
+
+FINDING_ROWS,FINDING_TEXT=20,300
+
+
+def finding_rows(finding):
+    """What the journal keeps of a review's findings with its settlement: each one's number (its id is
+    `<review>/<number>`), kind and its criterion and observation, cut to a bounded length. A rule that judges an
+    earlier review reads these; the whole finding stays in the evidence store."""
+    entries=finding.get("findings") if isinstance(finding,dict) and finding.get("kind")=="plan-findings" else [finding]
+    cut=lambda value:str(value)[:FINDING_TEXT]
+    return [dict(number=number,kind=cut(entry.get("kind","")),**{name:cut(entry[name]) for name in ("criterion","observed") if entry.get(name)})
+            for number,entry in enumerate(entries[:FINDING_ROWS],1) if isinstance(entry,dict)]
 
 
 def retain_finding(area, digest, criteria, plan,*,stage=None,prior_findings=None):

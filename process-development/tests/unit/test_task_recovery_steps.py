@@ -104,6 +104,16 @@ class RecoveryStepTests(unittest.TestCase):
                 send_reminder(self.channel,"41",row,self.owner,1,77,send)
                 self.assertEqual(seen,[(["hc","send","director","start"],"claimed")])
                 self.assertEqual(self.store.state["taskRecovery"]["41"]["escalation"],dict(state=expected,at=77))
+        # another writer moving the journal before each write costs neither the claim nor the recorded outcome
+        from test_journal_hold import HeldStore
+        busy=HeldStore(2)
+        busy.state=self.store.state
+        busy.state["taskRecovery"]={"41":dict(self.row())}
+        self.channel.store=busy
+        send_reminder(self.channel,"41",self.row(),self.owner,1,78,Mock(return_value=Mock(returncode=0)))
+        self.assertEqual(busy.state["taskRecovery"]["41"]["escalation"],dict(state="sent",at=78))
+        self.assertEqual(busy.state["taskRecovery"]["41"]["reminders"],1)
+        self.channel.store=self.store
         row=self.row()
         sent=Mock()
         for record in (dict(row,escalation=dict(state="sent",at=1)),dict(row,source="other"),None):

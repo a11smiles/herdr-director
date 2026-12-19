@@ -1,6 +1,6 @@
 """Validate a signed, attributable implementation ruling against its original packet."""
 
-from .dispatch import Refused, acknowledge, check_epoch, reserve, settle
+from .dispatch import Refused, acknowledge, check_epoch, reserve, settle, turns_used
 from .authority import canonical
 from .journal import Conflict
 import hashlib
@@ -8,6 +8,7 @@ import fcntl
 import json
 from pathlib import Path
 import subprocess
+import sys
 import os
 import tempfile
 import runpy
@@ -37,8 +38,24 @@ def invocation_failure(error):
         if Path(code.co_filename).resolve()==Path(__file__).resolve():
             boundary=code.co_name
         frame=frame.tb_next
-    return dict(kind="invalid-response" if isinstance(error,json.JSONDecodeError) else "validation",
-                boundary=boundary)
+    found=dict(kind="invalid-response" if isinstance(error,json.JSONDecodeError) else "validation",boundary=boundary)
+    if isinstance(error,Refused):
+        # The refusal is the process's own sentence about the answer, never the provider's text: without it a
+        # refused answer and a provider that did not answer read the same afterwards.
+        found["refused"]=str(error)[:200]
+    if getattr(error,"reasked",False):
+        found["reasked"]=True
+    return found
+
+
+def say_failure(packet,diagnostic):
+    """Say once, where the operator reads, why a case got no ruling: the provider did not answer, or it answered and
+    the process refused the answer, with the check that refused it."""
+    what=("the provider's answer was refused: "+diagnostic["refused"]
+          +(" (the answer is kept in "+diagnostic["answers"]+")" if diagnostic.get("answers") else "") if diagnostic.get("refused")
+          else "the provider did not answer ("+", ".join(f"{key} {value}" for key,value in sorted(diagnostic.items()))+")")
+    print(f"Governor case {str(packet.get('action'))[:80]} of #{packet.get('issue')} got no ruling: {what}",
+          file=sys.stderr,flush=True)
 
 
 def read_case(state,digest,directory,authority):
@@ -50,8 +67,7 @@ def read_case(state,digest,directory,authority):
     if action["status"]!="settled":
         return dict(issue=action["issue"],route="await-evidence",receipt=receipt)
     if action.get("failure")=="governor-invocation" and not action.get("evidence"):
-        return dict(issue=action["issue"],route="owner",reason="governor invocation failed",
-                    **({"diagnostic":action["diagnostic"]} if "diagnostic" in action else {}))
+        return dict(no_ruling(None,action.get("diagnostic")),issue=action["issue"])
     try:
         raw=(Path(directory)/digest).read_bytes()
     except OSError as error:
@@ -92,6 +108,62 @@ def disposition(packet, ruling, signature, authority, principal, target=DEFAULT_
                 subject=spec["subject"])
 
 
+def quotable(evidence,depth=3):
+    """Every text of the authenticated case a quote may come from: the evidence as it was written and, when that is
+    JSON, each string in it as it reads decoded, with the same for a string that itself holds JSON. A reader of the
+    case reads the decoded words; the written form carries a backslash before each quotation mark and line break."""
+    texts=[evidence]
+    def walk(value,left):
+        if isinstance(value,str):
+            texts.append(value)
+            if left and value[:1] in "{[":
+                try:
+                    walk(json.loads(value),left-1)
+                except ValueError:
+                    pass
+        elif isinstance(value,dict):
+            for item in value.values():
+                walk(item,left)
+        elif isinstance(value,list):
+            for item in value:
+                walk(item,left)
+    try:
+        walk(json.loads(evidence),depth)
+    except ValueError:
+        pass
+    return texts
+
+
+def quoted(citation,evidence):
+    """Whether the citation is a passage of the authenticated case: its words, in their order, in one text of the
+    case, with any run of white space read as one space on both sides."""
+    if not isinstance(citation,str) or not isinstance(evidence,str):
+        return False
+    wanted=" ".join(citation.split())
+    return bool(wanted) and any(wanted in " ".join(text.split()) for text in quotable(evidence))
+
+
+REFUSED_ANSWER="governor answer refused"
+FAILED="governor invocation failed"
+
+
+def no_ruling(action,diagnostic):
+    """The result of a case that got no ruling. A provider that did not answer and an answer the process refused are
+    two reasons: the first is asked again when the provider is back, the second names the check that refused it."""
+    result=dict(route="owner",action=action,reason=FAILED)
+    if diagnostic:
+        result["diagnostic"]=diagnostic
+        if diagnostic.get("refused"):
+            result.update(reason=REFUSED_ANSWER+": "+diagnostic["refused"],refused=diagnostic["refused"])
+            if diagnostic.get("reasked"):
+                result["reasked"]=True
+    return result
+
+
+def criterion_free(packet):
+    return str(packet.get("action","")).startswith("stop/")
+
+
 def proposed_route(packet,ruling,target=DEFAULT_TARGET):
     validate_packet(packet)
     for field in packet:
@@ -108,7 +180,7 @@ def proposed_route(packet,ruling,target=DEFAULT_TARGET):
     if risk=="unknown":
         citation = ruling.get("impactEvidence")
         risk = ruling.get("impact")
-        if not isinstance(citation,str) or not citation.strip() or citation not in packet["evidence"]:
+        if not quoted(citation,packet["evidence"]):
             risk = "unknown"
     if risk not in ("low","medium") or ruling.get("indeterminate") is not False:
         if packet["risk"]=="unknown":
@@ -121,11 +193,15 @@ def proposed_route(packet,ruling,target=DEFAULT_TARGET):
     criterion = ruling.get("criterion")
     actor = ruling.get("nextActor")
     closure = ruling.get("closure")
-    if (criterion not in packet["criteria"] or actor not in packet["nextActors"] or
-            not isinstance(closure, str) or not closure.strip()):
-        raise Refused("governor ruling lacks an assigned criterion, next actor or closure condition")
+    # A stop is work that stopped, often for a reason no criterion speaks of (a held delivery gate): its ruling may
+    # name no criterion. Every other case is about one.
+    unnamed=criterion is None and criterion_free(packet)
+    lacking=[name for name,absent in (("criterion",criterion not in packet["criteria"] and not unnamed),("nextActor",actor not in packet["nextActors"]),
+                                      ("closure",not isinstance(closure, str) or not closure.strip())) if absent]
+    if lacking:
+        raise Refused("governor ruling lacks an assigned criterion, next actor or closure condition: "+", ".join(lacking))
     citation = ruling.get("decidingEvidence",packet["evidence"])
-    if not isinstance(citation,str) or not citation.strip() or citation not in packet["evidence"]:
+    if not quoted(citation,packet["evidence"]):
         raise Refused("governor deciding evidence must quote the authenticated case")
     route="implement"
     if packet.get("conditional"):
@@ -194,6 +270,12 @@ def decision_fields(text,classify):
     return decision
 
 
+def unfenced(text):
+    """A provider's one JSON answer without the code fence a model without an output schema puts around it."""
+    fenced=re.fullmatch(r"\s*```(?:json)?[ \t]*\n(.*?)\n```\s*",text,re.DOTALL)
+    return fenced[1] if fenced else text
+
+
 def provider_verdict(transcript,target,classify,*,native=False):
     events=[json.loads(line) for line in transcript.splitlines()]
     if any(not isinstance(e,dict) or not isinstance(e.get("type"),str) for e in events):
@@ -223,7 +305,8 @@ def provider_verdict(transcript,target,classify,*,native=False):
         answers=[m["content"] for m in turns if m.get("phase")=="final_answer"]
     if len(answers)!=1:
         raise Refused("Governor must return a single answer")
-    return json.loads(answers[0]) if native else decision_fields(answers[0],classify)
+    answer=unfenced(answers[0])
+    return json.loads(answer) if native else decision_fields(answer,classify)
 
 
 def record_session_hint(transcript,harness="codex"):
@@ -251,6 +334,24 @@ def record_session_hint(transcript,harness="codex"):
         ledger["update_hint"](harness,sessions.pop(),dict(role=harness+"-governor"))
 
 
+ANSWER_CHECKS=("governor ruling lacks","governor selected an unknown option","governor deciding evidence must quote",
+               "conditional choice requires","unexpected governor answer shape","Governor must return a single answer")
+
+
+def asked_again(packet,error,choices):
+    """What the Governor is told when its answer was refused by a check on the answer itself, or None when the
+    refusal was about something a second answer cannot change (the case, the provider's identity, a tool it used)."""
+    if isinstance(error,Refused) and not str(error).startswith(ANSWER_CHECKS):
+        return None
+    why=str(error) if isinstance(error,Refused) else "the answer was not one JSON object"
+    return ("\nYour answer to this case was refused by the process: "+why+". Answer the same case once more as one JSON "
+            "object with every field of the schema. When indeterminate is false, choice is exactly one of "
+            +json.dumps(choices)+", criterion is copied exactly from "+json.dumps(packet["criteria"])
+            +(" or is null when the stop is about no criterion" if criterion_free(packet) else " and never null")+", nextActor is exactly one of "+json.dumps(packet["nextActors"])+" (who acts next on your "
+            "ruling), closure is a sentence that is not empty, and decidingEvidence is one sentence copied from the "
+            "evidence. When the evidence cannot decide, set indeterminate to true.")
+
+
 def invoke(packet, cwd, authority, key, *, target=DEFAULT_TARGET,run=subprocess.run,timeout=120):
     validate_packet(packet)
     classify = packet["risk"]=="unknown"
@@ -265,16 +366,71 @@ def invoke(packet, cwd, authority, key, *, target=DEFAULT_TARGET,run=subprocess.
     prompt = (context + "\nYou are the governor in this invocation. Use only the following case's evidence "
               "and options to decide the written criterion. Return one decision. If the evidence cannot "
               "decide, set indeterminate. Do not use tools.\n" + json.dumps(packet))
-    answer=provider_answer(cwd,target,prompt,contract,run=run,timeout=timeout,classify=classify)
-    ruling = {**packet, **answer, "actor":target["harness"]+"-governor", "model":target["model"]}
-    if proposed_route(packet,ruling,target)["route"]=="measure":
+    answers=[]
+    def answered(asked):
+        answer=provider_answer(cwd,target,asked,contract,run=run,timeout=timeout,classify=classify,heard=answers)
+        ruling = {**packet, **answer, "actor":target["harness"]+"-governor", "model":target["model"]}
+        return ruling,proposed_route(packet,ruling,target)
+    try:
+        ruling,route=answered(prompt)
+    except (Refused,json.JSONDecodeError) as error:
+        error.answers=answers
+        # The provider answered and the answer was refused: it is asked once more in this same turn, told which check
+        # refused it and what that field must hold. A second refusal says that it was asked again.
+        again=asked_again(packet,error,choices)
+        if not again:
+            raise
+        try:
+            ruling,route=answered(prompt+again)
+        except (Refused,json.JSONDecodeError) as second:
+            second.reasked,second.answers=True,answers
+            raise
+    if route["route"]=="measure":
         ruling["observation"]=measure(packet["conditional"]["subject"])
     signature = authority.sign(ruling, key)
     result = disposition(packet, ruling, signature, authority, "verified-executor",target)
-    return {"ruling": ruling, "signature": signature, "result": result}
+    return {"ruling": ruling, "signature": signature, "result": result, "answers": answers}
 
 
-def provider_answer(cwd,target,prompt,contract,*,run=subprocess.run,timeout=120,classify=False,native=False):
+ANSWER_LIMIT=16000
+
+
+def answer_text(transcript,harness):
+    """What the provider wrote as its answer, as it wrote it, for the case record: the text of its messages, or the end
+    of its output when that cannot be read. Never more than ANSWER_LIMIT characters."""
+    found=[]
+    try:
+        for line in str(transcript or "").splitlines():
+            event=json.loads(line)
+            if harness=="claude" and event.get("type")=="assistant":
+                found+=[block.get("text","") for block in event["message"]["content"] if block.get("type")=="text"]
+            elif harness=="copilot" and event.get("type")=="assistant.message":
+                found.append(str(event["data"].get("content") or ""))
+            elif harness=="codex" and event.get("type")=="item.completed" and event["item"].get("type")=="agent_message":
+                found.append(str(event["item"].get("text") or ""))
+    except (ValueError,KeyError,TypeError,AttributeError):
+        found=[]
+    text="\n".join(found) if found else str(transcript or "")[-ANSWER_LIMIT:]
+    return text[:ANSWER_LIMIT]
+
+
+def keep_answers(artifact,packet,answers,refused=None):
+    """Write what the provider answered on this case beside its private record, accepted or refused, so a refusal can
+    be read back. Returns the file's name, or None when there was no answer or it could not be written."""
+    if not answers:
+        return None
+    kept=artifact.with_name(artifact.name+".answers.json")
+    try:
+        with tempfile.NamedTemporaryFile("w",dir=artifact.parent,delete=False) as out:
+            json.dump(dict(case=packet["action"],issue=packet["issue"],answers=[str(text)[:ANSWER_LIMIT] for text in answers[:4]],
+                           refused=refused),out)
+        os.replace(out.name,kept)
+    except OSError:
+        return None
+    return kept.name
+
+
+def provider_answer(cwd,target,prompt,contract,*,run=subprocess.run,timeout=120,classify=False,native=False,heard=None):
     argv = ["codex", "--no-daemon", "exec", "--ignore-user-config", "--ephemeral",
             "--skip-git-repo-check", "--sandbox", "read-only", "--model", target["model"],
             "--disable", "shell_tool", "--disable", "unified_exec", "--disable", "apps",
@@ -285,7 +441,8 @@ def provider_answer(cwd,target,prompt,contract,*,run=subprocess.run,timeout=120,
     if harness=="claude":
         from .worker_identity import session_variables
         env.update(session_variables(harness))
-        argv=["claude","-p","--tools","","--disable-slash-commands","--setting-sources","",
+        from .hosted_worker import claude_binary
+        argv=[claude_binary(env),"-p","--tools","","--disable-slash-commands","--setting-sources","",
               "--settings",'{"disableAllHooks":true}',"--system-prompt","Decide from the supplied evidence only.",
               "--no-session-persistence","--strict-mcp-config",
               "--mcp-config",'{"mcpServers":{}}',"--output-format","stream-json","--verbose","--max-turns","1",
@@ -311,6 +468,8 @@ def provider_answer(cwd,target,prompt,contract,*,run=subprocess.run,timeout=120,
         record_session_hint(error.stdout,harness)
         raise
     record_session_hint(reply.stdout,harness)
+    if heard is not None:
+        heard.append(answer_text(reply.stdout,harness))
     if harness=="codex":
         return read_verdict(reply.stdout,classify=classify,native=native)
     return provider_verdict(reply.stdout,target,classify,native=native)
@@ -349,6 +508,10 @@ def settle_case(store,machine,epoch,packet,authority,artifact,evaluate,target,*,
         from .dispatch import worker_task
         worker = packet["action"].removeprefix("implementation/") if packet["action"].startswith("implementation/") else None
         task = worker_task(state, packet["issue"], successor or worker)
+        adopted = not task and packet["action"].startswith("stop/pr/") and str(packet["issue"]) in state.get("migrationInventory",{})
+        if adopted:
+            # The process's own case about an existing pull request it parked: the case carries that work's criteria.
+            task = dict(criteria=packet["criteria"],active=None,stage="owner-decision")
         if successor:
             reservation=state.get("governorCases",{}).get(digest)
             current=state["actions"].get(successor,{})
@@ -371,8 +534,7 @@ def settle_case(store,machine,epoch,packet,authority,artifact,evaluate,target,*,
                 if rec.get("evidence"):
                     raise Refused("missing settled governor evidence")
                 if rec.get("disposition") == "referred-to-owner":
-                    return dict(route="owner",action=packet["action"],reason="governor invocation failed",
-                                **({"diagnostic":rec["diagnostic"]} if "diagnostic" in rec else {}))
+                    return no_ruling(packet["action"],rec.get("diagnostic"))
                 # The prior executor released its lock without leaving a signed ruling.
             break
         if packet["action"].startswith("implementation/") and packet["action"]!="implementation/"+str(task.get("active")):
@@ -383,14 +545,14 @@ def settle_case(store,machine,epoch,packet,authority,artifact,evaluate,target,*,
             raise Refused("existing governor case already owns this measurement")
         repair_worker = worker if state["actions"].get(worker, {}).get("repairPr") else None
         action = reserve(state, packet["issue"], "governor", digest, epoch, new_governor_measurement=True,
-                         repair_worker=repair_worker)
+                         repair_worker=repair_worker, process_case=bool(adopted))
         action["assignedAgent"]={key:target[key] for key in ("harness","model")}
         if packet["action"].startswith("implementation/"):
             action["workerReceipt"]=task["active"]
         if packet.get("conditional"):
             stage=task["stage"]
             action["conditionalTask"]=dict(stage=stage,active=task["active"],plan=task.get("approvedPlan"),
-                artifact=task.get("artifact"),turns=len(state["stages"].get(f"{packet['issue']}/{stage}",[])))
+                artifact=task.get("artifact"),turns=turns_used(state,f"{packet['issue']}/{stage}"))
         action_id = action["id"]
         cases[digest] = action_id
         measurements[measurement_key] = action_id
@@ -400,9 +562,14 @@ def settle_case(store,machine,epoch,packet,authority,artifact,evaluate,target,*,
             continue
         try:
             record = evaluate(packet)
+            keep_answers(artifact,packet,record.pop("answers",None))
             disposition(packet, record["ruling"], record["signature"], authority, "verified-executor",target)
         except (ValueError, OSError, subprocess.SubprocessError) as error:
             diagnostic=invocation_failure(error)
+            kept=keep_answers(artifact,packet,getattr(error,"answers",None),diagnostic.get("refused"))
+            if kept:
+                diagnostic["answers"]=kept
+            say_failure(packet,diagnostic)
             record = None
         if record is not None:
             with tempfile.NamedTemporaryFile("w",dir=artifact.parent,delete=False) as out:
@@ -417,9 +584,7 @@ def settle_case(store,machine,epoch,packet,authority,artifact,evaluate,target,*,
         record = json.loads(artifact.read_text())
         result = disposition(packet,record["ruling"],record["signature"],authority,"verified-executor",target)
     else:
-        result = {"route":"owner", "action":packet["action"], "reason":"governor invocation failed"}
-        if diagnostic:
-            result["diagnostic"]=diagnostic
+        result = no_ruling(packet["action"],diagnostic)
     for _ in range(8):
         base,state = store.read()
         check_epoch(state,epoch)

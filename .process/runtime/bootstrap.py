@@ -18,18 +18,23 @@ from .owner_stop import parked as task_parked
 
 def deliver_handoff(channel,owner,epoch,key):
     from .herdr import find_director
-    tip,state=channel.store.read()
-    entry=state.get("directorHandoffs",{}).get(str(epoch),{}).get(key)
-    if (state["owner"]!=owner or state["epoch"]!=epoch or not channel.enabled() or
-            entry in ("delivered","already-finished")):
+    from .journal import settle
+    _,state=channel.store.read()
+    def unclaimed(state):
+        entry=state.get("directorHandoffs",{}).get(str(epoch),{}).get(key)
+        return not (state["owner"]!=owner or state["epoch"]!=epoch or not channel.enabled() or
+                    entry in ("delivered","already-finished") or isinstance(entry,dict) and entry["until"]>time.time())
+    if not unclaimed(state):
         return
     if find_director(state["directorLaunch"]["id"],channel.cfg["worktree"])!=owner["terminal"]:
         return
-    if isinstance(entry,dict) and entry["until"]>time.time():
-        return
     claim = dict(until=int(time.time())+60)
-    state.setdefault("directorHandoffs",{}).setdefault(str(epoch),{})[key]=claim
-    channel.store.append(tip,state)
+    def claimed(state):
+        if not unclaimed(state):
+            return False
+        state.setdefault("directorHandoffs",{}).setdefault(str(epoch),{})[key]=claim
+    if settle(channel.store,claimed) is None:
+        return
     sent=subprocess.run(["hc","send",owner["terminal"],"start"],capture_output=True,timeout=15)
     finish_handoff(channel.store, owner, epoch, key, claim, sent.returncode == 0)
 
@@ -52,13 +57,19 @@ def finish_handoff(store, owner, epoch, key, claim, delivered):
 
 
 def continue_queue(channel,area,owner,epoch):
-    cycle=first_action(channel,area,owner,epoch,wake=True)
+    from .director_channel import past_conflicts
+    # An unfinished cycle is taken up where it stood, so a pass that lost a journal race is simply run again.
+    cycle=past_conflicts(lambda:first_action(channel,area,owner,epoch,wake=True))
     action=cycle.get("action",{})
     route=action.get("next")
     if route in {"reconcile-existing-task-history","resolve-inconsistent-plan-history"}:
         issues=action.get("issues") or [action.get("issue")]
         key=f"{route}/{issues}/{action.get('head','')}"
-        deliver_handoff(channel,owner,epoch,key)
+        try:
+            deliver_handoff(channel,owner,epoch,key)
+        except Conflict:
+            # The handoff is claimed again on the next pass; the cycle this pass recorded stands.
+            pass
     return cycle
 
 
@@ -146,6 +157,29 @@ def still_at_capacity(channel,state,saved):
             and saved.get("directions")==[r["id"] for r in effective(channel.cfg,state,None,None)])
 
 
+def seat_is_free(channel,state):
+    """Whether the project has a team seat nobody holds."""
+    from .director import occupied_issues
+    cap,live=channel.broker.capacity()
+    return len(occupied_issues(state,live))<cap
+
+
+def finish_unsent(channel,row):
+    """Finish a reserved send that never left, without letting its failure end the pass that fills the free seats."""
+    if row["status"]=="reserved" and row.get("transport") in {"not-sent","send-claimed"}:
+        try:
+            channel.recover_delivery(row)
+        except (Refused,RuntimeError,OSError,subprocess.SubprocessError):
+            # The recovery scheduler keeps the reservation and finishes it.
+            pass
+
+
+def startable_first(state,waiting):
+    """The first registered waiting Task this pass can start by itself, else the first one that waits."""
+    return next(((issue,task) for issue,task in waiting
+                 if task["stage"] in {"plan","refinement"} and not stop_guidance(state,issue)),waiting[0])
+
+
 def first_action(channel,area,owner,epoch,*,wake=False,clock=None):
     store=channel.store
     clock=clock or time.time
@@ -182,11 +216,14 @@ def first_action(channel,area,owner,epoch,*,wake=False,clock=None):
                    and not recovery_owns_stage(state,n,t) and not task_parked(t)
                    and not initial_worker(state,int(n),None))
     wait=False
-    if channel.enabled() and selected is None and ongoing and all(r.get("terminal") for r in ongoing):
-        cap,live=channel.broker.capacity()
-        from .director import occupied_issues
-        from .director import slot_queue
-        if all(r["terminal"] in live for r in ongoing) and len(occupied_issues(state,live))+len(slot_queue(state))<cap:
+    free=False
+    if channel.enabled() and selected is None:
+        free=seat_is_free(channel,state)
+        if free and ongoing:
+            # A free team slot is never left to wait on work that is already out, whether that turn is open, still
+            # being launched or due for recovery: this pass seats the next Task, a blocker first, then the queue,
+            # then the backlog (require_slot keeps that order). A send that never left is still finished first.
+            finish_unsent(channel,ongoing[0])
             ongoing=[]
     if not channel.enabled():
         action=dict(next="observe-project-hold")
@@ -204,16 +241,21 @@ def first_action(channel,area,owner,epoch,*,wake=False,clock=None):
     else:
         try:
             if selected is None and waiting:
-                issue,task=waiting[0]
+                issue,task=startable_first(state,waiting) if free else waiting[0]
                 guidance=stop_guidance(state,issue)
-                if guidance or task["stage"] not in {"plan","refinement"}:
+                if free and (guidance or task["stage"] not in {"plan","refinement"}):
+                    # Every registered Task that waits is past its plan and holds its own seat: the free seat is
+                    # offered to the slot queue and the backlog in this same pass.
+                    issue=None
+                elif guidance or task["stage"] not in {"plan","refinement"}:
                     def recover(prior):
                         if prior["cycle"]==cycle["cycle"] and "action" not in prior:
                             prior.update(action=guidance or dict(next="reconcile-existing-stage",issue=issue,stage=task["stage"]),
                                          directions=directions,wakeAt=(int(clock())//60+1)*60)
                         return prior
                     return record(store,owner,epoch,recover)
-                selected=issue
+                if issue is not None:
+                    selected=issue
             if selected is None and state.get("taskIntakePaused"):
                 action=dict(next="no-eligible-task",reason="new task assignments are paused")
             elif selected is None:

@@ -258,8 +258,50 @@ class BaselineTests(StepCase):
 
 
 class AdvanceSlotTests(StepCase):
+    def test_a_step_nobody_runs_is_refused_and_a_train_with_no_step_left_is_rejected(self):
+        import io
+        from contextlib import redirect_stderr
+        with self.assertRaisesRegex(Refused, "promotion step invented-step has no handler"):
+            self.service.prepare_train(self.run_for(prepare=Mock(return_value=dict(next="invented-step"))))
+        for step, why in PromotionService.UNRESOLVED.items():
+            candidate = dict(next=step, unsettled=[dict(id="r1")])
+            said = io.StringIO()
+            # a step that can fail for a passing reason is run again twice first; a spent review budget is not
+            for attempt in range(PromotionService.RETRIES if step in PromotionService.AGAIN else 0):
+                run = self.run_for(prepare=Mock(return_value=candidate))
+                with redirect_stderr(said):
+                    self.assertTrue(self.service.reject_unresolved(run, candidate))
+                self.assertEqual(run.preparation["next"], PromotionService.AGAIN[step])
+                self.assertNotIn("unsettled", run.preparation)
+                self.assertIn("is run again (%d of 2)" % (attempt + 1), said.getvalue())
+                candidate = dict(run.preparation, next=step, unsettled=[dict(id="r1")])
+            run = self.run_for(prepare=Mock(return_value=candidate))
+            with redirect_stderr(said):
+                self.assertTrue(self.service.prepare_train(run))
+            self.assertEqual(run.preparation["next"], "reject-train")
+            receipt = json.loads((self.storage / run.preparation["rejection"]).read_bytes())
+            self.assertEqual((receipt["step"], receipt["reason"], receipt["pr"]), (step, why, 17))
+            self.assertIn("train PR #17 rejected at " + step, said.getvalue())
+
+    def test_a_slot_that_cannot_advance_does_not_keep_a_later_slot_from_its_train(self):
+        later = SLOT.replace("06:30", "18:30")
+        self.store.state["jobs"][later] = dict(self.saved, slot=later)
+        self.store.state["epoch"] = 1
+        seen = []
+        self.service.cfg["worktree"] = "checkout"
+        def advance_slot(run):
+            seen.append(run.slot)
+            if run.slot == SLOT:
+                raise Refused("merged train reconciliation incomplete (exit 3)")
+            return True
+        with patch.object(self.service, "advance_slot", advance_slot), patch.object(self.service, "sweep_drafts"), \
+                patch.object(promotion, "project_binding", return_value=dict(slug="example/repo")):
+            with self.assertRaisesRegex(Refused, "reconciliation incomplete"):
+                self.service.advance()
+        self.assertEqual(seen, [SLOT, later])
+
     def test_a_slot_whose_train_changes_while_preparing_is_refused_and_a_disabled_service_stops(self):
-        prepared = dict(next="reconcile-merged-train")
+        prepared = dict(next="reload-rebuilt-record")
         run = self.run_for(observe=Mock(side_effect=[self.observation, dict(branch="train/x", train=dict(self.train, head="c" * 40))]),
                            prepare=Mock(return_value=prepared))
         with self.assertRaisesRegex(Refused, "changed while preparing"):
@@ -280,11 +322,11 @@ class PollTests(unittest.TestCase):
         service = PromotionService(dict(machine="m"), MemoryStore(), lambda: True)
         self.addCleanup(service.close)
         for error, shown in ((Refused("project issue cap reached"), "Refused project issue cap reached"),
-                             (OSError("private detail"), "OSError\n")):
+                             (OSError("private detail"), r"OSError at promotion\.py:\d+ in poll\n")):
             service.future = Mock(done=lambda: True, result=Mock(side_effect=error))
             service.next_at = 0
             out = io.StringIO()
             with redirect_stderr(out), patch("kit.runtime.build_checks.run_train_step"):
                 service.poll()
-            self.assertIn("Train reconciliation pending " + shown, out.getvalue())
+            self.assertRegex(out.getvalue(), "Train reconciliation pending " + shown)
             self.assertNotIn("private", out.getvalue())

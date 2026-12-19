@@ -37,7 +37,7 @@ class TaskReviewHoldTests(unittest.TestCase):
     def test_task_readiness_holds_name_the_next_action_and_cited_gaps(self):
         self.assertEqual(self.require(ready=Mock(return_value=dict(ready=True, size=None))),
                          dict(issue=7, ready=True, next="bug-task-ready"))
-        self.held("restore-readiness-evidence \\(#7 cannot verify current readiness evidence: OSError\\)",
+        self.held("restore-readiness-evidence \\(#7 cannot verify current readiness evidence: OSError at analyst\\.py:\\d+ in task_review\\)",
                   ready=Mock(side_effect=OSError("gone")))
         self.held("correct-task-readiness \\(#7 no criteria \\(first / second\\)\\)",
                   ready=Mock(return_value=dict(ready=False, gaps=[dict(issue=7, reason="no criteria", outcomes=["first", "second"])])))
@@ -149,11 +149,13 @@ class AssessRecoveryTests(unittest.TestCase):
 
     def test_an_undelivered_review_of_changed_scope_is_superseded_and_asked_to_refresh(self):
         self.seed(status="reserved", transport="not-sent", contextDigest="stale")
+        self.context["tasks"][0]["criteria"] = ["Implement it otherwise."]      # written since that review was reserved
         result = self.assess()
         self.assertEqual((result["next"], result["receipt"]), ("refresh-requirement-review", "a1"))
         saved = self.store.state["actions"]["a1"]
         self.assertEqual((saved["status"], saved["disposition"]), ("settled", "superseded-before-delivery"))
         self.seed(status="reserved", transport="not-sent", contextDigest="stale")
+        self.context["tasks"][0]["criteria"] = ["Implement it a third way."]
         self.store.state["epoch"] = 1
         original = self.store.read
         reads = []

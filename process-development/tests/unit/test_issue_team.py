@@ -1,3 +1,4 @@
+import runtime_loaded  # noqa: F401  (before anything here replaces a runtime name)
 import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock,patch
@@ -392,6 +393,9 @@ class ArchitectStageTests(unittest.TestCase):
         receipt=dict(issue=7,head=head,pr=8,action="review",assessment="report")
         answer=dict(criteria=[dict(number=1,result="failed",evidence="Expected file is missing")])
         with tempfile.TemporaryDirectory() as folder:
+            # a late verdict on a head an earlier turn of this Task delivered changes nothing (a head nobody of the
+            # Task delivered is decided: test_liveness_strands.NotReadyOnAHeadTheProcessDidNotPublish)
+            state["actions"]["old"]=dict(issue=7,stage="development",head="c"*40)
             route_rejected_delivery(state,dict(receipt,head="c"*40),answer,Path(folder))
             self.assertEqual(task["stage"],"complete")
             route_rejected_delivery(state,receipt,answer,Path(folder))
@@ -400,7 +404,8 @@ class ArchitectStageTests(unittest.TestCase):
             packet=json.loads(read_plan(Path(folder),task["correction"]))
             self.assertEqual((packet["pr"],packet["head"],packet["criteria"]),(8,head,answer["criteria"]))
             for kind in ("failed","unverified"):
-                task.update(stage="complete",historyBaseline=dict(remaining=dict(completion=1)))
+                task.update(stage="complete",historyBaseline=dict(remaining={"development":5,"conformance":5,"qa":5,"completion":1,
+                                                                                 "delivery-review":5}))
                 state["stages"]={"7/completion":["last"]}
                 route_rejected_delivery(state,receipt,dict(criteria=[dict(number=1,result=kind)]),Path(folder))
                 self.assertEqual(task["stage"],"adjudicate-delivery-gate")
@@ -624,6 +629,9 @@ class TeamAdmissionTests(unittest.TestCase):
             self.state["issueTeams"]={"7":"lead"}
             with self.assertRaisesRegex(Refused,"waits for its owner"):
                 admit_team(self.channel,self.state,7,2)
+            parked["ownerDecision"]["governor"]="stop"
+            with self.assertRaisesRegex(Refused,"waits for the Governor's ruling on its stop"):
+                admit_team(self.channel,self.state,7,2)
             parked.update(head="c"*40)
             team=admit_team(self.channel,self.state,7,2)
             self.assertEqual((team["status"],team["id"]!="lead",self.state["issueTeams"]["7"]),("reserved",True,team["id"]))
@@ -700,6 +708,19 @@ class TeamMailboxTests(unittest.TestCase):
         with patch("kit.runtime.config.project_binding",return_value={}),patch("kit.runtime.reviewer_launch.run_task_security",security):
             with self.assertRaisesRegex(Refused,"assignment changed"):
                 delegate_security(self.channel,self.state,7)
+        # 16:06Z: the process sent the security review a seated lead owed, the review ran and passed, and the log
+        # said "answered without a turn (no next step)": the answer did not name the turn it had reserved.
+        self.state["stages"]["7/security"]=["old"]
+        self.state["actions"]["old"]=dict(id="old",issue=7,stage="security",head="g",status="settled")
+        def reserved(cfg,store,capacity,enabled,binding,state,issue,storage,fence):
+            live=dict(self.state,stages=dict(self.state["stages"],**{"7/security":["old","new"]}),
+                      actions=dict(self.state["actions"],new=dict(id="new",issue=7,stage="security",head="h",status="reserved")))
+            self.channel.store.read.return_value=(1,live)
+        with patch("kit.runtime.config.project_binding",return_value={}),patch("kit.runtime.reviewer_launch.run_task_security",reserved):
+            self.assertEqual(delegate_security(self.channel,self.state,7),dict(issue=7,stage="security",head="h",id="new",sentNow=True))
+        self.channel.store.read.return_value=(1,self.state)
+        with patch("kit.runtime.config.project_binding",return_value={}),patch("kit.runtime.reviewer_launch.run_task_security",lambda *a:None):
+            self.assertNotIn("id",delegate_security(self.channel,self.state,7),"a review that is already out or done reserves nothing")
 
     def test_a_returning_pr_awaiting_gates_hands_the_architect_its_completion_check(self):
         from kit.runtime.issue_team import team_status
@@ -782,7 +803,8 @@ class TeamWatchTests(unittest.TestCase):
         with patch("builtins.print") as report:
             service(self.channel)
             service(self.channel)
-        self.assertEqual(report.call_args_list[0].args[:3],("Issue architect mailbox","old","RuntimeError"))
+        # An error that is no refusal is named with its place, never by its bare name.
+        self.assertEqual(report.call_args_list[0].args[:3],("Issue architect mailbox","old","RuntimeError at an unknown place"))
         self.assertNotIn("old",self.channel.mailbox_jobs)
         self.channel.mailboxes.submit.assert_called_once()
         self.lead["status"]="settled"

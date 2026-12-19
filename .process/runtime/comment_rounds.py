@@ -1,0 +1,252 @@
+"""Review comments on a published pull request converge.
+
+The repository's code reviewer reads every head that is pushed, so each correcting commit can draw new comments, and
+each round costs a development turn, both reviews, and a security review of the new head. Three rules end that:
+
+- a developer whose comments need no code change answers each with a reason and makes no commit. The head stays, so
+  no review is made again. The Governor confirms the reasons before the process posts them and resolves the comments;
+- every correction is told what the Task's earlier comments were answered with, so a repeat is answered by reference;
+- from the third round of one Task the comments still open go to the Governor as one case, before any developer.
+
+Every comment still ends resolved with a correction or a reason: nothing here closes one without either."""
+import json
+import sys
+from pathlib import Path
+
+from .governor import Refused
+from .plans import read_plan
+
+ROUNDS=2          # rounds a developer answers by itself before the Governor rules on what is still open
+ANSWER,CORRECT="answer-with-reason","correct-within-approved-scope"
+REASON="review comment rounds"
+FILE="answers.json"
+SIZE=65536
+NO_COMMIT=("When no comment needs a code change, make no commit at all: write /run/process-outbox/"+FILE+" (or "
+           "$PROCESS_WORKER_OUTBOX/"+FILE+") as {\"<number>\": \"not an issue - <why>\" or \"handled elsewhere - "
+           "<where>\"} with one entry for every comment, and settle approved on your unchanged head. The head is not "
+           "replaced, so nothing is reviewed again; the Governor confirms your reasons and the process posts them and "
+           "resolves the comments. ")
+BRIEF=("Every comment still open on the pull request is in this one list: answer all of them in this turn. A comment "
+       "that names no defect in what the written criteria ask for (a style or naming preference, a hardening or test "
+       "the criteria do not name, a case that cannot occur here) is answered with a reason and no code change. A "
+       "comment that repeats a point this Task already answered, listed under answeredBefore in correction.json, is "
+       "answered 'handled elsewhere - <that answer and its head>'. Every commit you push is read by the code "
+       "reviewer again and reviewed again by conformance, QA and security, so change code only where a comment "
+       "names a real defect. "+NO_COMMIT)
+QUESTION=("The pull request of this Task has review comments nobody resolved, in round %d of comments on it. Each must "
+          "end resolved with a correction or a reason. Choose once for all the comments under threads. "
+          +ANSWER+": none of them names a defect in what the written criteria ask for (a preference, a hardening or "
+          "test the criteria do not name, a case that cannot occur, or a repeat of a point under answeredBefore); "
+          "closure is the reason, written to stand on its own, and it is posted as the reply to each comment, which "
+          "is then resolved with no code change. Where developerAnswers gives the developer's own reason for a "
+          "comment, choose this when those reasons hold. "
+          +CORRECT+": at least one comment names a real defect against the written criteria; closure names which "
+          "comments the developer corrects in code and which it answers with which reason, and the developer is "
+          "bound to that. Quote decidingEvidence from one sentence of the evidence that has no quotation mark or "
+          "line break in it.")
+
+
+def _storage(cfg):
+    return Path(cfg["witness"]).with_suffix(".pr-evidence")
+
+
+def binding_of(cfg):
+    from .config import project_binding
+    return project_binding(cfg["worktree"])
+
+
+def _packet(storage,digest,load=read_plan):
+    try:
+        packet=json.loads(load(storage,digest))
+    except (OSError,ValueError,TypeError,Refused):
+        return {}
+    return packet if isinstance(packet,dict) else {}
+
+
+def answering_turns(state,issue,storage,*,load=read_plan):
+    """(turn, its comment packet) for every finished development turn of this Task that was sent review comments."""
+    rows=[]
+    for receipt in state.get("stages",{}).get(f"{issue}/development",[]):
+        action=state["actions"][receipt]
+        if action.get("status")!="settled":
+            continue
+        for digest in dict.fromkeys((action.get("gateEvidence"),action.get("threadEvidence"))):
+            packet=_packet(storage,digest,load) if digest else {}
+            if packet.get("threads"):
+                rows.append((action,packet))
+                break
+    return rows
+
+
+def rounds(state,issue,task,storage,*,load=read_plan):
+    """How many rounds of review comments this Task has had: the development turns that were sent comments, and the
+    Governor cases that answered a round without a turn."""
+    return (len(answering_turns(state,issue,storage,load=load))
+            +len([row for row in task.get("commentCases",[]) if row.get("choice")==ANSWER]))
+
+
+def answered_before(binding,state,issue,task,storage,*,answers=None,load=read_plan):
+    """What this Task's earlier review comments were answered with, for the developer and the Governor to refer to."""
+    from .security_threads import developer_answers
+    from .convergence import short
+    rows=[]
+    for action,packet in answering_turns(state,issue,storage,load=load):
+        said=action.get("answersOnly") or {}
+        if not said and action.get("head") and action.get("head")!=action.get("inputHead"):
+            try:
+                said=(answers or developer_answers)(binding,action["inputHead"],action["head"])
+            except Exception:  # an unread answer is left out; the comment it answered is closed all the same
+                said={}
+        for number,row in enumerate(packet["threads"],1):
+            answer=said.get(number) or said.get(str(number))
+            if answer:
+                rows.append(dict(path=row.get("path"),line=row.get("line"),comment=short(row.get("body"),400),
+                                 answer=short(answer,400),head=str(action.get("head") or "")[:12]))
+    for case in task.get("commentCases",[]):
+        if case.get("choice")==ANSWER:
+            rows+=[dict(path=row.get("path"),line=row.get("line"),comment=short(row.get("body"),400),
+                        answer=short("Governor ruling: "+case.get("statement",""),400),head=str(case.get("head") or "")[:12])
+                   for row in _packet(storage,case.get("digest"),load).get("threads",[])]
+    return rows[-30:]
+
+
+def owed(state,issue,task,packet,digest,storage,*,load=read_plan):
+    """The journal changes that put a round of comments to the Governor instead of a developer, or None. From the third
+    round on, unless the round before was the Governor's and it returned no ruling: then the developer's turn and the
+    Task's limit of gate corrections apply as they always did."""
+    if packet.get("checks") or not packet.get("threads") or digest in task.get("resolved",[]):
+        return None
+    count=rounds(state,issue,task,storage,load=load)
+    cases=task.get("commentCases",[])
+    if count<ROUNDS or (cases and cases[-1].get("unruled") and cases[-1].get("round")==count):
+        return None
+    return dict(stage="adjudicate-delivery-gate",gateDecision=dict(
+        gate="threads",head=packet["head"],digest=digest,receipt=task.get("prReceipt"),exhausted=[],reason=REASON,
+        round=count+1))
+
+
+def is_case(decision):
+    return (decision or {}).get("reason")==REASON
+
+
+def evidence(text,decision,count):
+    """The Governor's evidence for one round: the comments as measured, the question, and the developer's reasons."""
+    facts=dict(gate=text,question=QUESTION%count)
+    if decision.get("answers"):
+        facts["developerAnswers"]=decision["answers"]
+    return json.dumps(facts,sort_keys=True,ensure_ascii=False)
+
+
+def written(cfg,action_id,*,area=None):
+    """The answers a developer left in its outbox, by comment number, or None."""
+    if area is None:
+        from .worker_receipts import action_area as area
+    try:
+        said=json.loads((area(cfg,action_id)/"outbox"/FILE).read_bytes()[:SIZE])
+    except (OSError,ValueError,Refused):
+        return None
+    if not isinstance(said,dict):
+        return None
+    return {int(key):" ".join(value.split())[:1000] for key,value in said.items()
+            if str(key).isdigit() and isinstance(value,str)}
+
+
+def note_answers(cfg,store,state,action,request,*,read=None,load=read_plan):
+    """Record on a development turn that it answers every one of its review comments with a reason and changes no
+    code. Its settlement is then taken on the unchanged head (broker._verify_developer_head) and the Governor
+    confirms the reasons (workflow.finish_stage, adjudication.adjudicate_gate). A turn that leaves a comment without a
+    reason, or says it corrected one, is not marked: a correction is a commit."""
+    from .journal import Conflict
+    from .review_threads import answer_case
+    task=state.get("tasks",{}).get(str(action.get("issue")))
+    if (not task or action.get("stage")!="development" or request.get("target")!="approved"
+            or action.get("status")!="acknowledged" or action.get("repairPr") or not action.get("gateEvidence")
+            or request.get("head")!=action.get("inputHead") or task.get("active")!=action.get("id")
+            or (task.get("publication") or {}).get("head")!=action.get("inputHead") or action.get("answersOnly")):
+        return
+    packet=_packet(_storage(cfg),action["gateEvidence"],load)
+    threads=packet.get("threads") or []
+    said=(read or written)(cfg,action["id"]) or {}
+    if (packet.get("gate")!="threads" or packet.get("checks") or not threads
+            or any(answer_case(said.get(number))!="reasoned" for number in range(1,len(threads)+1))):
+        return
+    for _ in range(8):
+        tip,live=store.read()
+        turn=live.get("actions",{}).get(action["id"]) or {}
+        if turn.get("status")!="acknowledged":
+            return
+        turn["answersOnly"]={str(number):said[number] for number in range(1,len(threads)+1)}
+        try:
+            store.append(tip,live)
+            action["answersOnly"]=turn["answersOnly"]
+            return
+        except Conflict:
+            continue
+
+
+def confirm(task,action):
+    """Send a turn that answered every comment with a reason to the Governor. True when it was such a turn."""
+    published=task.get("publication") or {}
+    if (action.get("stage")!="development" or action.get("disposition")!="approved" or not action.get("answersOnly")
+            or action.get("head")!=action.get("inputHead") or published.get("head")!=action.get("head")):
+        return False
+    task.pop("gateCorrection",None)
+    task.update(stage="adjudicate-delivery-gate",correction=None,gateDecision=dict(
+        gate="threads",head=action["head"],digest=action["gateEvidence"],receipt=task.get("prReceipt"),exhausted=[],
+        reason=REASON,answers=action["answersOnly"],turn=action["id"]))
+    return True
+
+
+def answer(cfg,binding,task,decision,closure,*,close=None,load=read_plan):
+    """Post the reason to every comment of the round and resolve it. The resolved threads, or None when one of them
+    is not on this open pull request head any more: the round is then measured again."""
+    if close is None:
+        from .stop_rulings import close_comment as close
+    published=task.get("publication") or {}
+    head=decision["head"]
+    said=decision.get("answers") or {}
+    closed=[]
+    for number,row in enumerate(_packet(_storage(cfg),decision["digest"],load).get("threads",[]),1):
+        own=said.get(str(number))
+        text=(f"Answered with a reason at {head[:12]}, which the Governor confirmed: {own} The Governor's ruling: {closure}"
+              if own else f"Governor ruling for this pull request at {head[:12]}: {closure}")
+        if not close(binding,published.get("pr"),head,row["thread"],closure,body=text):
+            return None
+        closed.append(row["thread"])
+    return closed
+
+
+def record(task,decision,result,count,now,*,closed=None):
+    """Keep what was decided for this round on the Task."""
+    ruled=result.get("route")=="implement" and result.get("choice") in (ANSWER,CORRECT) and bool(result.get("closure"))
+    row=dict(digest=decision["digest"],head=decision["head"],round=count,at=now)
+    if ruled:
+        row.update(choice=result["choice"],statement=" ".join(str(result["closure"]).split()))
+    else:
+        row["unruled"]=True
+    if closed is not None:
+        row["closed"]=closed
+    task.setdefault("commentCases",[]).append(row)
+    return row
+
+
+def announce(issue,pr,row,out=None):
+    count=len(row.get("closed") or [])
+    print(f"Task #{issue} review comments, round {row.get('round')}: "
+          +(f"the Governor answered {count} with a reason and the process resolved them on PR #{pr}; no head changes, "
+            f"nothing is reviewed again: {row['statement'][:300]}" if row.get("choice")==ANSWER
+            else f"the Governor ruled that the developer corrects in code: {row['statement'][:300]}" if row.get("choice")
+            else "the Governor returned no ruling, so the developer answers them within the approved scope"),
+          file=out or sys.stderr,flush=True)
+
+
+def ruling(task,digest):
+    """What a developer's brief says of the Governor's ruling on the comments it is sent, or ''."""
+    for row in reversed(task.get("commentCases",[])):
+        if row.get("digest")!=digest:
+            continue
+        if row.get("choice")!=CORRECT:
+            break
+        return (" The Governor ruled on these comments: "+row["statement"]+" That ruling is binding: correct "
+                "what it says is corrected, and answer the others with the reason it gives.")
+    return ""

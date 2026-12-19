@@ -1,5 +1,5 @@
 """Task-lifetime stage guards. Execute mutations inside a single conditional journal write."""
-from .dispatch import Refused, check_epoch, reserve, settle
+from .dispatch import Refused, check_epoch, reserve, review_receipts, settle
 from .reviews import correction_action
 
 NEXT={"plan":"development","development":"conformance","conformance":"qa","qa":"completion","completion":"publish-task-pr"}
@@ -43,6 +43,9 @@ def draft_cause(state,issue):
     if task["stage"]!="plan" or task.get("approvedPlan"):
         return None
     plan=task.get("candidatePlan")
+    if task.get("planReturn"):
+        # Returned to planning by its owner's check or by a kit release: that return is the cause of the next draft.
+        return "return/"+task["planReturn"]["receipt"]
     if not plan:
         return "successor/"+task["scopeDecision"] if task.get("scopeDecision") else "initial"
     history=state["stages"].get(f"{issue}/plan",[])
@@ -73,12 +76,29 @@ def authorize_draft(state,issue,epoch):
     if action["status"]=="settled":
         raise Refused("the architect already supplied this draft")
     action["previousPlan"]=task.get("candidatePlan")
-    if action["previousPlan"]:
+    back=task.get("planReturn")
+    if back and cause.startswith("return/"):
+        action["planReturn"]=dict(back)
+        if action["previousPlan"]:
+            action["plan"]=action["previousPlan"]
+    if action["previousPlan"] and not (back and back.get("kind")=="owner" and cause.startswith("return/")):
         history=state["stages"].get(f"{issue}/plan",[])
         review=state["actions"][history[-1] if history else task["reviewStop"]["receipt"]]
         action.update(plan=action["previousPlan"],reviewReceipt=review["id"])
     task["active"]=action["id"]
     return action
+
+
+def bound_gate(state,task):
+    """The delivery gate correction a development dispatch works on, bound to the Task as it stands. A scope decision
+    that returned the Task to plan cleared its correction and left the gate finding: on the head it was found on, it
+    is this dispatch's correction again, so the dispatch the process names is not refused for a finding the process
+    itself left behind. One found on a head the Task has since replaced is closed by the scope sweep
+    (scope_amendment.settle_gates)."""
+    gate=task.get("gateCorrection")
+    if gate and task.get("correction") is None and gate.get("head")==(state["actions"].get(task.get("artifact")) or {}).get("head"):
+        task["correction"]=gate["digest"]
+    return gate
 
 
 def stage_cause(state,task,stage,history,recheck,gate):
@@ -140,13 +160,41 @@ def consume_metadata_correction(state,task,action,recheck):
 RECHECKED=("conformance","qa","completion")
 
 
+def taken_recheck(action):
+    """The recheck this turn took from its Task when it was reserved, or None."""
+    return (action or {}).get("recheck") or (action or {}).get("qaRecheckAuthorization") or (action or {}).get("riskRecheck")
+
+
+def kept_recheck(state,issue,task,stage):
+    """The recheck recorded for this stage, or None. A turn takes it from the Task at its reservation. When that
+    turn ended without a verdict (dispatch.review_receipts) nobody answered the recheck: it is still the stage's,
+    whoever ended the turn and whether or not it was written back."""
+    recorded=task.get("rechecks",{}).get(stage)
+    if recorded or stage not in RECHECKED:
+        return recorded
+    history=state["stages"].get(f"{issue}/{stage}",[])
+    last=state["actions"][history[-1]] if history else {}
+    if last.get("status")!="settled" or last["id"] in {key for key,_ in review_receipts(state,issue,stage)}:
+        return None
+    return taken_recheck(last)
+
+
+def restore_recheck(state,action):
+    """Write back to its Task the recheck a turn took and ended without a verdict on, so every reader of the Task
+    alone sees it owed again."""
+    task=state.get("tasks",{}).get(str(action.get("issue")))
+    taken=taken_recheck(action)
+    if task is not None and taken and action.get("stage") in RECHECKED:
+        task.setdefault("rechecks",{}).setdefault(action["stage"],taken)
+
+
 def owed_recheck(state,issue,task,stage):
     """The development turn whose delivered head this review stage still owes a verdict on, or None.
 
     A correction records the stages that judge its head again. A stage is also owed whenever its last turn approved an
     earlier head than the one now delivered: whatever moved the head since, that approval says nothing about it, so
     the stage is open for the new head. The lead's next step and the dispatch's admission both read this one rule."""
-    recorded=task.get("rechecks",{}).get(stage)
+    recorded=kept_recheck(state,issue,task,stage)
     if recorded or stage not in RECHECKED:
         return recorded
     history=state["stages"].get(f"{issue}/{stage}",[])
@@ -168,7 +216,7 @@ def authorize_stage(state,issue,stage,epoch):
         return state["actions"][task["active"]]
     history=state["stages"].get(f"{issue}/{stage}",[])
     recheck = owed_recheck(state,issue,task,stage)
-    gate=task.get("gateCorrection") if stage=="development" else None
+    gate=bound_gate(state,task) if stage=="development" else None
     cause=stage_cause(state,task,stage,history,recheck,gate)
     failed,cause=failed_turn(state,task,stage,history,cause)
     action=reserve(state,issue,stage,cause,epoch,approved_correction=bool(recheck or gate))
@@ -176,12 +224,16 @@ def authorize_stage(state,issue,stage,epoch):
         carry_failed_turn(task,failed,action)
     if gate:
         action["gateEvidence"]=gate["digest"]
+    if stage=="development" and task.get("threadRider"):
+        # The published head's review comments ride this correction: its commit answers both.
+        action["threadEvidence"]=task.pop("threadRider")
     finding=task.get("completionCheck") or {}
     if stage=="qa" and finding.get("next")=="correct-provenance-report" and recheck==finding["digest"]:
         action["gateEvidence"]=recheck
     if stage=="completion" and task.get("metadataCorrection"):
         consume_metadata_correction(state,task,action,recheck)
     if recheck:
+        action["recheck"]=recheck
         if stage=="qa":
             action["qaRecheckAuthorization"]=recheck
         if stage=="conformance" and recheck==(task.get("riskRecheck") or {}).get("digest"):
@@ -191,21 +243,65 @@ def authorize_stage(state,issue,stage,epoch):
     return action
 
 
-def stage_admitted(state,issue,stage):
-    """Whether a dispatch of this Task's stage would be admitted now: the admission itself, run on a scratch copy.
+def risk_recheck_owed(task,head,recorded=None):
+    """Whether this Task's conformance reviewer still owes the risk verdict the process asked for on `head`.
+    `recorded` is the stage's recheck when the caller read it with kept_recheck."""
+    asked=task.get("riskRecheck") or {}
+    return bool(asked.get("digest") and asked.get("head")==head
+                and (recorded or task.get("rechecks",{}).get("conformance"))==asked["digest"])
 
-    What a lead is told to dispatch is checked with this, so the guidance and the admission cannot disagree."""
+
+def reviewed_head(state,issue,stage,task):
+    """The reason a conformance or QA dispatch is refused because this delivered head and plan already have that
+    stage's verdict, or None. A head is judged once more when its developer disputed the finding, when a check it
+    could not show is named, when the owner reopened the turn, and when the process asks for the risk verdict
+    again."""
+    if stage not in ("conformance","qa") or not task.get("artifact") or (stage=="qa" and kept_recheck(state,issue,task,"qa")):
+        return None
+    artifact=state["actions"][task["artifact"]]
+    head=artifact["head"]
+    if stage=="conformance" and risk_recheck_owed(task,head,kept_recheck(state,issue,task,"conformance")):
+        return None
+    plan=task.get("approvedPlan")
+    proof=artifact.get("assessment") if artifact.get("proofAssignment") else None
+    unshown=[dict(row) for row in task.get("unverifiedChecks",[]) if row.get("head")==head]
+    disputed=task.get("disputedReview") or {}
+    for prior,reviewed in review_receipts(state,issue,stage):
+        if disputed.get("stage")==stage and disputed.get("head")==head:
+            # The developer disputed the last finding without a change: this head is judged once more.
+            break
+        if prior in task.get("ownerReopened",()):
+            # A turn the owner resumed never closes its head to review.
+            continue
+        if reviewed.get("inputHead") == head and reviewed.get("plan") == plan:
+            # A check the developer could not show sends the same head to review once more, with the check named.
+            if ((not proof or reviewed.get("proofEvidence")==proof)
+                    and reviewed.get("unverifiedChecks",[])==unshown):
+                return "this head and plan already have a review receipt"
+    return None
+
+
+def stage_refusal(state,issue,stage):
+    """Why the stage's own rules refuse a dispatch of this Task's stage now, or None: its authorization, run on a
+    scratch copy, and the rule that closes a head its stage already judged.
+
+    This reads the journal state alone. What a lead is told to dispatch is decided by
+    director_channel.dispatch_refusal, which starts here and adds every gate the broker's admission applies."""
     import copy
     task=state.get("tasks",{}).get(str(issue))
     if not task or stage not in NEXT or task.get("stage")!=stage or task.get("active"):
-        return True
+        return None
     scratch=dict(state,actions=dict(state["actions"]),stages={key:list(rows) for key,rows in state["stages"].items()},
                  tasks=dict(state["tasks"],**{str(issue):copy.deepcopy(task)}))
     try:
         authorize_stage(scratch,issue,stage,state["epoch"])
-    except Refused:
-        return False
-    return True
+    except Refused as error:
+        return str(error)
+    return reviewed_head(state,issue,stage,task) if task.get("approvedPlan") else None
+
+
+def stage_admitted(state,issue,stage):
+    return stage_refusal(state,issue,stage) is None
 
 
 def authorize_correction(state,issue,correction,head,authorized,epoch):
@@ -240,6 +336,16 @@ def forward_referral(state,issue,action):
     if (action["stage"]!="development" or action.get("disposition")!="referred-to-owner" or not head
             or action.get("inputHead") not in (None,head) or task.get("gateCorrection")
             or any(row["receipt"]==action["id"] for row in task.get("unverifiedChecks",[]))):
+        return False
+    if action.get("scopeAsked"):
+        # A correction that needs files outside the plan is a scope decision: no review of the unchanged head decides it.
+        return False
+    before=[state["actions"][key] for key in state["stages"].get(f"{issue}/development",[]) if key!=action["id"]]
+    if (before and before[-1].get("disposition")=="referred-to-owner" and before[-1].get("inputHead")==action.get("inputHead")
+            and any(row["receipt"]==before[-1]["id"] for row in task.get("unverifiedChecks",[]))):
+        # The turn before referred this same head, it was reviewed again and nothing changed: a third turn and another
+        # review of it would be a loop. This turn is the loop's and is not counted; the stop goes to its decider.
+        action["referralLoop"]=before[-1]["id"]
         return False
     proof=action.get("proofAssignment") or {}
     row=dict(receipt=action["id"],head=head,**{name:proof[name] for name in ("check","criterion") if proof.get(name)})
@@ -307,13 +413,24 @@ def finish_stage(state,issue,action_id,epoch,outcome):
     settle(state,action_id,epoch,outcome)
     action=state["actions"][action_id]
     task["active"]=None
-    if action["disposition"]=="approved":
+    from . import comment_rounds
+    if comment_rounds.confirm(task,action):
+        # Every review comment was answered with a reason and no code changed: the Governor confirms the reasons, and
+        # no review of the unchanged head is made again.
+        pass
+    elif action["disposition"]=="approved":
         if task["correction"]:
             task["resolved"].append(task["correction"])
             task["rechecks"] = {stage: action_id for stage in ("conformance", "qa")}
             if task.pop("gateCorrection",None) or task.get("publication"):
                 task["rechecks"]["completion"]=action_id
         task.update(stage=NEXT[action["stage"]],correction=None)
+        if action["stage"]=="development":
+            from .convergence import stop_unchanged,unchanged_loop
+            review=unchanged_loop(state,issue,task)
+            if review:
+                # The same head came back a second time: no stage that already has its receipt is registered again.
+                stop_unchanged(state,issue,task,review)
         asked=task.get("riskRecheck") or {}
         if (action["stage"]=="conformance" and asked.get("head") and action.get("riskRecheck")==asked.get("digest")
                 and action.get("inputHead")==asked["head"]==(task.get("publication") or {}).get("head")):
@@ -321,5 +438,16 @@ def finish_stage(state,issue,action_id,epoch,outcome):
             task["stage"]="verify-task-completion"
         restore_inherited_stop(state,issue)
         open_dispute(state,issue,action)
+    elif (action["disposition"]=="referred-to-owner" and action.get("bodyReferral") and action["stage"]=="development"
+            and (task.get("publication") or {}).get("pr")):
+        # The developer found the fault in the pull request's description, which no file of its checkout holds. The
+        # completion check measures the published head again; a line it still faults goes back to the architect who
+        # wrote the description (gate_findings.description_returned). No stop, no scope decision.
+        if task.get("correction"):
+            task["resolved"].append(task["correction"])
+        task.pop("gateCorrection",None)
+        task.update(stage="verify-task-completion",correction=None,
+                    bodyReferred=dict(receipt=action_id,head=task["publication"].get("head"),named=action["bodyReferral"].get("named")))
+        restore_inherited_stop(state,issue)
     elif action["disposition"] in ("exhausted","referred-to-owner") and not forward_referral(state,issue,action):
         task["stage"]="owner-decision"

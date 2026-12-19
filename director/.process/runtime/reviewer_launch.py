@@ -187,6 +187,19 @@ def refresh_adopted_qa(cfg,store,binding,action,enabled):
         raise Refused("QA ledger changed during migration readback")
 
 
+def review_comments(cfg,state,issue,identity,*,load=read_plan):
+    """The review comments this existing PR head answers, for its QA packet; empty when it answers none."""
+    from .review_repair import thread_correction
+    action=thread_correction(state,issue,identity)
+    if not action:
+        return {}
+    try:
+        packet=json.loads(load(Path(cfg["witness"]).with_suffix(".pr-evidence"),action["threadRejection"]))
+    except (OSError,ValueError):
+        return {}
+    return dict(reviewComments=[dict(row,number=index) for index,row in enumerate(packet.get("threads",[]),1)])
+
+
 def delegate_existing_qa(channel,issue,*,expected=None):
     from .issue_team import intake_blocks_member
     from .dispatch import reserve
@@ -245,7 +258,9 @@ def delegate_existing_qa(channel,issue,*,expected=None):
                     reason=f"PR #{pr} no longer merges with {binding['branch']}: dispatch development to resolve the "
                            "merge the process prepared in "+", ".join(conflict["files"]))
     checks=inspect_pull(binding,pr,head)
-    if not pull["draft"] and not checks["pendingChecks"] and checks["checkRollup"] in {"FAILURE","ERROR"}:
+    # A draft is verified like any head: nothing waits for a mark no role can set. The process marks the pull request
+    # ready for review once its completion measures every other gate as met (gate_findings.ready_draft).
+    if not checks["pendingChecks"] and checks["checkRollup"] in {"FAILURE","ERROR"}:
         # QA never starts on a head whose hosted checks failed. A test that failed outside the diff is run again, or
         # the PR waits on the debt Task that owns it; any other failure the developer corrects first.
         from .review_repair import outside_ci_failure
@@ -254,7 +269,7 @@ def delegate_existing_qa(channel,issue,*,expected=None):
             return settled
         return dict(next="correct-existing-pr-ci",**identity,checks=checks["checkRollup"],
                     role=cfg["targets"].get("development",{}).get("role"))
-    if pull["draft"] or checks["checkRollup"]!="SUCCESS" or checks["pendingChecks"]:
+    if checks["checkRollup"]!="SUCCESS" or checks["pendingChecks"]:
         return dict(next="await-existing-pr-ci",**identity,checks=checks["checkRollup"],draft=pull["draft"])
     spec=cfg["targets"]["qa"]
     brief=(f"Independently verify Task #{issue} on PR #{pr} at commit {head}. "
@@ -268,6 +283,11 @@ def delegate_existing_qa(channel,issue,*,expected=None):
            "result (passed, failed or unverified) and concrete evidence. Use process-worker settle approved "
            "with the JSON file only when all pass. Otherwise settle revision-required with that file. "
            "Use the process-worker executable under /run/process-grant. The broker records the result.")
+    answered=review_comments(cfg,state,issue,identity)
+    if answered:
+        brief+=(" This head answers review comments: packet.json reviewComments lists them, and the head's commit "
+                "message holds the developer's 'Thread <number>:' line for each. An answer the code contradicts is "
+                "evidence against the criterion it bears on.")
     def admit(current,*args):
         if (current["owner"]!=state["owner"] or not channel.enabled() or intake_blocks_member(current,issue)
                 or current.get("migrationInventory",{}).get(str(issue),{}).get("pr")!=pr
@@ -293,7 +313,7 @@ def delegate_existing_qa(channel,issue,*,expected=None):
                 hosted=failed_check_logs(binding,pr,every=True,limit=60000)
             except (Refused,OSError,subprocess.SubprocessError):
                 hosted=[]
-            files={"packet.json":canonical(dict(**identity,criteria=criteria,hostedChecks=hosted))}
+            files={"packet.json":canonical(dict(**identity,criteria=criteria,hostedChecks=hosted,**answered))}
             return send_reviewer(cfg,store,channel.enabled,source,head,spec,command,files,action,writable=True)
         try:
             return handoff(deliver(store,issue,"qa",cause,state["epoch"],send,admit=admit))
@@ -326,6 +346,10 @@ def send_reviewer(cfg,store,enabled,source,head,spec,command,files,action,*,writ
         worker = mount_checkout(worker,cfg["workerImage"],target,writable=writable)
         worker = (issue_grant(cfg,action,worker,base=head,criteria=action["criteria"],lane=action.get("deliveryLane"))
                   if action.get("repairPr") else issue_grant(cfg,action,worker))
+        if action.get("repairPr") and action["stage"]=="development" and "packet.json" in files:
+            # Commits the repair turn before this one made on the same head and never delivered go with the packet.
+            from .scope_amendment import repair_packet
+            files = dict(files,**{"packet.json":repair_packet(cfg,live,action,files["packet.json"])})
         for name,data in files.items():
             file = target.parent/"grant"/name
             file.write_bytes(data)
@@ -440,6 +464,19 @@ def security_launch_allowed(state,issue):
     return bool(lead and (team_request.get() or {}).get("lead")==lead)
 
 
+def base_changes(root,before,after,head):
+    """What the default branch gained between two of its heads, and which of those files the pull request changes."""
+    try:
+        commits = git(root,"log","--oneline","--no-decorate","-n","200",f"{before}..{after}")
+        gained = [line for line in git(root,"diff","--no-renames","--name-only",before,after,"--").splitlines() if line]
+        own = set(git(root,"diff","--no-renames","--name-only",f"{after}...{head}","--").splitlines())
+    except (Refused,OSError,subprocess.SubprocessError) as error:
+        return f"The default branch moved from {before} to {after}; its changes could not be listed here ({str(error)[:200]})."
+    both = [path for path in gained if path in own]
+    return "\n".join([f"Default branch moved from {before} to {after}.","","Commits gained:",commits or "(none)","",
+                      "Files the pull request also changes:",*(both or ["(none)"]),"","Files gained:",*gained[:2000]])
+
+
 def run_task_security(cfg,store,capacity,enabled,binding,state,issue,storage,fence,*,coaching_slot=None,adopted=None):
     from .task_security import admit_adopted_security,admit_coaching_security
     publication = (adopted if adopted else state["tasks"][str(issue)]["publication"] if coaching_slot is None
@@ -472,9 +509,8 @@ def run_task_security(cfg,store,capacity,enabled,binding,state,issue,storage,fen
                 raise Refused("cannot establish independent intermediate security review for this PR")
         return base
     reviewed_base = fresh()
-    history = state["stages"].get(f"{coaching_slot or issue}/security",[])
-    existing = next((state["actions"][key] for key in reversed(history) if state["actions"][key].get("head")==head
-                     and state["actions"][key].get("reviewBase")==reviewed_base),None)
+    from .task_security import assigned
+    existing = (assigned(state,coaching_slot or issue,head,reviewed_base) or [None])[-1]
     if existing:
         if existing["status"]!="settled":
             return {}
@@ -494,6 +530,11 @@ def run_task_security(cfg,store,capacity,enabled,binding,state,issue,storage,fen
         if base != reviewed_base:
             raise ReviewTargetChanged("intermediate security checkout differs from current PR base")
         patch = review_patch(source["root"],pr,head,base,None,lambda raw:save_bytes(storage,raw))
+        # The head is unchanged and passed on an earlier base: the reviewer is told so, and what the default
+        # branch gained since, so the review is of that difference.
+        from .task_security import passed_before
+        moved = passed_before(state,issue,head,base) if coaching_slot is None else None
+        changes = base_changes(source["root"],moved["base"],base,head) if moved else None
     packet = dict(issue=issue,pr=pr,head=head,base=base,model=model,harness=spec["harness"],patch=patch,blockAtLevel=settings.get("blockAtLevel","R3"))
     if coaching_slot:
         packet["slot"] = coaching_slot
@@ -503,6 +544,8 @@ def run_task_security(cfg,store,capacity,enabled,binding,state,issue,storage,fen
         packet["rechecks"]=prior
     if packet["blockAtLevel"] not in LEVELS:
         raise Refused("unknown intermediate security blocking level")
+    if moved:
+        packet["baseMove"] = dict(passedOn=moved["base"],review=moved["review"])
     evidence = save_bytes(storage,canonical(packet))
     args = (issue,"security","security/"+evidence,state["epoch"])
     def admit(live,*arguments):
@@ -519,6 +562,12 @@ Record each finding with level (R0 through R3), repository-relative path, line a
 the problem and fix. Use the identity in assignment-evidence.json and add findings and verdict. If any finding
 meets blockAtLevel, use fail and revision-required. Otherwise use pass and approved. Submit the report with
 /run/process-grant/process-worker settle followed by the disposition and the JSON report path."""
+    if moved:
+        files["base-changes.txt"] = changes.encode()
+        brief += (" This head is unchanged since it passed this review on base %s (packet.baseMove). Only the default "
+                  "branch moved, to %s. base-changes.txt lists the commits and files the default branch gained and "
+                  "which of them the pull request also changes. Review how those changes meet the pull request's; "
+                  "the pull request's own changes need no second full review."%(moved["base"][:12],base[:12]))
     if prior:
         brief += (" Independently verify each prior blocking finding in packet.rechecks at the assigned head. "
                   "Return rechecks in order with id, fixed and concrete evidence. Include a current blocking "

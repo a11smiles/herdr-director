@@ -37,6 +37,13 @@ def stopped(state,issue):
     task=state.get("tasks",{}).get(key)
     if task and (task.get("approvedPlan") or task.get("stage") not in {"plan","owner-decision"}):
         return None
+    if task:
+        # While a turn of the Task is out, or the dispatch still has a plan review to give (it gives back turns the
+        # history counts: an overturned finding, an outage, turns its owner added), the review has not ended: a
+        # hand-off now would take the Task off the board under a review that may approve it.
+        from .dispatch import owner_turns,refunded_turns
+        if task.get("active") or info["turnsUsed"]-owner_turns(state,issue,"plan")-refunded_turns(state,issue,"plan")<5:
+            return None
     return info
 
 
@@ -67,6 +74,35 @@ def native_status(binding,issue,target,fence):
                               env=dict(os.environ,PROCESS_PROJECT_ROOT=str(root)),timeout=300)
         if result.returncode:
             raise Refused("plan handoff needs native status readback")
+
+
+# The status a Task goes back to when its plan-limit hand-off is withdrawn: its plan is approved.
+PLANNED="Planned"
+
+
+def withdraw_limit(cfg,store,binding,issue,fence,*,status=task_status,write=native_status):
+    """Take back the process's own plan-limit hand-off of a Task whose plan was approved after all: the status the
+    hand-off set keeps the project's start command from starting it. True when a hand-off was withdrawn."""
+    key=str(issue)
+    _,state=store.read()
+    task=(state or {}).get("tasks",{}).get(key) or {}
+    if key not in (state or {}).get("planLimitHandoffs",{}) or not task.get("approvedPlan"):
+        return False
+    if status(binding,issue)==review_target(binding):
+        write(binding,issue,PLANNED,fence)
+        if status(binding,issue)!=PLANNED:
+            raise Refused("withdrawn plan hand-off awaits native status readback")
+    for _ in range(8):
+        tip,live=fence()
+        live.get("planLimitHandoffs",{}).pop(key,None)
+        if not live.get("planLimitHandoffs"):
+            live.pop("planLimitHandoffs",None)
+        try:
+            store.append(tip,live)
+            return True
+        except Conflict:
+            continue
+    raise Conflict("plan limit hand-off needs journal reconciliation")
 
 
 def handoff_body(issue,info,detail):

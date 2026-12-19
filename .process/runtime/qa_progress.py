@@ -61,7 +61,7 @@ def inspect_container(docker,selection,container,prior):
 
 def granted_container(info,container,cfg,owner_area):
     """The container is the worker image and mounts exactly this receipt's grant read-only."""
-    return (info["Id"]==container and info["Image"]==cfg["workerImage"] and any(
+    return (info["Id"]==container and info["Image"] in {cfg["workerImage"],*cfg.get("retiredWorkerImages",[])} and any(
         m["Destination"]=="/run/process-grant" and Path(m["Source"]).resolve()==(owner_area/"grant").resolve() and not m["RW"]
         for m in info["Mounts"]))
 
@@ -144,7 +144,9 @@ def release_stalled_qa(cfg,store,receipt,enabled):
     identity=subject["container"]
     if not stop_worker(cfg,store,receipt,identity,owned):
         return
-    tip,live=store.read()
-    if owned(live):
+    from .journal import settle
+    def released(live):
+        if not owned(live):
+            return False
         live["actions"][receipt]["capacityReleased"]=dict(container=identity,grantRetained=True)
-        store.append(tip,live)
+    settle(store,released)

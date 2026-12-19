@@ -50,6 +50,16 @@ class AdmitSiblingTests(GroupFixture):
         self.assertIs(admit(claimed=[42]), _SKIP)
         self.assertIs(admit(ready=lambda *_: False), _SKIP)
         self.assertIs(admit(coverage=lambda n: dict(ready=False)), _SKIP)
+        # a readiness check that could not run skips the sibling; a full project still ends the scan
+        from kit.runtime.broker import CapacityFull
+        from kit.runtime.dispatch import Refused
+        def unmeasured(*_):
+            raise Refused("readiness measurement unavailable for Task #42")
+        def full(number):
+            raise CapacityFull("project issue cap reached")
+        self.assertIs(admit(ready=unmeasured), _SKIP)
+        with self.assertRaises(CapacityFull):
+            admit(coverage=full)
         self.assertIs(admit_sibling(self.ctx([row, dict(sibling, issue=10)]), row, task, WRITTEN, dict(sibling, issue=10)), _STOP)
         for name, changes in (("created before the cutover", dict(createdAt="2026-11-30T00:00:00Z")),
                               ("already has a pull request", dict(closedByPullRequestsReferences=dict(totalCount=1)))):
@@ -74,6 +84,28 @@ class StartGroupTests(GroupFixture):
         blocked.cutoff = dict(issue=41, since=SINCE)
         alone = start_group(blocked, blocked.queue["issues"][1], dict(FRESH), WRITTEN)
         self.assertEqual([selected["issue"] for selected, _, _ in alone], [42])
+
+
+class BusyJournalRegistrationTests(GroupFixture):
+    def test_a_registration_that_loses_the_journal_is_made_again_in_place_while_it_holds_it(self):
+        from kit.runtime.journal import Conflict
+        from test_journal_hold import HeldStore
+        busy = HeldStore(0)
+        busy.state = self.store.state
+        self.store = busy
+        row = planned(41)[0]
+        ctx = self.ctx([row])
+        busy.rivals = 1
+        registered = register_candidates(ctx, 41, [(row, dict(FRESH), WRITTEN)])
+        self.assertEqual((registered["next"], registered["issue"], busy.holds), ("dispatch", 41, 1))
+        self.assertIn("41", busy.state["tasks"])
+        # a journal that moves under every turn still ends in the conflict the pass retries
+        other = planned(42)[0]
+        ctx = self.ctx([other])
+        busy.rivals, busy.hold = 99, None
+        with self.assertRaises(Conflict):
+            register_candidates(ctx, 42, [(other, dict(FRESH), WRITTEN)])
+        self.assertNotIn("42", busy.state["tasks"])
 
 
 class RegisterCandidatesTests(GroupFixture):

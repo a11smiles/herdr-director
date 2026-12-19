@@ -346,7 +346,9 @@ class AdjudicationTests(unittest.TestCase):
                 task=store.state["tasks"]["1"]
                 if spent:
                     self.assertEqual(task["stage"],"owner-decision")
-                    self.assertEqual(len(store.state["questions"]),1)
+                    # A spent stage is the process's own hold: nobody is asked and no Governor case opens.
+                    self.assertEqual(store.state.get("questions",{}),{})
+                    self.assertEqual(task["gateDecision"]["held"],"A required stage has spent its turns")
                     model.assert_not_called()
                 else:
                     self.assertEqual(task["stage"],"development")

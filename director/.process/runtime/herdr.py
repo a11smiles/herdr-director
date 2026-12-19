@@ -1,5 +1,6 @@
 """Argument-level Herdr integration. Only the trusted broker applies these effect plans."""
 
+from .journal import turns
 import json
 import hashlib
 import os
@@ -262,7 +263,7 @@ def owned_session(cfg,state,owner,receipt,run=subprocess.run):
 def archive_session(cfg,store,owner,receipt,run=subprocess.run):
     """Archive a finished worker terminal after the owning broker has settled its action."""
     from .journal import Conflict
-    for _ in range(8):
+    for _ in turns(store, 8):
         tip,state=store.read()
         if state["actions"].get(receipt,{}).get("architectRequest",{}).get("selfStage"):
             raise Refused("this stage shares the architect's active issue terminal")

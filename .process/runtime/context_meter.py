@@ -103,15 +103,19 @@ def hosted_sessions(run=subprocess.run):
         shown=run(["ps","eww","-o","command=","-p",pid],capture_output=True,text=True,timeout=5).stdout
         terminal=re.search(r"(?:^|\s)HC_TERMINAL_ID=(\S+)",shown)
         home=re.search(r"(?:^|\s)CLAUDE_CONFIG_DIR=(\S+)",shown)
-        # Only the private folder the worker supervisor made: an ordinary session keeps its own status line.
-        if terminal and home and re.search(r"/process-hosted-[^/]+/\.claude$",home.group(1)):
+        shared=re.search(r"(?:^|\s)PROCESS_HOSTED_SESSIONS=(\S+)",shown)
+        if terminal and shared and re.search(r"/projects/-[^/]*-(?:process-hosted-claude|hosted-slots)-slot-\d+-session$",shared.group(1)):
+            # A worker of a selected account keeps its session log in that account's folder, under its own name.
+            found.append((terminal.group(1),Path(shared.group(1))))
+        # Otherwise only the private folder the worker supervisor made: an ordinary session keeps its own status line.
+        elif terminal and home and re.search(r"/process-hosted-[^/]+/\.claude$",home.group(1)):
             found.append((terminal.group(1),Path(home.group(1))))
     return found
 
 
 def last_turn(folder):
     """(tokens in context after the newest session's last assistant turn, its model, the session) or None."""
-    logs=sorted(folder.glob("projects/*/*.jsonl"),key=lambda path:path.stat().st_mtime)
+    logs=sorted([*folder.glob("projects/*/*.jsonl"),*folder.glob("*.jsonl")],key=lambda path:path.stat().st_mtime)
     if not logs:
         return None
     used=model=None

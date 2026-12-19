@@ -9,8 +9,9 @@ from concurrent.futures import ThreadPoolExecutor
 
 from .dispatch import Refused
 from .effects import reconcile_launch,send_reserved
-from .journal import Conflict
+from .journal import Conflict,settle, turns
 from .herdr import find_launch,terminal_identity
+from .seat_yield import fault
 
 
 def observe(previous, *, project, task, kind, evidence, owner, wake):
@@ -53,12 +54,13 @@ def reconcile_ack(cfg,store,action_id,enabled,send,*,find=find_launch,now=time.t
     started=row.get("reservedAt",row.get("firstObservedAt"))
     if started is None:
         # A historical reservation has no trustworthy send time or retry right.
-        tip,live=store.read()
-        current=live["actions"][action_id]
-        if (live["owner"]==owner and live["epoch"]==state["epoch"] and not live.get("retirement")
-                and current["status"] in {"reserved","launched"} and "firstObservedAt" not in current):
+        def first_seen(live):
+            current=live["actions"][action_id]
+            if (live["owner"]!=owner or live["epoch"]!=state["epoch"] or live.get("retirement")
+                    or current["status"] not in {"reserved","launched"} or "firstObservedAt" in current):
+                return False
             current["firstObservedAt"]=int(now())
-            store.append(tip,live)
+        settle(store,first_seen)
         return
     if now()<started+deadline:
         return
@@ -218,12 +220,13 @@ def observe_missing_verdict(cfg,store,receipt,enabled,*,read=None,clock=None,pro
         subject={k:observation[k] for k in ("run","pid","container")}
         if observation["state"]=="running" or progress.get("state")!="collect-report":
             next_state="verified-test" if observation["state"]=="running" else "collect-report"
-            tip,current=store.read()
-            if not pending(current) or current["actions"][receipt].get("qaProgress",{})!=progress or not awaiting():
+            def progressed(current):
+                if not pending(current) or current["actions"][receipt].get("qaProgress",{})!=progress or not awaiting():
+                    return False
+                current["actions"][receipt]["qaProgress"]=dict(state=next_state,test=subject,checkAt=now+interval,
+                                                                owner=row["terminal"],escalationOwner=owner)
+            if settle(store,progressed) is None:
                 return
-            current["actions"][receipt]["qaProgress"]=dict(state=next_state,test=subject,checkAt=now+interval,
-                                                            owner=row["terminal"],escalationOwner=owner)
-            store.append(tip,current)
             if next_state=="collect-report":
                 request_qa_result(row["terminal"])
             return
@@ -250,6 +253,50 @@ def observe_missing_verdict(cfg,store,receipt,enabled,*,read=None,clock=None,pro
     raise Conflict("review terminal readback changed")
 
 
+GONE_REVIEWS=("security","delivery-review")
+
+
+def end_gone_review(cfg,store,receipt,enabled,memory,*,read=None,clock=time.time,wait=120):
+    """End a security or delivery review whose worker terminal finished or no longer exists and left no verdict. It
+    is acted on only when two passes at least `wait` seconds apart find it so. True when the turn was ended."""
+    from .herdr import launch_info
+    from .idle_worker import end_turn
+    from .worker_receipts import action_area
+    _,state=store.read()
+    row=state["actions"][receipt]
+    owner=state.get("owner") or {}
+    def out(live):
+        action=live["actions"][receipt]
+        return (enabled() and owner.get("machine")==cfg["machine"] and live["owner"]==owner and live["epoch"]==action["epoch"]
+                and not live.get("retirement") and action["stage"] in GONE_REVIEWS and action["status"] in {"launched","acknowledged"}
+                and action.get("terminal") and not action.get("architectRequest",{}).get("selfStage"))
+    area=action_area(cfg,receipt)
+    if not out(state) or (area/"outbox/settle.json").exists() or (area/"received-settle").exists():
+        memory.pop(receipt,None)
+        return False
+    info=(read or launch_info)(*terminal_identity(state,receipt),cfg["worktree"])
+    if info and (info.get("address")!=row["terminal"] or info.get("state")!="finished"):
+        memory.pop(receipt,None)
+        return False
+    now=int(clock())
+    first=memory.setdefault(receipt,now)
+    if now-first<wait:
+        return False
+    for _ in range(8):
+        tip,live=store.read()
+        if not out(live):
+            return False
+        end_turn(live,live["actions"][receipt],now,False)
+        live["actions"][receipt]["idleClosed"]["workerGone"]="finished" if info else "absent"
+        try:
+            store.append(tip,live)
+            memory.pop(receipt,None)
+            return True
+        except Conflict:
+            continue
+    raise Conflict("review terminal readback changed")
+
+
 def release_absent_qa(cfg,store,receipt,pending,awaiting,clock):
     """Close an adopted-PR QA turn whose worker terminal no longer exists, so the same evidence can be assigned again."""
     from .worker_receipts import action_area
@@ -260,6 +307,8 @@ def release_absent_qa(cfg,store,receipt,pending,awaiting,clock):
         action=state["actions"][receipt]
         action.update(status="settled",disposition="interrupted",settledAt=int(clock()),
                       missingVerdict=dict(terminal=action["terminal"],absent=True,priorStatus=action["status"]))
+        from .workflow import restore_recheck
+        restore_recheck(state,action)
         try:
             store.append(tip,state)
         except Conflict:
@@ -270,17 +319,26 @@ def release_absent_qa(cfg,store,receipt,pending,awaiting,clock):
 
 
 def release_lost_send(cfg,store,receipt,*,find=find_launch,clock=time.time,grace=300):
-    """Close an existing-PR repair whose launch was claimed but never reached Herdr, so the architect can send it again."""
-    from .herdr import worker_launch_parent
-    for _ in range(8):
+    """Close a launch that was claimed but never reached Herdr, so it is sent again. A send that failed with anything
+    but a refused executable leaves its row reserved with the send claimed and no terminal: nothing else ends that."""
+    from .effects import SENDING,fail_launch
+    from .herdr import terminal_identity
+    if receipt in SENDING:
+        return False
+    from .worker_receipts import action_area
+    for _ in turns(store, 8):
         tip,state=store.read()
         action=state["actions"].get(receipt,{})
         if (action.get("status")!="reserved" or action.get("transport")!="send-claimed" or action.get("terminal")
-                or not action.get("repairPr") or action.get("epoch")!=state["epoch"]
-                or clock()<action.get("sendClaimedAt",0)+grace
-                or find(receipt,worker_launch_parent(state,receipt),cfg["worktree"]) is not None):
+                or action.get("epoch")!=state["epoch"] or type(action.get("issue")) is not int
+                or action.get("stage") in {"governor","issue-team"}
+                or clock()<action.get("sendClaimedAt",0)+grace):
             return False
-        action.update(status="settled",disposition="not-delivered",transport="exec-refused",settledAt=int(clock()))
+        # A stage the lead runs itself is attached in the lead's own terminal; every other worker has its own.
+        attached=(not action.get("architectRequest",{}).get("selfStage") or (action_area(cfg,receipt)/"attached-in-lead").is_file())
+        if attached and find(*terminal_identity(state,receipt),cfg["worktree"]) is not None:
+            return False
+        fail_launch(state,action,"the launch was claimed and no worker terminal exists after %d seconds"%grace)
         try:
             store.append(tip,state)
             return True
@@ -294,11 +352,22 @@ class DeliveryWatch:
         self.cfg,self.store,self.enabled,self.send=cfg,store,enabled,send
         self.pool=ThreadPoolExecutor(max_workers=1)
         self.future=None
+        self.gone_reviews={}
         self.next=0
         self.next_cleanup=0
         self.session_timers = session_timers or (lambda: cfg.get("sessionTimersEnabled") is True)
         self.next_stall_check = 0
         self.director=director if cfg.get("automaticSources") else None
+
+    def step(self,name,run,*,out=None):
+        """Run one step of the pass, again when another writer changed the journal under it. A step that still
+        fails says so by name and place, and the steps after it run."""
+        from .director_channel import past_conflicts,where
+        say=out or (lambda text:print(text,file=sys.stderr,flush=True))
+        try:
+            return past_conflicts(run,said=say,what=name)
+        except (ValueError,RuntimeError,OSError,subprocess.SubprocessError) as error:
+            say(f"{name} pending {fault(error)} {where(error)}")
 
     def advance(self):
         _,state=self.store.read()
@@ -314,7 +383,14 @@ class DeliveryWatch:
                 raise Refused("stall chain project binding changed")
             if "stall-watchdog" in schedules(binding)["jobs"]:
                 tick(self.cfg,self.store,state["epoch"],int(time.time()),*policy(binding))
-        if (self.director is not None and self.enabled() and not state.get("retirement")
+        # A worker container that no longer exists ends its turn here, before anything else looks at the turn.
+        from .container_watch import sweep as dead_containers
+        docker=None
+        if self.director is not None and self.enabled():
+            docker=self.step("Dead containers",lambda:dead_containers(self.cfg,self.store,self.__dict__.setdefault("containers",{}),
+                                                                     enabled=self.enabled))
+            _,state=self.store.read()
+        if (docker and self.director is not None and self.enabled() and not state.get("retirement")
                 and time.monotonic()>=self.next_cleanup and any(a["status"]=="settled" for a in state["actions"].values())):
             from .guard_sessions import cleanup_candidates,reap_worker
             from .herdr import owned_session
@@ -325,7 +401,7 @@ class DeliveryWatch:
                     if owned_session(self.cfg,state,owner,receipt)["herdr"] in {"absent","finished"}:
                         reap_worker(self.cfg,self.store,owner,receipt,enabled=self.enabled)
             except (ValueError,RuntimeError,OSError,subprocess.SubprocessError) as error:
-                print("Worker cleanup pending",type(error).__name__,file=sys.stderr,flush=True)
+                print("Worker cleanup pending",fault(error),file=sys.stderr,flush=True)
         for key,row in state["actions"].items():
             if row.get("rateHolds") and row["status"] == "acknowledged":
                 release_rate_holds(self.cfg,self.store,key,self.enabled,int(time.time()))
@@ -336,25 +412,33 @@ class DeliveryWatch:
                 try:
                     release_stalled_qa(self.cfg,self.store,key,self.enabled)
                 except (OSError,RuntimeError,ValueError,subprocess.SubprocessError) as error:
-                    print("QA worker retirement pending",key,type(error).__name__,file=sys.stderr,flush=True)
+                    print("QA worker retirement pending",key,fault(error),file=sys.stderr,flush=True)
             if row["stage"] in {"plan","conformance","qa"} and row["status"] in {"launched","acknowledged"}:
                 try:
                     observe_missing_verdict(self.cfg,self.store,key,self.enabled)
                 except (ValueError,RuntimeError,OSError,subprocess.SubprocessError) as error:
-                    print("Reviewer readback pending",key,type(error).__name__,file=sys.stderr,flush=True)
-            if row["status"]=="reserved" and row.get("transport")=="send-claimed" and row.get("repairPr"):
+                    print("Reviewer readback pending",key,fault(error),file=sys.stderr,flush=True)
+            if row["stage"] in GONE_REVIEWS and row["status"] in {"launched","acknowledged"}:
+                try:
+                    if end_gone_review(self.cfg,self.store,key,self.enabled,self.gone_reviews):
+                        print(f"{row['stage']} of #{row['issue']} ended without a verdict ({key[:12]}): its worker terminal is gone; "
+                              "the stage is free for its next turn",file=sys.stderr,flush=True)
+                except (ValueError,RuntimeError,OSError,subprocess.SubprocessError) as error:
+                    print("Reviewer readback pending",key,fault(error),file=sys.stderr,flush=True)
+            if row["status"]=="reserved" and row.get("transport")=="send-claimed" and not row.get("terminal"):
                 try:
                     if release_lost_send(self.cfg,self.store,key):
-                        print("Lost repair launch released",key,file=sys.stderr,flush=True)
+                        print(f"Lost launch of {row['stage']} for #{row['issue']} released ({key[:12]}): no worker terminal exists; "
+                              "no turn is counted and it is sent again",file=sys.stderr,flush=True)
                 except (ValueError,RuntimeError,OSError,subprocess.SubprocessError) as error:
-                    print("Lost launch readback pending",key,type(error).__name__,file=sys.stderr,flush=True)
+                    print("Lost launch readback pending",key,fault(error),file=sys.stderr,flush=True)
             started=row.get("reservedAt",row.get("firstObservedAt"))
             if (self.cfg.get("acknowledgmentDeadlineSeconds") and row["epoch"]==state["epoch"] and row["stage"]!="governor" and row["status"] in {"reserved","launched"} and
                     (started is None or time.time()>=started+self.cfg["acknowledgmentDeadlineSeconds"])):
                 try:
                     reconcile_ack(self.cfg,self.store,key,self.enabled,self.send)
                 except (ValueError,RuntimeError,OSError,subprocess.SubprocessError) as error:
-                    print("Worker acknowledgment reconciliation pending",key,type(error).__name__,file=sys.stderr,flush=True)
+                    print("Worker acknowledgment reconciliation pending",key,fault(error),file=sys.stderr,flush=True)
         if self.director is not None and self.enabled():
             from .refill import check_dependency_wait,dependency_waits,needs_exit_observation,observe_release,refill
             from .director_channel import mailbox
@@ -364,7 +448,7 @@ class DeliveryWatch:
                     try:
                         observe_release(self.cfg,self.store,key,self.enabled)
                     except (OSError,ValueError,RuntimeError,subprocess.SubprocessError) as error:
-                        print("Worker release observation pending",key,type(error).__name__,file=sys.stderr,flush=True)
+                        print("Worker release observation pending",key,fault(error),file=sys.stderr,flush=True)
             _,state=self.store.read()
             owner=state.get("owner") or {}
             if owner.get("machine")!=self.cfg["machine"] or not self.enabled():
@@ -373,25 +457,27 @@ class DeliveryWatch:
                 try:
                     check_dependency_wait(self.director,key,owner,state["epoch"])
                 except (ValueError,RuntimeError,OSError,subprocess.SubprocessError) as error:
-                    print("Dependency readback pending",key,type(error).__name__,file=sys.stderr,flush=True)
+                    print("Dependency readback pending",key,fault(error),file=sys.stderr,flush=True)
             pending=[key for key,row in state.get("workerRefills",{}).items() if row["next"]=="select-replacement"]
             launch=state.get("directorLaunch") or {}
             if (pending and owner.get("machine")==self.cfg["machine"] and launch.get("state")=="launched"
                     and find_director(launch["id"],self.cfg["worktree"])==owner["terminal"]):
                 for key in pending:
-                    refill(self.director,mailbox(self.cfg,launch["id"]),key,owner,state["epoch"])
+                    self.step("Worker refill",lambda key=key:refill(self.director,mailbox(self.cfg,launch["id"]),key,owner,state["epoch"]))
             from .task_recovery import reconcile_task_actions
-            reconcile_task_actions(self.director)
+            from .dispatch_wait import sweep as dispatch_waits
+            self.step("Dispatch holds",lambda:dispatch_waits(self.director))
+            self.step("Task recovery",lambda:reconcile_task_actions(self.director))
             if self.session_timers() and state.get("repairQueue"):
                 from .review_repair import route_existing
-                route_existing(self.director)
+                self.step("Existing PR routing",lambda:route_existing(self.director))
             if self.session_timers():
                 for slot,job in state.get("jobs",{}).items():
                     if job["job"]=="coaching":
                         try:
                             self.advance_coaching(slot,job)
                         except (ValueError,RuntimeError,OSError,subprocess.SubprocessError) as error:
-                            print("Coaching window pending",slot,type(error).__name__,file=sys.stderr,flush=True)
+                            print("Coaching window pending",slot,fault(error),file=sys.stderr,flush=True)
 
     def advance_coaching(self,slot,job):
         from .coaching import launch_coaching_qa,launch_window
@@ -416,8 +502,8 @@ class DeliveryWatch:
             try:
                 self.future.result()
             except (ValueError,RuntimeError,OSError,subprocess.SubprocessError) as error:
-                print("Worker acknowledgment inventory pending",type(error).__name__,
-                      str(error) if isinstance(error,(Refused,Conflict)) else "",file=sys.stderr,flush=True)
+                from .director_channel import where
+                print("Worker acknowledgment inventory pending",fault(error),where(error),file=sys.stderr,flush=True)
         self.next=time.monotonic()+min(15,self.cfg.get("acknowledgmentDeadlineSeconds") or 15)
         self.future=self.pool.submit(self.advance)
 

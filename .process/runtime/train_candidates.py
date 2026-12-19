@@ -1,6 +1,9 @@
 """Resolve the Ready board inventory to ordered, exact-head train candidates."""
 from datetime import datetime
+import os
 import re
+import subprocess
+import sys
 
 from .delivery import SHA
 from .dispatch import Refused
@@ -94,10 +97,45 @@ def legacy_ready(pr,updated):
         return False
 
 
-def train_inventory(binding,ready,*,read=query):
+def open_comments(binding,pr,*,read=query):
+    """How many review comments on this pull request nobody resolved."""
+    from .review_threads import read_threads
+    return len(read_threads(binding,pr,read=read)["threads"])
+
+
+OWED_SAID = {}
+
+
+def security_owed(binding,rows,*,run=None,checkout=None):
+    """{pull request: reason} for each candidate whose block cannot validate on the default branch's head because its
+    risk level needs a security review made on that base. The train and its hosted validation would refuse it. A
+    validator that cannot be read finds nothing wrong, and other invalid blocks stay the metadata sweep's to repair."""
+    import subprocess
+    from pathlib import Path
+    from .metadata_assessment import SECURITY_OWED
+    found = {}
+    try:
+        from .pull_review import review_checkout
+        tool = Path(__file__).resolve().parents[1]/"scripts/pr-metadata"
+        with (checkout or review_checkout)(binding) as source:
+            root = source["root"]
+            for number,head in rows:
+                reply = (run or subprocess.run)([tool,str(number),"--notes-only","--expected-head",head,"--validate"],cwd=root,
+                                                env=dict(os.environ,PROCESS_PROJECT_ROOT=root),stdin=subprocess.DEVNULL,
+                                                capture_output=True,text=True,timeout=180)
+                line = next((row[2:] for row in (reply.stdout or "").splitlines()
+                             if row.startswith("- ") and SECURITY_OWED in row),None)
+                if reply.returncode==1 and line:
+                    found[number] = line
+    except (Refused,OSError,KeyError,TypeError,ValueError,subprocess.SubprocessError):
+        pass
+    return found
+
+
+def train_inventory(binding,ready,*,read=query,comments=open_comments,metadata=security_owed,hosted=None):
     board = status_queue(binding,ready,read=read)
     items = board["items"]
-    prs,excluded = {},[]
+    prs,excluded,commented = {},[],{}
     for offset in range(0,len(items),40):
         batch = items[offset:offset+40]
         nodes = graphql(read,ISSUES,*("ids[]="+item["node"] for item in batch))["nodes"]
@@ -126,6 +164,23 @@ def train_inventory(binding,ready,*,read=query):
                     if head != pr["headRefOid"] and not inferred:
                         excluded.append(dict(issue=issue,pr=number,head=pr["headRefOid"],reason="head-moved" if head else "missing-ready-head"))
                         continue
+                    if number not in prs and number not in commented:
+                        try:
+                            commented[number] = comments(binding,number,read=read)
+                        except Refused as error:
+                            # Its comments could not be read: it stays out of this train, and the inventory goes on.
+                            commented[number] = None
+                            print(f"Task #{issue}: PR #{number} is held out of the train: its review comments could "
+                                  f"not be read ({error})",file=sys.stderr,flush=True)
+                    if number in commented and commented[number] is None:
+                        excluded.append(dict(issue=issue,pr=number,head=pr["headRefOid"],reason="review-comments-unreadable"))
+                        continue
+                    if commented.get(number):
+                        # A pull request is not ready while a review comment on it is unresolved: it joins no train,
+                        # and a train that carries it no longer matches the inventory and is rebuilt without it.
+                        excluded.append(dict(issue=issue,pr=number,head=pr["headRefOid"],reason="unresolved-review-comments",
+                                             comments=commented[number]))
+                        continue
                     value = dict(pr=number,head=pr["headRefOid"],created=pr["createdAt"])
                     saved = prs.setdefault(number,dict(**value,issues=[]))
                     if any(saved[k] != v for k,v in value.items()):
@@ -142,5 +197,31 @@ def train_inventory(binding,ready,*,read=query):
             created = created[:-1] + "+00:00"
         return datetime.fromisoformat(created), row["pr"]
 
+    # A pull request whose level needs a security review on this base, and has none, joins no train: a train that
+    # carries it no longer matches the inventory and is assembled again without it.
+    owed = metadata(binding,[(row["pr"],row["head"]) for row in prs.values()]) if prs else {}
+    for number,reason in sorted(owed.items()):
+        row = prs.pop(number,None)
+        if row is None:
+            continue
+        excluded.extend(dict(issue=issue,pr=number,head=row["head"],reason="security-review-not-on-base",detail=reason)
+                        for issue in row["issues"])
+        if OWED_SAID.get(number)!=row["head"]:
+            OWED_SAID[number] = row["head"]
+            print(f"PR #{number} is held out of the train at {row['head'][:12]}: {reason}; its security review is made "
+                  "again on the default branch's head",file=sys.stderr,flush=True)
+    # An adopted pull request whose security review the hosted validator on the default branch cannot find would
+    # fail the hosted validation of every train that carries it: it stays Ready and joins none until that copy is
+    # the kit's (hosted_validator).
+    try:
+        from .hosted_validator import unverifiable
+        blind = (hosted or unverifiable)(binding,list(prs.values())) if prs else {}
+    except (Refused,OSError,KeyError,TypeError,ValueError,subprocess.SubprocessError):
+        blind = {}
+    for number,reason in sorted(blind.items()):
+        row = prs.pop(number,None)
+        if row is not None:
+            excluded.extend(dict(issue=issue,pr=number,head=row["head"],reason="hosted-validator-cannot-verify",detail=reason)
+                            for issue in row["issues"])
     ordered = sorted(prs.values(),key=order)
     return dict(board,candidates=ordered,excluded=excluded)

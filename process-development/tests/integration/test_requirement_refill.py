@@ -119,10 +119,12 @@ class RequirementRefillTests(unittest.TestCase):
                                     gaps=[dict(issue=41,reason="missing verification coverage")])
                     if "unreadable" in review_failure:
                         raise OSError("unavailable archive")
-                    if "gap" in review_failure:
-                        return dict(requirement=parent,ready=False,next="correct-requirement",gaps=[review_failure["gap"]])
                     texts={str(n):hashlib.sha256(canonical([current.get(n,"Deliver "+str(n))])).hexdigest()
                            for n,p in parents.items() if p==parent}
+                    if "gap" in review_failure:
+                        # The real assessment returns each Task's criteria digest with every verdict, ready or not.
+                        return dict(requirement=parent,ready=False,next="correct-requirement",gaps=[review_failure["gap"]],
+                                    taskCriteria=texts)
                     return dict(requirement=parent,ready=True,next="ready",taskCriteria=texts)
                 current={}
                 native=lambda root,issue:dict(ready=issue in runnable,size=dict(requirement=parents[issue]),gaps=[])
@@ -152,11 +154,17 @@ class RequirementRefillTests(unittest.TestCase):
                         run("dispatch","20")
                     self.assertEqual(launches,[])
                     for issue,reason in ((57,"applicable Question needs a recorded owner answer"),
-                                         (50,"Requirement sizing failed (11 Tasks)"),(50,"missing verification coverage")):
+                                         (50,"missing verification coverage")):
                         review_failure["gap"]=dict(issue=issue,reason=reason)
                         with self.assertRaisesRegex(AssertionError,"#"+str(issue)):
                             run("dispatch","20")
                         self.assertEqual(launches,[])
+                    # The size of an existing Requirement is the analyst's to tidy: it holds the Requirement from
+                    # being complete and never a Task that delivers its own criteria.
+                    review_failure["gap"]=dict(issue=50,reason="Requirement sizing failed (11 Tasks)")
+                    sized=observed_review(cfg,store,binding,20,channel.enabled,broker.capacity)
+                    self.assertEqual((sized["ready"],sized["gaps"]),(True,[]))
+                    self.assertEqual(launches,[])
                     review_failure.clear()
                     review_failure["unreadable"]=True
                     with self.assertRaisesRegex(AssertionError,"restore-readiness-evidence"):

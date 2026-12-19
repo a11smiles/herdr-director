@@ -1,4 +1,5 @@
 """Coaching PR metadata: identity and assessor refusals, admission limits, security evidence and publication checks."""
+import runtime_loaded  # noqa: F401  (before anything here replaces a runtime name)
 from contextlib import nullcontext, ExitStack
 import json
 from pathlib import Path

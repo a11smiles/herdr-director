@@ -1,0 +1,25 @@
+#!/bin/sh
+# `git` as the process runs it. A command that opens a connection to a remote (ls-remote, fetch, clone, push, pull)
+# goes through the GitHub gateway beside this file; every other command becomes the real git at once.
+here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
+rest=
+old_ifs=$IFS
+IFS=:
+for folder in $PATH; do
+  [ "$folder" = "$here" ] || [ -f "$folder/github-git" ] || rest=${rest:+$rest:}$folder
+done
+IFS=$old_ifs
+real=$(PATH=$rest command -v git) || { echo "github gateway: git not found" >&2; exit 127; }
+if [ -n "${PROCESS_GITHUB_GATEWAY:-}" ] && [ -z "${PROCESS_GITHUB_GATEWAY_INSIDE:-}" ]; then
+  skip=0
+  for word in "$@"; do
+    if [ "$skip" = 1 ]; then skip=0; continue; fi
+    case $word in
+      -c|-C|--git-dir|--work-tree|--namespace|--super-prefix|--config-env|--attr-source) skip=1 ;;
+      -*) ;;
+      ls-remote|fetch|clone|push|pull) exec "$here/github-git" "$@" ;;
+      *) break ;;
+    esac
+  done
+fi
+exec "$real" "$@"

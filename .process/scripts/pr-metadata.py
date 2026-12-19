@@ -83,7 +83,8 @@ pr-metadata <pr>:
   included) becomes the floor, so the risk matrix always gives the level. A confidence.level above a known ceiling
   becomes the ceiling.
 - --assess <file> writes the recorded verdicts into the block: JSON {"risk": {"level", "rationale", "assessor"},
-  "confidence": {"level", "assessor"}}, either key optional, each assessor {"id", "role", "harness", "model"}.
+  "confidence": {"level", "assessor"}}, either key optional, each assessor {"id", "role", "harness", "model"};
+  confidence may also carry "limitations", sentences added to confidence.limitations.
   risk.level becomes the higher of the given level and the floor, with the rationale and the assessor's id;
   confidence.level the lower of the given level and a known ceiling, with the assessor's id. An assessor whose id
   isn't in agents gets an entry there with no commits or lines. When the lane is unknown or below RISK_LANES of
@@ -507,11 +508,26 @@ def nodes(pr, key):
     return [node for node in value or [] if isinstance(node, dict)]
 
 
-def git(*args, check=True, text=True, input=None):
-    try:
-        done = subprocess.run(["git", *args], capture_output=True, text=text, input=input)
-    except OSError as error:
-        raise Failure("can't run git: %s" % error)
+# What Git says when a connection to the host was not made or was dropped before it answered.
+UNREACHED = (b"Failed to connect", b"Couldn't connect", b"Could not resolve host", b"Connection refused", b"Connection reset",
+             b"Connection timed out", b"Operation timed out", b"Empty reply from server",
+             b"The requested URL returned error: 5", b"unexpected disconnect", b"early EOF")
+
+
+def git(*args, check=True, text=True, input=None, wait=time.sleep):
+    """Run git. A fetch, ls-remote or push whose connection to the host was refused or dropped is run again after a
+    short wait, four times at most: one refused connection is not a host that is unavailable."""
+    # Where the GitHub gateway stands in front of git it runs the command again itself, for every caller.
+    for pause in ((0.2, 0.5, 1.0, 2.0, None) if args and args[0] in ("fetch", "ls-remote", "push")
+                  and not os.environ.get("PROCESS_GITHUB_GATEWAY") else (None,)):
+        try:
+            done = subprocess.run(["git", *args], capture_output=True, text=text, input=input)
+        except OSError as error:
+            raise Failure("can't run git: %s" % error)
+        said = done.stderr.encode("utf-8", "replace") if isinstance(done.stderr, str) else done.stderr or b""
+        if not done.returncode or pause is None or not any(mark in said for mark in UNREACHED):
+            break
+        wait(pause)
     if check and done.returncode != 0:
         message = done.stderr if text else done.stderr.decode("utf-8", "replace")
         raise Failure("git %s failed: %s" % (args[0], message.strip()))
@@ -1227,7 +1243,9 @@ def scope_digest(scope):
 
 
 def recorded_security_review(state, pr, head, review, marker, read_task=None):
-    for work in (*state.get("tasks", {}).values(), *state.get("jobs", {}).values()):
+    # An existing PR the process adopted keeps its receipt on its inventory entry, not on a registered Task.
+    for work in (*state.get("tasks", {}).values(), *state.get("jobs", {}).values(),
+                 *state.get("migrationInventory", {}).values()):
         receipt = work.get("securityReview") or {}
         if (type(review.get("databaseId")) is not int or receipt.get("review") != review["databaseId"]
                 or receipt.get("head") != head or receipt.get("verdict") != marker["verdict"]
@@ -1555,7 +1573,10 @@ def read_assessment(path):
         if entry is None:
             continue
         assessor = entry.get("assessor") if isinstance(entry, dict) else None
-        if (not isinstance(entry, dict) or set(entry) != set(keys) or entry["level"] not in levels
+        stated = entry.get("limitations", []) if isinstance(entry, dict) and name == "confidence" else []
+        if (not isinstance(stated, list) or any(not isinstance(item, str) or not item.strip() for item in stated)):
+            raise BadInput("the --assess file's confidence limitations are a list of sentences")
+        if (not isinstance(entry, dict) or set(entry) - ({"limitations"} if name == "confidence" else set()) != set(keys) or entry["level"] not in levels
                 or not isinstance(assessor, dict) or set(assessor) != set(ASSESSOR_KEYS)
                 or any(not isinstance(assessor[key], str) or not assessor[key].strip() for key in ASSESSOR_KEYS)
                 or assessor["id"] == "unknown"
@@ -1588,6 +1609,9 @@ def settle_levels(meta, computed, assess=None):
     given = (assess or {}).get("confidence")
     if given:
         confidence.update(level=given["level"], assessor=assessor_id(meta, given["assessor"]))
+        held = confidence.get("limitations") if isinstance(confidence.get("limitations"), list) else []
+        # What a recorded verdict rests on besides the checks, such as a Governor ruling that settled QA.
+        confidence["limitations"] = held + [item for item in given.get("limitations", []) if item not in held]
     ceiling = computed["confidence"]["ceiling"]
     if (confidence.get("level") in CEILINGS and ceiling in CEILINGS
             and CEILINGS.index(confidence["level"]) > CEILINGS.index(ceiling)):
@@ -1715,7 +1739,7 @@ def block_failures(value, computed, settings):
     elif confidence in CEILINGS and CEILINGS.index(confidence) > CEILINGS.index(ceiling):
         failures.append("assessments.confidence.level %s is above the ceiling %s" % (confidence, ceiling))
     band_now = computed["attribution"]["contributionBand"]
-    if settings["enforceAttribution"] and get("attribution.contributionBand") != band_now:
+    if settings["enforceAttribution"] and get("attribution.contributionBand") not in (MISSING, band_now):
         failures.append("attribution.contributionBand %s differs from the computed %s"
                         % (json.dumps(get("attribution.contributionBand")), band_now))
     failures += lane_failures(risk, computed)
@@ -1801,8 +1825,45 @@ def journal_policy_read(path):
     return gh("api", path)
 
 
-def signed_project_state(slug, default_branch):
-    """Read the journal at an exact commit and verify it against the default branch trust anchor."""
+class JournalMoved(ValueError):
+    """The project journal took a new commit while it was being read."""
+
+
+def signed_project_state(slug, default_branch, *, wait=time.sleep):
+    """Read the journal at an exact commit and verify it against the default branch trust anchor.
+
+    The journal takes a new commit whenever the process records a step, so a read can find its head moved, and
+    GitHub can fail one request. Neither is missing evidence: the read is made again, six times for a moved head and
+    three for a failed request, before the evidence is called unavailable. The refusal names which of the two it
+    was, or the fault in the evidence itself, so a reader knows whether to read again or to repair something."""
+    moved = failed = 0
+    def cause(error):
+        return " ".join(f"{type(error).__name__}: {error}".split())[:240]
+    while True:
+        try:
+            return read_signed_state(slug, default_branch)
+        except JournalMoved as error:
+            moved += 1
+            problem, again = error, moved < 6
+        except Failure as error:
+            failed += 1
+            problem, again = error, failed < 3
+        except (KeyError, TypeError, AttributeError, ValueError, OSError, subprocess.SubprocessError) as error:
+            raise BadInput("authenticated principal evidence unavailable or invalid: the signed project journal "
+                           f"does not verify ({cause(error)})") from error
+        if not again:
+            raise BadInput("authenticated principal evidence unavailable or invalid: " + (
+                "the project journal took a new commit during each of six reads, so no read saw one commit whole; "
+                "the evidence itself was not found wrong, and the same check reads it again"
+                if isinstance(problem, JournalMoved) else
+                f"GitHub failed three reads of the project journal ({cause(problem)}); the evidence itself was not "
+                "found wrong, and the same check reads it again")) from problem
+        wait(min(4.0, 0.5 * 2 ** (moved + failed - 1)))
+
+
+def read_signed_state(slug, default_branch):
+    """One read of the signed journal: (default branch head, journal state). JournalMoved when the journal head is
+    no longer the commit that was read."""
     from urllib.parse import quote
 
     def ref(branch):
@@ -1816,38 +1877,37 @@ def signed_project_state(slug, default_branch):
         return gh("api", "-H", "Accept: application/vnd.github.raw+json",
                   f"repos/{slug}/contents/{path}?ref={oid}", parse=False)
 
-    try:
-        trusted_base = ref(default_branch)
-        journal = ref("process-state")
-        envelope = json.loads(contents("state.json", journal))
-        event = envelope["event"]
-        parents = gh("api", f"repos/{slug}/git/commits/{journal}")["parents"]
-        state = event["state"]
-        if (event["purpose"] != "project-state" or event["version"] != 1 or event["project"] != slug
-                or state["project"] != slug or len(parents) > 1
-                or event["parent"] != (parents[0]["sha"] if parents else None)):
-            raise ValueError("invalid journal provenance")
-        with tempfile.NamedTemporaryFile() as anchor, tempfile.NamedTemporaryFile() as proof:
-            directory = gh("api", f"repos/{slug}/contents/.process?ref={trusted_base}")
-            if not isinstance(directory, list):
-                raise ValueError("invalid process directory")
-            anchor_path = ".process/journal.allowed-signers"
-            if not any(entry["path"] == anchor_path for entry in directory):
-                anchor_path = ".process/project/journal.allowed-signers"
-            anchor.write(contents(anchor_path, trusted_base))
-            anchor.flush()
-            proof.write(envelope["signature"].encode("ascii"))
-            proof.flush()
-            subprocess.run(["ssh-keygen", "-Y", "verify", "-I", "process-journal", "-n", "herdr-process-event-v1",
-                            "-f", anchor.name, "-s", proof.name], input=canonical(event),
-                           capture_output=True, timeout=15, check=True)
-        verify_journal_protection(slug, state.get("journalProtection"), journal_policy_read,
-                                  require_writer=anchor_path == ".process/journal.allowed-signers")
-        if ref("process-state") != journal:
-            raise ValueError("journal head changed during hosted validation")
-        return trusted_base, state
-    except (Failure, KeyError, TypeError, AttributeError, ValueError, OSError, subprocess.SubprocessError) as error:
-        raise BadInput("authenticated principal evidence unavailable or invalid") from error
+    trusted_base = ref(default_branch)
+    journal = ref("process-state")
+    envelope = json.loads(contents("state.json", journal))
+    parents = gh("api", f"repos/{slug}/git/commits/{journal}")["parents"]
+    # The head is compared as soon as the commit is read: what follows verifies that commit and reads nothing more
+    # of the journal, so the time in which a new step can move the head is as short as it can be.
+    if ref("process-state") != journal:
+        raise JournalMoved("journal head changed during hosted validation")
+    event = envelope["event"]
+    state = event["state"]
+    if (event["purpose"] != "project-state" or event["version"] != 1 or event["project"] != slug
+            or state["project"] != slug or len(parents) > 1
+            or event["parent"] != (parents[0]["sha"] if parents else None)):
+        raise ValueError("invalid journal provenance")
+    with tempfile.NamedTemporaryFile() as anchor, tempfile.NamedTemporaryFile() as proof:
+        directory = gh("api", f"repos/{slug}/contents/.process?ref={trusted_base}")
+        if not isinstance(directory, list):
+            raise ValueError("invalid process directory")
+        anchor_path = ".process/journal.allowed-signers"
+        if not any(entry["path"] == anchor_path for entry in directory):
+            anchor_path = ".process/project/journal.allowed-signers"
+        anchor.write(contents(anchor_path, trusted_base))
+        anchor.flush()
+        proof.write(envelope["signature"].encode("ascii"))
+        proof.flush()
+        subprocess.run(["ssh-keygen", "-Y", "verify", "-I", "process-journal", "-n", "herdr-process-event-v1",
+                        "-f", anchor.name, "-s", proof.name], input=canonical(event),
+                       capture_output=True, timeout=15, check=True)
+    verify_journal_protection(slug, state.get("journalProtection"), journal_policy_read,
+                              require_writer=anchor_path == ".process/journal.allowed-signers")
+    return trusted_base, state
 
 
 def hosted_principal_matches(slug, pr, default_branch, record, metadata, principal_required, aggregate_required=False):

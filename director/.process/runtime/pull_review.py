@@ -5,6 +5,7 @@ import os
 import re
 from pathlib import Path
 import subprocess
+from . import remote_retry
 import tempfile
 import runpy
 from contextlib import contextmanager
@@ -248,10 +249,11 @@ def review_checkout(binding):
         clone = Path(scratch)/"verification"
         git = ["git","-c","core.hooksPath=/dev/null","-C",binding["root"]]
         origin = subprocess.check_output([*git,"remote","get-url","origin"],text=True,timeout=30).strip()
-        reply = subprocess.run([*git,"clone","--no-local","--single-branch","--branch",binding["branch"],
+        reply = remote_retry.run([*git,"clone","--no-local","--single-branch","--branch",binding["branch"],
                                 "--",origin,clone],stdin=subprocess.DEVNULL,capture_output=True,timeout=240)
         if reply.returncode:
-            raise Refused("cannot clone the default branch for review")
+            raise Refused("the project's remote could not be reached; nothing was decided and the step runs again"
+                          if remote_retry.unreachable(reply.stderr) else "cannot clone the default branch for review")
         source = project_binding(clone)
         if (source["slug"],source["branch"]) != (binding["slug"],binding["branch"]):
             raise Refused("review configuration belongs to another repository or branch")

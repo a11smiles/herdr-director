@@ -1,3 +1,4 @@
+import runtime_loaded  # noqa: F401  (before anything here replaces a runtime name)
 import copy
 import tempfile
 import unittest
@@ -231,3 +232,24 @@ class MissingVerdictEdgeTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PassStepTests(unittest.TestCase):
+    def test_a_step_that_loses_the_journal_runs_again_and_a_failed_step_says_where_without_ending_the_pass(self):
+        said, turns = [], []
+        def racing():
+            turns.append(1)
+            if len(turns) < 3:
+                raise Conflict("project changed during machine admission")
+            return "done"
+        self.assertEqual(monitor.DeliveryWatch.step(None, "Task recovery", racing, out=said.append), "done")
+        self.assertEqual(len(turns), 3)
+        self.assertTrue(said[0].startswith("Task recovery repeated (2 of 4): the journal changed under it"), said)
+        def refused():
+            raise Refused("Director changed")
+        self.assertIsNone(monitor.DeliveryWatch.step(None, "Existing PR routing", refused, out=said.append))
+        self.assertIn("Existing PR routing pending Refused 'Director changed' at test_monitor_edges.py", said[-1])
+        def lost():
+            raise Conflict("still moving")
+        self.assertIsNone(monitor.DeliveryWatch.step(None, "Worker refill", lost, out=said.append))
+        self.assertIn("Worker refill pending Conflict 'still moving'", said[-1])

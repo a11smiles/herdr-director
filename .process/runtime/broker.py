@@ -5,13 +5,13 @@ import copy
 import json
 import re
 import time
-from .dispatch import Refused, acknowledge, check_epoch, settle
+from .dispatch import Refused, acknowledge, check_epoch, forced, review_receipts, settle, turns_used
 from .effects import deliver
 from .journal import Conflict
 from .director import archive_stopped_jobs, occupied_issues, claim, finished_local_director, needs_local_worker_recovery, retire
 from .context import recovery_brief
 from .herdr import address
-from .workflow import authorize_correction, authorize_stage, authorize_draft, begin_task, finish_stage
+from .workflow import authorize_correction, authorize_stage, authorize_draft, begin_task, finish_stage, reviewed_head
 from .reviews import Correction, record_stop, spend_review_permission, register_remeasurement
 from .migration import history_baseline
 from .admission import LaunchHeld,resource_scope, release_claims
@@ -19,18 +19,19 @@ from .task_source import validate_source
 from .authority import canonical
 from .plans import extract_scope,review_contract
 from .probe_evidence import probe_contracts,proof_assignment
+from .seat_yield import fault
 
 
 class CapacityFull(Refused):
     """The measured machine has no free session slot."""
 
 
-def require_capacity(state, capacity, issue=None):
+def require_capacity(state, capacity, issue=None, *, behalf=None):
     if capacity is not None:
         cap, observed = capacity()
         occupied=occupied_issues(state,observed)
         from .director import require_slot
-        require_slot(state,occupied,cap,issue)
+        require_slot(state,occupied,cap,issue,behalf=behalf)
 
 
 def require_project_resources(state, issue, stage, measure, capacity):
@@ -41,6 +42,10 @@ def require_project_resources(state, issue, stage, measure, capacity):
         task["launchAdmission"] = measure(state,issue)
         task.pop("recheckClaims",None)
         require_capacity(state,capacity,issue)
+    elif stage == "development" and task.get("launchAdmission"):
+        # Its claim was released while it was complete, parked or held: it holds again only if nobody took the files.
+        from .admission import claim_conflict
+        claim_conflict(state,issue)
 
 
 def group_admission_inputs(state, issue, grant):
@@ -78,9 +83,16 @@ def unverified_checks(task,head):
     return [dict(row) for row in task.get("unverifiedChecks",[]) if row.get("head")==head]
 
 
+def plan_reviewed(state,issue,plan):
+    """Whether this plan has a review receipt. A turn that ended without a verdict reviewed nothing: it never
+    blocks the review of its plan."""
+    return any(row.get("plan")==plan for _,row in review_receipts(state,issue,"plan"))
+
+
 def admitted_stage(state, issue, stage, cause, epoch, capacity=None, require_plan=False, project_admission=None, targets=None,
                    check_iteration=None,check_interrupted=None,premise_config=None):
     check_epoch(state, epoch)
+    forced("dispatch",issue=issue,stage=stage)
     if not isinstance(cause, str) or not 0 < len(cause) <= 256:
         raise Refused("invalid request identity")
     key = hashlib.sha256(json.dumps([issue, stage, cause]).encode()).hexdigest()
@@ -97,29 +109,13 @@ def admitted_stage(state, issue, stage, cause, epoch, capacity=None, require_pla
     if require_plan and not plan and stage!="refinement":
         raise Refused("review requires a submitted plan and development requires its approval")
     if require_plan and stage == "plan":
-        if any(state["actions"][prior].get("plan") == plan and state["actions"][prior].get("disposition")!="not-delivered"
-               for prior in state["stages"].get(str(issue)+"/plan", [])):
+        from .operational import resubmitted
+        if plan_reviewed(state,issue,plan) and resubmitted(task,plan) is None:
             raise Refused("this plan already has a review receipt")
-    if (require_plan and stage in {"conformance","qa"} and task.get("artifact")
-            and not (stage=="qa" and task.get("rechecks",{}).get("qa"))):
-        artifact=state["actions"][task["artifact"]]
-        head=artifact["head"]
-        proof=artifact.get("assessment") if artifact.get("proofAssignment") else None
-        unshown=unverified_checks(task,head)
-        disputed=task.get("disputedReview") or {}
-        for prior in state["stages"].get(str(issue)+"/"+stage, []):
-            if disputed.get("stage")==stage and disputed.get("head")==head:
-                # The developer disputed the last finding without a change: this head is judged once more.
-                break
-            reviewed = state["actions"][prior]
-            if prior in task.get("ownerReopened",()):
-                # A turn that ended without a verdict, or that the owner resumed, never closes its head to review.
-                continue
-            if reviewed.get("inputHead") == head and reviewed.get("plan") == plan and reviewed.get("disposition")!="not-delivered":
-                # A check the developer could not show sends the same head to review once more, with the check named.
-                if ((not proof or reviewed.get("proofEvidence")==proof)
-                        and reviewed.get("unverifiedChecks",[])==unshown):
-                    raise Refused("this head and plan already have a review receipt")
+    if require_plan:
+        closed=reviewed_head(state,issue,stage,task)
+        if closed:
+            raise Refused(closed)
     review_stop=task.get("reviewStop")
     permit=task.get("reviewPermit")
     forward=bool(review_stop and permit and task.get("forwardPermit") and task["forwardPermit"]==review_stop.get("receipt"))
@@ -157,8 +153,13 @@ def admitted_stage(state, issue, stage, cause, epoch, capacity=None, require_pla
             # The process granted this permit by its own forward default; no owner or Governor chose it.
             action["reviewAuthorization"]["forward"]=True
     if stage=="plan":
-        reviews=[key for key in state["stages"][f"{issue}/plan"]
-                 if state["actions"][key].get("disposition")=="revision-required" and state["actions"][key].get("finding")]
+        from .operational import ROUTE_RULE,declared
+        if declared(state.get("tasks",{}).get(str(issue)) or {},plan) is not None:
+            # Its brief states what a no-change plan is judged on (operational.REVIEW_NOTE).
+            action["routeRule"]=ROUTE_RULE
+        from .reviews import open_rejections
+        # Only the findings no approval has answered are owed: the same list the reviewer's grant carries.
+        reviews=open_rejections(state,issue,"plan",current=action["id"])
         if review_stop and review_stop.get("references") and review_stop["stage"]=="plan":
             action["inheritedPlanReferences"]=review_stop["references"]
         if reviews or action.get("inheritedPlanReferences"):
@@ -184,7 +185,15 @@ def admitted_stage(state, issue, stage, cause, epoch, capacity=None, require_pla
             action["dispute"]=task.pop("disputedReview")
             if action["dispute"].get("dismissed"):
                 task.pop("disputeCase",None)
+    if stage=="development" and task.get("carriedWork"):
+        from .scope_amendment import carried_work
+        # Commits a turn ended for a plan scope decision had made on this start go to the developer of this turn.
+        kept=carried_work(task,action.get("inputHead"))
+        if kept:
+            action["carriedWork"]=kept
     requests[key] = action["id"]
+    # The dispatch is admitted: whatever held it before holds it no longer.
+    task.pop("dispatchWait",None)
     return action
 
 
@@ -231,6 +240,66 @@ class SettlementShape:
         return bool(self.assessing or self.handoff or self.revised_approval or self.assigned_proof)
 
 
+GATE_KEPT=300
+
+
+def kept_gate(kept,name,gate,clock,*,fresh):
+    """One of the dispatch's outside gates (the iteration and Requirement check, the resource measurement) with
+    its last answer per Task kept for five minutes.
+
+    The dispatch itself always asks again (fresh) and leaves its answer. The check that decides what a lead is told
+    reuses an answer younger than five minutes, so a seated lead costs one measurement, not one a minute."""
+    if gate is None:
+        return None
+    def ask(*args):
+        key=(name,args[-1])
+        found=kept.get(key)
+        if fresh or not found or clock()>=found[0]:
+            try:
+                found=(clock()+GATE_KEPT,None,gate(*args))
+            except Refused as error:
+                found=(clock()+GATE_KEPT,error,None)
+            kept[key]=found
+        if found[1] is not None:
+            raise found[1].with_traceback(None)
+        return copy.deepcopy(found[2])
+    return ask
+
+
+
+def record_successor(state,request,*,machine,read_plan_text,check_registration):
+    """Record a plan scope decision in `state`: the Task returns to its plan with the decided criteria and
+    resources. Returns the reply and whether the state changed; the caller writes the journal."""
+    if not state or (state.get("owner") or {}).get("machine")!=machine:
+        raise Refused("plan scope change requires the owning broker")
+    check_epoch(state,request["epoch"])
+    issue=request["issue"]
+    task=state.get("tasks",{}).get(str(issue),{})
+    resources=resource_scope(request["resources"])
+    decision={key:request[key] for key in ("approved","criteria","source","reason")}
+    decision["resources"]=resources
+    identity=hashlib.sha256(canonical(decision)).hexdigest()
+    if identity in task.get("scopeDecisions",{}):
+        return dict(issue=issue,decision=identity),False
+    if (not request["approved"] or task.get("approvedPlan")!=request["approved"] or task.get("active")
+            or task.get("stage") not in {"development","conformance","qa","completion"} or str(issue) in state.get("landedTasks",{})):
+        raise Refused("scope decision must identify the current inactive approved plan")
+    if not resources["files"] or (task["criteria"]==request["criteria"] and
+            extract_scope(read_plan_text(request["approved"]),task["criteria"])==resources["files"]):
+        raise Refused("evidence clarification or in-scope correction retains the approved plan")
+    if check_registration:
+        check_registration(issue,task.get("publication") or {},request["criteria"])
+    task.setdefault("scopeDecisions",{})[identity]=decision
+    task.update(scopeDecision=identity,stage="plan",criteria=list(request["criteria"]),candidatePlan=None,
+                resources=resources,recheckClaims=True,correction=None)
+    del task["approvedPlan"]
+    for key in ("started","reviewPermit","reviewStop","adjudicatedCandidate","reviewRoute"):
+        task.pop(key,None)
+    if "probeContracts" in task:
+        task["probeContracts"]=[p for p in task["probeContracts"] if p["criterion"] in request["criteria"]]
+    return dict(issue=issue,decision=identity),True
+
+
 class Broker:
     def __init__(self, project, store, trust, executor, clock=time.time, *, machine=None, capacity=None,
                  verify_head=None, archive_plan=None, verify_finding=None, load_finding=None,
@@ -238,6 +307,7 @@ class Broker:
                  archive_handoff=None,restore_handoff=None,check_registration=None,targets=None,check_iteration=None,
                  check_interrupted=None,review_deadline=1800,read_plan_text=None,premise_config=None,verify_coaching=None):
         self.premise_config=premise_config
+        self.gates={}
         self.read_plan_text=read_plan_text
         self.review_deadline=review_deadline
         self.check_interrupted=check_interrupted
@@ -350,15 +420,53 @@ class Broker:
             before = copy.deepcopy(live) if grouped and not reuse else None
             action = admitted_stage(live, issue, stage, cause, epoch, capacity=self.capacity,
                         require_plan=self.archive_plan is not None, targets=self.targets,
-                        project_admission=(lambda *_: previous[1]) if reuse else self.project_admission,
-                        check_iteration=None if reuse else self.check_iteration, check_interrupted=self.check_interrupted,
-                        premise_config=self.premise_config)
+                        project_admission=(lambda *_: previous[1]) if reuse else self.gate("resources",fresh=True),
+                        check_iteration=None if reuse else self.gate("iteration",fresh=True),
+                        check_interrupted=self.check_interrupted,premise_config=self.premise_config)
             if before is not None and "launchAdmission" in task:
                 grant = task["launchAdmission"]
                 if "writeFiles" in grant:
                     previous = group_admission_inputs(before, issue, grant), grant
             return action
         return admit
+
+    def gate(self,name,*,fresh):
+        source=self.project_admission if name=="resources" else self.check_iteration
+        return kept_gate(self.gates,name,source,self.clock,fresh=fresh)
+
+    def dispatch_refusal(self,state,issue,stage):
+        """Why a dispatch of this stage would be refused now, or None: the dispatch's own admission, with every gate
+        it faces, run on a copy of the state that is thrown away.
+
+        The step a lead is told is decided with this, so the process names no dispatch it would then refuse. One
+        pass asks it several times for the same Task: an answer for an unchanged Task is reused for twenty seconds."""
+        task=state.get("tasks",{}).get(str(issue),{})
+        mark=hashlib.sha256(json.dumps([task,state["stages"].get(f"{issue}/{stage}",[])],sort_keys=True,default=str).encode()).hexdigest()
+        error=self.dispatch_error(state,issue,stage)
+        return error and (" ".join(str(error).split()) or fault(error))
+
+    def dispatch_error(self,state,issue,stage):
+        """The refusal itself, so a caller can tell a hold from a refusal that is none."""
+        task=state.get("tasks",{}).get(str(issue),{})
+        mark=hashlib.sha256(json.dumps([task,state["stages"].get(f"{issue}/{stage}",[])],sort_keys=True,default=str).encode()).hexdigest()
+        found=self.gates.get(("answer",issue,stage))
+        if found and found[1]==mark and self.clock()<found[0]:
+            return found[2]
+        answer=self.measured_refusal(state,issue,stage)
+        self.gates[("answer",issue,stage)]=(self.clock()+20,mark,answer)
+        return answer
+
+    def measured_refusal(self,state,issue,stage):
+        scratch=copy.deepcopy(state)
+        try:
+            admitted_stage(scratch,issue,stage,"lead-step",state["epoch"],capacity=self.capacity,
+                           require_plan=self.archive_plan is not None,targets=self.targets,
+                           project_admission=self.gate("resources",fresh=False),
+                           check_iteration=self.gate("iteration",fresh=False),
+                           check_interrupted=self.check_interrupted,premise_config=self.premise_config)
+        except Refused as error:
+            return error
+        return None
 
     def _dispatch(self, request):
         if request["target"] != request["stage"] or request["target"] not in self.executor:
@@ -376,6 +484,7 @@ class Broker:
 
     def _settle(self, request, tip, state, shape):
         op = request["operation"]
+        forced("settle",issue=request.get("issue"),operation=op)
         for _ in range(8):
             action = state["actions"].get(request["cause"])
             if (
@@ -447,8 +556,11 @@ class Broker:
         if shape.reviewing and action.get("plan"):
             if self.verify_finding is None or action["status"] != "acknowledged":
                 raise Refused("authenticated review evidence required")
-            self.verify_finding(state, action, request.get("finding"))
+            rows=self.verify_finding(state, action, request.get("finding"))
             action["finding"] = request["finding"]
+            if isinstance(rows,list) and rows:
+                # The findings' ids and sentences, bounded, stay in the journal with the settlement.
+                action["findingRows"]=rows
         if shape.dev_result:
             self._verify_developer_head(state, action, request)
         if shape.assessment_required:
@@ -467,8 +579,11 @@ class Broker:
     def _verify_developer_head(self, state, action, request):
         if self.verify_head is None or action["status"] != "acknowledged":
             raise Refused("verified developer artifact required")
-        if action.get("gateEvidence") and request["head"]==action.get("inputHead"):
-            raise Refused("delivery gate correction requires a new commit for independent verification")
+        if action.get("gateEvidence") and request["head"]==action.get("inputHead") and not action.get("answersOnly"):
+            # A turn that answers every review comment with a reason changes no code (comment_rounds.note_answers).
+            raise Refused("delivery gate correction requires a new commit for independent verification; a turn that "
+                          "changes no code because every review comment is answered with a reason writes each reason "
+                          "to answers.json in its outbox first")
         if "attribution" in request:
             self.verify_head(state, action, request["head"],request["attribution"])
             action["attribution"]=request["attribution"]
@@ -536,7 +651,7 @@ class Broker:
         job.pop("correctionEvidence",None)
         if verified.get("correctedTree"):
             job["correctedTree"] = verified["correctedTree"]
-        if verified["hasFindings"] and (len(state["stages"].get(action["cause"],[]))>=5
+        if verified["hasFindings"] and (turns_used(state,action["cause"])>=5
                 or action["disposition"]=="exhausted"):
             job.update(state="adjudicate-coaching",stopEvidence=action["assessment"])
 
@@ -554,8 +669,11 @@ class Broker:
                 task["probeContracts"]=verified["probeContracts"]
             if verified["resources"] is not None:
                 task.update(resources=verified["resources"],resourceAssessment=verified["plan"],recheckClaims=True)
+            from .operational import record_draft
+            record_draft(task,verified)
         elif action["disposition"] in ("referred-to-owner","exhausted"):
             task["stage"]="owner-decision"
+            task.pop("planReturn",None)
 
     def _record_outcome(self, state, action, shape):
         """Stamp the settlement, record a stop, and assign the owner review it calls for."""
@@ -569,8 +687,14 @@ class Broker:
             stop=state["tasks"][str(action["issue"])].get("reviewStop") or {}
             if stop.get("receipt")==action["id"] or action["disposition"] in {"exhausted","referred-to-owner"}:
                 assign_review(state,action,self.review_deadline)
+        if action["stage"] == "plan" and action["disposition"] in {"approved","revision-required","exhausted"}:
+            # A plan resubmitted after its owner's answer had the one further review that answer called for.
+            state["tasks"][str(action["issue"])].pop("resubmittedPlan",None)
         if action["stage"] == "plan" and action.get("plan") and action["disposition"] == "approved":
             state["tasks"][str(action["issue"])]["approvedPlan"] = action["plan"]
+            # A plan that changes no repository file is never started: its owner verifies it by hand.
+            from .operational import park
+            park(state,action,action["settledAt"])
 
     def _correct_finding(self, request):
         if (set(request) != {"schema","operation","project","issue","epoch","receipt","expires"}
@@ -644,9 +768,7 @@ class Broker:
         if (key in state.get("requests",{}) or task.get("active") or task.get("stage")!="plan"
                 or not task.get("candidatePlan")):
             return
-        history=state["stages"].get(f"{issue}/plan",[])
-        prior=next((state["actions"][key] for key in reversed(history)
-                    if state["actions"][key].get("disposition")!="not-delivered"),{})
+        prior=next((row for _,row in reversed(review_receipts(state,issue,"plan"))),{})
         if prior.get("disposition")!="revision-required" or not prior.get("finding"):
             return
         finding=self.load_finding(prior)
@@ -705,34 +827,16 @@ class Broker:
                 or not all(isinstance(request[k],str) and 0<len(request[k].strip())<=4000 for k in ("source","reason"))):
             raise Refused("invalid signed plan scope decision")
         tip,state=self.store.read()
-        if not state or (state.get("owner") or {}).get("machine")!=self.machine:
-            raise Refused("plan scope change requires the owning broker")
-        check_epoch(state,request["epoch"])
-        issue=request["issue"]
-        task=state.get("tasks",{}).get(str(issue),{})
-        resources=resource_scope(request["resources"])
-        decision={key:request[key] for key in ("approved","criteria","source","reason")}
-        decision["resources"]=resources
-        identity=hashlib.sha256(canonical(decision)).hexdigest()
-        if identity in task.get("scopeDecisions",{}):
-            return dict(issue=issue,decision=identity)
-        if (not request["approved"] or task.get("approvedPlan")!=request["approved"] or task.get("active")
-                or task.get("stage") not in {"development","conformance","qa","completion"} or str(issue) in state.get("landedTasks",{})):
-            raise Refused("scope decision must identify the current inactive approved plan")
-        if not resources["files"] or (task["criteria"]==request["criteria"] and
-                extract_scope(self.read_plan_text(request["approved"]),task["criteria"])==resources["files"]):
-            raise Refused("evidence clarification or in-scope correction retains the approved plan")
-        self.check_registration(issue,task.get("publication") or {},request["criteria"])
-        task.setdefault("scopeDecisions",{})[identity]=decision
-        task.update(scopeDecision=identity,stage="plan",criteria=list(request["criteria"]),candidatePlan=None,
-                    resources=resources,recheckClaims=True,correction=None)
-        del task["approvedPlan"]
-        for key in ("started","reviewPermit","reviewStop","adjudicatedCandidate","reviewRoute"):
-            task.pop(key,None)
-        if "probeContracts" in task:
-            task["probeContracts"]=[p for p in task["probeContracts"] if p["criterion"] in request["criteria"]]
-        self.store.append(tip,state)
-        return dict(issue=issue,decision=identity)
+        result,changed=self.decide_successor(state,request)
+        if changed:
+            self.store.append(tip,state)
+        return result
+
+    def decide_successor(self,state,request):
+        """Record a plan scope decision in `state`: the Task returns to its plan with the decided criteria and
+        resources. Returns the reply and whether the state changed; the caller writes the journal."""
+        return record_successor(state,request,machine=self.machine,read_plan_text=self.read_plan_text,
+                                check_registration=self.check_registration)
 
     def _submit_plan(self, request):
         fields = {"schema","operation","project","issue","epoch","previous","text","expires"}

@@ -20,6 +20,7 @@ from .plans import read_plan,save_bytes
 from .review_repair import RepairCriteriaMissing
 from .tracker import STARTABLE,query,ready_in_checkout,task_readiness
 from .workflow import begin_task
+from .seat_yield import fault
 
 
 SCOPE = """query($item:ID!,$status:String!,$iteration:String!){
@@ -170,6 +171,8 @@ class _Intake:
     blockers=None
     repair=None
     seated=frozenset()
+    hold_later=None
+    put_off=()
 
     def passes(self,issue,reason):
         """Remember why selection moved past a Task, for the selection log."""
@@ -220,11 +223,60 @@ def delivery_fields(cutoff,receipt,pull,task,issue):
                                **({"mergeable":delivery["mergeable"]} if delivery.get("mergeable") else {}))
 
 
+NO_ITERATION="9999-12-31"
+
+
+def stamp_iterations(store,epoch,enabled,queue):
+    """Give every record of the journal that names no iteration the start of the one its Task is in on the board, so
+    the Tasks that wait for a seat stand in iteration order from the first board read after a release that knows
+    the order. True when something was written. Records the board does not list are left as they are: they come
+    last. The day the earliest open iteration starts is noted for the seat admission, in this process
+    (director.WORKING) and in the journal (boardOrder) for the next one."""
+    starts=queue.get("starts")
+    if not starts:
+        return False
+    placed={row["issue"]:row.get("iteration") for field in ("others","existing","issues") for row in queue.get(field,[])}
+    for _ in range(4):
+        tip,state=store.read()
+        if not state or state.get("epoch")!=epoch or not enabled():
+            return False
+        from . import director
+        director.WORKING[state.get("project")]=starts.get(queue.get("iteration"))
+        director.BOARD[state.get("project")]={issue:starts.get(found) or NO_ITERATION for issue,found in placed.items()}
+        found=[(int(key),record) for field in ("tasks","migrationInventory") for key,record in state.get(field,{}).items()
+               if "iterationStart" not in record and key.isdigit() and int(key) in placed]
+        working=starts.get(queue.get("iteration"))
+        known=(state.get("boardOrder") or {}).get("working")==working
+        if not found and known:
+            return False
+        for issue,record in found:
+            record["iterationStart"]=starts.get(placed[issue]) or NO_ITERATION
+        if not known:
+            # Kept in the journal: a broker that has just started knows the earliest open iteration before it has
+            # read the board itself, so a restart is no moment for a later iteration to take a seat first.
+            state["boardOrder"]=dict(working=working,at=int(time.time()))
+        try:
+            store.append(tip,state)
+            return True
+        except Conflict:
+            continue
+    return False
+
+
+def iteration_start(queue,row):
+    """What a record keeps of its iteration: the day it starts, which orders the Tasks that wait for a seat
+    (director.wait_order). Nothing when the board's iterations were not read; a Task in no iteration comes last."""
+    starts=(queue or {}).get("starts")
+    if not starts:
+        return {}
+    return dict(iterationStart=starts.get((row or {}).get("iteration")) or NO_ITERATION)
+
+
 def inventory_receipt(ctx,row,task,criteria,inventory,report):
     """The migration receipt for one observed Task, and its open PR when it resumes one."""
     issue=row["issue"]
     receipt=dict(row=row,next=inventory["next"],evidence=report,observedAt=int(ctx.clock()),
-                 criteriaDigest=hashlib.sha256(canonical(criteria)).hexdigest())
+                 criteriaDigest=hashlib.sha256(canonical(criteria)).hexdigest(),**iteration_start(ctx.queue,row))
     pull=None
     if inventory["next"]=="resume-existing-pr":
         pull=next(p for p in inventory["pulls"] if p["state"]=="OPEN")
@@ -246,14 +298,36 @@ def carry_history(receipt,previous,inventory,pull,state,issue):
                                  for stage in previous["minimumSpent"].keys() | measured.keys()}
     if "registration" in previous:
         receipt["registration"]=previous["registration"]
+    # Since when the pull request is known here: where it stands among the Tasks that wait for a seat.
+    first=previous.get("firstObservedAt") or previous.get("observedAt") or receipt.get("observedAt")
+    if first:
+        receipt["firstObservedAt"]=first
     if previous.get("securityFindings"):
         receipt["securityFindings"]=previous["securityFindings"]
     if previous.get("securityReview") and previous["securityReview"].get("head")==receipt.get("head"):
         receipt["securityReview"]=previous["securityReview"]
+    if previous.get("completionBase") and previous.get("head")==receipt.get("head"):
+        receipt["completionBase"]=previous["completionBase"]
     if previous.get("gateRechecked") and previous.get("head")==receipt.get("head"):
         receipt["gateRechecked"]=previous["gateRechecked"]
     if previous.get("ownerTurns"):
         receipt["ownerTurns"]=previous["ownerTurns"]
+    # What the Governor ruled stays with the pull request when it is measured again. Without it the referral a
+    # ruling decided parks the head again, and the same case is carried out over and over.
+    # The files a ruling added to the repair scope stay granted too: without them the next developer is held to the
+    # scope the ruling widened and can only refer the same files again.
+    for name in ("governorRulings","ruledReferral","seatYields","scopeGrants"):
+        if name in previous:
+            receipt[name]=previous[name]
+    if previous.get("slotYielded") and previous.get("slotWait")==previous["slotYielded"] and "slotWait" not in receipt:
+        # A seat that yielded stays yielded when the pull request is measured again.
+        receipt.update(slotWait=previous["slotWait"],slotYielded=previous["slotYielded"])
+    elif previous.get("slotWait") and "slotWait" not in receipt and inventory["next"]=="resume-existing-pr":
+        # So does the place of one that was resumed and waits for a free team slot: a measurement between its
+        # selection and its seat must not send it behind every Task that gave up a seat later.
+        receipt.update(slotWait=previous["slotWait"],**({"slotResumed":True} if previous.get("slotResumed") else {}))
+    if previous.get("governorBinding") and previous["governorBinding"].get("head")==receipt.get("head"):
+        receipt["governorBinding"]=previous["governorBinding"]
     if previous.get("ownerDecision"):
         receipt["ownerDecision"]=previous["ownerDecision"]
         from .owner_park import parked,resume_turns
@@ -296,11 +370,12 @@ def reconcile_scope(ctx,row,task,criteria):
         return dict(next="refresh-selection",issue=issue)
     report=save_bytes(Path(ctx.cfg["witness"]).with_suffix(".scope-evidence"),canonical(dict(row=row,scope=task,inventory=inventory)))
     receipt,pull=inventory_receipt(ctx,row,task,criteria,inventory,report)
-    for _ in range(8):
-        try:
-            return publish_inventory(ctx,issue,inventory,pull,dict(receipt))
-        except Conflict:
-            continue
+    for turn in range(8):
+        with held_after(ctx.store,turn):
+            try:
+                return publish_inventory(ctx,issue,inventory,pull,dict(receipt))
+            except Conflict:
+                continue
     raise Conflict("scope observation lost its journal revision")
 
 
@@ -349,7 +424,16 @@ def admit_sibling(ctx,row,task,criteria,sibling):
         return _STOP
     if body["closedByPullRequestsReferences"]["totalCount"] or predates(ctx,number,body["createdAt"]):
         return _STOP
-    if not (ctx.coverage(number)["ready"] if ctx.coverage and number>adopted_until(ctx.cutoff,ctx.binding) else ctx.ready(ctx.binding["root"],number)):
+    try:
+        startable=(ctx.coverage(number)["ready"] if ctx.coverage and number>adopted_until(ctx.cutoff,ctx.binding)
+                   else ctx.ready(ctx.binding["root"],number))
+    except Refused as error:
+        from .broker import CapacityFull
+        if isinstance(error,CapacityFull):
+            raise
+        # A sibling whose readiness could not be measured joins no group; the selected Task still starts.
+        startable=False
+    if not startable:
         return _SKIP
     try:
         confirmed=ctx.observe(ctx.binding,sibling)
@@ -363,7 +447,7 @@ def admit_sibling(ctx,row,task,criteria,sibling):
 def start_group(ctx,row,task,criteria):
     """The Tasks to register together: the selected one, plus same-parent siblings while capacity allows."""
     issues=ctx.queue["issues"]
-    slots=free_slots(ctx.store.read()[1],ctx.capacity)
+    slots=free_slots(ctx.store.read()[1],ctx.capacity,row["issue"])
     position=issues.index(row)
     previously_waiting={review["issue"] for review in ctx.pending if review.get("next")=="await-requirement-review"}
     earlier=[]
@@ -386,8 +470,28 @@ def start_group(ctx,row,task,criteria):
     return candidates
 
 
+def held_after(store,turn):
+    """The journal's writer hold for a write that already lost a turn, so the next read and write cannot lose
+    another to this host's other writers; nothing for the first turn."""
+    from contextlib import nullcontext
+    hold=getattr(store,"hold",None)
+    return hold() if turn and hold else nullcontext()
+
+
 def register_candidates(ctx,issue,candidates):
-    """Begin each candidate Task in the journal under the cutover and ownership checks; the first receipt or None."""
+    """Begin each candidate Task in the journal under the cutover and ownership checks; the first receipt or None.
+    A registration that lost the journal to another writer is made again here, on the journal as it then reads:
+    the selection that chose these candidates is not run again for it."""
+    for turn in range(4):
+        with held_after(ctx.store,turn):
+            try:
+                return register_once(ctx,issue,candidates)
+            except Conflict:
+                if turn==3:
+                    raise
+
+
+def register_once(ctx,issue,candidates):
     cfg,binding,epoch,origin,capacity = ctx.cfg,ctx.binding,ctx.epoch,ctx.origin,ctx.capacity
     tip,state=ctx.store.read()
     check_epoch(state,epoch)
@@ -396,7 +500,7 @@ def register_candidates(ctx,issue,candidates):
         raise Refused("scope registration lost its cutover or project owner")
     if origin and any(t.get("registrationOrigin")==origin for t in state.get("tasks",{}).values()):
         return dict(next="refresh-selection",issue=issue)
-    limit=free_slots(state,capacity) if capacity else 1
+    limit=free_slots(state,capacity,issue) if capacity else 1
     registered=[]
     for selected,body,written in candidates[:limit]:
         number=selected["issue"]
@@ -416,6 +520,7 @@ def register_candidates(ctx,issue,candidates):
             entry["declaredFiles"]=paths
         if origin:
             entry["registrationOrigin"]=str(uuid.uuid5(uuid.NAMESPACE_URL,f"{origin}/{number}")) if registered else origin
+        entry.update(iteration_start(ctx.queue,selected))
         if capacity:
             entry["slotEpoch"]=epoch
             entry["startGroup"]=origin
@@ -438,7 +543,7 @@ def unready_gaps(ctx,issue):
     try:
         return task_readiness(ctx.binding["root"],issue)["gaps"]
     except Exception as error:
-        return [dict(issue=issue,reason=str(error) or type(error).__name__)]
+        return [dict(issue=issue,reason=str(error) or fault(error))]
 
 
 def consider_row(ctx,row):
@@ -476,7 +581,8 @@ def consider_row(ctx,row):
         from .owner_park import parked
         if parked(previous) and previous.get("row")==row and not ctx.refresh_pr:
             # An existing PR that waits for its owner is passed over until its head or its row moves.
-            ctx.passes(issue,f"PR #{previous.get('pr')} waits for its owner ({previous['ownerDecision'].get('reason')})")
+            waited="the process" if previous["ownerDecision"].get("governor") else "its owner"
+            ctx.passes(issue,f"PR #{previous.get('pr')} waits for {waited} ({previous['ownerDecision'].get('reason')})")
             return None
         if ctx.origin and row["status"]=="Not Ready" and needs_qa_dispatch(ctx.initial,issue,previous):
             return reconcile_scope(ctx,row,task,criteria)
@@ -490,16 +596,24 @@ def consider_row(ctx,row):
     # Tasks that existed when the project first started are adopted on their written readiness alone; later Tasks
     # also need the Requirement review that the board policy asks for.
     adopted=issue<=adopted_until(ctx.cutoff,ctx.binding)
-    if (not ctx.coverage or adopted) and not ctx.ready(ctx.binding["root"],issue):
-        ctx.unready.append(issue)
-        ctx.passes(issue,"its readiness check failed")
-        return None
+    if not ctx.coverage or adopted:
+        try:
+            startable=ctx.ready(ctx.binding["root"],issue)
+        except Refused as error:
+            # A readiness check that could not run for one Task never ends the selection: the next Task is tried.
+            ctx.unreadable[issue]=str(error)
+            startable=False
+        if not startable:
+            ctx.unready.append(issue)
+            from .tracker import unready_words
+            ctx.passes(issue,ctx.unreadable.get(issue) or unready_words(ctx.binding.get("root"),issue))
+            return None
     if ctx.coverage and not adopted:
         review=ctx.coverage(issue)
         if not review["ready"]:
             ctx.pending.append(review)
             gaps="; ".join(str(gap.get("reason")) for gap in review.get("gaps",[])[:2])
-            ctx.passes(issue,f"{review.get('next')}"+(f" ({gaps})" if gaps else ""))
+            ctx.passes(issue,f"{review.get('next')}"+(f" ({gaps or review.get('waits')})" if gaps or review.get("waits") else ""))
             return None
     latest=ctx.observe(ctx.binding,row)
     if latest!=(task,criteria):
@@ -541,6 +655,10 @@ def work_blockers(ctx,row,seen):
     for number in ctx.blockers(ctx.binding,issue):
         if number in seen or number in ctx.claimed or number not in rows:
             continue
+        if ctx.hold_later and ctx.hold_later(rows[number]):
+            # A blocker of a later iteration waits until the earliest open one was offered the seat.
+            ctx.put_off.append(rows[number])
+            continue
         seen.add(number)
         result=consider_row(ctx,rows[number]) or work_blockers(ctx,rows[number],seen)
         if result:
@@ -549,6 +667,13 @@ def work_blockers(ctx,row,seen):
 
 
 SELECTION_LOG={}
+PASSED={}
+
+
+def passed_over(binding):
+    """{Task: why} for each Task the project's last own selection moved past."""
+    return dict(PASSED.get(binding.get("slug"),{}))
+
 
 
 def selection_log(ctx,result,*,emit=None):
@@ -573,6 +698,10 @@ def selection_log(ctx,result,*,emit=None):
     if len(ctx.passed)>20:
         lines.append(f"Passed over {len(ctx.passed)-20} more Tasks")
     key=ctx.binding.get("slug")
+    PASSED[key]=dict(ctx.passed)
+    # The project's own selection ran to its end: the earliest open iteration was offered the free seat.
+    from . import director
+    director.OFFERED[key]=time.time()
     if SELECTION_LOG.get(key)!=lines:
         SELECTION_LOG[key]=lines
         for line in lines:
@@ -601,7 +730,7 @@ def settle_scan(ctx):
 
 def needs_qa_dispatch(state,issue,inventory):
     delivery=inventory.get("delivery",{})
-    if (not inventory.get("pr") or delivery.get("checks")!="SUCCESS" or delivery.get("draft")
+    if (not inventory.get("pr") or delivery.get("checks")!="SUCCESS"
             or not (delivery.get("missingQa") or delivery.get("qaWithoutExactHead"))):
         return False
     history=state["stages"].get(f"{issue}/qa",[])
@@ -617,15 +746,30 @@ def needs_qa_dispatch(state,issue,inventory):
             and previous.get("inputHead")!=inventory.get("head"))
 
 
-def register_selected(cfg,store,binding,queue,claimed,epoch,enabled,*,observe=observe_scope,ready=ready_in_checkout,
+def register_selected(cfg,store,binding,queue,claimed,epoch,enabled,**options):
+    """Select the project's next Task. A kept slot that this pass lent is said once the pass ended, with the Task
+    that was selected for it."""
+    lent,result=[],None
+    try:
+        result=select_next(cfg,store,binding,queue,claimed,epoch,enabled,lent=lent,**options)
+        return result
+    finally:
+        taken=(result or {}).get("issue") if (result or {}).get("next") not in {None,"refresh-selection"} else None
+        for number,reason in lent:
+            print(f"Slot kept for #{number} lent to "+(f"#{taken}" if taken is not None else "the next Task selected")
+                  +(f": {reason}" if reason.startswith("#") else f": #{number} is not startable ({reason})"),
+                  file=sys.stderr,flush=True)
+
+
+def select_next(cfg,store,binding,queue,claimed,epoch,enabled,*,observe=observe_scope,ready=ready_in_checkout,
                       inspect=inspect_existing_task,import_merge=import_landed_task,clock=time.time,origin=None,coverage=None,
-                      repair_issue=None,capacity=None,refresh_pr=None,blockers=None,repair=None):
+                      repair_issue=None,capacity=None,refresh_pr=None,blockers=None,repair=None,lent=None):
     hold=holds_backlog(binding)
     cutoff=intake_start(store,cfg["machine"],epoch,enabled,hold_existing=hold)
     _,initial=store.read()
     ctx=_Intake(cfg=cfg,store=store,binding=binding,queue=queue,claimed=claimed,epoch=epoch,enabled=enabled,observe=observe,
                 ready=ready,inspect=inspect,import_merge=import_merge,clock=clock,origin=origin,coverage=coverage,
-                repair_issue=repair_issue,capacity=capacity,refresh_pr=refresh_pr,blockers=blockers,repair=repair,cutoff=cutoff,legacy=[],pending=[],unready=[],
+                repair_issue=repair_issue,capacity=capacity,refresh_pr=refresh_pr,blockers=blockers,repair=repair,cutoff=cutoff,legacy=[],pending=[],unready=[],lent=lent,
                 initial=initial,receipts=initial.get("migrationInventory",{}))
     imported=import_finished_merge(ctx)
     if imported:
@@ -638,38 +782,181 @@ def register_selected(cfg,store,binding,queue,claimed,epoch,enabled,*,observe=ob
     def waiting(result):
         # A reconciled existing PR that still waits for its owner is never handed a team: the scan goes on.
         return bool(result) and result.get("next")=="resume-existing-pr" and parked(result)
+    seen=set()
+    from .question_hold import task_blockers
+    if blockers is not None and not queue.get("filtered") and refresh_pr is None and repair_issue is None:
+        for number in spent_loans(initial,task_blockers(initial)):
+            # Nothing waits on it any more, or it is delivered: the record of its lent slot goes with its reason.
+            lend_slot(ctx,number,None)
+    listed={found["issue"]:found for found in [*queue.get("others",[]),*queue["issues"]]}
+    own=blockers is not None and not queue.get("filtered") and refresh_pr is None and repair_issue is None
+    working=(queue.get("starts") or {}).get(queue.get("iteration"))
+    def later(start):
+        # Whether work that starts on this day belongs to an iteration after the earliest one that is still open.
+        return working is not None and (start or NO_ITERATION)>working
+    def behind(row):
+        return later((queue.get("starts") or {}).get(row.get("iteration")))
+    def blocker(number):
+        # A Task that a held Task waits on starts before the other work of its iteration, a queued existing PR
+        # included.
+        seen.add(number)
+        asked,passed=len(ctx.pending),len(ctx.passed)
+        result=consider_row(ctx,listed[number]) or work_blockers(ctx,listed[number],seen)
+        if result and not waiting(result):
+            lend_slot(ctx,number,None)
+            return result
+        # It cannot be seated in this pass: its slot is lent to the next Task in the queue instead of sitting
+        # empty, and it is considered first again on every later pass.
+        review=ctx.pending[asked] if len(ctx.pending)>asked else {}
+        reason=next((why for issue,why in ctx.passed[passed:] if issue==number),None) or review.get("next") or "not ready"
+        lend_slot(ctx,number,reason)
+        return None
+    # A blocker of a later iteration never outranks work of the earliest open one that can start now: it is put off
+    # until that work was offered the seat, and its kept slot is lent meanwhile.
+    put_off,registered=[],[]
+    ctx.hold_later,ctx.put_off=(behind if own else None),[]
+    for number in task_blockers(initial):
+        if number in listed and number not in claimed and number not in seen:
+            if own and behind(listed[number]):
+                put_off.append(number)
+                continue
+            result=blocker(number)
+            if result:
+                return selection_log(ctx,result)
+        elif (number not in listed and number not in claimed and blockers is not None and not queue.get("filtered")
+              and refresh_pr is None and repair_issue is None):
+            # A blocker the project's own queue does not list cannot be selected at all: it keeps no slot empty.
+            lend_slot(ctx,number,"it is not in the selection queue")
+        elif (str(number) in initial.get("tasks",{}) and blockers is not None and not queue.get("filtered")
+              and refresh_pr is None and repair_issue is None):
+            # A registered blocker whose launch is held cannot be seated either: its slot is lent the same way, and
+            # is its own again once nothing holds the launch.
+            from .director import teamed_issues
+            from .director import of_later
+            held=(initial.get("taskRecovery",{}).get(str(number)) or {}).get("admissionHold")
+            if held and number not in teamed_issues(initial):
+                lend_slot(ctx,number,"its launch is held: "+held[:160])
+            elif of_later(initial,number) and number not in teamed_issues(initial):
+                # It takes a seat by itself, after the earliest open iteration was offered it.
+                registered.append(number)
+            elif not held and str(number) in initial.get("slotLent",{}):
+                lend_slot(ctx,number,None)
+    if put_off or registered:
+        # The seat is free for the earlier work while it is offered: a later blocker's kept slot is lent from the
+        # start of the pass, and is its own again the moment the blocker itself is seated below.
+        name=(queue.get("titles") or {}).get(queue.get("iteration")) or "the earliest open iteration"
+        for number in [*put_off,*registered]:
+            if str(number) not in initial.get("slotLent",{}):
+                lend_slot(ctx,number,f"#{number} belongs to a later iteration and {name} is offered the seat first")
+    def queued(after):
+        # An existing pull request that waits for a free team slot is next in its turn. Its measurement has not
+        # changed, so nothing below would hand it out: it is taken from the slot queue itself.
+        from .director import slot_queue
+        for number in slot_queue(initial) if own else ():
+            entry=ctx.receipts.get(str(number),{})
+            if (number not in claimed and str(number) not in initial.get("tasks",{}) and later(entry.get("iterationStart"))==after
+                    and entry.get("next")=="resume-existing-pr" and not parked(entry)):
+                return dict(issue=number,**{k:v for k,v in entry.items() if k!="row"})
+    def rows(after):
+        for row in queue["issues"]:
+            if row["issue"] in claimed or row["issue"] in seen or later((queue.get("starts") or {}).get(row.get("iteration")))!=after:
+                continue
+            seen.add(row["issue"])
+            result=consider_row(ctx,row) or work_blockers(ctx,row,seen)
+            if result and not waiting(result):
+                return result
+    if own and stamp_iterations(store,epoch,enabled,queue):
+        _,initial=store.read()
+        ctx.initial,ctx.receipts=initial,initial.get("migrationInventory",{})
+    # The earliest open iteration has the free seat first, whether its Task is queued or was never started. A pull
+    # request of a later iteration that is under work is taken only when nothing of the earlier one can start now,
+    # and then before the unstarted Tasks of its own iteration.
+    result=queued(False)
+    if result:
+        return selection_log(ctx,result)
     for row in queue.get("existing",[]):
         issue=row["issue"]
         if issue not in claimed and ctx.receipts.get(str(issue),{}).get("row")!=row:
             result=reconcile_scope(ctx,row,*observe(binding,row))
             if not waiting(result):
                 return selection_log(ctx,result)
-    seen=set()
-    from .question_hold import task_blockers
-    listed={found["issue"]:found for found in [*queue.get("others",[]),*queue["issues"]]}
-    for number in task_blockers(initial):
-        # A Task that a held Task waits on starts before anything else in the queue.
-        if number in listed and number not in claimed and number not in seen:
-            seen.add(number)
-            result=consider_row(ctx,listed[number]) or work_blockers(ctx,listed[number],seen)
+    result=rows(False)
+    if result:
+        return selection_log(ctx,result)
+    # Nothing of the earliest open iteration can start now: the later blockers come first among the later work, and
+    # one that asks for a seat by itself is no longer put off.
+    ctx.hold_later=None
+    from . import director
+    director.OFFERED[binding.get("slug")]=time.time()
+    for number in put_off:
+        if number not in seen:
+            result=blocker(number)
+            if result:
+                return selection_log(ctx,result)
+    for row in ctx.put_off:
+        if row["issue"] not in seen and row["issue"] not in claimed:
+            seen.add(row["issue"])
+            result=consider_row(ctx,row) or work_blockers(ctx,row,seen)
             if result and not waiting(result):
                 return selection_log(ctx,result)
-    for row in queue["issues"]:
-        if row["issue"] in claimed or row["issue"] in seen:
-            continue
-        seen.add(row["issue"])
-        result=consider_row(ctx,row) or work_blockers(ctx,row,seen)
-        if result and not waiting(result):
-            return selection_log(ctx,result)
+    result=queued(True) or rows(True)
+    if result:
+        return selection_log(ctx,result)
     result=settle_scan(ctx)
     return selection_log(ctx,dict(next="no-eligible-task",iteration=queue["iteration"]) if waiting(result) else result)
 
 
-def free_slots(state,capacity):
+def spent_loans(state,blockers):
+    """The lent-slot records that no longer describe anything: the Task is delivered, or no held Task waits on it."""
+    waited=set(blockers)
+    return [int(key) for key in state.get("slotLent",{})
+            if int(key) not in waited or key in state.get("landedTasks",{})
+            or state.get("tasks",{}).get(key,{}).get("stage") in ("complete","done")]
+
+
+def lend_slot(ctx,number,reason,*,out=None):
+    """Record that the slot kept for a blocker is lent because the blocker is not startable, or with no reason that
+    the blocker is being seated and keeps its slot again. Said once for each blocker and reason."""
+    from .director import slot_queue
+    for _ in range(8):
+        tip,state=ctx.store.read()
+        lent=state.get("slotLent",{})
+        if (str(number) not in lent) if reason is None else (lent.get(str(number)) or {}).get("reason")==reason:
+            return
+        if state.get("epoch")!=ctx.epoch or not ctx.enabled():
+            return
+        if reason is None:
+            lent.pop(str(number))
+        else:
+            state.setdefault("slotLent",{})[str(number)]=dict(reason=reason,at=int(ctx.clock()))
+        try:
+            ctx.store.append(tip,state)
+        except Conflict:
+            continue
+        if reason and out is None and getattr(ctx,"lent",None) is not None:
+            ctx.lent.append((number,reason))
+        elif reason:
+            waiting=slot_queue(state)
+            print(f"Slot kept for #{number} lent to "+(f"#{waiting[0]}" if waiting else "the next Task selected")
+                  +(f": {reason}" if reason.startswith("#") else f": #{number} is not startable ({reason})"),
+                  file=out or sys.stderr,flush=True)
+        return
+
+
+def free_slots(state,capacity,issue=None):
+    """How many new Tasks may be seated now, the named one first. The slots that released Tasks wait for and the
+    slot kept for a Task a held Task waits on are not counted, except for that Task itself."""
     from .broker import CapacityFull
-    from .director import occupied_issues
+    from .director import kept_slots,occupied_issues,require_slot,slot_queue
     cap,live=capacity()
-    count=cap-len(occupied_issues(state,live))
+    occupied=occupied_issues(state,live)
+    count=cap-len(occupied)
     if count<1:
         raise CapacityFull("project issue cap reached")
-    return count
+    if issue is None:
+        return count
+    require_slot(state,occupied,cap,issue)
+    kept=kept_slots(state,set(occupied))
+    if any(issue in numbers for numbers in kept.values()):
+        return 1
+    return max(1,count-len(slot_queue(state))-len(kept))

@@ -137,9 +137,12 @@ class PromotionTests(unittest.TestCase):
         self.assertEqual(checks["next"],"screen-promotion-inventory")
         self.assertEqual(checks["rows"],["lint","sql"])
         self.assertEqual(checks["principal"],[dict(pr=2,head="2"*40,risk="R3")])
+        ready = dict(candidates=[dict(pr=i,head=str(i)*40) for i in [1,2]])
         checks = prepare_open_train(self.binding,found,record=lambda *args:record,member_checks=lambda *_:{},
-                                    metadata=lambda *args:dict(meta(*args),current=False))
+                                    metadata=lambda *args:dict(meta(*args),current=False),queue=lambda *_:ready)
         self.assertEqual((checks["next"],checks["invalidMetadata"]),("repair-included-metadata",[1,2]))
+        self.assertEqual([(row["pr"],row["reasons"]) for row in checks["blockedMembers"]],
+                         [(1,["its block is not current"]),(2,["its block is not current"])])
         metadata = Mock(side_effect=AssertionError("stale base must stop before reading PR metadata"))
         checks = prepare_open_train(self.binding,found,record=lambda *args:dict(record,base="f"*40),metadata=metadata)
         self.assertEqual(checks,dict(next="refresh-train-assembly"))

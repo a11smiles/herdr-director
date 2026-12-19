@@ -269,11 +269,15 @@ def covers_finding(plan_text, ident, text):
 
 SCOPE_HEADING = re.compile(r"##\s+Scope\s*$")
 SCOPE_LINE = re.compile(r"- `([^`]+)`")
+# The section's only line when the plan changes no repository file (runtime/plans.py NO_CHANGE).
+NO_CHANGE_LINE = re.compile(r"No repository change: \S.*")
 
 
 def scope_path_problem(path):
     """Why `path` is not a repository-relative file path of the scope, or None."""
-    if path != path.strip() or path.startswith("/") or path.endswith("/") or ".." in path.split("/"):
+    # The same rule as the process applies when it receives the plan (runtime/plans.py extract_scope) and the worker
+    # tool applies to a draft: a path it would refuse is refused here, before the plan is approved.
+    if path != path.strip() or any(part in ("", ".", "..") or part.casefold() == ".git" for part in path.split("/")):
         return "not a repository-relative file path"
     return None
 
@@ -281,11 +285,15 @@ def scope_path_problem(path):
 def scope_paths(plan_text):
     """The paths of the plan's `## Scope` section: every line that isn't blank is exactly `- `<path>``, one
     repository-relative path. Refused when there is no such section, a line is anything else (prose included), or no
-    path is listed."""
+    path is listed. A section whose only line is `No repository change: <reason>` has no path: the plan changes no
+    file."""
     lines = section_lines(plan_text, SCOPE_HEADING)
     if lines is None:
         raise Refused("plan-review: the plan has no ## Scope section")
     paths = []
+    written = [line.rstrip() for line in lines if line.strip()]
+    if len(written) == 1 and NO_CHANGE_LINE.fullmatch(written[0]):
+        return paths
     for line in lines:
         if not line.strip():
             continue
@@ -1252,10 +1260,17 @@ def relocated_scope(root, allowed):
     return (allowed-moved.keys())|set(moved.values())
 
 
-def require_scope(record, diff, root=None):
-    """Every changed path is a scope path of the approved version, compared as a whole string."""
+def require_scope(record, diff, root=None, carried=False):
+    """Every changed path is a scope path of the approved version, compared as a whole string. `carried` is given
+    only by the start gate, whose record the process has just written."""
     version = record["approved"]["version"]
     allowed = set(scope_paths(record["versions"][version - 1]["text"]))
+    # Files that approved turns of this Task changed beyond an earlier plan are on the branch, and they are no new work
+    # of this version. The process writes that list from its journal each time it prepares a start and removes any
+    # other, so a list a worker put in the record on its branch is never read: no other gate looks at it.
+    listed = (record.get("carriedScope") or {}).get("files") if carried else None
+    if isinstance(listed, list):
+        allowed |= {name for name in listed if isinstance(name, str)}
     if root is not None:
         allowed=relocated_scope(root,allowed)
     outside = sorted(diff.paths - allowed)
@@ -1308,8 +1323,11 @@ def command_gate(arguments):
     path, record = approved_record(root, number, title, body)
     diff = task_diff(root, record_relative(root, path))
     if not diff.empty():
-        require_scope(record, diff, root)
-        require_conformance(number, record, diff)
+        require_scope(record, diff, root, carried=for_start)
+        if not for_start:
+            # Work that is already on the branch when a later plan starts was judged under the plan it was written
+            # to. Its conformance to this plan is the review of the head this start leads to, not a condition of it.
+            require_conformance(number, record, diff)
     receipt = {"issue": number, "version": record["approved"]["version"], "result": "approved"}
     if for_start:
         receipt["criteria"] = record["criteria"]

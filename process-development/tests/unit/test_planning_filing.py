@@ -1,13 +1,14 @@
 from contextlib import nullcontext
 from copy import deepcopy
 from pathlib import Path
+import io
 import subprocess
 import tempfile
 import unittest
 
 from kit.runtime.authority import canonical
 from kit.runtime.dispatch import Refused
-from kit.runtime.planning_filing import atomic_item,file_missing_tasks,verify_current_task
+from kit.runtime.planning_filing import atomic_item,file_missing_tasks,file_proposed,verify_current_task
 from kit.runtime.plans import save_bytes
 from test_effects import MemoryStore
 
@@ -43,7 +44,7 @@ class PlanningFilingTests(unittest.TestCase):
         self.calls=[]
         self.interrupt=False
 
-    def run_batch(self):
+    def run_batch(self,file=None):
         def write(source,receipt,spec,kind,parent,p,*,planning,check_only=False,recover=False):
             self.assertTrue(planning)
             self.calls.append((p["title"],check_only))
@@ -61,9 +62,52 @@ class PlanningFilingTests(unittest.TestCase):
                     raise OSError("lost writer after attachment")
             self.live["size"]["otherIteration"]=[]
             return self.created[body]
-        return file_missing_tasks(self.cfg,self.store,self.binding,2,"proof",lambda:True,
-                                  observe=lambda *_:self.live,find=lambda b,n,body:self.created.get(body),
-                                  checkout=lambda b:nullcontext(b),write=write,ownership=lambda *_:None)
+        adapters=dict(observe=lambda *_:self.live,find=lambda b,n,body:self.created.get(body),
+                      checkout=lambda b:nullcontext(b),write=write,ownership=lambda *_:None)
+        if file:
+            return file(adapters)
+        return file_missing_tasks(self.cfg,self.store,self.binding,2,"proof",lambda:True,**adapters)
+
+    def test_tasks_proposed_for_unowned_criteria_are_filed_despite_other_findings_and_go_to_the_backlog_when_the_iteration_is_full(self):
+        # the review also found the iteration full and said so as a gap: before, nothing was filed at all
+        self.ctx["capacity"]=dict(additionalTasks=[],assigned=187,availableSlots=0,durationDays=14,fits=True,iteration="i",limit=150)
+        self.report["gaps"]=[dict(issue=2,reason="The missing Tasks do not fit the iteration: 187 assigned against a limit of 150.")]
+        archive=Path(self.cfg["witness"]).with_suffix(".requirement-evidence")
+        self.store.state["actions"]["proof"].update(evidence=save_bytes(archive,canonical(dict(context=self.ctx))),
+                                                    assessment=save_bytes(archive,canonical(self.report)))
+        self.live=deepcopy(self.ctx)
+        # The reviewer's capacity finding is advice, so the batch is not refused for it; filing into the full
+        # iteration is refused for its slots, and the placed filing below puts the Tasks in the backlog.
+        with self.assertRaisesRegex(Refused,"proposed Tasks exceed the measured family or iteration capacity"):
+            self.run_batch()
+        moved,notes,out=[],[],io.StringIO()
+        from kit.runtime import planning_filing
+        planning_filing.UNFILED.clear()  # what an earlier run could not file is remembered for ten minutes
+        def moving(number):
+            moved.append(number)
+            self.live["size"]["otherIteration"]=sorted(moved)  # a Task in the backlog is outside its Requirement's iteration
+        clock=[1000]
+        def file(adapters,verdict=dict(receipt="proof",proposedTasks=3)):
+            return file_proposed(self.cfg,self.store,self.binding,2,verdict,lambda:True,move=moving,note=notes.append,out=out,
+                                 clock=lambda:clock[0],**adapters)
+        self.assertEqual(self.run_batch(file),[10,11,12])
+        self.assertEqual(moved,[10,11,12])
+        said=out.getvalue().splitlines()
+        self.assertEqual(said[0],"Requirement #2: criterion 1 has no owning Task; Task #10 filed in the backlog (its Requirement's "
+                                 "iteration has 0 free Task slots: 187 assigned against a limit of 150)")
+        self.assertEqual((len(said),len(notes)),(3,1))
+        self.assertIn("Program manager: criterion 1 has no owning Task; Task #10 filed in the backlog",notes[0])
+        # said and filed once, however often the review is read again
+        calls=list(self.calls)
+        self.assertEqual(self.run_batch(file),[10,11,12])
+        self.assertEqual((self.calls,len(out.getvalue().splitlines()),len(notes)),(calls,3,1))
+        # a filing that is refused is said once and tried again later, never every pass
+        self.store.state["plannedTaskBatches"].clear()
+        self.live["questions"].append(dict(number=5))
+        self.assertIsNone(self.run_batch(file))
+        self.assertIsNone(self.run_batch(file))
+        self.assertEqual(out.getvalue().count("are not filed yet: Requirement or its owner decisions changed before Task filing"),1)
+        self.assertIsNone(file({},dict(receipt="proof")))
 
     def test_current_iteration_accepts_only_the_direct_parents_live_signed_task_scope(self):
         def assess(spec, parent=2, criteria=None):

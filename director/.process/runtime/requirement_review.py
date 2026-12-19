@@ -73,7 +73,12 @@ def scope_conflicts(items,rows,tasks):
     return failures
 
 
-def verify_prerequisites(dependencies, tasks, repository, verify_existing):
+def verify_prerequisites(dependencies, tasks, repository, verify_existing, *, delivered=(), reviewed=None):
+    """Check each reviewed prerequisite against the native edge and both written criteria. The edge on a producer
+    that was delivered since the review closes with that Task: it counts as it stood in the reviewed context."""
+    held=lambda rows,p:any(edge["number"]==p and edge["rule"]=="same-parent-peer"
+                           and edge["repository"].casefold()==repository.casefold() for edge in rows)
+    before={row["number"]:row for row in (reviewed or {}).get("tasks",[])}
     if not isinstance(dependencies,list):
         raise Refused("prerequisite evidence must identify individual Task relationships")
     verified=set()
@@ -94,9 +99,8 @@ def verify_prerequisites(dependencies, tasks, repository, verify_existing):
         if proof["input"] not in proof["source"].get("quote",""):
             refuse("input must appear character for character inside source.quote; "
                    "use the identifier or text the source line itself contains")
-        if not any(edge["number"]==p and edge["rule"]=="same-parent-peer"
-                   and edge["repository"].casefold()==repository.casefold()
-                   for edge in tasks[n].get("dependencies",[])):
+        if not held(tasks[n].get("dependencies",[]),p) and not (
+                p in delivered and held((before.get(n) or {}).get("dependencies",[]),p)):
             refuse(f"#{n} has no native dependency on #{p}; report an unrecorded dependency in conflicts or gaps instead")
         verify_existing(proof["source"])
         verified.add((n,p))
@@ -154,7 +158,23 @@ def criterion_delivery_gaps(number, index, row, tasks, retired, verify_existing)
     return gaps
 
 
-def evaluate(context,report,verify_existing,*,split_sources=()):
+INDEPENDENT="holds independent outcomes; an existing Requirement or Task is never split"
+# What the process measures about the size and placement of issues that already exist. It is said to the program
+# manager and holds nothing: an existing Requirement is never split and an existing Task never moved to make it fit.
+ADVISORY=("Iteration has ","Requirement sizing failed (")
+ADVISED="program-manager"
+# A reviewer's own finding about the number of existing Tasks or their fit in the iteration is the same advice,
+# whatever report it stands in: the brief asks for it in notes, and a report written before that cannot hold.
+SIZE_FINDING=re.compile(r"overLimit|more than ten (?:direct )?Tasks|fit the (?:measured |working )?iteration|availableSlots|"
+                        r"available Task slots|iteration(?:'s)? (?:Task )?(?:cap|capacity|limit)",re.I)
+
+
+def advisory(gap):
+    from .split_coverage import SINGLE
+    return gap["reason"].startswith(ADVISORY) or gap["reason"]==SINGLE
+
+
+def evaluate(context,report,verify_existing,*,split_sources=(),reviewed=None):
     root=context["requirement"]
     number=root["number"]
     if not isinstance(report,dict) or report.get("digest")!=context["digest"]:
@@ -168,15 +188,20 @@ def evaluate(context,report,verify_existing,*,split_sources=()):
         fields.add("newTasks")
     if "requirementSplit" in report:
         fields.add("requirementSplit")
+    if "notes" in report:
+        fields.add("notes")
     if set(report) not in (fields,fields|{"splitCoverage"}):
         raise Refused("invalid coverage assessment fields")
     tasks={row["number"]:row for row in context["tasks"]}
-    verify_prerequisites(report.get("prerequisites",[]), tasks, context.get("repository"), verify_existing)
+    verify_prerequisites(report.get("prerequisites",[]), tasks, context.get("repository"), verify_existing,
+                         delivered=set(context.get("delivered",[])), reviewed=reviewed)
     items={number:root,**tasks}
     failures=[]
     if "conflicts" in fields:
         failures.extend(scope_conflicts(items,report["conflicts"],tasks))
-    failures.extend(iteration_gaps(context))
+    measured=iteration_gaps(context)
+    failures.extend(gap for gap in measured if not advisory(gap))
+    advice=[gap for gap in measured if advisory(gap)]
     size=context["size"]
     capacity=context.get("capacity")
     work=context.get("workload",{})
@@ -200,9 +225,13 @@ def evaluate(context,report,verify_existing,*,split_sources=()):
             if assignment["issue"] not in owners:
                 transfers[assignment["issue"]]=sorted(owners)
         retired.update(transfers)
+    # An issue that exists keeps its shape: one that holds more than one outcome is said, never held back or split.
+    notes=[]
     for n,results in compound.items():
-        if n not in retired:
-            failures.append(dict(issue=n,reason="split independent outcomes" if results else "missing verifiable outcome",outcomes=results))
+        if n not in retired and results:
+            notes.append(dict(issue=n,reason=INDEPENDENT,outcomes=results))
+        elif n not in retired:
+            failures.append(dict(issue=n,reason="missing verifiable outcome",outcomes=results))
     criteria=indexed(report["criteria"],"criterion",range(1,len(root["criteria"])+1),"Requirement criterion")
     if not criteria:
         failures.append(dict(issue=number,reason="missing written acceptance criteria"))
@@ -218,8 +247,20 @@ def evaluate(context,report,verify_existing,*,split_sources=()):
         if (not isinstance(gap,dict) or set(gap)!={"issue","reason"} or type(gap["issue"])!=int
                 or gap["issue"] not in items.keys()|question_ids or not description(gap["reason"])):
             raise Refused("analyst gaps must name an affected issue and its missing result or decision")
-        failures.append(gap)
-    failures.extend(split_failures)
+        if SIZE_FINDING.search(gap["reason"]):
+            advice.append(gap)
+        else:
+            failures.append(gap)
+    gaps=[gap for gap in gaps if gap not in advice]
+    for note in report.get("notes",[]) if isinstance(report.get("notes",[]),list) else [None]:
+        if (not isinstance(note,dict) or set(note)!={"issue","reason"} or type(note["issue"])!=int
+                or note["issue"] not in items.keys()|question_ids or not description(note["reason"])):
+            raise Refused("analyst notes must name an issue and what was observed")
+        notes.append(note)
+    failures.extend(gap for gap in split_failures if not advisory(gap))
+    # An existing Task that holds more than one outcome keeps its shape: said, in the words of that rule.
+    advice.extend(dict(issue=gap["issue"],reason=INDEPENDENT) for gap in split_failures if advisory(gap))
+    notes.extend(dict(gap,owner=ADVISED) for gap in advice)
     proposals=[]
     if report.get("newTasks") is not None:
         from .planning_filing import verify_tasks
@@ -236,9 +277,17 @@ def evaluate(context,report,verify_existing,*,split_sources=()):
                    capacity and (not capacity["fits"] or (work.get("longestKnownMinutes") or 0)>capacity["durationDays"]*24*60))
         partition=check_partition(context,report,criteria,outcomes[number]["results"],oversized)
         partition["siblings"]=sibling_scopes(context,partition)
+    delivers={}
+    for i,row in criteria.items():
+        for role in ("implementation","verification"):
+            for owner in row[role]:
+                delivers.setdefault(str(owner["task"]),set()).add(i)
     return dict(requirement=number,digest=context["digest"],ready=not failures,gaps=failures,
+                **({"delivers":{task:sorted(found) for task,found in sorted(delivers.items())}} if delivers and failures else {}),
+                **({"findings":list(gaps)} if gaps else {}),**({"notes":notes} if notes else {}),
                 **({"requirementSplit":partition} if partition else {}),
                 **({"taskProposals":len(proposals)} if may_file and not gaps else {}),
+                **({"proposedTasks":len(proposals)} if proposals else {}),
                 **({"questionRoutes":routes} if routes else {}),
                 **({"splitDeliveries":transfers} if transfers and not failures else {}))
 

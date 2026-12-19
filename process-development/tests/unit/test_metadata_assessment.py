@@ -2,7 +2,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from kit.runtime import metadata_assessment as assessment
 from kit.runtime.dispatch import Refused
@@ -235,6 +235,26 @@ class SweepTests(unittest.TestCase):
         malformed = dict(measurement("- the pr-metadata block isn't JSON"), malformed=True)
         self.assertEqual(repair(malformed)[:2], ("invalid", ["PR #12 metadata invalid: the pr-metadata block isn't JSON"]))
 
+    def test_an_existing_pr_whose_head_still_owes_a_review_waits_instead_of_taking_a_stand_in_or_a_repair_loop(self):
+        gate = "- assessments.risk.level R3 needs a completed security review; securityReview is not-performed"
+        owed = dict(next="resume-existing-pr", pr=12, head=HEAD)
+        # nobody approved this head: no block naming "unknown" is written, and the PR is said to wait
+        outcome, lines, write = repair(measurement(self.reason), state=dict(actions={}, migrationInventory={"7": owed}))
+        self.assertEqual((outcome, write.call_count), ("pending", 0))
+        self.assertEqual(lines, ["PR #12 metadata waits: no role has approved aaaaaaaaaaaa yet; its block names its assessor "
+                                 "when QA approves this head"])
+        # QA approved it and the security review has not run: the block is written once and the PR waits for the review
+        state = dict(APPROVED, migrationInventory={"7": owed})
+        waits = ["PR #12 metadata waits: %s; its team dispatches the security review of aaaaaaaaaaaa after QA" % gate[2:]]
+        outcome, lines, write = repair(measurement(self.reason), measurement(gate), state=state)
+        self.assertEqual((outcome, lines, write.call_args.args[3]["confidence"]["assessor"]["role"]), ("pending", waits, "codex-qa-analyst"))
+        outcome, lines, write = repair(measurement(gate), hosted="same", wanted="same", state=state)
+        self.assertEqual((outcome, lines, [call.kwargs for call in write.call_args_list]), ("pending", waits, [dict(write=False)]))
+        # measured complete at this head it is a delivered pull request again, and an invalid block is called invalid
+        done = dict(state, migrationInventory={"7": dict(owed, completionCheck=dict(next="complete", head=HEAD))})
+        self.assertEqual(repair(measurement(gate), hosted="same", wanted="same", state=done)[:2],
+                         ("invalid", ["PR #12 metadata invalid: " + gate[2:]]))
+
     def test_open_task_and_train_pull_requests_are_found_and_others_left_alone(self):
         rows = [dict(number=1, headRefOid="h1", headRefName="train/2026", baseRefName="main", closingIssuesReferences=[]),
                 dict(number=2, headRefOid="h2", headRefName="issue-7", baseRefName="main", closingIssuesReferences=[]),
@@ -258,6 +278,30 @@ class SweepTests(unittest.TestCase):
         found = assessment.open_pulls(dict(slug="o/n", branch="main"), state, read=Mock(return_value=rows))
         self.assertEqual(found, [(5, "h5", 5, False)])
 
+    def test_a_pull_request_whose_head_has_a_newly_recorded_verdict_is_read_in_that_cycle_ahead_of_the_rest(self):
+        # As it stood for #440: its review on the new base passed, and its block said not-performed for half an hour.
+        now = [0]
+        sweep = assessment.MetadataSweep(dict(), None, lambda: True, clock=lambda: now[0], every=1800, batch=1)
+        pulls = lambda binding, state: [(2, "h2", 7, False), (3, "h3", 9, False), (4, "h4", None, True)]
+        state = dict(actions={}, migrationInventory={"9": dict(pr=3, head="h3")})
+        task = Mock(return_value="valid")
+        run = lambda: sweep.run(dict(root="/r"), state, pulls=pulls, checkout=lambda binding: _Checkout(binding),
+                                measure=Mock(), task=task, train=Mock(return_value="valid"))
+        found = []
+        for now[0] in (0, 61, 122, 183):
+            found += run()
+        self.assertEqual(found, [(2, "valid"), (3, "valid"), (4, "valid")])
+        # The turn settles: read at once. The process then publishes its verdict: read again. Neither is repeated.
+        state["actions"]["s"] = dict(id="s", issue=9, stage="security", status="settled", head="h3")
+        state["actions"]["other"] = dict(id="other", issue=9, stage="security", status="settled", head="earlier")
+        now[0] = 244
+        self.assertEqual(run(), [(3, "valid")])
+        state["migrationInventory"]["9"]["securityReview"] = dict(head="h3", review=5, verdict="pass", base="b")
+        now[0] = 305
+        self.assertEqual(run(), [(3, "valid")])
+        now[0] = 366
+        self.assertEqual(run(), [])
+
     def test_each_cycle_checks_a_few_pull_requests_and_returns_to_one_only_after_its_interval(self):
         now = [0]
         sweep = assessment.MetadataSweep(dict(), None, lambda: True, clock=lambda: now[0], every=1800, batch=2)
@@ -276,12 +320,26 @@ class SweepTests(unittest.TestCase):
         now[0] = 1900
         task.side_effect = Refused("gh unavailable")
         self.assertEqual(run(), [(1, "repaired"), (2, "invalid")])
+        # A validator that could not read its evidence found nothing wrong: the pull request is read again after five
+        # minutes, not a full interval, and the line says so.
+        now[0] = 1961
+        task.side_effect = Refused("pr-metadata --validate unavailable (exit 2): pr-metadata: authenticated principal evidence "
+                                   "unavailable or invalid: GitHub failed three reads of the project journal (x)")
+        with patch.object(assessment, "announce") as said:
+            self.assertEqual(run(), [(3, "unread")])
+        self.assertIn("PR #3 metadata not read, tried again in 5 minutes: pr-metadata --validate unavailable", said.call_args[0][0])
+        now[0] = 1961 + 299
+        self.assertEqual(run(), [])
+        now[0] = 1961 + 360
+        task.side_effect = None
+        self.assertEqual(run(), [(3, "valid")])
+        task.side_effect = Refused("gh unavailable")
         # A host that cannot list the pull requests is asked again only after a full interval.
         failing = Mock(side_effect=Refused("GitHub unavailable"))
-        now[0] = 2000
+        now[0] = 2500
         with self.assertRaises(Refused):
             sweep.run(dict(root="/r"), dict(), pulls=failing)
-        now[0] = 3000
+        now[0] = 3500
         self.assertEqual(sweep.run(dict(root="/r"), dict(), pulls=failing), [])
         failing.assert_called_once()
         idle = assessment.MetadataSweep(dict(), None, lambda: False)
@@ -298,6 +356,20 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(assessment.repair_train(binding, 5, HEAD, run=run, log=lines.append, read=hosted(wanted)), "valid")
         self.assertEqual(assessment.repair_train(binding, 5, HEAD, run=run, log=lines.append, read=hosted({})), "repaired")
         self.assertEqual(lines, ["PR #5 metadata repaired: train block rewritten from its members"])
+        # The promotion published the principal review's results into the block: the members' own figures are
+        # unchanged, so the block is current and the review is not stripped from it.
+        reviewed = dict(wanted, prs=[dict(pr=9, head=HEAD, security=dict(assessor="a", verdict="pass", findings=[], dropped=False))])
+        measured = dict(wanted, prs=[dict(pr=9, head=HEAD)])
+        calls = []
+        def notes(argv, **options):
+            calls.append(argv[-1])
+            return Mock(returncode=0, stdout=json.dumps(measured), stderr="")
+        self.assertEqual(assessment.repair_train(binding, 5, HEAD, run=notes, log=lines.append, read=hosted(reviewed)), "valid")
+        # A reviewed block that differs otherwise is the promotion's to rewrite with its findings; the sweep leaves it.
+        stale = dict(reviewed, agents=[dict(id="x", role="qa", harness="h", model="m")])
+        self.assertEqual(assessment.repair_train(binding, 5, HEAD, run=notes, log=lines.append, read=hosted(stale)), "invalid")
+        self.assertEqual(calls, ["--json", "--json"])
+        self.assertIn("carries the principal review", lines[-1])
         failed = lambda argv, **options: Mock(returncode=1, stdout="", stderr="pr-metadata: #9 has no pr-metadata block")
         self.assertEqual(assessment.repair_train(binding, 5, HEAD, run=failed, log=lines.append, read=hosted({})), "invalid")
         self.assertEqual(lines[-1], "PR #5 metadata invalid: pr-metadata: #9 has no pr-metadata block")

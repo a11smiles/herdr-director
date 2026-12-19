@@ -66,6 +66,10 @@ class AssessedBlockTests(unittest.TestCase):
                                                  tokens=None, lines={"added": 0, "removed": 0}))
         again = settled(meta, assess=ASSESS, floor="R2")
         self.assertEqual(len(again["agents"]), 2)
+        with self.subTest("a stated limitation, such as a Governor ruling that settled QA, is added once"):
+            ruled = dict(ASSESS, confidence=dict(ASSESS["confidence"], limitations=["QA is settled by a Governor ruling."]))
+            block = settled(settled(assess=ruled), assess=ruled)
+            self.assertEqual(block["assessments"]["confidence"]["limitations"], ["QA is settled by a Governor ruling."])
         self.assertNotIn("unknown", [again["assessments"]["risk"][key] for key in ("level", "assessor", "rationale")])
 
     def test_the_whole_block_is_written_and_the_lane_raised_to_what_the_risk_requires(self):
@@ -90,7 +94,11 @@ class AssessedBlockTests(unittest.TestCase):
         bad = ("{", [], dict(other=1), dict(risk=dict(ASSESS["risk"], level="high")),
                dict(risk=dict(ASSESS["risk"], rationale=" ")), dict(risk=dict(ASSESS["risk"], assessor="x")),
                dict(confidence=dict(level="C2", assessor=dict(ANALYST, id="unknown"))),
-               dict(confidence=dict(level="C2", assessor=ANALYST, rationale="x")))
+               dict(confidence=dict(level="C2", assessor=ANALYST, rationale="x")),
+               dict(confidence=dict(level="C2", assessor=ANALYST, limitations=[" "])),
+               dict(risk=dict(ASSESS["risk"], limitations=["x"])))
+        stated = dict(confidence=dict(level="C2", assessor=ANALYST, limitations=["settled by a ruling"]))
+        self.assertEqual(assessment_file(stated), stated)
         for value in bad:
             with self.subTest(value=value):
                 with self.assertRaises(META["BadInput"]):

@@ -8,6 +8,7 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import tempfile
 import time
 from .authority import Authority
@@ -28,7 +29,7 @@ from .adjudication import ReviewService
 from .alerts import queue_question
 from .broker import Broker
 from .commission import challenge, enroll
-from .dispatch import Refused
+from .dispatch import Refused,unstarted
 from .harness import launch_argv
 from .herdr import find_director, find_launch, helper, launched, live_terminals, start_director, verify_director_session,worker_launch_parent
 from .director import automation_window, caller_identity, claim, finished_local_launch, open_session
@@ -39,7 +40,7 @@ from .debt_filing import DebtService,open_debt_requirement
 from .handoff import package
 from .handoff_transport import restore_retirement
 from .effects import reconcile_launch,send_herdr,NotDelivered
-from .journal import Conflict, Journal, SignedJournal
+from .journal import Conflict, Journal, SignedJournal, turns
 from .machine_capacity import MachineJournal
 from .job_cli import collect_due
 from .receipts import ObservedHead
@@ -59,6 +60,7 @@ from .directions import effective
 from .monitor import DeliveryWatch
 from .refill import legacy_signal
 from .interrupted_work import deliver as deliver_interrupted_work,verify as verify_interrupted_work
+from .seat_yield import fault
 
 
 # What every developer needs before the first check: the worker's limits and that nobody is watching its terminal.
@@ -145,7 +147,7 @@ def earlier_turns(state,action):
           if key in state["actions"]]
     return [dict(ordinal=row.get("ordinal"),head=row.get("inputHead"),disposition=row.get("disposition"))
             for row in sorted(rows,key=lambda row:row.get("ordinal") or 0)
-            if row.get("status")=="settled" and row["id"]!=action["id"]]
+            if row.get("status")=="settled" and row["id"]!=action["id"] and not unstarted(row)]
 
 
 def destination(config,store,stage):
@@ -169,7 +171,8 @@ def destination(config,store,stage):
                  "entry from /run/process-grant/review-steps.json, "
                  "plus distinct expected and observed results. Incidental findings go to the architect separately.")
         if stage=="development":
-            brief+=DEVELOPER_NOTE
+            from .referral import TASK_NOTE
+            brief+=DEVELOPER_NOTE+TASK_NOTE
         correction = None
         proof_evidence=None
         if action.get("proofEvidence"):
@@ -209,11 +212,14 @@ def destination(config,store,stage):
                       "own ## Criterion N section. State its concrete deliverable, actual prerequisites and observable "
                       "pass or fail result. Define shared operations once and cite them from the applicable criteria. "
                       "For generated inventories identify the source pin, generation step and coverage comparison. List each changed path "
-                      "as a backticked bullet in ## Scope. Submit settle approved <draft.json> with issue, previous, "
-                      f'and text. Use issue {action["issue"]} and previous {json.dumps(action["previousPlan"])}. '
+                      "as a backticked bullet in ## Scope. Submit settle approved <draft.json> with exactly the fields "
+                      +("issue, previous, text and resources" if task.get("resourceAssessment") else "issue, previous and text")
+                      +f'. Use issue {action["issue"]} and previous {json.dumps(action["previousPlan"])}. '
                       "The project's registered independent plan reviewer decides approval.")
+            from .operational import DRAFT_NOTE
+            brief += DRAFT_NOTE
             if task.get("resourceAssessment"):
-                brief += (" Include resources with the boolean fields sql and heavy, based on the project's "
+                brief += (" The resources field holds the boolean fields sql and heavy, based on the project's "
                           "actual test and implementation requirements. The broker takes file claims from ## Scope.")
         if action.get("plan"):
             brief += "\nRead the assigned plan at /run/process-grant/plan.md."
@@ -223,6 +229,10 @@ def destination(config,store,stage):
                     "{kind:plan-findings,findings:[...]} using the scoped finding fields above. "
                     "Identify the plan location, actual counterexample and smallest check that clears each blocker. "
                     "Approve when all written criteria are satisfied within scope.")
+            from .operational import review_brief
+            brief+=review_brief(config,task,action)
+        from .choice_ruling import brief as amended
+        brief+=amended(task)
         review_history=[]
         if stage in {"refinement","plan"}:
             review_history=rejected_sequence(state,action["issue"],"plan",Path(config["witness"]).with_suffix(".plans"),
@@ -254,6 +264,9 @@ def destination(config,store,stage):
                 brief+=" Verify the process-probes block in the approved plan and include its observations under probes as described in worker.md."
             if any("caseCheck" in p for p in task.get("probeContracts",[])):
                 brief+=" Read case-evidence.json in your grant. Each verified case must be cited in caseEvidence. For an unknown follow its named verification and use its criterion for the handoff."
+        if task.get("governorRulings") or stage=="qa":
+            from .convergence import brief_lines
+            brief+=brief_lines(config,state,task,action)
         if stage=="completion":
             digest = state["actions"][task["qaReceipt"]]["assessment"]
             qa = read_plan(Path(config["witness"]).with_suffix(".qa-evidence"),digest)
@@ -291,8 +304,10 @@ def destination(config,store,stage):
                 brief += ("\n"+correction["instruction"]+" The files in conflict are: "+", ".join(correction["files"])
                           +". The same facts are in /run/process-grant/correction.json. Every new commit carries the "
                           "task's usual Refs and Lane lines.")
-            elif correction.get("gate") in {"checks","threads"} and correction.get("instruction"):
+            elif correction.get("gate") in {"checks","threads","train-conflict"} and correction.get("instruction"):
                 brief += ("\n"+correction["instruction"]+" The same facts are in /run/process-grant/correction.json.")
+                from .comment_rounds import ruling
+                brief += ruling(task,action["gateEvidence"])
             else:
                 brief += "\nAddress only the measured delivery gate in /run/process-grant/correction.json within the approved scope."
         if "reviewReceipt" in action:
@@ -311,6 +326,27 @@ def destination(config,store,stage):
                           +" Change the code so the finding's expected result holds, and commit it.")
             elif "measurement" not in action and "gateEvidence" not in action:
                 brief += DISPUTE_CORRECTION
+        if action.get("carriedWork"):
+            from .scope_amendment import work_brief
+            said,correction=work_brief(config,action,correction)
+            brief+=said
+        if action.get("stage")=="development":
+            from .scope_amendment import scope_history
+            brief+=scope_history(config,state,action)
+        if action.get("planReturn"):
+            from .operational import draft_brief
+            said,returned=draft_brief(config,action)
+            brief+=said
+            if returned is not None:
+                correction=returned
+        if action.get("threadEvidence"):
+            from .review_threads import ANSWER_FORMS
+            riding=json.loads(read_plan(Path(config["witness"]).with_suffix(".pr-evidence"),action["threadEvidence"]))
+            brief += ("\nThe published pull request also has review comments nobody resolved. They are listed under "
+                      "threads in /run/process-grant/correction.json with their number, file, line, author and text. "
+                      "Answer every one in the same commit as your correction. "+ANSWER_FORMS)
+            correction = dict(correction,threads=riding["threads"]) if isinstance(correction,dict) else dict(
+                finding=correction,threads=riding["threads"])
         directions=effective(config,state,action["issue"],action["stage"]+"/"+action["id"])
         if directions:
             brief+="\nRead the applicable owner instructions in /run/process-grant/directions.json."
@@ -379,6 +415,8 @@ def destination(config,store,stage):
                 from .issue_team import attach_stage
                 from .worker_receipts import action_area
                 lead=state["actions"][action["architectRequest"]["lead"]]
+                from .seat_yield import stage_note
+                brief+=stage_note(config,state,action,target.parent/"grant")
                 attach_stage(action_area(config,lead["id"]),target.parent,action["id"],brief)
                 return lead["terminal"]
             if stage in CONVERSATION_STAGES and spec.get("hostedWorker") and "localInference" not in spec:
@@ -391,7 +429,7 @@ def destination(config,store,stage):
                                           head=action.get("inputHead") or source["revision"],
                                           turns=earlier_turns(state,action))
                 except (OSError,ValueError,KeyError,TypeError) as error:
-                    print("Worker conversation not described",action["id"],type(error).__name__,file=sys.stderr,flush=True)
+                    print("Worker conversation not described",action["id"],fault(error),file=sys.stderr,flush=True)
             worker=governed_command(spec,worker,config["workerImage"],target.parent/"grant")
             from .tab_names import worker_name
             call=helper(worker_launch_parent(state,action["id"]),worker_name(spec["role"],action["issue"],action["id"],"task-"+action["id"][:20]),
@@ -445,7 +483,7 @@ def attach_director(cfg,store,terminal):
     import secrets
     if os.environ.get("HC_TERMINAL_ID") != terminal:
         raise Refused("Director attachment requires the calling Herdr terminal")
-    for _ in range(8):
+    for _ in turns(store, 8):
         revision,state=store.read()
         if not state:
             raise Refused("commission project before starting Director")
@@ -518,7 +556,7 @@ def open_director(cfg, store):
 
 
 _PRINTED = object()
-OPERATIONS = ["apply","state","serve","reconcile","import-merge","link-task","create-task","create-debt","create-requirement","create-question","assess-requirement","task-ready","prepare-iteration","record-direction","consume-review-permit","native-review","review-onboarding","review-task-pr","receive-worker","prepare-start","open-director","govern","native-governor","inventory-due","commission-challenge","commission-enroll"]
+OPERATIONS = ["apply","state","places","foresee","serve","reconcile","import-merge","link-task","create-task","create-debt","create-requirement","create-question","assess-requirement","task-ready","prepare-iteration","record-direction","consume-review-permit","native-review","review-onboarding","review-task-pr","receive-worker","prepare-start","open-director","govern","native-governor","inventory-due","commission-challenge","commission-enroll"]
 
 
 def _parse(argv):
@@ -595,7 +633,7 @@ class BrokerRuntime:
         self.witness = ObservedHead(Path(cfg["witness"]))
         self.store = SignedJournal(self.journal, cfg["project"], self.trust, cfg.get("signingKey"), self.witness)
         self.machine_home = Path.home() / ".process" / "state" / "admission"
-        if args.operation != "state":
+        if args.operation not in ("state","foresee"):
             self.store = MachineJournal(self.store, self.machine_home, cfg["project"], cfg["machine"], self.project_capacity)
         from .worker_identity import bind
         bind(cfg,self.store)
@@ -691,6 +729,9 @@ class ReleaseWatch:
         # The release this process runs is the one it loaded, which for an installed broker is a private snapshot.
         self.baseline = self.digest(self.manifest if manifest else loaded)
         self.next_check = clock() + interval
+        # What the restart must not cut off, in words, or None (set by the serving loop). While there is such a step
+        # the broker serves on and restarts the moment it ends.
+        self.defer, self.deferred, self.since, self.said_at = None, False, None, None
 
     def digest(self, path=None):
         try:
@@ -704,7 +745,69 @@ class ReleaseWatch:
         self.next_check = self.clock() + self.interval
         current = self.digest()
         if current is not None and current != self.baseline:
+            now = self.clock()
+            self.since = now if self.since is None else self.since
+            waits = self.defer() if self.defer else None
+            if waits and now - self.since < UNCUT_WAIT:
+                # Leaving now would stop every service for as long as that step runs. The broker serves on instead.
+                self.deferred = True
+                if self.said_at is None or now - self.said_at >= 60:
+                    self.said_at = now
+                    print(f"Process release changed: the restart on the new release waits for {waits}, "
+                          f"{int(now - self.since)//60} minute(s) so far. Receipts, selection, dispatch and seats go on as "
+                          "usual; no new Task publication or train step is started. The broker restarts the moment that "
+                          f"step ends, and after {int(UNCUT_WAIT)//60} minutes at most", file=sys.stderr, flush=True)
+                return
             print("Process release changed; restarting the broker on the new release", file=sys.stderr, flush=True)
+            raise SystemExit(RELEASE_RELOAD_EXIT)
+
+
+class SnapshotWatch:
+    """End a broker whose own code no longer verifies, so that it starts again on a complete copy.
+
+    A broker loads most of its runtime only when a step first needs it, from the snapshot it made at its start. A
+    snapshot that lost files serves on with whatever it had loaded and fails at every step it had not. Each check
+    looks for every file the release names and hashes a few of them in turn."""
+
+    def __init__(self, kit=None, clock=time.monotonic, interval=5, hashed=8):
+        if kit is None:
+            from . import _snapshot
+            kit = Path(_snapshot.name)/"kit" if _snapshot is not None else None
+        self.kit = None if kit is None else Path(kit)
+        self.clock, self.interval, self.hashed, self.turn = clock, interval, hashed, 0
+        self.files = None
+        if self.kit is not None:
+            try:
+                self.files = json.loads((self.kit/"release-manifest.json").read_bytes())["files"]
+            except (OSError, ValueError, KeyError, TypeError):
+                self.kit = None  # a checkout or a release without a manifest has nothing to verify against
+        self.next_check = clock() + interval
+
+    def fault(self):
+        """What no longer verifies, in words, or None."""
+        names = sorted(self.files)
+        gone = [name for name in names if not (self.kit/name).is_file()]
+        if gone:
+            return f"{len(gone)} of its {len(names)} files are gone, {gone[0]} among them"
+        for _ in range(min(self.hashed, len(names))):
+            name = names[self.turn % len(names)]
+            self.turn += 1
+            try:
+                same = hashlib.sha256((self.kit/name).read_bytes()).hexdigest() == self.files[name].get("sha256")
+            except (OSError, AttributeError):
+                same = False
+            if not same:
+                return f"{name} is no longer the file the release names"
+        return None
+
+    def poll(self):
+        if self.kit is None or self.clock() < self.next_check:
+            return
+        self.next_check = self.clock() + self.interval
+        reason = self.fault()
+        if reason:
+            print(f"Process snapshot {self.kit.parent.name} no longer verifies: {reason}; restarting the broker on a "
+                  "fresh snapshot", file=sys.stderr, flush=True)
             raise SystemExit(RELEASE_RELOAD_EXIT)
 
 
@@ -746,6 +849,10 @@ class ServeServices:
         self.scheduled_reviews = ScheduledReview(cfg,store,train_enabled,launch=launch_hourly,publish=publish_hourly)
         self.adjudicator = ReviewService(cfg,store,rt.trust,rt.dispatch_on)
         self.release = ReleaseWatch()
+        self.watch_release(store)
+        self.snapshot = SnapshotWatch()
+        from .worker_tools import WorkerImageWatch
+        self.worker_image = WorkerImageWatch(cfg,config,reload_exit=RELEASE_RELOAD_EXIT)
         self.context = ContextMeter()
         from .owner_stop import OwnerStops
         self.owner_stops = OwnerStops(cfg,store,rt.dispatch_enabled)
@@ -753,22 +860,42 @@ class ServeServices:
         self.question_holds = QuestionHolds(cfg,store,rt.dispatch_enabled)
         from .tab_names import TabNames
         self.tab_names = TabNames(cfg)
+        from .places import PlaceAudit
+        self.places = PlaceAudit(cfg,store,rt.dispatch_enabled,rt.capacity)
+        # The train inventory holds out what the hosted validator on the default branch cannot verify; it needs the journal.
+        from . import hosted_validator
+        hosted_validator.JOURNAL = store
+        from .temp_cleanup import Sweeper
+        self.cleanup = Sweeper(cfg,store)
+
+    def watch_release(self, store):
+        """A new release restarts the broker at once unless a Task publication or a train step that runs a container
+        is in flight: then the restart waits for that step while every other service is served as usual."""
+        self.release.defer = lambda: uncut_now(self, lambda: train_steps(store))
 
     def poll(self):
+        self.snapshot.poll()
         self.release.poll()
+        self.worker_image.poll()
         self.collector.poll()
         self.delivery_watch.poll()
         self.director_channel.poll()
-        self.publications.poll()
+        # A restart that waits for a publication or a train step starts no new one: it leaves when that one ends.
+        waiting = self.release.deferred is True
+        if not waiting:
+            self.publications.poll()
         self.owner_stops.poll()
         self.question_holds.poll()
         self.debts.poll()
         self.adjudicator.poll()
-        self.promotions.poll()
-        self.assemblies.poll()
+        if not waiting:
+            self.promotions.poll()
+            self.assemblies.poll()
         self.scheduled_reviews.poll()
         self.context.poll()
         self.tab_names.poll()
+        self.places.poll()
+        self.cleanup.poll()
 
     def close(self):
         self.delivery_watch.close()
@@ -779,6 +906,110 @@ class ServeServices:
         self.adjudicator.close()
         self.promotions.close()
         self.scheduled_reviews.close()
+        self.cleanup.close()
+        self.worker_image.close()
+
+
+RELOAD_WAIT = 30
+# The train services and the job each one advances. A restart leaves their steps like any other after RELOAD_WAIT:
+# a broker that takes up the journal where a publication, a rebuild's publication on a moved base, the principal
+# findings, the final description, mark-ready, the hosted validation wait, the merge or its reconciliation was cut
+# off ends where an uninterrupted run ends, with no hosted write made twice (test_train_kill_rehearsal).
+TRAIN_SERVICES = {"assemblies": "train-build", "promotions": "train-promotion"}
+# The steps that run a container: an assembly, a build or a matrix. Its run outlives a broker that leaves and does
+# not hold the slot lock, so the next broker would start a second one beside it: two matrices at once fall below the
+# memory floor, and two builds race on the train branch. A restart waits for such a step like a Task publication.
+HEAVY_STEPS = {"screen-train", "assemble-train", "verify-build", "identify-build-failure", "assemble-promotion",
+               "check-promotion-build", "isolate-promotion-build", "verify-train-matrix", "compare-matrix-baseline",
+               "resolve-matrix-failures"}
+# A Task publication step has no rehearsal of its own: it is never left in the middle either.
+UNCUT_SERVICES = ("publications",)
+UNCUT_WAIT = 7200
+
+
+def in_flight(services):
+    """The services that have a step running on their own thread, by name."""
+    names = []
+    for name, service in sorted(vars(services).items()):
+        future = getattr(service, "future", None)
+        if future is not None and hasattr(future, "done") and not future.done():
+            names.append(name)
+    return names
+
+
+def train_steps(store):
+    """{service: the step its open job is at} for the train services, read from the journal, or None when the
+    journal cannot be read. With several open jobs, a step that runs a container is the one named."""
+    try:
+        _, state = store.read()
+        jobs = [job for job in (state or {}).get("jobs", {}).values() if job.get("state") != "complete"]
+    except Exception:
+        return None
+    found = {}
+    for name, kind in TRAIN_SERVICES.items():
+        steps = [(job.get("preparation") or {}).get("next") or job.get("next") or ("screen-train" if kind == "train-build" else None)
+                 for job in jobs if job.get("job") == kind and (kind != "train-build" or job.get("candidates"))]
+        steps = [step for step in steps if step]
+        if steps:
+            found[name] = next((step for step in steps if step in HEAVY_STEPS), steps[0])
+    return found
+
+
+def uncut(still, at, unknown=False):
+    """The services among `still` whose step in flight a restart never cuts off: a Task publication, and a train
+    step that runs a container (or one the journal does not name)."""
+    return [name for name in still if name in UNCUT_SERVICES
+            or (name in TRAIN_SERVICES and (unknown or (at or {}).get(name) in HEAVY_STEPS))]
+
+
+def uncut_now(services, steps):
+    """Those steps in words, each train service with the step it is at, or None when a restart cuts nothing off."""
+    still = [name for name in in_flight(services) if name in UNCUT_SERVICES or name in TRAIN_SERVICES]
+    if not still:
+        return None
+    at = steps() if any(name in TRAIN_SERVICES for name in still) else {}
+    held = uncut(still, at, at is None)
+    return ", ".join(f"{name} at {at[name]}" if (at or {}).get(name) else name for name in held) or None
+
+
+def restart_on_release(services, *, wait=RELOAD_WAIT, uncut_wait=UNCUT_WAIT, steps=None, out=None, leave=os._exit,
+                       clock=time.monotonic):
+    """Close the services for a restart on a new release. Every close waits for the step its service has in flight,
+    and a Governor case or a review can take many minutes: the broker would dispatch nothing for that long on every
+    install. The steps in flight are named and waited for `wait` seconds. After that they are left, a train step
+    named with the step it is at: each is fenced by the journal and the new broker takes it up again. Two kinds are
+    never left in the middle: a Task publication, and a train step that runs a container (HEAVY_STEPS; a train step
+    the journal does not name counts as one). Those are waited for, said once with how long they have run, for at
+    most `uncut_wait` seconds."""
+    say = out or (lambda text: print(text, file=sys.stderr, flush=True))
+    began = clock()
+    busy = in_flight(services)
+    if busy:
+        say(f"Restart on the new release waits up to {int(wait)} seconds for the steps in flight: {', '.join(busy)}")
+    closing = threading.Thread(target=services.close, name="release-close", daemon=True)
+    closing.start()
+    closing.join(wait)
+    if not closing.is_alive():
+        return
+    still = in_flight(services) or busy
+    at = steps() if steps and any(name in TRAIN_SERVICES for name in still) else {}
+    unknown, at = at is None, at or {}
+    label = lambda name: f"{name} at {at[name]}" if at.get(name) else name
+    held = uncut(still, at, unknown)
+    if held:
+        say(f"Restart on the new release waits for {', '.join(label(name) for name in held)}, {int(clock()-began)} seconds so "
+            "far: a Task publication is not cut off, and a build or matrix run would go on beside the one the new broker "
+            f"starts. It is waited for at most {int(uncut_wait)//60} minutes")
+        deadline = began + uncut_wait
+        while closing.is_alive() and clock() < deadline and any(name in held for name in in_flight(services)):
+            closing.join(min(1, max(0.01, deadline - clock())))
+        if not closing.is_alive():
+            return
+        still = in_flight(services) or [name for name in still if name not in held]
+    say(f"Restart on the new release goes ahead after {int(clock()-began)} seconds with "
+        f"{', '.join(label(name) for name in still) or 'a service'} still at work: each step is fenced by the journal and "
+        "the new broker takes it up again")
+    leave(RELEASE_RELOAD_EXIT)
 
 
 def _serve(rt, args):
@@ -792,7 +1023,16 @@ def _serve(rt, args):
     with AgentChannel(rt.cfg["agentSocket"], broker.apply, poll=services.poll) as channel:
         try:
             channel.serve_forever()
-        finally:
+        except SystemExit as stop:
+            if stop.code != RELEASE_RELOAD_EXIT:
+                services.close()
+                raise
+            restart_on_release(services,steps=lambda:train_steps(rt.store))
+            raise
+        except BaseException:
+            services.close()
+            raise
+        else:
             services.close()
     return _PRINTED
 
@@ -907,6 +1147,24 @@ def _state(rt, args):
     return {"revision":revision,"state":state}
 
 
+def _places(rt, args):
+    """Read-only: every open pull request with its Task and its place, one line each, then the same as JSON."""
+    from .places import report
+    found=report(rt.cfg,rt.store,getattr(rt,"capacity",None))
+    for text in found["lines"]:
+        print(text,file=sys.stderr)
+    return found
+
+
+def _foresee(rt, args):
+    """Read-only: for every Task and pull request in delivery, the gates it faces next and who owns the outcome."""
+    from .foresee import report
+    found=report(rt.cfg,rt.store,rt.project_capacity)
+    for text in found["lines"]:
+        print(text,file=sys.stderr)
+    return found
+
+
 def _governed_case(rt, request):
     """The signed case, carrying any owner directions as measured evidence."""
     case=request["case"]
@@ -978,15 +1236,32 @@ HANDLERS = {"serve":_serve,"prepare-iteration":_prepare_iteration,"assess-requir
             "import-merge":_import_merge,"native-governor":_native_governor,"link-task":_link_task,
             "create-task":_create_filing,"create-debt":_create_filing,"create-question":_create_filing,"create-requirement":_create_filing,
             "inventory-due":_inventory_due,"open-director":_open_director,"prepare-start":_prepare_start,"reconcile":_reconcile,
-            "commission-challenge":_commission_challenge,"state":_state,"govern":_govern,"commission-enroll":_commission_enroll,
+            "commission-challenge":_commission_challenge,"state":_state,"places":_places,"foresee":_foresee,"govern":_govern,"commission-enroll":_commission_enroll,
             "apply":_apply}
+
+
+# Seconds a serving broker waits before it starts again after the journal's remote gave no answer.
+REMOTE_WAIT = 30
+
+
+def _run_operation(args, *, sleep=time.sleep):
+    """Run the operation. A serving broker whose remote cannot be reached waits and starts again: exiting hands the
+    same failure to the service manager, which restarts it at once and asks the remote even more often."""
+    from .journal import RemoteUnavailable
+    while True:
+        try:
+            return HANDLERS[args.operation](BrokerRuntime(args),args)
+        except RemoteUnavailable as error:
+            if args.operation != "serve":
+                raise
+            print(f"Broker start waits {REMOTE_WAIT} s: {error}",file=sys.stderr,flush=True)
+            sleep(REMOTE_WAIT)
 
 
 def main(argv=None):
     parser,args=_parse(argv)
     try:
-        rt=BrokerRuntime(args)
-        result=HANDLERS[args.operation](rt,args)
+        result=_run_operation(args)
         if result is not _PRINTED:
             print(json.dumps(result,sort_keys=True))
     except (BudgetExhausted,ReviewStopped) as error:

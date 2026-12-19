@@ -6,7 +6,9 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-from kit.runtime.admission import LaunchHeld, Refused, check_files, declared_files, project_admission, release_claims, resource_scope
+from kit.runtime.admission import (FilesHeld, LaunchHeld, Refused, check_files, declared_files, file_waits, project_admission,
+                                   release_claims, resource_scope, waiting_ahead)
+from test_file_claims_and_seat_order import claims
 
 
 class AdmissionTests(unittest.TestCase):
@@ -141,6 +143,92 @@ Free text is not a path.
                 check_files(binding, state, 1, ["a.py"])
             state["landedTasks"] = {"5": True}
             self.assertEqual(check_files(binding, state, 1, ["a.py"]), (["a.py"], []))
+        # a Task that edits nothing now holds no file
+        with tempfile.TemporaryDirectory() as root:
+            state, binding = claims(root)
+            with self.assertRaises(FilesHeld) as held:
+                check_files(binding, state, 9, ["a.ts"])
+            self.assertEqual((str(held.exception), held.exception.files), ("write scope overlaps task #1", ["a.ts"]))
+            self.assertIsInstance(held.exception, LaunchHeld)
+            # complete, parked or held for its owner, and waiting for a slot: each releases
+            self.assertEqual(check_files(binding, state, 9, ["b.ts"]), (["b.ts"], []))
+            for change in (dict(stage="owner-decision"), dict(stage="qa", slotWait=5), dict(stage="done")):
+                state["tasks"]["1"].update(stage="development", slotWait=None)
+                state["tasks"]["1"].update(change)
+                self.assertEqual(check_files(binding, state, 9, ["a.ts"]), (["a.ts"], []))
+            # a Task under review still holds: its correction edits the same files
+            state["tasks"]["1"].update(stage="qa", slotWait=None)
+            with self.assertRaises(FilesHeld):
+                check_files(binding, state, 9, ["a.ts"])
+        # files go to the dispatch that waited longest
+        with tempfile.TemporaryDirectory() as root:
+            state, binding = claims(root)
+            state["issueTeams"]["8"] = "M"
+            state["actions"]["M"] = dict(id="M", issue=8, stage="issue-team", epoch=1, status="acknowledged")
+            state["fileWaits"] = {"9": dict(lead="L", role="developer", files=["a.ts", "c.ts"], since=10),
+                                  "8": dict(lead="M", role="developer", files=["c.ts"], since=20)}
+            self.assertEqual([issue for issue, _ in file_waits(state)], [9, 8])
+            # issue 9 cannot take its files while Task 1 edits a.ts: its place holds nobody back from c.ts meanwhile
+            self.assertEqual(check_files(binding, state, 8, ["c.ts"]), (["c.ts"], []))
+            state["fileWaits"]["9"]["files"] = ["c.ts"]
+            # c.ts is free, and issue 8 and a new Task still wait behind issue 9, which asked first
+            for issue in (8, 30):
+                with self.assertRaises(FilesHeld) as held:
+                    check_files(binding, state, issue, ["c.ts"])
+                self.assertIn("is next for task #9, which has waited for it longer", str(held.exception))
+            self.assertEqual(waiting_ahead(state, 9, ["c.ts"]), None)
+            self.assertEqual(check_files(binding, state, 30, ["d.ts"]), (["d.ts"], []))
+            # a wait whose lead is gone holds nobody
+            state["actions"]["L"]["status"] = "settled"
+            self.assertEqual(check_files(binding, state, 8, ["c.ts"]), (["c.ts"], []))
+            # but a Task that gave its seat up to wait for those files keeps its place in line for them
+            state["tasks"]["9"] = dict(stage="development", slotWait=50, slotYielded=50, seatYields=[dict(kind="files", at=50)])
+            self.assertEqual([issue for issue, _ in file_waits(state)], [8], "it is no seated wait")
+            with self.assertRaises(FilesHeld) as held:
+                check_files(binding, state, 8, ["c.ts"])
+            self.assertIn("is next for task #9, which has waited for it longer", str(held.exception))
+            # its place for a seat counts from when it gave the seat up: the time it sat is no wait for a seat
+            from kit.runtime.director import slot_rows
+            state["tasks"]["40"] = dict(stage="development", slotWait=30)
+            state["tasks"]["41"] = dict(stage="development", slotWait=5)
+            self.assertEqual([issue for _, issue in sorted(slot_rows(state))], [41, 40, 9])
+            # once it is seated again or moved on, the kept place ends
+            state["tasks"]["9"].update(slotWait=None)
+            self.assertEqual(check_files(binding, state, 8, ["c.ts"]), (["c.ts"], []))
+        # an idle claim behind an older waiter does not block that waiter
+        from kit.runtime.admission import behind, claim_conflict
+        with tempfile.TemporaryDirectory() as root:
+            binding = {"root": str(Path(root).resolve()), "project": {}}
+            lead = lambda key, issue: dict(id=key, issue=issue, stage="issue-team", epoch=1, status="acknowledged")
+            state = dict(actions=dict(L=lead("L", 361), M=lead("M", 433)), issueTeams={"361": "L", "433": "M"},
+                         tasks={"361": dict(stage="development", launchAdmission=dict(policy="launch-rules", hotFiles=[], writeFiles=[])),
+                                "433": dict(stage="development", launchAdmission=dict(policy="launch-rules", hotFiles=[], writeFiles=["a.tf", "b.tf"]))})
+            with self.assertRaisesRegex(FilesHeld, "overlaps task #433"):
+                check_files(binding, state, 361, ["a.tf"])
+            # Both wait: #361 for the claim of #433, #433 for the place of #361. #433 edits nothing, so #361 goes.
+            state["fileWaits"] = {"361": dict(lead="L", role="developer", files=["a.tf"], since=10),
+                                  "433": dict(lead="M", role="developer", files=["a.tf", "b.tf"], since=20)}
+            self.assertEqual((behind(state, "433", 361), behind(state, "361", 433)), (True, False))
+            self.assertEqual(check_files(binding, state, 361, ["a.tf"]), (["a.tf"], []))
+            with self.assertRaisesRegex(FilesHeld, "is next for task #361"):
+                check_files(binding, state, 433, ["a.tf"])
+            state["tasks"]["361"]["launchAdmission"]["writeFiles"] = ["a.tf"]
+            claim_conflict(state, 361)
+            # A holder with a turn of its work out edits now: its claim stands, whoever waits.
+            state["actions"]["dev"] = dict(id="dev", issue=433, stage="development", status="acknowledged")
+            self.assertFalse(behind(state, "433", 361))
+            with self.assertRaisesRegex(FilesHeld, "overlaps task #433"):
+                claim_conflict(state, 361)
+
+    def test_a_task_that_waits_on_its_own_start_holds_no_file(self):
+        from kit.runtime.admission import awaits_start, releases
+        waiting = dict(stage="development", approvedPlan="p", launchAdmission=dict(requiresStart=True, writeFiles=["a.tf"]))
+        self.assertTrue(awaits_start(waiting) and releases(waiting))
+        for change in (dict(started=dict(plan="p")), dict(active="dev"), dict(stage="qa"),
+                       dict(launchAdmission=dict(writeFiles=["a.tf"]))):
+            with self.subTest(change=change):
+                self.assertFalse(awaits_start(dict(waiting, **change)))
+        self.assertTrue(awaits_start(dict(waiting, started=dict(plan="older"))), "a start of an earlier plan is not this plan's")
 
     def test_admission_refuses_another_projects_checkout_and_unmeasured_launches(self):
         binding = {"slug": "o/p", "root": "/", "project": {}}

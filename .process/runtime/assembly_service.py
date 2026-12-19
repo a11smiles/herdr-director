@@ -11,7 +11,7 @@ import time
 
 from .assembly_source import assembly_inputs,file_digest
 from .assembly_worker import assemble_snapshot
-from .assembly_publish import publish_build,train_metadata,publish_empty
+from .assembly_publish import publish_build,train_metadata,publish_empty,Stale
 from .authority import canonical
 from .build_checks import run_train_step, verify_build
 from .config import project_binding
@@ -122,7 +122,9 @@ class AssemblyService:
 
     def advance(self,*,capture=assembly_inputs,assemble=assemble_snapshot,build=build_bundle,screen=screen_train,
                 publish=publish_build,metadata=train_metadata,provenance=draft_provenance,report=publish_report,
-                isolate=isolate_build_failure,empty=publish_empty,member_checks=member_failures):
+                isolate=isolate_build_failure,empty=publish_empty,member_checks=member_failures,close=None):
+        if close is None:
+            from .train_cleanup import close_empty_train as close
         if not self.enabled():
             return
         storage = Path(self.cfg["witness"]).with_suffix(".build-evidence")
@@ -143,27 +145,52 @@ class AssemblyService:
             if binding["slug"]!=state["project"]:
                 raise Refused("train builder belongs to another project")
             fns = dict(capture=capture,assemble=assemble,build=build,screen=screen,publish=publish,metadata=metadata,
-                       provenance=provenance,isolate=isolate,empty=empty,member_checks=member_checks)
-            for slot,job in pending:
+                       provenance=provenance,isolate=isolate,empty=empty,member_checks=member_checks,close=close)
+            failed = None
+            for index,(slot,job) in enumerate(pending):
                 turn = _Turn(binding=binding,storage=storage,slot=slot,job=job,state=state,lock=lock,fns=fns)
-                handler = self._handler(job.get("next","screen-train"))
-                if not handler:
+                step = job.get("next","screen-train")
+                try:
+                    handler = self._handler(step)
+                    if not handler:
+                        raise Refused(f"train build step {step} has no handler")
+                    try:
+                        update = handler(turn)
+                    except Stale as moved:
+                        # What the train was assembled from has moved: it is assembled again from what is there now.
+                        print(f"Train build {slot.rsplit('/',1)[-1]} assembled again: {moved}",file=sys.stderr,flush=True)
+                        update = dict(next="assemble-train")
+                except Exception as error:
+                    # One build that cannot advance never keeps a later build from its train. A later build takes the
+                    # Ready inventory itself, so the build it follows is closed with its reason instead of retried.
+                    if index+1<len(pending):
+                        words = " ".join(failure_words(error))
+                        print(f"Train build {slot.rsplit('/',1)[-1]} closed, a later build follows it: {words}",
+                              file=sys.stderr,flush=True)
+                        self._commit(turn,dict(state="complete",result="superseded-build",failure=words[:600]))
+                        _,state = self.store.read()
+                        continue
+                    failed = error
                     continue
-                update = handler(turn)
                 if update is _STOP:
                     return
                 return self._commit(turn,update)
+            if failed:
+                raise failed
 
     def _handler(self,step):
-        """The method that performs one named build step, or None for a step this service does not own."""
-        if step in {"screen-train","assemble-train"}:
-            return self._step_select
-        if step in {"reconcile-train-provenance-limit","correct-train-description"}:
-            return self._step_reject
-        if step in SCRIPTED_PROVENANCE_STEPS:
-            return self._step_provenance
-        name = _STEP_METHODS.get(step)
+        """The method that performs one named build step, or None for a name that is not a build step."""
+        name = STEP_METHODS.get(step)
         return getattr(self,name) if name else None
+
+    def _step_base_fails(self,turn):
+        """The build fails before any pull request of this run: no member can be dropped for it and no train is
+        published. The slot ends saying so; its members stay Ready for the next build."""
+        at = turn.slot.rsplit("/",1)[-1]
+        print(f"Process defect: the {at} train build fails before any of its pull requests (the default branch or an "
+              "earlier train member fails the build): no train is published from it",file=sys.stderr,flush=True)
+        return dict(state="complete",result="build-fails-before-members",
+                    receipt=turn.job.get("unattributedBuild") or turn.job["build"])
 
     def _still_owned(self,turn):
         """True while this machine still owns the unchanged job; raises when the epoch has moved."""
@@ -209,8 +236,17 @@ class AssemblyService:
         if packet["prior"] and not packet["prior"]["draft"]:
             return dict(state="complete",result="train-under-test",receipt=save_bytes(storage,canonical(packet["prior"])))
         if not packet["prs"]:
-            return (dict(next="report-empty-assembly") if drops or reported else
-                    dict(state="complete",result="empty-train",receipt=save_bytes(storage,canonical(packet))))
+            if drops or reported:
+                return dict(next="report-empty-assembly")
+            prior = packet["prior"]
+            if prior and prior.get("number"):
+                # A draft from an earlier hour whose members all left the Ready inventory would stay open with nothing
+                # to deliver until a later promotion slot superseded it: it is closed now, with the reason.
+                turn.fns["close"](binding,prior["number"])
+                print(f"Train PR #{prior['number']} closed: no Ready pull request is left for it",file=sys.stderr,flush=True)
+                return dict(state="complete",result="empty-train",closedTrain=prior["number"],
+                            receipt=save_bytes(storage,canonical(packet)))
+            return dict(state="complete",result="empty-train",receipt=save_bytes(storage,canonical(packet)))
         if (job.get("next","screen-train")=="screen-train"
                 and ({"exemptionCheck","exemptionVerifier"} & binding["project"].get("train",{}).keys())):
             return self._screen(turn,packet)
@@ -304,14 +340,24 @@ class AssemblyService:
         if self.future:
             if not self.future.done():
                 return
+            from .defects import Repeated
+            if not hasattr(self,"repeated"):
+                self.repeated = Repeated(self.cfg,"train-build","train build")
+            pace = 60
             try:
                 progressed = self.future.result()
+                self.repeated.passed()
             except Exception as error:
-                print("Train build pending",*failure_words(error),file=sys.stderr,flush=True)
+                # The same failure is said once, tried less often as it repeats, and raised as a process defect when
+                # it lasts, as a failing promotion is.
+                words = failure_words(error)
+                fresh,pace = self.repeated.failed(" ".join(words))
+                if fresh:
+                    print("Train build pending",*words,file=sys.stderr,flush=True)
                 progressed = False
             self.future = None
             if not progressed:
-                self.next_at = time.monotonic()+60
+                self.next_at = time.monotonic()+pace
                 return
         self.future = self.pool.submit(run_train_step,self.enabled,self.advance)
 
@@ -330,6 +376,11 @@ def failure_words(error):
     return [type(error).__name__,*([text] if text else []),*place]
 
 
-_STEP_METHODS = {"report-member-failures":"_step_report_members","verify-build":"_step_verify_build",
-                 "publish-train":"_step_publish","identify-build-failure":"_step_identify",
-                 "report-empty-assembly":"_step_report_empty","verify-train-metadata":"_step_verify_metadata"}
+# Every step a build job can stand at, and the method that performs it. A name outside this table is refused.
+STEP_METHODS = {"screen-train":"_step_select","assemble-train":"_step_select",
+                "report-member-failures":"_step_report_members","verify-build":"_step_verify_build",
+                "publish-train":"_step_publish","identify-build-failure":"_step_identify",
+                "reconcile-existing-build-failure":"_step_base_fails",
+                "report-empty-assembly":"_step_report_empty","verify-train-metadata":"_step_verify_metadata",
+                **{step:"_step_provenance" for step in SCRIPTED_PROVENANCE_STEPS},
+                "reconcile-train-provenance-limit":"_step_reject","correct-train-description":"_step_reject"}

@@ -19,7 +19,7 @@ from .admission import claimed_files,release_claims
 from .config import project_binding
 from .delivery import SHA
 from .dispatch import BudgetExhausted,Refused,check_epoch
-from .journal import Conflict
+from .journal import Conflict, turns
 from .pull_review import review_checkout,review_metadata
 from .train_candidates import train_inventory
 from .exemptions import screen_train
@@ -34,6 +34,7 @@ from .promotion_matrix import matrix_image, snapshot_matrix
 from .promotion_baseline import baseline_bugs,compare_baseline,file_baseline_bugs,isolate_matrix_failure
 from .tracker import query
 from .train_source import git,train_source
+from .seat_yield import fault
 
 
 TRAINS = """query($owner:String!,$repo:String!,$head:String!,$base:String!,$cursor:String) {
@@ -134,7 +135,18 @@ def assembly_principal(binding,train,members):
         return dict(pr=train["pr"],head=train["head"],risk=floor,members=members,blockAtLevel=settings["security"]["blockAtLevel"])
 
 
-def prepare_open_train(binding, observation, *, record=read_record, metadata=review_metadata, aggregate=assembly_principal, member_checks=member_failures):
+def left_inventory(binding,included,blocked,queue):
+    """Whether a member whose metadata is invalid is no longer a Ready candidate at the head the train carries. Its
+    block is then nobody's to repair on this train: the train is assembled again without it."""
+    try:
+        ready = {(row["pr"],row["head"]) for row in queue(binding,binding["project"]["train"]["readyStatus"])["candidates"]}
+    except (Refused,OSError,KeyError,TypeError,ValueError,subprocess.SubprocessError):
+        return False
+    return any((row["pr"],row["head"]) not in ready for row in included if row["pr"] in blocked)
+
+
+def prepare_open_train(binding, observation, *, record=read_record, metadata=review_metadata, aggregate=assembly_principal, member_checks=member_failures,
+                       queue=train_inventory):
     train = observation["train"]
     value = record(binding,train)
     if value["train"] != observation["branch"] or value["head"] != train["head"] or value["base"] != train["base"]:
@@ -150,7 +162,7 @@ def prepare_open_train(binding, observation, *, record=read_record, metadata=rev
     levels = ("R0","R1","R2","R3")
     if threshold not in levels:
         raise Refused("invalid project principal risk threshold")
-    principal, blocked = [], []
+    principal, blocked, refused = [], [], []
     for change in value["included"]:
         from .pull_review import tolerate_unassessed
         evidence = tolerate_unassessed(metadata(binding,change["pr"],change["head"]))
@@ -158,6 +170,8 @@ def prepare_open_train(binding, observation, *, record=read_record, metadata=rev
             raise Refused("metadata belongs to another included change")
         if not evidence["current"] or not evidence["valid"]:
             blocked.append(change["pr"])
+            from .metadata_owners import reasons
+            refused.append(dict(pr=change["pr"],head=change["head"],issue=change.get("issue"),reasons=reasons(evidence)))
         risk = evidence["evidence"]["risk"]["floor"]
         if risk not in levels:
             raise Refused("included PR has no verified risk floor")
@@ -167,11 +181,14 @@ def prepare_open_train(binding, observation, *, record=read_record, metadata=rev
     if not rows or len(set(rows)) != len(rows) or not all(isinstance(row,str) and row for row in rows):
         raise Refused("invalid train matrix row inventory")
     members = [dict(pr=row["pr"],head=row["head"]) for row in value["included"]]
+    if blocked and left_inventory(binding,members,blocked,queue):
+        return dict(next="refresh-train-assembly")
     whole = None if blocked else aggregate(binding,train,members)
     if whole:
         principal.append(whole)
     return dict(next="repair-included-metadata" if blocked else "screen-promotion-inventory",included=members,
-                head=train["head"],base=train["base"],rows=rows,principal=principal,invalidMetadata=blocked)
+                head=train["head"],base=train["base"],rows=rows,principal=principal,invalidMetadata=blocked,
+                **(dict(blockedMembers=refused) if blocked else {}))
 
 
 def promotion_screen(binding,branch,included,lock,storage,*,queue=train_inventory,screen=screen_train):
@@ -334,7 +351,7 @@ def reopen_rejected(store,machine,binding,observe,*,clock=time.time):
     until the next slot. The train is prepared afresh: it is screened, measured and checked again, and evidence for an
     unchanged head is reused. A slot is reopened at most REJECTION_RETRIES times, each after a cool-off; a rejection
     recorded without its time is due at once. A slot that a later one has followed stays rejected."""
-    for _ in range(8):
+    for _ in turns(store, 8):
         revision,state = store.read()
         if not state or (state.get("owner") or {}).get("machine") != machine:
             return None
@@ -429,7 +446,7 @@ class PromotionService:
             train = run.observation["train"]
             carried = carry_review_threads(self.cfg,self.store,run.binding,train,read_record(run.binding,train)["included"],fence)
         except FAILURES as error:
-            print("Train review threads pending",type(error).__name__,*([str(error)[:400]] if isinstance(error,Refused) else []),
+            print("Train review threads pending",fault(error),*([str(error)[:400]] if isinstance(error,Refused) else []),
                   file=sys.stderr,flush=True)
             return candidate
         updated = {key:value for key,value in candidate.items() if key!="carriedThreads"}
@@ -585,16 +602,69 @@ class PromotionService:
                 "review-principal-evidence":self.review_principal,"publish-principal-findings":self.publish_principal_findings,
                 "compare-matrix-baseline":self.compare_matrix_baseline,"resolve-matrix-failures":self.resolve_matrix_failures,
                 "verify-baseline-bugs":self.verify_baseline_bugs,"await-baseline-bugs":self.verify_baseline_bugs,
-                "file-baseline-bugs":self.file_baseline_bugs}.get(name)
+                "file-baseline-bugs":self.file_baseline_bugs,
+                **{step:self.reject_unresolved for step in self.UNRESOLVED}}.get(name)
+
+    # A preparation that ends here has no step left that this train can take: the train is rejected with the reason,
+    # so its slot completes and its members ride the next train instead of waiting on a step nobody runs.
+    UNRESOLVED = {"reconcile-principal-review-limit":"its principal review has no turn left",
+                  "reconcile-matrix-evidence":"its matrix failures could not be attributed to one member",
+                  "reconcile-existing-build-failure":"its build fails before any of its members"}
+    # Steps the slot's own record answers: the stamp completes the slot, or the next pass prepares the train afresh.
+    SETTLED = {"reject-train","empty-promotion","reload-rebuilt-record","repair-included-metadata",
+               "resolve-train-security-findings"}
+
+    # A probe or a build can fail for a reason that is gone a pass later (memory, a remote), so the step that led
+    # here is run again this many times before the train is rejected. A principal review with no turn left gets no
+    # turn back by waiting: it is rejected at once, and the next train's pull request has its own turns.
+    AGAIN = {"reconcile-matrix-evidence":"resolve-matrix-failures","reconcile-existing-build-failure":"check-promotion-build"}
+    RETRIES = 2
+
+    def reject_unresolved(self,run,candidate):
+        train = run.observation["train"]
+        reason = self.UNRESOLVED[candidate["next"]]
+        tried = candidate.get("unresolvedRetries",{}).get(candidate["next"],0)
+        if candidate["next"] in self.AGAIN and tried<self.RETRIES:
+            again = self.AGAIN[candidate["next"]]
+            print(f"Train PR #{train['pr']} is at {candidate['next']} ({reason}): {again} is run again "
+                  f"({tried+1} of {self.RETRIES}) before the train is rejected",file=sys.stderr,flush=True)
+            kept = {key:value for key,value in candidate.items() if key not in ("unsettled","probeEvidence")}
+            run.preparation = dict(kept,next=again,
+                                   unresolvedRetries=dict(candidate.get("unresolvedRetries",{}),**{candidate["next"]:tried+1}))
+            return True
+        receipt = save_bytes(self.evidence_storage(),canonical(dict(
+            step=candidate["next"],reason=reason,pr=train["pr"],head=train["head"],unsettled=candidate.get("unsettled"))))
+        print(f"Process defect: train PR #{train['pr']} rejected at {candidate['next']}: {reason}; its members ride "
+              "the next train, which is rejected the same way if the cause is not in this train",file=sys.stderr,flush=True)
+        run.preparation = dict(candidate,next="reject-train",rejection=receipt)
+        return True
 
     def prepare_train(self,run):
         """Prepare an open train for its next step; False ends the whole pass."""
         run.saved = run.state["jobs"][run.slot]
         run.current = run.saved.get("preparation") or {}
         if self.needs_preparation(run):
+            resumed = promotion_rebuild.published_before(run.binding,run.observation,run.current,self.evidence_storage(),
+                                                         read_record)
+            if resumed:
+                # The slot records the publication first; the metadata step runs on the next pass, from that record.
+                print(f"Train PR #{run.train['pr']} was rebuilt and published before this broker started: its "
+                      "metadata step is taken up",file=sys.stderr,flush=True)
+                run.preparation = resumed
+                return True
             run.preparation = run.seam.prepare(run.binding,run.observation)
+            if run.preparation.get("next")=="repair-included-metadata":
+                # Each refused block has an owner, and the train waits on it for a bounded number of passes.
+                from .metadata_owners import settle
+                def fence():
+                    if not self.enabled():
+                        raise Refused("this broker no longer leads the project")
+                run.preparation = settle(self.cfg,run.state,run.binding,run.preparation,run.current,fence=fence)
         candidate = run.preparation or run.current
         step = self.step_for(candidate["next"])
+        if not step and candidate["next"] not in self.SETTLED:
+            # A step no handler runs would leave the slot reserved for ever behind a pass that reports success.
+            raise Refused(f"promotion step {candidate['next']} has no handler")
         return step(run,candidate) if step else True
 
     def advance_slot(self,run):
@@ -647,11 +717,20 @@ class PromotionService:
                 raise Refused("promotion checkout belongs to another project")
             if "matrixExecutor" in self.cfg:
                 binding["matrixExecutor"] = self.cfg["matrixExecutor"]
+            failed = None
             for slot in sorted(pending):
                 if not self.enabled():
                     return
-                if not self.advance_slot(SimpleNamespace(seam=seam,binding=binding,slot=slot,lock=lock,state=state)):
-                    return
+                try:
+                    if not self.advance_slot(SimpleNamespace(seam=seam,binding=binding,slot=slot,lock=lock,state=state)):
+                        return
+                except Exception as error:
+                    # One slot that cannot advance never keeps a later slot from its train: the later slots are
+                    # advanced in this same pass, and the first failure is then reported and counted as before.
+                    failed = failed or error
+                    _,state = self.store.read()
+            if failed:
+                raise failed
 
     def sweep_drafts(self,state):
         """Every half hour, close the draft trains of slots a later slot has followed; a failure only says so."""
@@ -665,7 +744,7 @@ class PromotionService:
                 for number in close_superseded_trains(binding,state):
                     print("Superseded draft train closed",number,file=sys.stderr,flush=True)
         except (Refused,OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError) as error:
-            print("Superseded train sweep pending",type(error).__name__,*([str(error)[:400]] if isinstance(error,Refused) else []),
+            print("Superseded train sweep pending",fault(error),*([str(error)[:400]] if isinstance(error,Refused) else []),
                   file=sys.stderr,flush=True)
 
     def poll(self):
@@ -674,12 +753,24 @@ class PromotionService:
         if self.future:
             if not self.future.done():
                 return
+            from .defects import Repeated
+            if not hasattr(self,"repeated"):
+                self.repeated = Repeated(self.cfg,"train-reconciliation","train reconciliation")
+            pace = 60
             try:
                 self.future.result()
+                self.repeated.passed()
             except Exception as error:
-                # A refusal or a lost revision is worded by the process itself and names the cause.
-                print("Train reconciliation pending",type(error).__name__,
-                      *([str(error)[:400]] if isinstance(error,(Refused,Conflict)) else []),file=sys.stderr,flush=True)
+                # A refusal or a lost revision is worded by the process itself and names the cause. The same failure
+                # is said once, tried less often as it repeats, and raised as a process defect when it lasts.
+                words = " ".join([fault(error),*([str(error)[:400]] if isinstance(error,(Refused,RuntimeError)) else [])])
+                fresh,pace = self.repeated.failed(words)
+                if fresh:
+                    print("Train reconciliation pending",words,file=sys.stderr,flush=True)
+            self.next_at = time.monotonic()+pace
+            from .build_checks import run_train_step
+            self.future = self.pool.submit(run_train_step,self.enabled,self.advance)
+            return
         self.next_at = time.monotonic()+60
         from .build_checks import run_train_step
         self.future = self.pool.submit(run_train_step,self.enabled,self.advance)

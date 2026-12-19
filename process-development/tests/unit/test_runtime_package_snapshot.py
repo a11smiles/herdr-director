@@ -63,3 +63,61 @@ class RuntimeSnapshotTests(unittest.TestCase):
         destination = Path(record.read_text())
         self.assertFalse(destination.parent.exists())
         self.assertEqual(sys.path, before)
+
+
+class RunningOnASnapshotThatLosesFiles(unittest.TestCase):
+    """The whole route in one real process: an installed kit, the snapshot its entry point makes, and the watch the
+    serving broker polls, with the snapshot's files deleted under it the way the system's cleanup deletes them."""
+
+    def test_a_process_whose_snapshot_files_are_deleted_under_it_leaves_for_a_restart(self):
+        import hashlib, json, shutil, subprocess
+        kit = SOURCE.parents[1]
+        public = ("adapters", "bin", "definitions", "guide", "policy", "roles", "runtime", "scripts", "skills", "templates",
+                  "workflows", "pr-metadata-rubric.md", "security-review.md", "config.json")
+        with tempfile.TemporaryDirectory() as scratch:
+            home = Path(scratch).resolve() / "home"
+            installed = home / ".process"
+            installed.mkdir(parents=True)
+            files = {}
+            for name in public:
+                if (kit / name).is_dir():
+                    shutil.copytree(kit / name, installed / name, ignore=shutil.ignore_patterns("__pycache__", ".DS_Store"))
+                elif (kit / name).is_file():
+                    shutil.copy2(kit / name, installed / name)
+            for path in sorted(installed.rglob("*")):
+                if path.is_file():
+                    path.chmod(0o755 if os.access(path, os.X_OK) else 0o644)
+                    files[path.relative_to(installed).as_posix()] = dict(mode=path.stat().st_mode & 0o777,
+                                                                         sha256=hashlib.sha256(path.read_bytes()).hexdigest())
+            (installed / "release-manifest.json").write_text(json.dumps(dict(format=1, files=files)))
+            (installed / ".update.lock").write_bytes(b"")
+            driver = (
+                "import sys, os\n"
+                "from pathlib import Path\n"
+                "sys.path.insert(0, str(Path.home() / '.process'))\n"
+                "import runtime\n"
+                "from runtime.broker_cli import SnapshotWatch\n"
+                "made = Path(runtime._snapshot.name)\n"
+                "print(made, flush=True)\n"
+                "now = [0.0]\n"
+                "watch = SnapshotWatch(clock=lambda: now[0])\n"
+                "now[0] = 10; watch.poll()\n"
+                "from runtime import referral\n"
+                "print('loaded-from-snapshot', str(made) in referral.__file__, flush=True)\n"
+                "for path in sorted((made / 'kit').rglob('*')):\n"
+                "    if path.is_file() and path.name not in ('process-broker', 'release-manifest.json'):\n"
+                "        path.unlink()\n"
+                "now[0] = 20; watch.poll()\n"
+                "print('still serving', flush=True)\n")
+            done = subprocess.run([sys.executable, "-B", "-c", driver], capture_output=True, text=True, timeout=300, cwd=scratch,
+                                  env=dict(PATH=os.environ["PATH"], HOME=str(home), TMPDIR=scratch, PYTHONDONTWRITEBYTECODE="1"))
+            lines = done.stdout.splitlines()
+            self.assertEqual(done.returncode, 75, done.stderr[-2000:])
+            made = Path(lines[0])
+            self.assertEqual(made.parent, installed / "state/snapshots")
+            self.assertEqual(lines[1:], ["loaded-from-snapshot True"])
+            self.assertRegex(done.stderr, rf"Process snapshot {made.name} no longer verifies: {len(files) - 1} of its {len(files)} "
+                                          r"files are gone, \S+ among them; restarting the broker on a fresh snapshot\n$")
+            # Nothing of it was made in a temporary folder, and the process took its snapshot with it on the way out.
+            self.assertEqual([entry.name for entry in Path(scratch).iterdir() if entry.name.startswith("herdr-runtime-")], [])
+            self.assertFalse(made.exists())

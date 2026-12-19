@@ -15,6 +15,13 @@ from .job_cli import review_inventory
 from .jobs import finish_review_inventory
 from .plans import read_plan, save_bytes
 from .pull_review import review_inputs,review_packet,ReviewTargetChanged,ReviewEvidenceChanged,ReviewChecksPending
+from .seat_yield import fault
+
+
+# Every step a review candidate's preparation can stand at, and what takes it on. The last three end the
+# candidate's part of the slot (jobs.finish_review_inventory). A name outside this table is refused.
+PREPARED = {"await-ci":"prepare_row","review-evidence":"continue_prepared",
+            "review-limit":None,"superseded":None,"inspect-pr-link":None}
 
 
 def record_preparation(store,machine,epoch,slot,inventory,issue,receipt,*,previous=None):
@@ -101,6 +108,8 @@ class ScheduledReview:
                 if self.retry.get(key,0) > time.monotonic():
                     continue
                 prepared = job.get("preparations",{}).get(str(row["issue"]))
+                if prepared and prepared["next"] not in PREPARED:
+                    raise Refused(f"delivery review step {prepared['next']} of Task #{row['issue']} has no handler")
                 if prepared and prepared["next"]!="await-ci":
                     if self.continue_prepared(state,slot,job,row,prepared,key):
                         return True
@@ -115,11 +124,73 @@ class ScheduledReview:
         issue = row["issue"]
         cause = review_cause(prepared)
         history = state["stages"].get(f"{issue}/delivery-review",[])
-        admitted = next((state["actions"][act] for act in history if state["actions"][act]["cause"]==cause),None)
+        from .delivery_review import AGAIN,RERUNS,rerun_owed,review_runs
+        runs = review_runs(state,issue,cause)
+        admitted = runs[-1] if runs else None
         if not admitted:
             return self.launch_review(state,slot,job,row,prepared,key,cause,history)
+        from .delivery_review import review_holder
+        from .stop_rulings import STOP
+        stopped = review_holder(state,issue).get("ownerDecision") or {}
+        if stopped.get("governor")==STOP and stopped.get("stage")=="delivery-review":
+            # Stopped on this review for the Governor: its ruling moves it, not another hour.
+            return False
+        why = rerun_owed(state,issue,admitted,slot)
+        if why:
+            if len(runs)<=RERUNS:
+                said = self.__dict__.setdefault("rerunsSaid",set())
+                if admitted["id"] not in said:
+                    said.add(admitted["id"])
+                    print(f"Delivery review {admitted['id'][:12]} of Task #{issue} is run again by the process: {why}",
+                          file=sys.stderr,flush=True)
+                return self.launch_review(state,slot,job,row,prepared,key,cause+AGAIN+str(len(runs)),history)
+            # The review was run again as often as the process runs it and would say the same: nothing more is
+            # the process's or the team's to do, so the Governor rules. Said once; later hours find it stopped.
+            return self.stop_spent(state,issue,row,admitted,len(runs),why)
         if self.publish and admitted["status"]=="settled" and str(issue) not in job.get("verdicts",{}):
             return self.publish_verdict(state,slot,job,row,prepared,key,admitted)
+        return False
+
+    def stop_spent(self,state,issue,row,admitted,count,why,*,clock=time.time):
+        """Stop the Task, or the existing pull request, whose delivery review the process has run again to its limit
+        without it moving: the Governor decides. True when the stop was written."""
+        from .stop_rulings import STOP,entry_stop,review_words,task_stop
+        reason = (f"the delivery review of PR #{row['pr']} at {str(row['head'])[:12]} was run {count} times and {why}; another "
+                  "run would say the same, and no step is left to the team")
+        correction = None
+        if admitted.get("assessment"):
+            try:
+                found,correction = review_words(self.cfg,admitted)
+                reason += f". The review found: {found}" if found else ""
+            except (OSError,ValueError,KeyError,TypeError,Refused):
+                correction = None
+        for _ in range(8):
+            tip,live = self.store.read()
+            check_epoch(live,state["epoch"])
+            key = str(issue)
+            task = live.get("tasks",{}).get(key)
+            entry = None if task else live.get("migrationInventory",{}).get(key)
+            holder = task or entry
+            if (not holder or key in live.get("landedTasks",{}) or holder.get("active")
+                    or (holder.get("ownerDecision") or {}).get("governor")==STOP):
+                return False
+            now = int(clock())
+            if task:
+                own = task_stop(live,issue,task,dict(stage="delivery-review",resume="development",receipt=admitted["id"],reason=reason,
+                                                     head=row["head"],**(dict(correction=correction) if correction else {})),now)
+                task.update(stage="owner-decision",ownerDecision=own,active=None)
+                lead = live["actions"].get(live.get("issueTeams",{}).get(key))
+                if lead and lead["epoch"]==live["epoch"] and lead["status"]!="settled":
+                    lead.update(status="settled",disposition="owner-decision",settledAt=now)
+            else:
+                entry["ownerDecision"] = entry_stop(live,issue,entry,dict(pr=row["pr"],head=row["head"],reason=reason,quiet=True,
+                                                                          stage="delivery-review"),now)
+            try:
+                self.store.append(tip,live)
+            except Conflict:
+                continue
+            print(f"Task #{issue} stopped for a Governor ruling: {reason}",file=sys.stderr,flush=True)
+            return True
         return False
 
     def launch_review(self,state,slot,job,row,prepared,key,cause,history):
@@ -202,7 +273,7 @@ class ScheduledReview:
                 progressed = self.future.result()
             except Exception as error:
                 # A refusal is worded by the process itself and names the cause. Other errors may carry private detail.
-                print("Hourly review preparation pending",type(error).__name__,
+                print("Hourly review preparation pending",fault(error),
                       *([str(error)[:400]] if isinstance(error,Refused) else []),file=sys.stderr,flush=True)
                 progressed = False
             self.future = None

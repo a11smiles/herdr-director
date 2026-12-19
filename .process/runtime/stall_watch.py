@@ -4,7 +4,7 @@ import subprocess
 
 from .dispatch import Refused, check_epoch
 from .herdr import owned_session
-from .journal import Conflict
+from .journal import Conflict, turns
 
 
 def next_minute(now):
@@ -33,7 +33,7 @@ def terminal_signal(cfg,state,owner,receipt,run=subprocess.run):
 
 def tick(cfg,store,epoch,now,interval,threshold,*,watchdog_slot=None,observe=terminal_signal):
     """Observe without sending input. Watchdog repairs a missed deadline once per slot."""
-    for _ in range(8):
+    for _ in turns(store, 8):
         tip,state = store.read()
         check_epoch(state,epoch)
         owner = state.get("owner") or {}

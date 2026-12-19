@@ -11,12 +11,12 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-from . import gate_findings
+from . import gate_findings,review_threads
 from .dispatch import Refused,check_epoch
 from .config import project_binding, registered_program
 from .journal import Conflict
 from .manual_merge import import_landed_task
-from .migration_completion import advance_migrations
+from .migration_completion import advance_migrations,pull_open
 from .metadata_correction import BLOCK,architect_identity,editable_finding,merge_correction,verify_correction
 from .plans import read_plan,save_bytes
 from .pull_review import TASK,review_checkout,task_evidence
@@ -29,6 +29,13 @@ from .task_links import link_task, requirement_lock
 from .task_create import complete_create
 from .train_source import git
 from .worker_receipts import verify_pr_handoff,source_for
+from .seat_yield import fault
+
+
+# How long the project may refuse the start of an approved plan for one reason before the Task is stopped.
+START_BOUND=600
+SEAT=("seatYields","slotWait","slotYielded","slotResumed","dispatchWait")
+PUBLICATION_BOUND=1800
 
 
 class _Turn:
@@ -79,6 +86,34 @@ def owned_sections(body):
     return text.rstrip(),[line for line in kept.splitlines() if line.strip()],tail
 
 
+LANE_LINE=re.compile(r"(?i)^\s*Lane:")
+
+
+def without_lane(kept):
+    """Kept edits without a Lane line: the lane is the metadata writer's own line in the handoff text, and a second
+    one below it makes the description invalid."""
+    return [line for line in kept if not LANE_LINE.match(line)]
+
+
+def repaired_description(body):
+    """The description with a Lane line the process kept by mistake removed, or None when there is none."""
+    text,kept,block=owned_sections(body)
+    if kept==without_lane(kept) or not any(LANE_LINE.match(line) for line in text.splitlines()):
+        return None
+    return join_sections(text,without_lane(kept),block)
+
+
+def repair_description(binding,pr,*,read=None,update=None):
+    """Remove the process's own duplicate Lane line from a published description. True when it was rewritten."""
+    from .tracker import query
+    body=(read or (lambda:query(["api",f'repos/{binding["slug"]}/pulls/{pr}']).get("body") or ""))()
+    repaired=repaired_description(body)
+    if repaired is None:
+        return False
+    (update or update_description)(binding,pr,repaired)
+    return True
+
+
 def join_sections(text,kept,block):
     return "\n\n".join(part for part in (text,"\n".join([KEPT,*kept]) if kept else "",block) if part)
 
@@ -118,7 +153,8 @@ def amend_description(current,original,proposed,keep=""):
         signed=set(before.splitlines())|set(after.splitlines())|set(kept)
         kept=kept+[line for line in dict.fromkeys(text.splitlines()) if line.strip() and line not in signed]
         merged=after
-    return join_sections(merged,kept,revised or block)
+    return join_sections(merged,without_lane(kept) if any(LANE_LINE.match(line) for line in merged.splitlines()) else kept,
+                         revised or block)
 
 
 def update_description(binding,pr,text):
@@ -183,8 +219,9 @@ def corrected_description(existing,prior,handoff,issue,storage,keep=""):
     """The open PR's description with the corrected handoff applied, once the handoff keeps task, branch and PR."""
     old=json.loads(read_plan(storage,prior["handoff"]))
     head,branch = handoff["head"],handoff["branch"]
+    # A head that answers review comments is on the PR before its handoff (push_answer): it is the Task's own.
     if (not existing or existing["pr"]!=prior["pr"] or old["issue"]!=issue or old["branch"]!=branch
-            or old["head"]!=prior["head"] or existing["head"] not in {old["head"],head}):
+            or old["head"]!=prior["head"] or existing["head"] not in {old["head"],head,prior.get("pushed")}):
         raise Refused("corrected handoff must retain the original task, branch and PR")
     return amend_description(existing["body"],old["body"],handoff["body"],keep)
 
@@ -207,6 +244,30 @@ def push_task_branch(checkout,task,existing,correction,head,ref,fence):
         git(checkout,"push","origin",head+":"+ref)
     if git(checkout,"ls-remote","--refs","origin",ref)!=head+"\t"+ref:
         raise Refused("task branch readback differs from the approved head")
+
+
+def push_answer(binding,task,source,head,storage,fence,*,lookup=branch_pull):
+    """Put a conformance-approved head that answers review comments on the Task's open PR ahead of its handoff, so
+    the comments are closed without waiting for QA. Only the branch moves: the description, the recorded publication
+    and the completion check stay with the handoff. Returns the journal change."""
+    prior=task["publication"]
+    branch=json.loads(read_plan(storage,prior["handoff"]))["branch"]
+    existing=lookup(binding,branch)
+    if not existing or existing["state"]!="open" or existing["merged"] or existing["pr"]!=prior["pr"] or source["revision"]!=head:
+        raise Refused("the answering head needs the Task's open PR and its verified source")
+    if existing["head"]!=head:
+        with review_checkout(binding) as trusted,tempfile.TemporaryDirectory() as tmp:
+            if branch==trusted["branch"] or branch.startswith(trusted["project"].get("train",{}).get("branchPrefix","refs/")):
+                raise Refused("task publication cannot update a protected branch")
+            root=Path(trusted["root"])
+            checkout=Path(tmp)/"task"
+            git(root,"clone","--config","maintenance.auto=false","--no-local","--no-checkout","--single-branch",
+                "--branch",binding["branch"],"--",git(root,"remote","get-url","origin"),checkout)
+            git(checkout,"config","core.hooksPath","/dev/null")
+            git(checkout,"-c","fetch.fsckObjects=true","fetch","--no-tags","--",source["repository"],head)
+            git(checkout,"checkout","-qb",branch,head)
+            push_task_branch(checkout,task,existing,True,head,"refs/heads/"+branch,fence)
+    return dict(publication=dict(prior,pushed=head))
 
 
 def share_task_notes(checkout,source,storage,fence):
@@ -347,8 +408,10 @@ class TaskPublication:
         self.check_start = check_start
         self.pool = ThreadPoolExecutor(max_workers=1)
         self.future,self.next_at = None,0
-        self.held,self.merges,self.drops = {},{},{}
+        self.held,self.merges,self.drops,self.paced = {},{},{},{}
         self.reruns,self.stalled = set(),{}
+        self.threads_at = {}
+        self.open_pulls,self.pull_open = {},pull_open
 
     def advance(self,*,publish=publish_task,materialize=source_for,complete=complete_task,start=start_task):
         if not self.enabled():
@@ -371,6 +434,7 @@ class TaskPublication:
                 from .metadata_assessment import assess_task
                 complete = partial(complete_task,assess=partial(assess_task,self.cfg))
             funcs = dict(publish=publish,materialize=materialize,complete=complete,start=start)
+            base = {}
             for key,task in state.get("tasks",{}).items():
                 starting = (task["stage"]=="development" and not task.get("active")
                             and (task.get("launchAdmission") or {}).get("requiresStart")
@@ -382,19 +446,37 @@ class TaskPublication:
                 # rationale the sweep found ungrounded, has its gates and metadata measured once more.
                 returned = (not starting and not dropped and task["stage"]=="complete" and not task.get("active")
                             and (returned_gate(state,key,task) or (self.metadata and key in self.metadata.flagged)))
+                # The default branch moved past the base this finished head's security review was made on. The
+                # pull request's metadata no longer counts that review, so its completion is measured once more.
+                moved = (not starting and not dropped and key not in state.get("landedTasks",{})
+                         and self._review_base_moved(binding,task,base))
+                returned = returned or moved
+                if (not starting and not dropped and not parked and not returned and key not in state.get("landedTasks",{})
+                        and review_threads.before_security(task) and review_threads.owed_registered(state,key,task)):
+                    # Unresolved comments on the head whose security review is owed: answered first, by its developer.
+                    self._review_comments(_Turn(binding=binding,state=state,key=key,task=task,issue=int(key),
+                                                witness=witness,funcs=funcs,fence=self._fence(state,key,task),
+                                                measured_tip=None))
+                    continue
                 if (not starting and not dropped and not parked and not returned
                         and task["stage"] not in {"publish-task-pr","verify-task-completion"}
                         ) or key in state.get("landedTasks",{}):
+                    if not starting and not dropped and key not in state.get("landedTasks",{}):
+                        self._review_comments(_Turn(binding=binding,state=state,key=key,task=task,issue=int(key),
+                                                    witness=witness,funcs=funcs,fence=self._fence(state,key,task),
+                                                    measured_tip=None))
                     continue
                 if self.metadata:
                     self.metadata.flagged.discard(key)
                 turn = _Turn(binding=binding,state=state,key=key,task=task,issue=int(key),witness=witness,starting=starting,
-                             parked=parked,returned=returned,
+                             parked=parked,returned=returned,moved=moved,
                              funcs=funcs,fence=self._fence(state,key,task),measured_tip=None)
                 if dropped:
                     # A train left this finished Task out for a conflict: once its head conflicts with the default
-                    # branch it goes back to its developer with the merge prepared, like any other Task.
-                    changes = self._base_moved(turn)
+                    # branch it goes back to its developer with the merge prepared, like any other Task. While it
+                    # still merges, the conflict is with another member of the train, and it goes back with that
+                    # member's side of the files, as an adopted pull request does.
+                    changes = self._base_moved(turn) or self._member_conflict(turn)
                     if changes:
                         self._record(turn,changes)
                     continue
@@ -412,39 +494,147 @@ class TaskPublication:
                     except Exception as error:
                         # Native project commands can supply their own refusal types. One task cannot starve its peers.
                         detail = save_bytes(witness.with_suffix(".pr-evidence"),str(error).encode())
-                        changes = dict(publicationError=dict(stage=task["stage"],error=type(error).__name__,detail=detail))
+                        changes = dict(publicationError=dict(stage=task["stage"],error=fault(error),detail=detail))
+                        if starting:
+                            # A start is tried again every pass. Its refusal is said, and one that stands is stopped.
+                            before = task.get("publicationError") or {}
+                            since = before.get("since") if before.get("detail")==detail and before.get("since") else int(time.time())
+                            changes["publicationError"]["since"] = since
+                            said = self._say_held(key,task["stage"],error,witness,what="start refused")
+                            if int(time.time())-since>=START_BOUND and self._stop_start(turn,said):
+                                continue
                         if not starting:
-                            self._say_held(key,task["stage"],error,witness)
+                            said = self._say_held(key,task["stage"],error,witness)
                             # A branch the moved default branch conflicts with goes back to its developer.
-                            changes = self._base_moved(turn) or changes
+                            moved = self._base_moved(turn)
+                            if moved:
+                                changes = moved
+                            else:
+                                # The step is tried again every pass. The same refusal standing past its bound has
+                                # no step left for the team: the Governor rules on it and the seat is free.
+                                before = task.get("publicationError") or {}
+                                since = before.get("since") if before.get("detail")==detail and before.get("since") else int(time.time())
+                                changes["publicationError"]["since"] = since
+                                from .admission import LaunchHeld
+                                if (not isinstance(error,LaunchHeld) and int(time.time())-since>=PUBLICATION_BOUND
+                                        and self._stop_start(turn,said,stage=task["stage"])):
+                                    continue
                     self._record(turn,changes)
             self._follow_up(binding,state)
 
     def _fence(self,state,key,task):
+        # Whether the Task holds a seat is no part of what a publication or a start reads: a seat given up or a
+        # wait noted while the step runs does not undo it.
+        def work(record):
+            return {name:value for name,value in (record or {}).items() if name not in SEAT}
         def fence():
             tip,live = self.store.read()
             check_epoch(live,state["epoch"])
-            if (not self.enabled() or live["owner"]!=state["owner"] or live["tasks"].get(key)!=task
+            if (not self.enabled() or live["owner"]!=state["owner"] or work(live["tasks"].get(key))!=work(task)
                     or key in live.get("landedTasks",{})):
                 raise Refused("PR publication lost its current task or owner")
             return tip,live
         return fence
+
+    def _review_comments(self,turn,*,push=push_answer):
+        """Give the review comments of a Task outside the completion check their owner: return it to development
+        for comments on its published head, add them to a correction not yet started, publish a
+        conformance-approved head that answers comments, and close what that head answered."""
+        key,task,state=turn.key,turn.task,turn.state
+        storage=turn.witness.with_suffix(".pr-evidence")
+        published=task.get("publication") or {}
+        try:
+            changes=(review_threads.route_registered(turn.binding,state,key,task,storage)
+                     or review_threads.ride(state,key,task,storage,binding=turn.binding))
+            if changes:
+                if changes.get("stage"):
+                    gate_findings.announce(key,changes,storage)
+                elif changes.get("threadRider"):
+                    print(f"Task #{key}: the review comments on PR #{published.get('pr')} are added to the correction "
+                          "its developer has not started, so one turn answers both",file=sys.stderr,flush=True)
+                return self._record(turn,changes)
+            head=review_threads.unpublished_answer(state,turn.issue,task,storage)
+            if head:
+                changes=push(turn.binding,task,turn.funcs["materialize"](self.cfg,state,turn.issue),head,storage,turn.fence)
+                print(f"Task #{key}: head {head[:12]} answers review comments and conformance approved it; it is now on "
+                      f"PR #{published['pr']} ahead of the handoff",file=sys.stderr,flush=True)
+                return self._record(turn,changes)
+            pushed=published.get("pushed")
+            if pushed and review_threads.answering_actions(state,turn.issue,task,storage):
+                changes=review_threads.close_registered(turn.binding,state,turn.issue,task,storage,turn.fence,pushed)
+                if changes:
+                    closed=changes.pop("closedThreads")
+                    self.threads_at.pop(published["pr"],None)
+                    print(f"Task #{key}: {len(closed)} review comment{'' if len(closed)==1 else 's'} on PR "
+                          f"#{published['pr']} closed by the answering head {pushed[:12]}",file=sys.stderr,flush=True)
+                    return self._record(turn,changes)
+        except Exception as error:
+            text=fault(error)+" "+" ".join(str(error).split())[:300]
+            said=self.held.get("comments/"+key)
+            if not said or said[0]!=text or time.monotonic()-said[1]>=300:
+                self.held["comments/"+key]=(text,time.monotonic())
+                print(f"Task #{key} review comments pending",text,file=sys.stderr,flush=True)
 
     def _train_dropped(self,state,key,task):
         """Whether the newest train that tried this finished Task's published head left it out for a conflict."""
         published = task.get("publication") or {}
         if task["stage"]!="complete" or task.get("active") or not published.get("pr"):
             return False
-        builds = sum(1 for job in state.get("jobs",{}).values() if job.get("job")=="train-build" and job.get("state")=="complete")
+        from .review_repair import published_conflicts,train_records
+        # One reading for each train record: a finished build, or a promotion's rebuilt or final publication.
+        builds = tuple((job.get("publication") or {}).get("record") or job.get("receipt") for _,job in train_records(state))
         seen = (published["pr"],published["head"],builds)
         if self.drops.get(key,(None,))[0]!=seen:
-            from .review_repair import published_conflicts
             try:
                 found = bool(builds and published_conflicts(self.cfg,state,[dict(pr=published["pr"],head=published["head"])]))
             except (OSError,KeyError,TypeError,ValueError,RuntimeError):
                 return False
             self.drops[key] = (seen,found)
         return self.drops[key][1]
+
+    def _paced(self,kind,key,error=None,step=None):
+        """One measurement that is made every pass, counted when it fails. With no error: True when it is due, None
+        while a failure is being paced. With False: it worked, and an open defect ends. With an error: the failure
+        is said once, tried less often as it repeats, and raised as a process defect when it lasts."""
+        from .defects import Repeated
+        name = kind+"/"+key
+        if error is None:
+            return True if time.monotonic()>=self.paced.get(name,(None,0))[1] else None
+        counter = self.paced.get(name,(None,0))[0]
+        if error is False:
+            if counter:
+                counter.passed()
+                self.paced.pop(name)
+            return True
+        counter = counter or Repeated(self.cfg,kind+"-"+key,step)
+        text = fault(error)+" "+" ".join(str(error).split())[:300]
+        fresh,pace = counter.failed(text)
+        self.paced[name] = (counter,time.monotonic()+pace)
+        if fresh:
+            print(step,"pending",text,file=sys.stderr,flush=True)
+        return None
+
+    def _member_conflict(self,turn):
+        """The changes that send a Task a train dropped for a conflict with another member back to development."""
+        from .base_merge import member_conflict
+        from .review_repair import published_conflicts
+        published = turn.task["publication"]
+        if self._paced("drop",turn.key) is None:
+            return None
+        try:
+            found = published_conflicts(self.cfg,turn.state,[dict(pr=published["pr"],head=published["head"])])
+            rejection = found.get((published["pr"],published["head"]))
+            changes = rejection and member_conflict(self.cfg,turn.state,turn.issue,turn.witness.with_suffix(".pr-evidence"),
+                                                    rejection)
+        except Exception as error:
+            self._paced("drop",turn.key,error,f"Task #{turn.key} train conflict repair")
+            return None
+        self._paced("drop",turn.key,False)
+        if changes:
+            drop = rejection["drop"]
+            print(f"Task #{turn.key} returns to development: the train left PR #{drop['pr']} out for a conflict with "
+                  f"PR #{drop.get('against_pr')} in {', '.join(drop['files'])[:300]}",file=sys.stderr,flush=True)
+        return changes
 
     def _base_moved(self,turn):
         """The changes that send a Task whose head conflicts with the default branch back to development, or None."""
@@ -461,24 +651,63 @@ class TaskPublication:
             if not made:
                 self.merges[turn.key] = (head,base)
             return made
+        if self._paced("merge",turn.key) is None:
+            return None
         try:
             changes = route(self.cfg,turn.binding,turn.state,turn.issue,turn.witness.with_suffix(".pr-evidence"),
                             head_of=head_of,make=make)
         except Exception as error:
-            text = type(error).__name__+" "+" ".join(str(error).split())[:300]
-            said = self.held.get("merge/"+turn.key)
-            if not said or said[0]!=text or time.monotonic()-said[1]>=300:
-                self.held["merge/"+turn.key] = (text,time.monotonic())
-                print(f"Task #{turn.key} base merge pending",text,file=sys.stderr,flush=True)
+            self._paced("merge",turn.key,error,f"Task #{turn.key} base merge")
             return None
+        self._paced("merge",turn.key,False)
         if changes:
             print(f"Task #{turn.key} returns to development: {turn.binding['branch']} moved to "
                   f"{changes['baseMerge']['base'][:12]} and conflicts in {', '.join(changes['baseMerge']['files'])[:300]}",
                   file=sys.stderr,flush=True)
         return changes
 
-    def _say_held(self,key,stage,error,witness):
-        """Print why a Task's publication is held: once for each new reason, then every five minutes."""
+    def _stop_start(self,turn,said,stage=None):
+        """Stop a Task whose start the project keeps refusing, or (`stage`) whose publication or completion check
+        keeps being refused for the same reason: nobody on its team can lift that, so the Governor rules on it and
+        its seat and files are free. True when the stop was written."""
+        import hashlib
+        from .authority import canonical
+        from .stop_rulings import task_stop
+        key,issue = turn.key,turn.issue
+        reason = (f"the project's start of the approved plan has been refused for {START_BOUND//60} minutes ({said[:300]}); "
+                  "no development turn can be given until it starts and no step is left to the team")
+        if stage:
+            reason = (f"{stage} has been refused for {PUBLICATION_BOUND//60} minutes for the same reason ({said[:300]}); "
+                      "the process tries it itself and no step is left to the team")
+        for _ in range(8):
+            try:
+                tip,live = turn.fence()
+            except Refused:
+                return False
+            task = live["tasks"][key]
+            now = int(time.time())
+            receipt = hashlib.sha256(canonical([live["project"],issue,"refused-"+(stage or "start"),task.get("approvedPlan"),said[:300]])).hexdigest()
+            # The stop records which step was refused: a re-examination then runs that step again (stop_rulings).
+            own = dict(task_stop(live,issue,task,dict(stage=stage or "development",resume=stage or "development",receipt=receipt,reason=reason),now),
+                       refused=stage or "start")
+            task.update(stage="owner-decision",ownerDecision=own,active=None)
+            if stage:
+                # A ruling that returns the Task to this step gives it the whole bound again.
+                task.pop("publicationError",None)
+            lead = live["actions"].get(live.get("issueTeams",{}).get(key)) or {}
+            if lead.get("status") in ("reserved","launched","acknowledged"):
+                lead.update(status="settled",disposition="owner-decision",settledAt=now)
+            try:
+                self.store.append(tip,live)
+            except Conflict:
+                continue
+            print(f"Task #{key} stopped for a Governor ruling: {reason}; its seat is free",file=sys.stderr,flush=True)
+            return True
+        return False
+
+    def _say_held(self,key,stage,error,witness,what="publication held"):
+        """Print why a Task's publication is held: once for each new reason, then every five minutes. Returns the
+        reason in words."""
         text = " ".join(str(error).split())
         log = re.search(r"log ([0-9a-f]{64})",text)
         if log:
@@ -492,7 +721,8 @@ class TaskPublication:
         now = time.monotonic()
         if not said or said[0]!=text or now-said[1]>=300:
             self.held[key] = (text,now)
-            print(f"Task #{key} publication held at {stage}:",type(error).__name__,text[:500],file=sys.stderr,flush=True)
+            print(f"Task #{key} {what} at {stage}:",fault(error),text[:500],file=sys.stderr,flush=True)
+        return text
 
     def _changes(self,turn):
         """The journal changes one task's next step produces, or None when it landed by itself."""
@@ -505,10 +735,46 @@ class TaskPublication:
             verdict = returned_gate(turn.state,turn.key,turn.task)
             if verdict:
                 changes["gateRechecked"] = verdict
+            if getattr(turn,"moved",None):
+                # Measured once for a base. A review owed on the new base is the Task's completion step again: its
+                # team dispatches the security review and nothing returns to development.
+                changes["completionBase"] = turn.moved
+                if (changes.get("completionCheck") or {}).get("next")=="review-task-security" and "stage" not in changes:
+                    changes["stage"] = "verify-task-completion"
+                    print(f"Task #{turn.key}: the security review of PR #{turn.task['publication']['pr']} at "
+                          f"{str(turn.task['publication']['head'])[:12]} was made on base "
+                          f"{turn.task['securityReview']['base'][:12]} and the default branch is now {turn.moved[:12]}; "
+                          "its completion waits for the security review on that base",file=sys.stderr,flush=True)
             return changes
         if turn.task["stage"]=="verify-task-completion":
             return self._completion_changes(turn)
         return self._publish_changes(turn)
+
+    def _review_base_moved(self,binding,task,seen):
+        """The default branch's head, when this finished Task's passed security review was made on an earlier one and
+        its completion has not been measured on this one. The head is read once in a pass, and only when asked."""
+        passed,published = task.get("securityReview") or {},task.get("publication") or {}
+        if (task.get("stage")!="complete" or task.get("active") or not passed.get("base") or passed.get("verdict")!="pass"
+                or not published.get("pr") or passed.get("head")!=published.get("head")):
+            return None
+        if "head" not in seen:
+            from .migration_completion import base_head
+            try:
+                seen["head"] = base_head(binding)
+            except (Refused,OSError,ValueError,RuntimeError,subprocess.SubprocessError):
+                seen["head"] = None
+        live = seen["head"]
+        if not live or live in (passed["base"],task.get("completionBase")):
+            return None
+        # A pull request that has merged or closed has no review to make again: a finished Task stays in the journal
+        # after its train lands. What the host said is kept, so it is asked once for a pull request and head.
+        mark = (published["pr"],published["head"])
+        if mark not in self.open_pulls:
+            try:
+                self.open_pulls[mark] = self.pull_open(binding,*mark)
+            except (Refused,OSError,KeyError,TypeError,ValueError,RuntimeError,subprocess.SubprocessError):
+                return None
+        return live if self.open_pulls[mark] else None
 
     def _parked_changes(self,turn):
         """Route the failed gates of a Task left outside the completion check, from its recorded check."""
@@ -531,6 +797,13 @@ class TaskPublication:
             self.check_start(issue)
         else:
             check_iteration(turn.binding,issue)
+        if str(issue) in turn.state.get("planLimitHandoffs",{}):
+            # The process handed this plan to the owner as out of reviews, and a review approved it after all.
+            from .plan_limit import withdraw_limit
+            if withdraw_limit(self.cfg,self.store,turn.binding,issue,turn.fence):
+                print(f"Task #{issue} plan hand-off withdrawn: its plan was approved, and its status is set back so "
+                      "that the project can start it",file=sys.stderr,flush=True)
+                return None
         if task.get("recheckClaims"):
             if self.admission is None:
                 raise Refused("development resource check unavailable")
@@ -546,11 +819,20 @@ class TaskPublication:
                                         witness.with_suffix(".qa-evidence"),turn.fence)
         changes = dict(completionCheck=result)
         try:
-            # The review comments of a gate finding are resolved once its correction is the published head.
-            changes.update(gate_findings.resolve_threads(binding,state,issue,witness.with_suffix(".pr-evidence"),
-                                                         turn.fence) or {})
-        except (OSError,subprocess.SubprocessError) as error:
-            print(f"Task #{turn.key} review threads not resolved",type(error).__name__,file=sys.stderr,flush=True)
+            # The review comments a correction answered are closed once it is the published head.
+            closed = gate_findings.resolve_threads(binding,state,issue,witness.with_suffix(".pr-evidence"),turn.fence)
+            if closed:
+                # The check above was measured before they were closed: the next pass measures the gates again.
+                self.threads_at.pop((task.get("publication") or {}).get("pr"),None)
+                return closed
+        except (Refused,OSError,KeyError,TypeError,ValueError,subprocess.SubprocessError) as error:
+            print(f"Task #{turn.key} review threads not resolved",fault(error),str(error)[:200],file=sys.stderr,flush=True)
+        if result.get("next")=="resolve-task-gates" and "reviewed" in result.get("failed",[]):
+            # Nobody owns a head its code reviewer has not reviewed: the process asks, asks once more, then says so.
+            from .migration_completion import request_code_review
+            changes["reviewAsked"] = review_threads.ask_review(
+                task.get("reviewAsked"),result.get("head"),time.time(),lambda:request_code_review(binding,task["publication"]["pr"]),
+                lambda text:print(text,file=sys.stderr,flush=True),f"Task #{turn.key}: PR #{task['publication']['pr']}")
         if result["next"]=="correct-provenance-report":
             changes.update(provenance_handoff(state,task,issue,result))
         if result["next"]=="correct-task-metadata":
@@ -569,7 +851,7 @@ class TaskPublication:
             # GitHub reports the published head as unmergeable: when it conflicts with the default branch, the Task
             # returns to its developer with the merge prepared.
             changes.update(self._base_moved(turn) or {})
-        if result["next"]=="resolve-task-gates" and "stage" not in changes:
+        if result["next"] in gate_findings.OWNED and "stage" not in changes:
             # No failed gate is left to an idle lead: each has an owner (gate_findings.OWNERS).
             changes.update(self._gate_findings(turn,result) or {})
         return changes
@@ -581,12 +863,17 @@ class TaskPublication:
         def rerun(slug,run_id):
             turn.fence()
             gate_findings.rerun_failed(slug,run_id)
+        def ready(slug,pr):
+            # A hosted write: only the broker that still owns the Task's publication makes it.
+            turn.fence()
+            return gate_findings.mark_ready(slug,pr)
         try:
-            changes = gate_findings.route(turn.binding,turn.state,turn.issue,storage,result,rerun=rerun,reran=self.reruns)
+            changes = gate_findings.route(turn.binding,turn.state,turn.issue,storage,result,rerun=rerun,reran=self.reruns,
+                                          ready=ready)
             if changes is None and stall:
                 changes = gate_findings.stalled(turn.state,turn.issue,storage,result,self.stalled,time.monotonic())
         except Exception as error:
-            text = type(error).__name__+" "+" ".join(str(error).split())[:300]
+            text = fault(error)+" "+" ".join(str(error).split())[:300]
             said = self.held.get("gates/"+turn.key)
             if not said or said[0]!=text or time.monotonic()-said[1]>=300:
                 self.held["gates/"+turn.key] = (text,time.monotonic())
@@ -620,6 +907,8 @@ class TaskPublication:
 
     def _publish_changes(self,turn):
         witness = turn.witness
+        if self._park_empty(turn):
+            return None
         source = turn.funcs["materialize"](self.cfg,turn.state,turn.issue)
         receipt = turn.funcs["publish"](turn.binding,turn.state,turn.issue,source,witness.with_suffix(".pr-evidence"),
                                         witness.with_suffix(".qa-evidence"),turn.fence)
@@ -630,6 +919,27 @@ class TaskPublication:
         if receipt.get("descriptionWarning"):
             print("Task #%d: %s"%(turn.issue,receipt["descriptionWarning"]),file=sys.stderr,flush=True)
         return dict(publication=receipt,stage="verify-task-completion")
+
+    def _park_empty(self,turn):
+        """A delivery that holds no commit has no pull request to open: the host refuses one. The Task is parked for
+        its owner's verification in this pass, with its seat given up, and nothing is tried again. True when parked."""
+        from .operational import empty_delivery,park_delivered
+        head = empty_delivery(turn.state,turn.issue,turn.task)
+        if not head:
+            return False
+        for _ in range(8):
+            tip,live = turn.fence()
+            if not park_delivered(live,turn.issue,int(time.time())):
+                return False
+            try:
+                self.store.append(tip,live)
+            except Conflict:
+                continue
+            print(f"Task #{turn.key} delivered no change: the head it handed off, {head[:12]}, is the commit its branch "
+                  "started from, so there is no pull request to open. Nothing is published; its seat is given up and "
+                  "its owner is asked to verify it",file=sys.stderr,flush=True)
+            return True
+        raise Conflict("PR publication readback needs journal reconciliation")
 
     def _record(self,turn,changes):
         """Append the changes to the journal unless they are already recorded; ownership loss drops them silently."""
@@ -652,7 +962,12 @@ class TaskPublication:
         raise Conflict("PR publication readback needs journal reconciliation")
 
     def _follow_up(self,binding,state):
-        advance_migrations(self.cfg,self.store,binding,state,self.enabled)
+        try:
+            # Every pass reads the unresolved review comments of every open pull request the process owns.
+            review_threads.observe(self.store,binding,self.store.read()[1],self.enabled,self.threads_at)
+        except Exception as error:
+            print("Review comments not read:",fault(error),str(error)[:200],file=sys.stderr,flush=True)
+        advance_migrations(self.cfg,self.store,binding,self.store.read()[1],self.enabled)
         from .owner_park import park_exhausted
         park_exhausted(self.cfg,self.store,binding,self.store.read()[1],self.enabled)
         from .carried_checks import record_delivered
@@ -661,7 +976,7 @@ class TaskPublication:
             try:
                 self.metadata.run(binding,self.store.read()[1])
             except Exception as error:  # A sweep that cannot run never holds publication back.
-                print("PR metadata sweep:",type(error).__name__,str(error)[:200],file=sys.stderr,flush=True)
+                print("PR metadata sweep:",fault(error),str(error)[:200],file=sys.stderr,flush=True)
         for parent,child in state.get("pendingTaskLinks",{}).items():
             link_task(self.cfg,self.store,binding,int(parent),child,self.enabled)
         for parent in state.get("pendingTaskCreates",{}):
@@ -669,7 +984,8 @@ class TaskPublication:
                 with requirement_lock(self.cfg,int(parent)):
                     complete_create(self.cfg,self.store,binding,int(parent),self.enabled)
             except Refused as error:
-                print(f"Requirement #{parent} Task creation: {error}",file=sys.stderr,flush=True)
+                from .task_create import say_changed
+                say_changed(("create",parent),f"Requirement #{parent} Task creation: {error}")
 
     def poll(self):
         if time.monotonic()<self.next_at or (self.future and not self.future.done()):
@@ -678,7 +994,7 @@ class TaskPublication:
             try:
                 self.future.result()
             except Exception as error:
-                print("Task publication pending",type(error).__name__," ".join(str(error).split())[:300],file=sys.stderr,flush=True)
+                print("Task publication pending",fault(error)," ".join(str(error).split())[:300],file=sys.stderr,flush=True)
         self.next_at = time.monotonic()+15
         self.future = self.pool.submit(self.advance)
 

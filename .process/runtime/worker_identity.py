@@ -11,6 +11,17 @@ import re
 import subprocess
 import sys
 import time
+try:
+    from .seat_yield import fault
+except ImportError:
+    # This file is also loaded by its path, outside the package: the same words are made here.
+    def fault(error):
+        import traceback
+        from pathlib import Path
+        frames = traceback.extract_tb(error.__traceback__)
+        place = f"{Path(frames[-1].filename).name}:{frames[-1].lineno} in {frames[-1].name}" if frames else "an unknown place"
+        missed = " " + " ".join(str(error).split())[:80] if isinstance(error, LookupError) and str(error) else ""
+        return f"{type(error).__name__}{missed} at {place}"
 
 
 class IdentityUnavailable(ValueError):
@@ -112,7 +123,7 @@ def resolve(cfg,store=None,*,run=subprocess.run,check=signed_in):
         seen=director_environment(cfg,store,run=run)
         if seen is None:
             say(f"Claude identity for {cfg.get('project')} unknown: the Herdr Director configuration cannot be read "
-                f"({type(error).__name__}) and the Director terminal does not show one; workers keep their environment")
+                f"({fault(error)}) and the Director terminal does not show one; workers keep their environment")
             return None
         key,folder=seen
         source="the Director terminal's environment"
@@ -138,8 +149,9 @@ def current(*,run=subprocess.run,check=signed_in):
 
 
 def supervisor_variables(harness,*,found=current):
-    """The variables a hosted Claude supervisor starts with: the selected account's credential scope, or an empty
-    scope for the default account. Other harnesses, and an unknown selection, add none."""
+    """The variables a hosted Claude supervisor starts with: the selected account's own config folder, as Herdr gives
+    the Director, or an empty credential scope for the default account. Other harnesses, and an unknown selection,
+    add none."""
     if harness!="claude":
         return []
     chosen=found()
@@ -148,7 +160,7 @@ def supervisor_variables(harness,*,found=current):
     key,folder=chosen
     if folder is None:
         return ["CLAUDE_SECURESTORAGE_CONFIG_DIR="]
-    return ["CLAUDE_SECURESTORAGE_CONFIG_DIR="+folder,*(["DIRECTOR_IDENTITY="+key] if key else [])]
+    return ["CLAUDE_CONFIG_DIR="+folder,"CLAUDE_SECURESTORAGE_CONFIG_DIR="+folder,*(["DIRECTOR_IDENTITY="+key] if key else [])]
 
 
 def session_variables(harness,*,found=current):

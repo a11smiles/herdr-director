@@ -12,12 +12,13 @@ from .admission import LaunchHeld
 from .broker import CapacityFull,require_capacity
 from .dispatch import Refused,check_epoch,refunded_turns
 from .herdr import launch_info,worker_launch_parent
-from .journal import Conflict
+from .journal import Conflict, turns
 from .worker_receipts import action_area
 from .interrupted_work import capture
 from .blockers import dependency_graph
 from .config import project_binding
 from .authority import canonical
+from .seat_yield import fault
 
 
 def legacy_signal(area):
@@ -133,6 +134,28 @@ def observe_release(cfg,store,receipt,enabled,*,read=None):
     raise Conflict("worker release observation changed")
 
 
+def release_gone(state, action, now):
+    """Settle a developer turn whose worker container no longer exists, as an observed exit settles it: the turn is
+    interrupted and not counted, and a registered Task it was the active turn of goes to recover-development, where
+    its next developer starts from what this one left in its checkout."""
+    receipt = action["id"]
+    closed = dict(action.get("idleClosed") or dict(terminal=action.get("terminal"), reminders=0, at=now), toolOutage=True,
+                  containerGone=True)
+    action.update(status="settled", disposition="interrupted", settledAt=now, idleClosed=closed)
+    for route in state.get("repairQueue", {}).get("routes", []):
+        if route["issue"] == action["issue"] and (route.get("selection") or {}).get("receipt") == receipt:
+            route.pop("selection")
+            route.pop("checkedSlot", None)
+    task = state.get("tasks", {}).get(str(action["issue"]))
+    if action.get("repairPr") or not task or task.get("active") != receipt:
+        return
+    row = state.setdefault("workerRefills", {}).setdefault(receipt, dict(issue=action["issue"], source=receipt,
+                                                                          next="select-replacement", owner="director"))
+    row.pop("missingWorker", None)
+    row.update(finished=True, evidenceState="await-source-readback")
+    task.update(stage="recover-development", active=None, interruptedWorker=receipt)
+
+
 def release_repair(store, receipt, owner, observed, area, enabled):
     for _ in range(8):
         tip, state = store.read()
@@ -157,7 +180,7 @@ def release_repair(store, receipt, owner, observed, area, enabled):
 
 
 def recover_evidence(cfg,store,receipt,terminal,enabled):
-    for _ in range(8):
+    for _ in turns(store, 8):
         tip,state=store.read()
         if (not enabled() or state["owner"]!=dict(machine=cfg["machine"],terminal=terminal)
                 or not state.get("workerRefills",{}).get(receipt,{}).get("finished")):
@@ -201,7 +224,7 @@ def refresh_dependencies(channel,receipt,owner,epoch,*,clock=time.time,observe=N
     try:
         graph=(observe or dependency_graph)(binding,refill["issue"])
     except (OSError,ValueError,RuntimeError,subprocess.SubprocessError) as error:
-        graph=dict(issue=refill["issue"],unknown=type(error).__name__,leaves=[],cycles=[],edges={})
+        graph=dict(issue=refill["issue"],unknown=fault(error),leaves=[],cycles=[],edges={})
     evidence=hashlib.sha256(canonical(graph)).hexdigest()
     interval=channel.cfg.get("acknowledgmentDeadlineSeconds") or 1800
     unchanged=prior.get("evidence")==evidence and prior.get("missingWorker")==missing

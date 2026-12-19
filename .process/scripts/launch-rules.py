@@ -183,14 +183,19 @@ def free_memory():
         pages = re.findall(r"^Pages free:\s*([0-9]+)\.\s*$", done.stdout, re.MULTILINE)
         if len(sizes) != 1 or len(pages) != 1:
             raise Failure("invalid vm_stat measurement")
-        return int(sizes[0]) * int(pages[0]) / (1 << 30)
+        # macOS keeps almost no page free: it holds reclaimable memory as inactive, speculative and purgeable pages and
+        # hands those out on demand. Memory a new run can have is all four together.
+        spare = re.findall(r"^Pages (?:inactive|speculative|purgeable):\s*([0-9]+)\.\s*$", done.stdout, re.MULTILINE)
+        return int(sizes[0]) * (int(pages[0]) + sum(int(count) for count in spare)) / (1 << 30)
     if sys.platform.startswith("linux"):
         with os.fdopen(HOT.open_plain_file(MEMINFO, os.O_RDONLY), encoding="ascii") as stream:
             text = stream.read(STATE.READ_LIMIT + 1)
         values = re.findall(r"^MemFree:\s*([0-9]+) kB\s*$", text, re.MULTILINE)
         if len(text) > STATE.READ_LIMIT or len(values) != 1:
             raise Failure("invalid %s measurement" % MEMINFO)
-        return int(values[0]) / (1 << 20)
+        # The kernel's own estimate of memory a new run can have counts reclaimable cache; MemFree alone does not.
+        available = re.findall(r"^MemAvailable:\s*([0-9]+) kB\s*$", text, re.MULTILINE)
+        return int(available[0] if len(available) == 1 else values[0]) / (1 << 20)
     raise Failure("unsupported memory provider")
 
 

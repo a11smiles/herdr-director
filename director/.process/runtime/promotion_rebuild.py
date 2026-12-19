@@ -119,8 +119,10 @@ def _refresh_step(run):
     checked = json.loads(read_plan(storage,screened["evidence"]))
     allowed = {(r["pr"],r["head"]) for r in checked["screen"]["joined"]}
     drops = candidate.get("buildDrops",{})
+    # A member whose metadata block waits on a role or on a process repair leaves this train and stays Ready.
+    held = candidate.get("metadataHeld",{})
     rows = [r for r in checked["ready"]["candidates"] if (r["pr"],r["head"]) in allowed and
-            drops.get(str(r["pr"]),{}).get("head")!=r["head"]]
+            drops.get(str(r["pr"]),{}).get("head")!=r["head"] and held.get(str(r["pr"]),{}).get("head")!=r["head"]]
     packet = run.capture(run.binding,run.slot,rows,promotion=run.observation)
     if packet["prs"]!=[dict(pr=r["pr"],head=r["head"]) for r in rows]:
         raise Refused("promotion Ready inventory changed during capture")
@@ -179,6 +181,26 @@ def _publish_step(run):
         raise Refused("rebuilt promotion PR differs from its publication")
     changes = dict(next="read-promotion-metadata",publication=dict(result,promotion=True))
     return updated,dict(candidate,**changes)
+
+
+def published_before(binding,observation,candidate,storage,record):
+    """The preparation of a rebuild whose publication reached the hosted train before its broker stopped, or None.
+
+    The journal still stands at publish-promotion-build, and the hosted train already carries the head and the record
+    that build publishes. Its writer replaced the description, so the metadata block is gone until the metadata step
+    writes it: the preparation goes on at that step instead of starting again without it."""
+    train = observation["train"]
+    if candidate.get("next")!="publish-promotion-build" or not train or train["merge"] or "assembly" not in candidate:
+        return None
+    built = json.loads(read_plan(storage,candidate["assembly"]))["record"]
+    if (built["head"],built["base"],built["train"])!=(train["head"],train["base"],observation["branch"]):
+        return None
+    hosted = record(binding,train)
+    if any(hosted[key]!=built[key] for key in ("train","base","head","included")):
+        return None
+    publication = dict(pr=train["pr"],branch=observation["branch"],head=train["head"],promotion=True,
+                       record=save_bytes(storage,canonical(hosted)))
+    return dict(candidate,next="read-promotion-metadata",publication=publication)
 
 
 def _metadata_step(run):

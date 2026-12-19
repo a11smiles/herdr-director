@@ -55,9 +55,9 @@ class ProbeTests(unittest.TestCase):
         for words in ("is inconclusive for criterion " + CRITERION, "JDK 17/during assembleRelease", "at head " + HEAD,
                       "ownedTarget equal to observedTarget", '"phase":"green"'):
             self.assertIn(words, text)
-        self.assertNotIn("unavailable", plain.exception.example)
-        self.assertNotIn("carries the check", text)
-        self.assertEqual(plain.exception.example, probe_examples(CONTRACT, HEAD))
+        # every refusal names the one answer a reviewer that cannot run the probe has, and the file holds its shape
+        self.assertIn("When this worker cannot run the probe at all, a row with the field unavailable", text)
+        self.assertEqual(plain.exception.example, probe_examples(CONTRACT, HEAD, True))
         with self.subTest("a carried check without a reason is shown the unavailable form"), self.assertRaises(ProbeRefused) as carried_refusal:
             probes({CONTRACT["id"]: [clean_row(holds=None)]}, HEAD, {CONTRACT["id"]})
         self.assertIn("a row with the field unavailable", str(carried_refusal.exception))
@@ -187,12 +187,33 @@ class CarriedTests(unittest.TestCase):
             self.assertEqual(again(4990), "told")
             self.assertIn('{"android-mapping-upload":[{"unavailable":', send.call_args.args[1])
             self.assertIn("example", json.loads(note.read_text()))
-        with self.subTest("a probe the Task does not carry is left to its worker"):
-            note.unlink()
-            note.write_text(json.dumps(refusal))
+        with self.subTest("a probe the Task does not carry yet is answered the same way, once, although its refusal held an example"):
+            # 13:12Z: a QA worker was refused eleven times for a probe that runs a hosted workflow on the main branch
+            # against a real environment; its report already said unavailable, and nobody else was asked.
             (area / f"reconsidered-{digest}").unlink()
+            note.unlink()
+            note.write_text(json.dumps(dict(refusal, example=dict(observed=[]))))
             self.task["unverifiedChecks"] = []
+            send.reset_mock()
+            self.assertEqual(again(4990), "told")
+            self.assertIn("the Task then carries the check", send.call_args.args[1])
             self.assertIsNone(again(4990))
+
+    def test_a_probe_its_qa_reviewer_cannot_run_is_carried_by_the_task_and_decided_at_delivery(self):
+        from kit.runtime.carried_checks import unrunnable
+        self.task["unverifiedChecks"], self.task["probeContracts"] = [], [CONTRACT]
+        report = dict(probes={CONTRACT["id"]: [clean_row(holds=None, windowObserved=False, unavailable=WHY)]})
+        fresh = unrunnable(self.task, report)
+        self.assertEqual(fresh, [dict(check=CONTRACT["id"], criterion=CRITERION, reason=WHY)])
+        self.assertEqual(unrunnable(self.task, report, {CONTRACT["id"]}), [], "a check the Task carries already is not recorded twice")
+        self.assertEqual(unrunnable(self.task, dict(probes={CONTRACT["id"]: [clean_row()]})), [], "an observation is an observation")
+        self.assertIsNone(probes(report["probes"], HEAD, {row["check"] for row in fresh}))
+        self.task["unavailableProbes"] = [dict(row, receipt="qa", head=HEAD) for row in fresh]
+        rows = carried(self.cfg, self.state, 7, self.task)
+        self.assertIn((CONTRACT["id"], WHY), [(row["check"], row.get("reason")) for row in rows])
+        self.assertIn(f"Not verified in the worker image: `{CONTRACT['id']}`", comment(rows))
+        with self.assertRaisesRegex(Refused, "unverified is not accepted for it"):
+            decided(rows, [dict(number=1, text=CRITERION)], [dict(number=1, result="unverified")])
 
 
 if __name__ == "__main__":

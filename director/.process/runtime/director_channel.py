@@ -11,6 +11,8 @@ import tempfile
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+
+from .journal import Conflict
 from datetime import date
 
 from .dispatch import Refused, BudgetExhausted
@@ -29,6 +31,7 @@ from .skills import herdr_guidance
 from .scope_intake import register_selected, open_blockers
 from .governor import read_case
 from .bootstrap import continue_queue,first_action,launched_issue,released_hold,still_at_capacity
+from .seat_yield import fault
 
 
 def mailbox(cfg, receipt):
@@ -82,7 +85,7 @@ def request_at(path):
     op = packet.get("operation") if isinstance(packet,dict) else None
     by_issue={"dispatch","recover-development","blockers","review-evidence","completion-evidence"}
     by_id={"session","archive-session","reap-session","coaching-report","ack-coaching","permit-review","accept-review","answer","ruling","direction"}
-    shapes={"dispatch-role":{"issue","role"},"split-review":{"id","targets"},"directions":{"after"},"next":{"streams"},
+    shapes={"dispatch-role":{"issue","role"},"amend-plan-scope":{"issue","id"},"split-review":{"id","targets"},"directions":{"after"},"next":{"streams"},
             "start":set(),"resume":set(),"sessions":set(),"cleanup-candidates":set(),
             "pause-intake":set(),"resume-intake":set(),"intake-status":set()}
     fields={"nonce","operation"} | ({"issue"} if op in by_issue else {"id"} if op in by_id else shapes.get(op,set()))
@@ -100,6 +103,67 @@ def request_at(path):
     return packet
 
 
+def bound_stage(state,issue,task):
+    """The stage a dispatch of this Task is bound to: the turn in flight, or the stage the Task is at."""
+    from .workflow import draft_cause
+    stage = state["actions"][task["active"]]["stage"] if task.get("active") else task["stage"]
+    if stage=="recover-development":
+        stage="development"
+    if not task.get("active") and draft_cause(state,issue):
+        stage="refinement"
+    return stage
+
+
+def recorded_stop(state,issue,stage):
+    """Refuse a dispatch while the stage has a recorded stop that no dispatch answers."""
+    guidance=stop_guidance(state,issue)
+    drafting=stage=="refinement" and guidance and guidance["next"]=="submit-corrected-plan"
+    if guidance and not drafting and guidance["next"] not in {"dispatch-approved-candidate","dispatch-verified-correction","recover-development"}:
+        raise ReviewStopped("stage has a recorded stop")
+
+
+def dispatch_error(channel,state,issue,stage,*,strict=False):
+    """The refusal the dispatch a lead would be told to send for this stage faces now, or None.
+
+    It is the check the dispatch itself faces, in the same order: the stage the request is bound to, a recorded
+    stop, the configured target, then the broker's admission with the iteration, Requirement, resource, start,
+    review-permit and budget gates. A registered Task's refinement is checked like every other stage. A channel
+    without a broker admission (and a pull request adopted without a registered Task, whose dispatch is delegated
+    and not admitted here) is judged by the stage rule alone. A gate that cannot be read says nothing and the stage
+    rule answers, unless `strict` asks for the error."""
+    from .workflow import stage_refusal
+    def rule():
+        said=stage_refusal(state,issue,stage)
+        return Refused(said) if said else None
+    task=state.get("tasks",{}).get(str(issue))
+    admission=getattr(getattr(channel,"broker",None),"dispatch_error",None)
+    if not task or task.get("active") or admission is None:
+        return rule()
+    try:
+        if correction_for_head(state,issue,task):
+            # A correction of a rejected head is a different operation from a stage dispatch: the stage rule judges it.
+            return rule()
+        if bound_stage(state,issue,task)!=stage:
+            return rule()
+        recorded_stop(state,issue,stage)
+        if stage not in channel.cfg.get("targets",{}):
+            return Refused("task has no eligible worker stage")
+        return admission(state,issue,stage)
+    except Refused as error:
+        return error
+    except (KeyError,TypeError,ValueError,OSError,subprocess.SubprocessError):
+        if strict:
+            raise
+        # A gate that could not be read says nothing: the step stays owed and the dispatch gives the answer.
+        return rule()
+
+
+def dispatch_refusal(channel,state,issue,stage):
+    """Why the dispatch a lead would be told to send for this stage is refused now, in words, or None."""
+    error=dispatch_error(channel,state,issue,stage)
+    return error and (" ".join(str(error).split()) or fault(error))
+
+
 def bind_dispatch(area, packet, state):
     """Publish one durable stage binding before the broker can reserve a worker turn."""
     issue, nonce = packet["issue"], packet["nonce"]
@@ -107,12 +171,7 @@ def bind_dispatch(area, packet, state):
     task = state.get("tasks",{}).get(str(issue))
     if not task or not task.get("scope_evidence"):
         raise Refused("dispatch requires a registered task with verified scope")
-    from .workflow import draft_cause
-    stage = state["actions"][task["active"]]["stage"] if task.get("active") else task["stage"]
-    if stage=="recover-development":
-        stage="development"
-    if not task.get("active") and draft_cause(state,issue):
-        stage="refinement"
+    stage = bound_stage(state,issue,task)
     intent = {"issue":issue,"epoch":state["epoch"],"stage":stage,"active":task.get("active"),
               "candidate":task.get("candidatePlan"), "artifact":task.get("artifact")}
     correction = correction_for_head(state,issue,task)
@@ -172,6 +231,16 @@ def correction_for_head(state,issue,task):
 NO_REPLY = object()
 
 
+def where(error):
+    """The message of a failure and the innermost place that raised it, on one line, for the broker's log."""
+    import traceback
+    frames = traceback.extract_tb(error.__traceback__)
+    place = f"{Path(frames[-1].filename).name}:{frames[-1].lineno} {frames[-1].name}" if frames else "no traceback"
+    # The callers too: every journal write ends in the same innermost frame, and only the path tells them apart.
+    path = " < ".join(f"{Path(frame.filename).name}:{frame.lineno} {frame.name}" for frame in reversed(frames[-5:-1]))
+    return f"{str(error)[:300]!r} at {place}" + (f" (from {path})" if path else "")
+
+
 class DirectorCall:
     """One unanswered Director request with the state it was read against."""
 
@@ -179,6 +248,110 @@ class DirectorCall:
         self.packet, self.operation, self.response, self.ticket, self.previous = packet, operation, response, ticket, previous
         self.tip, self.state, self.terminal = tip, state, terminal
         self.snapshot = None
+
+
+def seat_failure(error):
+    """Why a selected Task's team was not seated, in one line: what the refusal says, or the kind of failure and what
+    it says when the launch itself failed."""
+    text=" ".join(str(error).split())[:300]
+    if isinstance(error,Refused):
+        return text or fault(error)
+    return "its team could not be launched: "+fault(error)+(" "+text if text else "")
+
+
+def past_conflicts(step,*,tries=4,said=None,what="Selection step"):
+    """Run one step of a selection pass again when another writer changed the journal under it.
+
+    The journal has many writers. A pass that reads it, measures for a while and then writes loses that race often;
+    losing it is no reason to drop the pass and leave the free seats empty for another minute."""
+    for attempt in range(tries):
+        try:
+            return step()
+        except Conflict as error:
+            if attempt==tries-1:
+                raise
+            (said or (lambda text:print(text,file=sys.stderr,flush=True)))(
+                f"{what} repeated ({attempt+2} of {tries}): the journal changed under it, {where(error)}")
+
+
+BOOKKEEPING_LIMIT=25
+
+
+LAND_EVERY=600
+LAND_TRIES=4
+
+
+def land_finished(channel,epoch,*,binding=None,queue=None,inspect=None,land=None,out=None):
+    """Record the existing pull requests that merged, without selecting anything. Selection records them as its
+    first answer, but it does not run while every team seat is taken, and a merged Task would stay open work for as
+    long as the seats stay full. Returns the Tasks recorded."""
+    say=out or (lambda text:print(text,file=sys.stderr,flush=True))
+    _,state=channel.store.read()
+    if (not state or state.get("epoch")!=epoch or (state.get("owner") or {}).get("machine")!=channel.cfg["machine"]
+            or not channel.enabled()):
+        return []
+    tracked=(set(map(int,state.get("migrationInventory",{})))-set(map(int,state.get("tasks",{})))
+             -set(map(int,state.get("landedTasks",{}))))
+    if not tracked:
+        return []
+    binding=binding or project_binding(channel.cfg["worktree"])
+    if queue is None:
+        queue=lambda binding,tracked:selection_queue(binding,date.today(),include_items=True,tracked=tracked,
+                                                     selected=selected_iteration(binding))
+    if inspect is None:
+        from .migration import inspect_existing_task as inspect
+    if land is None:
+        from .manual_merge import import_landed_task as land
+    done=[]
+    found=queue(binding,tracked)
+    # The board was read: records that name no iteration are given theirs, also while no selection runs.
+    from .scope_intake import stamp_iterations
+    stamp_iterations(channel.store,epoch,channel.enabled,found)
+    for issue in found.get("finished",[]):
+        inventory=inspect(binding,issue)
+        merged=next((pull for pull in inventory["pulls"] if pull["state"]=="MERGED"),None)
+        if inventory["next"]!="verify-landed-task" or not merged:
+            continue
+        try:
+            for attempt in range(LAND_TRIES):
+                try:
+                    receipt=land(channel.store,channel.cfg["machine"],binding,issue,merged["pr"],merged["head"])
+                    break
+                except Conflict:
+                    # The journal took another revision while the merge was read: the import is made again at once.
+                    if attempt==LAND_TRIES-1:
+                        raise
+        except (Refused,Conflict) as error:
+            say(f"Task #{issue} not landed yet: {' '.join(str(error).split())[:300] or fault(error)}")
+            continue
+        say(f"Task #{issue} landed: PR #{merged['pr']} merged and its tracker status is {receipt.get('status')}; "
+            "recorded while every team seat is taken")
+        done.append(issue)
+    return done
+
+
+def bookkeeping(result):
+    """Whether this selection answer only records something that already happened and seats nobody."""
+    return result.get("next")=="imported-merge" and type(result.get("issue")) is int
+
+
+def unselected(action):
+    """Why a finished minute pass chose no Task without asking selection, or None when selection spoke for itself."""
+    route=action.get("next")
+    if route=="reconcile-existing-action":
+        state="is open" if action.get("observed") else "is not open: it is recovered first"
+        return f"the {action.get('stage')} turn {str(action.get('receipt'))[:8]} is still out and its terminal {state}"
+    if route=="reconcile-existing-stage":
+        return f"Task #{action.get('issue')} waits at {action.get('stage')} and is taken up first"
+    if route=="observe-capacity":
+        return "every team seat is taken"
+    if route=="observe-project-hold":
+        return "the project is on hold"
+    if route=="await-project-admission":
+        return f"Task #{action.get('issue')} waits for the machine: {action.get('reason')}"
+    if route=="no-eligible-task" and action.get("reason")=="new task assignments are paused":
+        return "new task assignments are paused"
+    return None
 
 
 class DirectorChannel:
@@ -206,6 +379,11 @@ class DirectorChannel:
     def collect_bootstrap(self):
         future,self.boot_future=self.boot_future,None
         completed=future.result()
+        action=(completed or {}).get("action") or {}
+        # A turn that is out stops no selection by itself: it is named only when no team seat is free, and then the
+        # seats are what is said.
+        self.say_no_selection(self.full_seats(self.store.read()[1])
+                              if action.get("next") in ("observe-capacity","reconcile-existing-action") else unselected(action))
         if completed and launched_issue(completed.get("action",{})):
             self.boot_check_at=0
 
@@ -231,10 +409,45 @@ class DirectorChannel:
         launch=state.get("directorLaunch") or {}
         if (launch.get("state")!="launched" or launch.get("terminal")!=owner["terminal"] or
                 find_director(launch["id"],self.cfg["worktree"])!=owner["terminal"]):
+            self.say_no_selection("the Director's terminal "+str(owner.get("terminal"))+" is not running its recorded launch")
             return
         if still_at_capacity(self,state,saved):
+            self.say_no_selection(self.full_seats(state))
+            self.land_while_full(now,state["epoch"])
             return
         self.boot_future=self.pool.submit(continue_queue,self,mailbox(self.cfg,launch["id"]),owner,state["epoch"])
+
+    def land_while_full(self,now,epoch):
+        """Every ten minutes while no Task can be selected, record the merges that landed, on the selection thread."""
+        future=self.__dict__.get("land_future")
+        if future and not future.done():
+            return
+        if future:
+            self.land_future=None
+            error=future.exception()
+            if error:
+                print("Landing of merged Tasks pending",fault(error)," ".join(str(error).split())[:300],
+                      file=sys.stderr,flush=True)
+        if now<self.__dict__.get("land_at",0):
+            return
+        self.land_at=now+LAND_EVERY
+        self.land_future=self.pool.submit(land_finished,self,epoch)
+
+    def full_seats(self,state):
+        """Why no Task is selected while every team seat is taken: who holds each seat."""
+        from .director import seat_holders
+        try:
+            cap,live=self.broker.capacity()
+            return f"every team seat is taken ({cap}): "+"; ".join(seat_holders(state,live))
+        except (Refused,OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError) as error:
+            return "every team seat is taken, and who holds them could not be read ("+fault(error)+")"
+
+    def say_no_selection(self,reason,*,out=None):
+        """Say once per change why the minute pass selects nothing, so a pass that does not run is never silent."""
+        if reason!=getattr(self,"no_selection",None):
+            self.no_selection=reason
+            if reason:
+                (out or (lambda text:print(text,file=sys.stderr,flush=True)))("Selection not run: "+reason)
 
     def close(self):
         self.team_pool.shutdown(wait=True)
@@ -268,10 +481,23 @@ class DirectorChannel:
 
     def assign_team(self,issue,state):
         from .issue_team import assign
-        return assign(self,issue,state)
+        from .seat_yield import gates_measured,needs_no_team
+        done=needs_no_team(state,issue) or gates_measured(state,issue)
+        if done:
+            # Its review and its train are the process's own: a lead seated for it would hold a seat with no step.
+            raise Refused("the pull request takes no seat: "+done)
+        try:
+            return assign(self,issue,state)
+        except Refused as held:
+            # A gate that refuses the lead itself is a named wait: the Task takes no seat until it lifts.
+            from .dispatch_wait import note_refusal
+            note_refusal(self,issue,held,at="admission")
+            raise
 
     def dispatch_member(self,area,packet,state):
         issue=packet["issue"]
+        from .dispatch import forced
+        forced("lead-request",issue=issue,role=packet.get("role"))
         task=state.get("tasks",{}).get(str(issue),{})
         if task.get("stage")=="recover-development":
             from .refill import recover_evidence
@@ -302,10 +528,18 @@ class DirectorChannel:
             developer=self.cfg["targets"].get("development",{}).get("role")
             if developer and packet.get("role")==developer:
                 # A PR that conflicts with the default branch has that merge resolved before any review goes on.
-                from .review_repair import delegate_base_merge
-                merging=delegate_base_merge(self,issue)
+                from .review_repair import delegate_base_merge,merge_referred,thread_turn_due
+                # A merge its developer referred to the owner is not prepared again while the head's review
+                # comments have not been sent to anyone: those are answered first.
+                merging=None if (merge_referred(state,issue,observation) and thread_turn_due(state,issue,observation)
+                                 ) else delegate_base_merge(self,issue)
                 if merging:
                     return merging
+                # Review comments nobody resolved are corrected before the head is reviewed for security.
+                from .review_repair import delegate_thread_repair
+                answering=delegate_thread_repair(self,issue)
+                if answering:
+                    return answering
             from .issue_team import team_status
             if team_status(self,state,issue)["stage"]=="security":
                 if packet.get("role")!=self.cfg["targets"]["security"]["role"]:
@@ -335,10 +569,7 @@ class DirectorChannel:
                 raise Refused("requested role differs from the registered next stage")
         if result is not None:
             return self.recover_delivery(result)
-        guidance=stop_guidance(state,issue)
-        drafting=stage=="refinement" and guidance and guidance["next"]=="submit-corrected-plan"
-        if guidance and not drafting and guidance["next"] not in {"dispatch-approved-candidate","dispatch-verified-correction","recover-development"}:
-            raise ReviewStopped("stage has a recorded stop")
+        recorded_stop(state,issue,stage)
         event=dict(schema=1,project=self.cfg["project"],issue=issue,epoch=state["epoch"],expires=int(time.time())+60)
         if isinstance(stage,tuple):
             event.update(operation=stage[0],receipt=stage[1])
@@ -406,6 +637,9 @@ class DirectorChannel:
             elif current.get("ciRejection"):
                 from .review_repair import delegate_ci_repair
                 delegate_ci_repair(self,current["issue"])
+            elif current.get("threadRejection"):
+                from .review_repair import delegate_thread_repair
+                delegate_thread_repair(self,current["issue"])
             elif finding:
                 from .review_repair import delegate_criterion_repair
                 delegate_criterion_repair(self,current["issue"],state["actions"][finding])
@@ -547,18 +781,68 @@ class DirectorChannel:
             if binding["project"]["tracker"].get("requirementCoverage"):
                 from .analyst import task_review
                 options["coverage"]=lambda issue:task_review(self.cfg,self.store,binding,issue,self.enabled,self.broker.capacity)
-            result=register_selected(self.cfg,self.store,binding,queue,claimed,epoch,enabled,**options)
-            if eligible is None and required_status is None:
-                self.report_open_iterations(binding,queue,result,claimed)
-            if result["next"]=="resume-existing-pr":
-                assigned=self.assign_team(result["issue"],self.store.read()[1])
+            own=eligible is None and required_status is None
+            refused=[]
+            booked=set()
+            while True:
+                skipped={issue for issue,_ in refused}
+                result=past_conflicts(lambda:register_selected(self.cfg,self.store,binding,queue,frozenset(claimed)|skipped,
+                                                               epoch,enabled,**options))
+                if own and bookkeeping(result) and len(booked)<BOOKKEEPING_LIMIT:
+                    # Recording a merge that already landed seats nobody: the pass goes on to the next answer.
+                    booked.add(result["issue"])
+                    claimed=frozenset(claimed)|booked
+                    continue
+                if own:
+                    self.report_open_iterations(binding,queue,result,claimed)
+                if result["next"]!="resume-existing-pr":
+                    break
+                try:
+                    assigned=self.assign_team(result["issue"],self.store.read()[1])
+                except (Refused,RuntimeError) as error:
+                    # One existing pull request that cannot be seated never keeps the seat from the next one. A
+                    # launch that failed is not a refusal, and it ends the pass no more than a refusal does.
+                    if not own or len(refused)>=3 or (isinstance(error,CapacityFull) and not self.seat_free()):
+                        raise
+                    refused.append((result["issue"],seat_failure(error)))
+                    continue
+                self.free_seat(None)
                 return dict(next="dispatched",issue=result["issue"],receipt=assigned["id"],
                             terminal=assigned.get("terminal"),stage=assigned["stage"])
+            if own:
+                self.free_seat(result,refused)
             return result
         result=recommend(queue, claimed, lambda issue: ready_in_checkout(binding["root"], issue))
         if eligible is None and required_status is None:
             self.report_open_iterations(binding,queue,result,claimed)
         return result
+
+    def seat_free(self):
+        """Whether a team seat is free right now. False when that cannot be measured."""
+        from .director import occupied_issues
+        if not self.broker.capacity:
+            return True
+        try:
+            cap,live=self.broker.capacity()
+            return len(occupied_issues(self.store.read()[1],live))<cap
+        except (Refused,OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError):
+            return False
+
+    def free_seat(self,result,refused=(),*,out=None):
+        """Say once per change who was refused a team seat that is free, so an empty seat is never silent."""
+        line=None
+        if result is not None and result.get("next") not in {"dispatch","dispatched"}:
+            from .director import slot_queue
+            _,state=self.store.read()
+            if self.seat_free():
+                tried={issue for issue,_ in refused}
+                rows=[*refused,*((issue,"waits for its turn in the slot queue") for issue in slot_queue(state) if issue not in tried)]
+                answer=f"selection answered {result.get('next')}"+(f" ({result['reason']})" if result.get("reason") else "")
+                line="Seat free, nobody admitted: "+("; ".join(f"#{issue} {reason}" for issue,reason in rows)+"; " if rows else "")+answer
+        if line!=getattr(self,"free_seat_line",None):
+            self.free_seat_line=line
+            if line:
+                print(line,file=out or sys.stderr,flush=True)
 
     def report_open_iterations(self,binding,queue,result,claimed):
         """Say once which Tasks keep an earlier iteration open when selection moved on to a later one."""
@@ -575,7 +859,8 @@ class DirectorChannel:
                 return [gap["reason"] for gap in task_readiness(binding["root"],issue,assign=lambda *_:False)["gaps"]]
             except (Refused,OSError,subprocess.SubprocessError) as error:
                 return [str(error) or "readiness could not be measured"]
-        for line in open_iteration_report(earlier,result.get("issue"),claimed,gaps):
+        from .scope_intake import passed_over
+        for line in open_iteration_report(earlier,result.get("issue"),claimed,gaps,waits=passed_over(binding),result=result):
             print(line,file=sys.stderr,flush=True)
 
     def next_task(self, packet, state):
@@ -621,18 +906,22 @@ class DirectorChannel:
         from .issue_team import service
         if self.cfg.get("checkoutRoot") and (self.team_future is None or self.team_future.done()):
             if self.team_future and self.team_future.exception():
-                print("Issue mailbox polling failed",type(self.team_future.exception()).__name__,file=sys.stderr,flush=True)
+                print("Issue mailbox polling failed",fault(self.team_future.exception()),where(self.team_future.exception()),file=sys.stderr,flush=True)
             self.team_future=self.team_pool.submit(service,self)
         try:
             self.scheduled_bootstrap(time.time())
         except (Refused,RuntimeError,OSError,ValueError,KeyError,subprocess.SubprocessError) as error:
-            print("Director bootstrap observation pending",type(error).__name__,(str(error) if isinstance(error,Refused) else ""),file=sys.stderr,flush=True)
+            print("Director bootstrap observation pending",fault(error),where(error),file=sys.stderr,flush=True)
         parent = Path(self.cfg["witness"]).parent
         for area in parent.glob(self.prefix + "*"):
             try:
                 self.process(area)
             except (OSError, ValueError, KeyError, TypeError, RuntimeError, subprocess.SubprocessError) as error:
-                print("Director request pending", type(error).__name__, file=sys.stderr, flush=True)
+                words=("Director request pending",fault(error),where(error))
+                if words!=getattr(self,"request_words",None):
+                    # The same failure is met on every pass: it is said once, with what it says.
+                    self.request_words=words
+                    print(*words,file=sys.stderr,flush=True)
 
     def process(self, area):
         call = self.receive(area)
@@ -659,8 +948,8 @@ class DirectorChannel:
             if isinstance(error,BudgetExhausted) and task and spent_correction(current,packet["issue"],task):
                 # The step the guidance names is the one refused: say so, and say what happens instead.
                 detail = dict(detail,next="route-owner-decision")
-                detail["reason"] = ("Development has no turn left for this correction. The broker parks this Task for "
-                                    "its owner; do not dispatch again.")
+                detail["reason"] = ("Development has no turn left for this correction. The Governor rules on the open "
+                                    "finding and the process carries the ruling out; do not dispatch again.")
             detail.setdefault("reason","The broker refused this dispatch: "+str(error)+".")
             reply = dict(nonce=packet["nonce"], accepted=False, stop=detail)
         except Refused as error:
@@ -704,6 +993,8 @@ class DirectorChannel:
         operation = packet["operation"]
         if operation=="dispatch-role":
             operation="dispatch"
+        if operation=="amend-plan-scope":
+            raise Refused("a plan scope decision belongs to the Task's lead, from its own session")
         if operation == "start" and launch.get("startedAtMs") and state["owner"] == {"machine": self.cfg["machine"], "terminal": terminal}:
             operation = "resume"
         return DirectorCall(packet, operation, response, ticket, previous_nonce, tip, state, terminal)

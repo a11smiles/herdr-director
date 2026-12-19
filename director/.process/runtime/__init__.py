@@ -2,24 +2,49 @@
 from pathlib import Path
 
 
+class _Snapshot:
+    """The release this process runs, copied under the installed kit's state folder. The system's own cleanup of the
+    temporary folder removes files nobody has read for three days, which gutted the code of a broker that ran
+    longer; nothing but the kit removes a folder here."""
+
+    def __init__(self, name):
+        self.name = name
+
+    def cleanup(self):
+        import shutil
+        shutil.rmtree(self.name, ignore_errors=True)
+
+
 def _installed_snapshot():
+    import atexit
     import fcntl
+    import hashlib
+    import os
     import runpy
-    import tempfile
 
     root = Path(__file__).resolve().parents[1]
     if root != (Path.home()/".process").resolve() or not (root/".update.lock").is_file():
         return None
     with (root/".update.lock").open("rb") as lock:
         fcntl.flock(lock, fcntl.LOCK_SH)
-        temporary = tempfile.TemporaryDirectory(prefix="herdr-runtime-")
+        try:
+            release = hashlib.sha256((root/"release-manifest.json").read_bytes()).hexdigest()[:16]
+        except OSError:
+            release = "unsigned"
+        folder = root/"state"/"snapshots"
+        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        # The name carries the release and the process that runs it, in the form the kit's cleanup reads its maker from.
+        made = folder/f"{release}-p{os.getpid()}-{os.urandom(4).hex()}"
+        made.mkdir(mode=0o700)
+        snapshot = _Snapshot(str(made))
         try:
             export = runpy.run_path(str(root/"runtime/update.py"))["_export_worker_payload"]
-            export(root, Path(temporary.name)/"kit")
+            export(root, made/"kit")
         except BaseException:
-            temporary.cleanup()
+            snapshot.cleanup()
             raise
-    return temporary
+    atexit.register(snapshot.cleanup)
+    return snapshot
 
 
 _snapshot = _installed_snapshot()
@@ -29,3 +54,13 @@ if _snapshot is not None:
     _kit = Path(_snapshot.name)/"kit"
     __path__ = [str(_kit/"runtime")]
     sys.path.insert(0, str(_kit))
+
+try:
+    # Every temporary folder this process makes from here on is named and recorded as ours, so that a sweep can
+    # remove it if the process is killed before it removes the folder itself.
+    from .temp_cleanup import claim as _claim, mark_new_folders as _mark_new_folders
+    _mark_new_folders()
+    if _snapshot is not None:
+        _claim(_snapshot.name)  # beside the snapshot's kit folder, never in it
+except Exception:  # cleanup bookkeeping never stops a kit program from starting
+    pass

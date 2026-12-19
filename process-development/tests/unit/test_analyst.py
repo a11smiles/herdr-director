@@ -96,13 +96,25 @@ class AnalystTests(unittest.TestCase):
                 self.assertEqual(measured["ready"],ordinal>=3,measured)
                 if ordinal==1:
                     self.assertIn(dict(issue=2,criterion=1,reason="missing verification coverage"),measured["gaps"])
-                    self.assertIn("split independent outcomes",[g["reason"] for g in measured["gaps"]])
+                    self.assertNotIn(3,[g["issue"] for g in measured["gaps"]])
+                    self.assertEqual([(n["issue"],n["outcomes"]) for n in measured["notes"]],[(3,["Return the result.","Record the count."])])
                 if ordinal==2:
                     self.assertEqual(measured["gaps"],[dict(issue=3,reason="missing split assignment for the original assessment")])
                 self.assertEqual(review(),measured)
                 self.assertEqual(len(launches),ordinal)
+            # Five answered reviews of five written states leave the state written next its own five turns.
             context["tasks"][0]["criteria"]=["Changed again."]
+            for turn in range(6,11):
+                waiting=review()
+                self.assertEqual((waiting["next"],len(launches)),("await-requirement-review",turn))
+                self.assertIn(f"Requirement #2: its review {launches[-1][:12]} is out",waiting["waits"])
+                store.state["actions"][launches[-1]].update(status="settled",disposition="interrupted")
+            spent=review()
+            self.assertEqual((spent["next"],len(launches)),("resolve-requirement-review",10))
+            self.assertIn("five reviews of its present text ended without a verdict",spent["waits"])
+            asked=[row for row in store.state["questions"].values() if row["action"]=="requirement-review/2"]
+            self.assertEqual(len(asked),1)
             self.assertEqual(review()["next"],"resolve-requirement-review")
-            self.assertEqual(len(launches),5)
+            self.assertEqual(len([row for row in store.state["questions"].values() if row["action"]=="requirement-review/2"]),1)
             with self.assertRaises(Refused):
                 review(False)

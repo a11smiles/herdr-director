@@ -61,7 +61,7 @@ class AdvanceTests(unittest.TestCase):
         self.assertIsNone(self.advance(capture=capture))
         self.store.state["owner"] = dict(machine="host")
         for name, change in (("complete", dict(state="complete")), ("no candidates", dict(candidates=[])),
-                             ("other job", dict(job="train-promotion")), ("unknown step", dict(next="mystery"))):
+                             ("other job", dict(job="train-promotion"))):
             with self.subTest(name):
                 self.start(change)
                 self.assertIsNone(self.advance(capture=capture))
@@ -99,6 +99,37 @@ class AdvanceTests(unittest.TestCase):
         return save_bytes(self.storage, json.dumps(dict(record=dict(dict(head=HEAD, base=BASE, included=[dict(pr=2)]),
                                                                    **record))).encode())
 
+    def test_a_build_that_cannot_advance_is_assembled_again_closed_or_ended_and_never_skipped(self):
+        import contextlib, io
+        from kit.runtime.assembly_publish import Stale
+        said = io.StringIO()
+        # A step nobody runs is refused, not passed over in silence.
+        self.start(dict(next="mystery"))
+        with self.assertRaisesRegex(Refused, "train build step mystery has no handler"):
+            self.advance()
+        # The default branch moved after assembly: the train is assembled again.
+        self.start(dict(next="publish-train", assembly="x", build="y"))
+        with contextlib.redirect_stderr(said):
+            self.assertTrue(self.advance(capture=Mock(side_effect=Stale("default branch advanced before train publication"))))
+        self.assertEqual(self.job["next"], "assemble-train")
+        # The build fails before any member: the slot ends saying so.
+        self.start(dict(next="reconcile-existing-build-failure", build="y", unattributedBuild="u"))
+        with contextlib.redirect_stderr(said):
+            self.assertTrue(self.advance())
+        self.assertEqual((self.job["state"], self.job["result"], self.job["receipt"]), ("complete", "build-fails-before-members", "u"))
+        # A build that fails while a later build follows it is closed, and the later build is advanced in the same pass.
+        self.start(dict(next="publish-train", assembly="x", build="y"))
+        later = SLOT.replace("01:17", "02:17")
+        self.store.state["jobs"][later] = dict(job="train-build", state="reserved", candidates=[dict(pr=3, head=HEAD)])
+        answers = [Refused("train is under promotion or belongs to a different slot"), self.packet(prs=[])]
+        with contextlib.redirect_stderr(said):
+            self.assertTrue(self.advance(capture=Mock(side_effect=answers)))
+        self.assertEqual((self.job["state"], self.job["result"]), ("complete", "superseded-build"))
+        self.assertIn("belongs to a different slot", self.job["failure"])
+        self.assertEqual(self.store.state["jobs"][later]["result"], "empty-train")
+        for words in ("assembled again: default branch advanced", "fails before any of its pull requests", "closed, a later build follows it"):
+            self.assertIn(words, said.getvalue())
+
     def test_the_handler_table_routes_each_build_step_to_one_method_and_leaves_unknown_steps(self):
         service = AssemblyService(self.cfg, self.store, self.enabled)
         self.addCleanup(service.close)
@@ -109,7 +140,9 @@ class AdvanceTests(unittest.TestCase):
                     "reconcile-promotion-provenance-limit": "_step_provenance",
                     "report-member-failures": "_step_report_members", "publish-train": "_step_publish",
                     "identify-build-failure": "_step_identify", "report-empty-assembly": "_step_report_empty",
-                    "verify-train-metadata": "_step_verify_metadata"}
+                    "verify-train-metadata": "_step_verify_metadata",
+                    "reconcile-existing-build-failure": "_step_base_fails"}
+        self.assertEqual(set(expected), set(service_module.STEP_METHODS))
         for step, method in expected.items():
             with self.subTest(step):
                 self.assertEqual(service._handler(step), getattr(service, method))
@@ -122,6 +155,12 @@ class AdvanceTests(unittest.TestCase):
         self.assertEqual(json.loads(read_plan(self.storage, update["receipt"])), prior)
         update = self.step("screen-train", {}, capture=Mock(return_value=self.packet(prs=[])))
         self.assertEqual((update["state"], update["result"]), ("complete", "empty-train"))
+        # a draft whose only member left the Ready inventory is closed with a reason and the slot ends
+        close = Mock()
+        update = self.step("screen-train", {}, capture=Mock(return_value=self.packet(prs=[], prior=dict(draft=True, number=671))),
+                           close=close)
+        self.assertEqual((update["state"], update["result"], update["closedTrain"]), ("complete", "empty-train", 671))
+        self.assertEqual(close.call_args.args[1], 671)
         update = self.step("assemble-train", dict(buildDrops={"2": dict(head=HEAD)}),
                            capture=Mock(return_value=self.packet(prs=[])))
         self.assertEqual(update, dict(next="report-empty-assembly"))
@@ -291,3 +330,18 @@ class PollTests(unittest.TestCase):
                 self.assertIsNone(service.future)
                 self.assertGreater(service.next_at, time.monotonic() + 30)
             self.assertEqual(submit.call_count, 1)
+            # A failure that lasts is counted and raised as a process defect, as a failing promotion is.
+            import io, contextlib
+            folder = tempfile.TemporaryDirectory()
+            self.addCleanup(folder.cleanup)
+            service.cfg.update(witness=str(Path(folder.name) / "journal"))
+            said = io.StringIO()
+            with contextlib.redirect_stderr(said):
+                for _ in range(10):
+                    done = Future()
+                    done.set_exception(Refused("stored build bundle changed"))
+                    service.future, service.next_at = done, 0
+                    service.poll()
+            self.assertEqual(said.getvalue().count("Train build pending"), 1)
+            self.assertIn("Process defect: train build has failed 1", said.getvalue())
+            self.assertTrue((Path(folder.name) / "journal.defects" / "train-build.json").exists())

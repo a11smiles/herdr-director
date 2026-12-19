@@ -54,6 +54,40 @@ class TaskCreationTests(unittest.TestCase):
         self.assertEqual(self.children, list(range(1, 10)) + [12])
         self.send.assert_called_once()
 
+    def test_a_reserved_creation_github_never_received_is_sent_again_under_its_marker_once_overdue(self):
+        self.children = [1]
+        now = [1000]
+        def submit(**changes):
+            return create_task(self.cfg, self.db, self.binding, 90, dict(self.spec, **changes), self.enabled,
+                               measure=self.measure, prepare=self.prepare, send=self.send, clock=lambda: now[0],
+                               observe=lambda b,p,r: next((n for body,n in self.remote.items()
+                                                           if body.startswith(marked("", r["token"]))), None))
+        self.send.side_effect = Refused("Task creation needs hosted readback")
+        with self.assertRaisesRegex(Refused, "needs hosted readback"):
+            submit()
+        reserved = dict(self.db.state["pendingTaskCreates"]["90"])
+        self.assertEqual((reserved["sentAt"], reserved["sends"]), (1000, 1))
+        # inside the wait it only reads back; nothing is sent twice
+        self.send.side_effect = self.send_to_host
+        now[0] = 1299
+        with self.assertRaisesRegex(Refused, "awaits hosted readback"):
+            submit()
+        self.assertEqual(self.send.call_count, 1)
+        # a different request finds the stale reservation overdue, releases it and reserves its own
+        now[0] = 1300
+        other = submit(title="different")
+        self.assertEqual((other["number"], self.send.call_count), (12, 2))
+        self.assertNotEqual(other["token"], reserved["token"])
+        self.assertFalse(self.db.state["pendingTaskCreates"])
+        # the same request is sent again under the marker it reserved
+        self.remote.clear()
+        self.db.state["pendingTaskCreates"]["90"] = dict(reserved)
+        self.db.state["createdTasks"].clear()
+        receipt = submit()
+        self.assertEqual((receipt["number"], receipt["token"], self.send.call_count), (12, reserved["token"], 3))
+        self.assertTrue(self.send.call_args.args[3].startswith(marked("", reserved["token"])))
+        self.assertFalse(self.db.state["pendingTaskCreates"])
+
     def test_creation_refusal_at_ten_leaves_no_issue_or_pending_write(self):
         self.children.append(33)
         with self.assertRaisesRegex(Refused, "split Requirement #90"):

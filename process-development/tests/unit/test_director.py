@@ -98,7 +98,7 @@ class DirectorTests(unittest.TestCase):
                 fresh=attach_director(cfg,replaced,"t1")
             self.assertEqual((fresh["state"],fresh["caller"],fresh["replaced"]),("launched","agent-2",record["id"]))
             self.assertNotEqual(fresh["id"],record["id"])
-            racing=Mock()
+            racing=Mock(spec=["read","append"])
             racing.read.side_effect=lambda:(0,dict(new_state("r"),epoch=1,owner=None))
             racing.append.side_effect=Conflict()
             with patch.dict("os.environ",HC_TERMINAL_ID="t1"), patch("kit.runtime.broker_cli.verify_director_session",return_value=dict(info,labels={})), \

@@ -22,6 +22,7 @@ from .task_links import owned_state,requirement_lock
 from .journal import Conflict
 from .product_questions import advance_question_filing
 from .herdr import launch_info, worker_launch_parent
+from .seat_yield import fault
 
 
 def filing_context(binding,source,read=query):
@@ -280,8 +281,11 @@ def check_proposal(spec,proposal,identify):
     return criterion
 
 
-def match_requirement(entry,observed,criterion,identify,identity,prefix):
-    """Classify the hosted Requirements against the ledger entry: ('reuse'|'adopt'|'create', record)."""
+def match_requirement(entry,observed,criterion,identify,identity,prefix,*,now=None):
+    """Classify the hosted Requirements against the ledger entry: ('reuse'|'adopt'|'create', record).
+
+    A reserved creation that never showed under the Feature was never made, as when GitHub was unreachable for
+    its send. Once it is overdue it is matched as if nothing had been reserved, and is created again."""
     if entry and entry.get("number"):
         row=next((r for r in observed if r["number"]==entry["number"]),None)
         if not row or identify(row["body"])!=criterion:
@@ -290,9 +294,12 @@ def match_requirement(entry,observed,criterion,identify,identity,prefix):
     matches=[r for r in observed if identify(r["body"])==criterion]
     if entry:
         marker=prefix+entry["token"]+" -->\n\n"
-        matches=[r for r in matches if r["body"].startswith(marker) and r["user"]["id"]==entry["author"]]
-        if not matches:
+        marked=[r for r in matches if r["body"].startswith(marker) and r["user"]["id"]==entry["author"]]
+        from .task_create import overdue
+        if not marked and not overdue(entry,time.time() if now is None else now):
             raise Refused("pending debt Requirement creation awaits hosted readback")
+        matches=marked or matches
+        entry=entry if marked else None
     if len(matches)>1:
         raise Refused("multiple existing Requirements claim the same debt outcome")
     if matches:
@@ -314,13 +321,32 @@ def reserve_requirement(cfg,store,binding,identity,proposal,enabled,spec,childre
     key=hashlib.sha256(canonical([binding["slug"],feature,criterion])).hexdigest()
     ledger="plannedRequirements" if planning else "debtRequirements"
     prefix="<!-- process-planning:" if planning else "<!-- process-debt:"
-    with requirement_lock(cfg,feature):
-        for _ in range(12):
+    # The hosted reads (the Feature's children, the creation inputs) take longer than the journal stands still, and
+    # neither reads the journal. Each is made outside a journal read, and each journal write re-reads the journal and
+    # appends at once: a busy journal then costs a retry of the write, never another hosted read, and never the filing.
+    prepared=None
+    def write(entry,record):
+        """Put `record` where the ledger holds `entry`; false when the ledger moved and the hosted state is read again."""
+        for _ in range(16):
             tip,state=owned_state(cfg,store,binding,enabled)
             if guard:
                 guard(state)
-            entry=state.setdefault(ledger,{}).get(key)
+            if state.setdefault(ledger,{}).get(key)!=entry:
+                return None
+            state[ledger][key]=record
+            try:
+                store.append(tip,state)
+                return state
+            except Conflict:
+                continue
+        raise Conflict("debt Requirement needs journal reconciliation")
+    with requirement_lock(cfg,feature):
+        for _ in range(12):
             observed=children(binding,feature)
+            _,state=owned_state(cfg,store,binding,enabled)
+            if guard:
+                guard(state)
+            entry=state.get(ledger,{}).get(key)
             if planning and "debt" in spec["labels"] and any(identify(row["body"])==criterion and
                     "debt" not in {label["name"] for label in row.get("labels",[])} for row in observed):
                 raise Refused("matching Requirement lacks the debt classification required for placement")
@@ -328,19 +354,20 @@ def reserve_requirement(cfg,store,binding,identity,proposal,enabled,spec,childre
             if action=="reuse":
                 return record
             if action=="adopt":
-                state[ledger][key]=record
-                try:
-                    store.append(tip,state)
+                # The Requirement this filing created (its token) or one that already claims the outcome is read
+                # back from the tracker and recorded: this is the reconciliation of a create whose record was lost.
+                if write(entry,record):
                     return dict(record,reuse=record["finding"]!=identity or record.get("adopted",False))
-                except Conflict:
-                    continue
-            author,fields=prepare(binding,feature,proposal,kind="Requirement",parent_kind="Feature")
-            entry=dict(finding=identity,author=author,token=secrets.token_hex(24),iteration=proposal["iteration"])
-            state[ledger][key]=entry
-            try:
-                store.append(tip,state)
-            except Conflict:
                 continue
+            if prepared is None:
+                prepared=prepare(binding,feature,proposal,kind="Requirement",parent_kind="Feature")
+            author,fields=prepared
+            reserved=dict(finding=identity,author=author,token=secrets.token_hex(24),iteration=proposal["iteration"],
+                          sentAt=int(time.time()))
+            state=write(entry,reserved)
+            if not state:
+                continue
+            entry=reserved
             _,live=owned_state(cfg,store,binding,enabled)
             if guard:
                 guard(live)
@@ -390,8 +417,13 @@ def file_native(binding,identity,spec,kind,parent,row,*,check_only=False,plannin
         result=subprocess.run(args,cwd=root,env=env,
                               text=True,capture_output=True,timeout=900,stdin=subprocess.DEVNULL)
         if result.returncode:
-            said=" ".join(result.stderr.split())[-300:] if isinstance(getattr(result,"stderr",None),str) else ""
-            raise Refused(f"registered debt {kind} writer needs readback (exit {result.returncode})"+(": "+said if said else ""))
+            # The writer prints its reason first and its usage after it: the reason is what is kept.
+            said=" ".join(result.stderr.split(" usage: ")[0].split("\nusage: ")[0].split())[:300] if isinstance(getattr(result,"stderr",None),str) else ""
+            error=Refused(f"registered {'product' if kind=='Question' else 'debt'} {kind} writer needs readback "
+                          f"(exit {result.returncode})"+(": "+said if said else ""))
+            # Exit 2 is the writer's refusal of what it was given: the same arguments are refused again.
+            error.arguments=result.returncode==2
+            raise error
         if check_only:
             return
         found=re.findall(r"^(?:Created #(\d+):|Reused (?:debt|planned) Requirement #(\d+) \()",result.stdout,re.MULTILINE)
@@ -472,6 +504,10 @@ def advance_filing(cfg,store,binding,identity,enabled,*,write=file_native,child=
     checkpoint("status","filed")
 
 
+# How long a Question the writer refused for its arguments waits before the same filing is tried again.
+QUESTION_RETRY=1800
+
+
 class DebtService:
     def __init__(self,cfg,store,enabled,capacity,session_enabled=None):
         self.cfg,self.store,self.enabled,self.capacity=cfg,store,enabled,capacity
@@ -496,9 +532,14 @@ class DebtService:
                         advance_sweep(self.cfg,self.store,project_binding(self.cfg["worktree"]),slot,
                                       self.session_enabled,self.capacity)
                     except (OSError,ValueError,KeyError,RuntimeError,subprocess.SubprocessError) as error:
-                        print("Question sweep pending",slot,type(error).__name__,file=sys.stderr,flush=True)
+                        print("Question sweep pending",slot,fault(error),file=sys.stderr,flush=True)
+        refused=self.__dict__.setdefault("refusedQuestions",{})
         for identity,item in state.get("productQuestions",{}).items():
             if item["status"]=="filed":
+                refused.pop(identity,None)
+                continue
+            if time.time()<refused.get(identity,("",0))[1]:
+                # The writer refused these arguments: they are not sent again unchanged each pass.
                 continue
             try:
                 binding=project_binding(self.cfg["worktree"])
@@ -506,8 +547,17 @@ class DebtService:
                     raise Refused("Question filing belongs to another project")
                 with review_checkout(binding) as source:
                     advance_question_filing(self.cfg,self.store,source,identity,self.enabled,file_native)
+                refused.pop(identity,None)
             except (OSError,ValueError,KeyError,RuntimeError,subprocess.SubprocessError) as error:
-                print("Product Question filing pending",identity,type(error).__name__,*([str(error)] if isinstance(error,Refused) else []),
+                if getattr(error,"arguments",False):
+                    # Said once for each reason, and tried again later: a kit or tracker change can lift it.
+                    if refused.get(identity,("",0))[0]!=str(error):
+                        print(f"Product Question for Task #{item.get('issue')} ({identity[:12]}) cannot be filed: {error}. "
+                              f"Its Task waits on it and no owner is asked until it is filed; it is tried again every "
+                              f"{QUESTION_RETRY//60} minutes. This is a defect in the process",file=sys.stderr,flush=True)
+                    refused[identity]=(str(error),time.time()+QUESTION_RETRY)
+                    continue
+                print("Product Question filing pending",identity,fault(error),*([str(error)] if isinstance(error,Refused) else []),
                       file=sys.stderr,flush=True)
         # Work an owner's answer needs is filed ahead of debt: a held Task waits on it.
         for identity,item in sorted(state.get("incidentalFindings",{}).items(),key=lambda row:not row[1].get("answerScope")):
@@ -528,8 +578,9 @@ class DebtService:
                 elif item["status"]=="awaiting-architect":
                     assign_filing(self.cfg,self.store,binding,identity,self.enabled,self.capacity)
             except (OSError,ValueError,KeyError,RuntimeError,subprocess.SubprocessError) as error:
-                print("Backlog filing pending",identity,type(error).__name__,*([str(error)] if isinstance(error,Refused) else []),
-                      file=sys.stderr,flush=True)
+                from .task_create import say_changed
+                say_changed(("filing",identity)," ".join(["Backlog filing pending",identity,fault(error),
+                                                          *([str(error)] if isinstance(error,Refused) else [])]))
 
     def poll(self):
         if time.monotonic()<self.next_at or (self.future and not self.future.done()):
@@ -538,7 +589,7 @@ class DebtService:
             try:
                 self.future.result()
             except Exception as error:
-                print("Backlog service pending",type(error).__name__,file=sys.stderr,flush=True)
+                print("Backlog service pending",fault(error),file=sys.stderr,flush=True)
         self.next_at=time.monotonic()+15
         self.future=self.pool.submit(self.advance)
 

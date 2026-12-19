@@ -7,12 +7,80 @@ import re
 import stat
 
 from .plans import read_plan, save_bytes
-from .dispatch import Refused, check_epoch, reserve
+from .dispatch import BudgetExhausted, Refused, check_epoch, reserve
 
 
 def review_cause(prepared):
     cause = f'review/{prepared["pr"]}/{prepared["head"]}'
     return cause + "/" + prepared["inputs"] if "inputs" in prepared else cause
+
+
+def repair_owed(state,issue):
+    """Whether the process is still repairing a published Task after its last review: its publication or
+    completion check is running, its conformance reviewer owes the risk verdict the process asked for, or the gates
+    its last Not Ready named are not yet measured again. A review of it now would only repeat the last finding."""
+    task=state.get("tasks",{}).get(str(issue))
+    published=(task or {}).get("publication") or {}
+    if not task or not published.get("pr") or str(issue) in state.get("landedTasks",{}):
+        return False
+    from .workflow import kept_recheck,risk_recheck_owed
+    if task.get("stage") in ("publish-task-pr","verify-task-completion") or risk_recheck_owed(
+            task,published.get("head"),kept_recheck(state,issue,task,"conformance")):
+        return True
+    from .task_publication import returned_gate
+    return task.get("stage")=="complete" and bool(returned_gate(state,str(issue),task))
+
+
+RERUNS=2
+AGAIN="/again/"
+
+
+def review_holder(state,issue):
+    """The registered Task, or the adopted existing PR, whose delivery this review judges."""
+    return state.get("tasks",{}).get(str(issue)) or state.get("migrationInventory",{}).get(str(issue)) or {}
+
+
+def review_runs(state,issue,cause):
+    """Every review admitted for this evidence, in order: the first and the ones the process ran again."""
+    base=cause.split(AGAIN)[0]
+    rows=[state["actions"][key] for key in state.get("stages",{}).get(f"{issue}/delivery-review",[])]
+    return [row for row in rows if row["cause"]==base or row["cause"].startswith(base+AGAIN)]
+
+
+def rerun_owed(state,issue,last,slot):
+    """Why the process runs this settled review again by itself, or None.
+
+    A review that ended with no verdict judged nothing: it is not a Not Ready. A Not Ready that passed every
+    criterion named a delivery gate; once the process has measured the gates again and they hold, a later hourly
+    review looks at them as they now stand."""
+    if last.get("status")!="settled":
+        return None
+    if not last.get("assessment") and (last.get("missingVerdict") or last.get("idleClosed") or last.get("disposition") in
+                                       {"interrupted","not-delivered","referred-to-owner","exhausted"}):
+        return "it ended without a verdict"
+    own=review_holder(state,issue)
+    done=(own.get("completionCheck") or {}).get("next")=="complete" or own.get("stage")=="complete"
+    if (last.get("disposition") in {"revision-required","exhausted"} and own.get("gateRechecked")==last["id"] and done
+            and last.get("slot")!=slot):
+        return "the gates its Not Ready named were measured again and hold"
+    return None
+
+
+def extend_review(state,issue,stage,last,slot):
+    """Give the review stage one more turn when its last turn does not end it: that turn gave no verdict, judged
+    an earlier head, or named gates the process has since measured again. Recorded, and at most RERUNS times."""
+    own=review_holder(state,issue)
+    given=own.get("reviewExtensions",[])
+    if not own or not last or last["id"] in given or len(given)>=RERUNS:
+        return False
+    current=own.get("head") or (own.get("publication") or {}).get("head")
+    if not (rerun_owed(state,issue,last,slot) or (last.get("disposition")=="exhausted" and (
+            last.get("head")!=current or own.get("gateRechecked")==last["id"]))):
+        return False
+    turns=dict(own.get("ownerTurns",{}))
+    turns[stage]=turns.get(stage,0)+1
+    own.update(ownerTurns=turns,reviewExtensions=[*given,last["id"]])
+    return True
 
 
 def admit_review(state,issue,stage,cause,epoch,*,slot,evidence):
@@ -27,7 +95,7 @@ def admit_review(state,issue,stage,cause,epoch,*,slot,evidence):
     if (job["job"] != "completed-work-review" or job["state"] == "complete" or not row
             or prepared.get("next") != "review-evidence" or prepared.get("evidence") != evidence
             or (prepared["pr"],prepared["head"]) != (row["pr"],row["head"])
-            or cause != review_cause(prepared)):
+            or cause.split(AGAIN)[0] != review_cause(prepared)):
         raise Refused("delivery review must match the measured Task, PR and head")
     history = state["stages"].get(f"{issue}/{stage}",[])
     for key in history:
@@ -49,8 +117,16 @@ def admit_review(state,issue,stage,cause,epoch,*,slot,evidence):
         raise Refused("commissioned review history required")
     if task.get("active"):
         raise Refused("task still has an active implementation stage")
+    if repair_owed(state,issue):
+        raise Refused("the process is still repairing this Task after its last review")
     if sum(a["stage"] == stage and a["status"] != "settled" for a in state["actions"].values()) >= 3:
         raise Refused("three hourly reviews already admitted")
+    if history:
+        last=state["actions"][history[-1]]
+        extend_review(state,issue,stage,last,slot)
+        if last.get("disposition")=="exhausted" and last["id"] not in review_holder(state,issue).get("reviewExtensions",()):
+            # The stage's last turn stands and the process has no further review of its own to give.
+            raise BudgetExhausted("stage limit reached")
     action = reserve(state,issue,stage,cause,epoch,verified_delivery_head=bool(history))
     action.update(slot=slot,pr=row["pr"],head=row["head"],evidence=evidence)
     return action
@@ -90,7 +166,7 @@ def verify_assessment(packet,action,assessment,outcome):
         qa,exempt,pr = packet["qaGate"],packet["exemptions"],packet["pull"]
         trunk = packet["trunk"]
         if (not results or any(row["result"] != "passed" for row in results) or findings or packet["task"]["criterionProblems"]
-                or hosted_checks_failed(pr) or pr["unresolved"] or pr["draft"] or pr["state"] != "OPEN" or pr["mergeable"] != "MERGEABLE"
+                or hosted_checks_failed(pr) or pr["unresolved"] or pr.get("reviewedHead") is False or pr["draft"] or pr["state"] != "OPEN" or pr["mergeable"] != "MERGEABLE"
                 or (qa["required"] and not qa["passed"]) or (exempt["required"] and not exempt["eligible"])
                 or (trunk["required"] and not trunk["passed"])
                 or packet["provenance"].get("exit",0) != 0

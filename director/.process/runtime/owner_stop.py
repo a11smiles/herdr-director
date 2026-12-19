@@ -10,9 +10,10 @@ import threading
 import time
 
 from .authority import canonical
-from .dispatch import Refused,check_epoch,exhausted_stages,last_turn,refunded_turns
+from .dispatch import Refused,check_epoch,exhausted_stages,last_turn,refunded_turns,turns_used
 from .journal import Conflict
 from .owner_park import post_notice
+from .seat_yield import fault
 
 
 MARK="<!-- process-owner-stop receipt=%s -->"
@@ -83,15 +84,30 @@ def describe(state,issue,task,last,now):
     receipt=last["id"] if last else hashlib.sha256(canonical([state["project"],issue,"owner-stop",state["epoch"]])).hexdigest()
     if gate:
         # The delivery gate has its own Alert, and a hold the owner chose stays until the owner moves the PR.
-        answered=bool(gate.get("ownerAnswer"))
-        reason="you kept the delivery hold" if answered else "the published delivery gate needs your decision: "+str(gate.get("reason"))
-        return dict(stage="completion",resume="completion",receipt=gate.get("digest") or receipt,reason=reason,ask=False,
-                    gate=True,at=now)
+        if gate.get("ownerAnswer"):
+            return dict(stage="completion",resume="completion",receipt=gate.get("digest") or receipt,
+                        reason="you kept the delivery hold",ask=False,gate=True,at=now)
+        held=str(gate.get("held") or gate.get("reason"))
+        from .adjudication import GATE_HELD
+        if held.startswith(GATE_HELD[2]):
+            # The Governor already ruled on this gate and kept the hold: it is not asked the same thing again. What
+            # it ruled on is recorded, so a new kit release or a change of the Task has the gates measured again
+            # (stop_rulings.reexamine), as every other hold that waits for a repair is looked at again.
+            from .stop_rulings import examined
+            return dict(stage="completion",resume="completion",receipt=gate.get("digest") or receipt,ask=False,gate=True,at=now,
+                        process=True,examined=examined(state,issue),
+                        reason="the Governor kept the delivery hold and nobody else is asked: "+held)
+        # A gate the process holds with no route left is the Governor's to rule on (stop_rulings): a ruling that
+        # resumes it gives the spent stages turns and has the gates measured again.
+        return dict(stage="completion",resume="verify-task-completion",receipt=gate.get("digest") or receipt,ask=True,at=now,
+                    reason="its delivery gate is held and the process has no route left: "+str(gate.get("held") or gate.get("reason")))
     if not last:
         reason="automatic plan review used all its turns" if stage=="plan" else "no turn is left to continue it"
     elif last.get("disposition")=="referred-to-owner":
         reason=("the reviewer session ended without a verdict" if last.get("missingVerdict")
-                else f"the {stage} worker referred it without delivering a change")
+                else f"the {stage} worker referred it without delivering a change"
+                +(", as the turn before it did on the same head; that head was reviewed again in between and nothing changed, "
+                  "so no further turn or review is given" if last.get("referralLoop") else ""))
     elif last.get("interruptedEvidence") or task.get("interruptedWorker")==last["id"]:
         reason="the developer session was interrupted on its last turn"
     elif task.get("exhaustedLaunch")==last["id"]:
@@ -104,6 +120,11 @@ def describe(state,issue,task,last,now):
 def refundable(state,issue,task):
     """The rejection that stopped this Task as its stage's last turn although overturned turns are owed back to it."""
     own=task.get("ownerDecision") or {}
+    if own.get("scope") or own.get("scopeHandoff"):
+        # Stopped for a plan scope decision, not by that rejection: the turns the stop left uncounted make the
+        # rejection look refundable, and a refund would end the stop with its scope undecided and review the same
+        # unchanged head once more.
+        return None
     last=stopping_action(state,issue,task)
     if (not last or last["stage"] not in ("conformance","qa") or last.get("disposition")!="exhausted" or not last.get("finding")
             or task.get("gateDecision") or task.get("exhaustedLaunch") or own.get("held") or own.get("waitsOn") or own.get("waitsOnTasks") or own.get("waitsOnFiling") or last_turn(state,last)
@@ -116,7 +137,8 @@ def restore_refunded(state,issue,task,last):
     """Return the Task to its review stage with that turn standing as the ordinary rejection it was."""
     from .reviews import record_stop
     last["disposition"]="revision-required"
-    task.update(stage=last["stage"],active=None)
+    # The Task gave its slot up when it parked: it takes the next free one in its turn, like a resumed Task.
+    task.update(stage=last["stage"],active=None,slotWait=int(time.time()))
     state.get("reviewAssignments",{}).pop(last["id"],None)
     record_stop(state,task,last)
     # A park already told and asked ends here: its Alert goes stale and the team service admits a lead again.
@@ -140,23 +162,45 @@ def forward_or_park(state,issue,task,now):
         task.update(stage=last["stage"],active=None,ownerReopened=[last["id"]])
         state.get("reviewAssignments",{}).pop(last["id"],None)
         return
-    own=task["ownerDecision"]=describe(state,issue,task,last,now)
+    from .convergence import ruling_stop
+    if last and last["stage"]=="development" and last.get("disposition")=="referred-to-owner" and last.get("scopeAsked"):
+        # The referral names files outside the plan and its lead has no decision left for it: the Governor's scope kind.
+        from .scope_amendment import scope_stop
+        own=scope_stop(state,issue,task,last,last["scopeAsked"],now)
+    else:
+        # A loop that used its turns with a review finding open goes to the Governor, never to the owner.
+        own=task["ownerDecision"]=ruling_stop(state,issue,task,last,now) or describe(state,issue,task,last,now)
+    if own.get("ask") and not own.get("governor"):
+        # No stop asks its owner to resume it: the Governor decides how it goes on.
+        from .stop_rulings import task_stop
+        own=task["ownerDecision"]=dict(task_stop(state,issue,task,own,now),noticed=True)
+        if own.get("defect"):
+            own.pop("noticed")
     # The Alert and the notice carry this stop; the Director is not reminded of a Task that has no team.
-    state.get("reviewAssignments",{}).pop(own["receipt"],None)
+    for key in (own["receipt"],own.get("asked")):
+        state.get("reviewAssignments",{}).pop(key,None)
     lead=state["actions"].get(state.get("issueTeams",{}).get(str(issue)))
     if lead and lead["epoch"]==state["epoch"] and lead["status"]!="settled":
         lead.update(status="settled",disposition="owner-decision")
 
 
 def notice(own):
+    if own.get("governor"):
+        from .convergence import notice_lines as ruling_lines
+        return "\n".join([MARK%own["receipt"],"",*ruling_lines(own)])
     if own.get("waitsOn"):
         from .question_hold import notice_lines
         return "\n".join([MARK%own["receipt"],"",*notice_lines(own)])
+    if own.get("verify"):
+        from .operational import notice_lines as verify_lines
+        return "\n".join([MARK%own["receipt"],"",*verify_lines(own)])
     lines=[MARK%own["receipt"],"",f"Product owner: work on this Task stopped at {own['stage']}: {own['reason']}.",
            "The team has been released and its slot went to other work."]
     if own.get("ask"):
         lines.append("Answer the Alert for this Task in Herdr: one answer resumes it with five more turns in each used-up "
                      "stage, the other keeps it parked.")
+    elif own.get("process"):
+        lines.append("No answer is needed.")
     elif own.get("gate"):
         lines.append("The delivery-gate decision for its PR moves it on.")
     return "\n".join(lines)
@@ -172,6 +216,9 @@ def packet(state,issue,task,own):
 
 def question(cfg,store,state,issue,task,own):
     from .alerts import queue_question
+    if own.get("verify"):
+        from .operational import question as verification
+        return verification(cfg,store,state,issue,task,own)
     if own.get("waitsOn"):
         from .question_hold import alert
         return queue_question(cfg,store,state["epoch"],alert(state,issue,task,own),
@@ -189,8 +236,8 @@ def stale(state,rec,details):
     return not parked(task) or details["action"]!="owner-stop/"+str(own.get("receipt"))
 
 
-def resume(state,issue,task):
-    """Return a parked Task to the stage that stopped it, with five more turns in each used-up stage."""
+def resume(state,issue,task,*,grant=5):
+    """Return a parked Task to the stage that stopped it, with `grant` more turns in each used-up stage."""
     own=task.pop("ownerDecision")
     turns=dict(task.get("ownerTurns",{}))
     reopened=[]
@@ -201,17 +248,19 @@ def resume(state,issue,task):
         if last.get("disposition") in STOPPED:
             reopened.append(last["id"])
         if last.get("disposition")=="exhausted" or exhausted_stages(state,task,issue,[stage]):
-            used=len(history)+state.get("nativeReviewCharges",{}).get(key,0)-refunded_turns(state,issue,stage)
+            used=turns_used(state,key)+state.get("nativeReviewCharges",{}).get(key,0)-refunded_turns(state,issue,stage)
             base=task.get("historyBaseline",{}).get("remaining",{}).get(stage,5)
-            turns[stage]=max(turns.get(stage,0),used+5-base)
+            turns[stage]=max(turns.get(stage,0),used+grant-base)
     if turns:
         task["ownerTurns"]=turns
     # A resumed Task waits for the next free team slot, ahead of any newly selected Task.
     kept=[key for key in task.get("ownerReopened",[]) if key not in reopened] if own.get("resume")=="conformance" else []
-    task.update(stage=own.get("resume",own["stage"]),active=None,ownerReopened=[*reopened,*kept],slotWait=int(time.time()))
+    task.update(stage=own.get("resume",own["stage"]),active=None,ownerReopened=[*reopened,*kept],slotWait=int(time.time()),
+                slotResumed=True)
     task.pop("exhaustedLaunch",None)
     task.pop("spentStage",None)
-    state.get("reviewAssignments",{}).pop(own["receipt"],None)
+    for key in (own["receipt"],own.get("asked")):
+        state.get("reviewAssignments",{}).pop(key,None)
     reopen_rejection(state,task)
     recall_team(state,issue)
 
@@ -256,7 +305,12 @@ def apply(state,rec,details,task,answer):
         # The Alert only points at the Question: the recorded answer to the Question is what resumes the Task.
         pass
     elif answer==RESUME:
+        spent=task["ownerDecision"].get("governorSpent")
         resume(state,rec["issue"],task)
+        if spent:
+            # The Governor's turns were spent as well: the owner's answer gives it five more, as it does each stage.
+            turns=dict(task.get("ownerTurns") or {})
+            task["ownerTurns"]=dict(turns,governor=turns.get("governor",0)+5)
     else:
         task["ownerDecision"]["held"]=True
     rec["applied"]=True
@@ -320,7 +374,7 @@ class OwnerStops:
         try:
             self.work()
         except Exception as error:
-            print("Owner decision sweep pending",type(error).__name__," ".join(str(error).split())[:300],file=sys.stderr,flush=True)
+            print("Owner decision sweep pending",fault(error)," ".join(str(error).split())[:300],file=sys.stderr,flush=True)
 
     def sweep(self):
         from .config import project_binding
@@ -333,10 +387,22 @@ class OwnerStops:
         if binding["slug"]!=state["project"]:
             raise Refused("owner decisions belong to another registered checkout")
         advance(self.cfg,self.store,binding,state,self.enabled)
+        from .review_wait import sweep as review_wait
+        review_wait(self.store,self.store.read()[1],self.enabled)
+        from .refused_handoff import sweep as refused_handoffs
+        refused_handoffs(self.cfg,self.store,self.store.read()[1],self.enabled)
+        from .referral import reopen as scope_referrals
+        scope_referrals(self.cfg,self.store,self.store.read()[1],self.enabled)
+        from .scope_amendment import sweep as scope_drafts
+        scope_drafts(self.cfg,self.store,self.store.read()[1],self.enabled)
+        from .operational import tell_verified
+        tell_verified(self.store,binding,self.store.read()[1],self.enabled)
 
 
 def advance(cfg,store,binding,snapshot,enabled,*,post=post_notice,ask=question,clock=time.time):
     """Move every Task at owner-decision one step: forward or park it, post its notice, then queue its Alert."""
+    from .convergence import owed_ruling,reroute,stop_unchanged,unchanged_loop
+    from .stop_rulings import park_review_loop,review_loop,review_words
     changed=False
     for key,task in snapshot.get("tasks",{}).items():
         issue=int(key)
@@ -352,6 +418,21 @@ def advance(cfg,store,binding,snapshot,enabled,*,post=post_notice,ask=question,c
                     summary=summarize(cfg,review)
                     changed|=_write(store,snapshot,enabled,key,task,
                                     lambda state,live:route_spent(state,issue,live,int(clock()),summary))
+                elif (key not in snapshot.get("landedTasks",{}) and task.get("stage") in ("conformance","qa") and not task.get("active")
+                      and unchanged_loop(snapshot,issue,task)):
+                    # Left at a review stage by an earlier release with the same head answered twice: the Governor rules.
+                    def stop(state,live):
+                        found=unchanged_loop(state,issue,live)
+                        if found and live.get("stage") in ("conformance","qa") and not live.get("active"):
+                            stop_unchanged(state,issue,live,found)
+                            forward_or_park(state,issue,live,int(clock()))
+                    changed|=_write(store,snapshot,enabled,key,task,stop)
+                elif key not in snapshot.get("landedTasks",{}) and (review:=review_loop(snapshot,issue,task)):
+                    # QA approved again the unchanged head a delivery review could not verify: no further review of
+                    # that head can differ, so the Governor decides and the seat is given up.
+                    said,correction=review_words(cfg,review)
+                    changed|=_write(store,snapshot,enabled,key,task,
+                                    lambda state,live:park_review_loop(state,issue,live,said,correction,int(clock())))
                 continue
             if task.get("active") or key in snapshot.get("landedTasks",{}):
                 continue
@@ -362,7 +443,14 @@ def advance(cfg,store,binding,snapshot,enabled,*,post=post_notice,ask=question,c
                                 lambda state,live:restore_refunded(state,issue,live,refundable(state,issue,live)))
             elif not own:
                 changed|=_write(store,snapshot,enabled,key,task,lambda state,live:forward_or_park(state,issue,live,int(clock())))
+            elif owed_ruling(snapshot,issue,task,int(clock())):
+                # Parked by a release that asked the owner about a turn budget: the question is withdrawn and the
+                # Governor rules on the open finding.
+                changed|=_write(store,snapshot,enabled,key,task,lambda state,live:reroute(state,issue,live,int(clock())))
             elif not own.get("noticed"):
+                if own.get("defect"):
+                    print(f"Task #{key} has no admissible next step at {own['resume']}: {own['reason']}. "
+                          "This is a defect in the process",file=sys.stderr,flush=True)
                 post(binding,issue,notice(own))
                 changed|=_write(store,snapshot,enabled,key,task,lambda state,live:live["ownerDecision"].update(noticed=True))
             elif own.get("ask") and not own.get("question"):
@@ -371,5 +459,5 @@ def advance(cfg,store,binding,snapshot,enabled,*,post=post_notice,ask=question,c
                     changed|=_write(store,snapshot,enabled,key,task,
                                     lambda state,live:live["ownerDecision"].update(question=asked))
         except (OSError,KeyError,TypeError,ValueError,RuntimeError,subprocess.SubprocessError) as error:
-            print(f"Task #{key} owner decision pending: {type(error).__name__}: {error}",file=sys.stderr,flush=True)
+            print(f"Task #{key} owner decision pending: {fault(error)}: {error}",file=sys.stderr,flush=True)
     return changed

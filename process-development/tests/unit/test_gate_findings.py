@@ -1,4 +1,5 @@
 """Every failed delivery gate of a published Task has an owner; a failed hosted check returns it to development."""
+import contextlib
 import io
 import json
 from pathlib import Path
@@ -173,8 +174,11 @@ class RouteTests(unittest.TestCase):
         thread = dict(thread="T1", path="a.ts", line=3, author="reviewer", body="Leaks the token.")
         changes, _ = routed(state_of(), self.storage, failed=("threads", "reviewed"), threads=[thread], evidence=evidence)
         packet = json.loads(read_plan(self.storage, changes["correction"]))
-        self.assertEqual((packet["gate"], packet["threads"], packet["checks"]), ("threads", [thread], []))
-        self.assertIn("review comments nobody resolved", packet["instruction"])
+        self.assertEqual((packet["gate"], packet["threads"], packet["checks"], packet["numbered"]),
+                         ("threads", [dict(thread, number=1)], [], True))
+        for words in ("review comments nobody resolved", "Thread <number>: corrected", "Thread <number>: not an issue",
+                      "A comment without its line stays open"):
+            self.assertIn(words, packet["instruction"])
         for held in (dict(active="a1"), dict(correction="c"), dict(gateCorrection=dict(digest="d")),
                      dict(publication=dict(pr=587, head="b" * 40)), dict(artifact="other")):
             with self.subTest(held=held):
@@ -197,7 +201,7 @@ class OwnerTests(unittest.TestCase):
         self.storage = Path(directory.name) / "head.pr-evidence"
 
     def test_every_gate_the_completion_check_can_fail_has_a_named_owner(self):
-        packet = dict(pull=dict(checkRollup="ERROR", unresolved=["t"], mergeable="CONFLICTING", reviewedHead=False),
+        packet = dict(pull=dict(checkRollup="ERROR", unresolved=["t"], mergeable="CONFLICTING", reviewedHead=False, draft=True),
                       task=dict(criterionProblems=["x"]), metadata=dict(current=False, valid=False),
                       qaGate=dict(required=True, passed=False), trunk=dict(required=True, passed=False),
                       exemptions=dict(required=True, eligible=False), provenance=dict(exit=1))
@@ -208,6 +212,43 @@ class OwnerTests(unittest.TestCase):
                 self.assertRegex(owner, r"^(development|qa|process|decision): .+\(")
         self.assertEqual({name for name, owner in gates.OWNERS.items() if "gate_findings.route" in owner},
                          set(gates.FINDING_GATES))
+
+    def test_a_draft_with_every_other_gate_met_is_marked_ready_by_the_process_once_and_decided_only_when_refused(self):
+        task = dict(stage="verify-task-completion", active=None, artifact="dev", publication=dict(pr=9, head="h"), prReceipt="r")
+        state = dict(tasks={"7": task}, actions=dict(dev=dict(head="h")))
+        binding, marked, done, said = dict(slug="o/r"), [], set(), io.StringIO()
+        result = dict(next="resolve-task-gates", failed=["draft"], head="h")
+        with contextlib.redirect_stderr(said):
+            first = gates.route(binding, state, 7, self.storage, result, ready=lambda slug, pr: marked.append((slug, pr)), reran=done)
+            again = gates.route(binding, state, 7, self.storage, result, ready=lambda slug, pr: marked.append((slug, pr)), reran=done)
+        self.assertEqual((first, again, marked), ({}, {}, [("o/r", 9)]), "marked once, no journal change, measured again next pass")
+        self.assertEqual(said.getvalue().count("the process marked it ready for review"), 1)
+        seen = {}
+        self.assertIsNone(gates.stalled(state, 7, self.storage, result, seen, 0))
+        self.assertIsNone(gates.stalled(state, 7, self.storage, result, seen, 10 ** 6), "a draft alone is never decided")
+        other = dict(result, failed=["checks", "draft"])
+        self.assertFalse(gates.ready_draft(binding, 7, 9, "h", other, mark=lambda *a: marked.append(a)))
+        self.assertEqual(len(marked), 1, "another failed gate comes first: nothing is marked")
+
+        def refused(slug, pr):
+            raise Refused("the pull request could not be marked ready for review: HTTP 403")
+        held = dict(result)
+        self.assertIsNone(gates.route(binding, state, 7, self.storage, held, ready=refused, reran=set()))
+        gates.stalled(state, 7, self.storage, held, seen, 0)
+        decided = gates.stalled(state, 7, self.storage, held, seen, 10 ** 6)
+        self.assertEqual(decided["stage"], "adjudicate-delivery-gate")
+        self.assertIn("draft (the pull request could not be marked ready for review: HTTP 403)", decided["gateDecision"]["reason"])
+
+    def test_the_ready_write_goes_through_gh_and_names_only_the_tasks_pull_request(self):
+        calls = []
+
+        def run(argv, **kw):
+            calls.append(argv)
+            return SimpleNamespace(returncode=len(calls) - 1, stderr="GraphQL: no\n")
+        gates.mark_ready("o/r", 9, run=run)
+        self.assertEqual(calls, [["gh", "pr", "ready", "9", "--repo", "o/r"]])
+        with self.assertRaisesRegex(Refused, "could not be marked ready for review: GraphQL: no"):
+            gates.mark_ready("o/r", 9, run=run)
 
     def test_gates_no_step_resolves_go_to_a_decision_once_they_stand_unchanged(self):
         state, seen = state_of(), {}
@@ -248,17 +289,28 @@ class OwnerTests(unittest.TestCase):
 
     def test_review_comments_are_resolved_once_the_correction_is_the_published_head(self):
         from kit.runtime.plans import save_bytes
-        digest = save_bytes(self.storage, json.dumps(dict(head=HEAD, threads=[dict(thread="T1"), dict(thread="T2")])).encode())
-        run, fence = Mock(), Mock()
-        waiting = state_of(gateFindings=[digest], resolved=[digest])
-        self.assertIsNone(gates.resolve_threads(dict(slug="o/n"), waiting, 159, self.storage, fence, run=run))
-        published = state_of(gateFindings=[digest], resolved=[digest], publication=dict(pr=587, head="b" * 40))
-        self.assertEqual(gates.resolve_threads(dict(slug="o/n"), published, 159, self.storage, fence, run=run),
-                         dict(threadsResolved=[digest]))
-        self.assertEqual([call.args[0][-1] for call in run.call_args_list], ["id=T1", "id=T2"])
-        self.assertEqual(fence.call_count, 2)
-        done = state_of(gateFindings=[digest], resolved=[digest], threadsResolved=[digest], publication=dict(pr=587, head="b" * 40))
-        self.assertIsNone(gates.resolve_threads(dict(slug="o/n"), done, 159, self.storage, fence, run=run))
+        threads = [dict(thread="T1"), dict(thread="T2"), dict(thread="T3")]
+        digest = save_bytes(self.storage, json.dumps(dict(head=HEAD, threads=threads, numbered=True)).encode())
+        fence, read = Mock(), Mock(return_value=dict(status="behind"))
+        answers = {1: "corrected - the token is redacted", 2: "not an issue - the value is public"}
+        def state(**task):
+            held = state_of(gateFindings=[digest], resolved=[digest], **task)
+            held["stages"] = {"159/development": ["fix"]}
+            held["actions"]["fix"] = dict(gateEvidence=digest, status="settled", disposition="approved", inputHead=HEAD, head="b" * 40)
+            return held
+        with patch("kit.runtime.security_threads.developer_answers", return_value=answers), \
+                patch("kit.runtime.security_threads.resolve_answered", return_value=["T1"]) as resolve:
+            # the correction is not the published head yet
+            self.assertIsNone(gates.resolve_threads(dict(slug="o/n"), state(), 159, self.storage, fence, read=read))
+            resolve.assert_not_called()
+            published = state(publication=dict(pr=587, head="b" * 40))
+            self.assertEqual(gates.resolve_threads(dict(slug="o/n"), published, 159, self.storage, fence, read=read),
+                             dict(threadsResolved=[digest]))
+            # the comments go to the answer writer with the developer's lines; conformance has not confirmed the reason
+            self.assertEqual((resolve.call_args.args[1:5], resolve.call_args.kwargs["confirmed"]),
+                             ((587, "b" * 40, threads, answers), False))
+            done = state(threadsResolved=[digest], publication=dict(pr=587, head="b" * 40))
+            self.assertIsNone(gates.resolve_threads(dict(slug="o/n"), done, 159, self.storage, fence, read=read))
 
 
 class PublicationTests(unittest.TestCase):
@@ -364,9 +416,32 @@ class PublicationTests(unittest.TestCase):
         self.assertEqual(changes, dict(completionCheck=failed))
         self.assertIn("Task #159 failed gates pending Refused GitHub Project inventory unavailable", err)
         said.assert_not_called()
-        changes, route, stalled, _, _ = self.changes(dict(next="await-task-checks", head=HEAD, checks=["verify"]))
+        waiting = dict(next="await-task-checks", head=HEAD, checks=["verify"])
+        changes, route, stalled, _, _ = self.changes(waiting)
+        self.assertEqual(changes, dict(completionCheck=waiting))
+        stalled.assert_called_once()  # a wait has no ender of its own: the gate pass bounds it (gate_findings.unended)
+        changes, route, stalled, _, _ = self.changes(dict(next="complete", head=HEAD))
         route.assert_not_called()
         stalled.assert_not_called()
+
+
+class FencedWrites(unittest.TestCase):
+    def test_the_publication_marks_a_draft_ready_only_behind_its_fence(self):
+        from pathlib import Path
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from kit.runtime import task_publication as tp
+        order = []
+        turn = SimpleNamespace(witness=Path("/w/head"), binding=dict(slug="o/r"), state={}, issue=7, key="7",
+                               fence=lambda: order.append("fence"))
+        service = SimpleNamespace(reruns=set(), stalled={}, held={})
+        def route(binding, state, issue, storage, result, *, rerun, reran, ready):
+            ready("o/r", 9)
+            return dict(stage="verify-task-completion")
+        with patch.object(tp.gate_findings, "route", route), \
+                patch.object(tp.gate_findings, "mark_ready", lambda slug, pr: order.append(("ready", slug, pr))):
+            tp.TaskPublication._gate_findings(service, turn, dict(failed=["draft"]))
+        self.assertEqual(order, ["fence", ("ready", "o/r", 9)])
 
 
 if __name__ == "__main__":

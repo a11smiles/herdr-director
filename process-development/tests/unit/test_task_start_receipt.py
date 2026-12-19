@@ -1,4 +1,6 @@
+import runtime_loaded  # noqa: F401  (before anything here replaces a runtime name)
 import contextlib
+import io
 import json
 from pathlib import Path
 import subprocess
@@ -52,12 +54,25 @@ class TaskStartReceiptTests(unittest.TestCase):
                 return subprocess.CompletedProcess(args,0,json.dumps(dict(branch="issue-3-record")),"")
             self.fence.assert_called_once()
             calls.append(args)
+            named.append(kwargs["env"]["PROCESS_PARKED_TASKS"])
             return subprocess.CompletedProcess(args,0,b"status applied",b"")
+        # 15:16Z: ten Tasks were In Progress on the board and four of them were parked for their owner or held; the
+        # start of a new Task was refused by the cap although only six held or would take a seat.
+        named=[]
+        self.state["tasks"].update({"157":dict(stage="owner-decision",active=None,ownerDecision=dict(reason="Task #601 blocks it")),
+                                    "341":dict(stage="owner-decision",active=None,ownerDecision=dict(waitsOn=[695])),
+                                    "343":dict(stage="owner-decision",active="out",ownerDecision=dict(question="q")),
+                                    "348":dict(stage="owner-decision",active=None,ownerDecision=dict(question="q")),
+                                    "350":dict(stage="development",active=None)})
+        self.state.setdefault("landedTasks",{})["348"]=dict(status="verified-by-owner")
         with patch("kit.runtime.task_start.review_checkout",return_value=contextlib.nullcontext(self.binding)), \
              patch("kit.runtime.task_start.git"), patch("kit.runtime.task_start.registered_program",side_effect=lambda _,k:programs[k]), \
-             patch("kit.runtime.task_start.subprocess.run",side_effect=run):
+             patch("kit.runtime.task_start.subprocess.run",side_effect=run), \
+             contextlib.redirect_stderr(io.StringIO()) as said:
             result=self.start(status)
         self.assertEqual(calls,[[programs["startTask"],"--start-task","3"]])
+        self.assertEqual(named,["157,341"],"a turn out, a landed Task and a Task at work are counted as before")
+        self.assertIn("Task #3 started; the In Progress cap did not count #157, #341: each is parked", said.getvalue())
         status.assert_called_once_with(self.binding,3)
         self.assertEqual((result["receipt"],result["status"]),("signed-history","In Progress"))
         self.assertEqual((self.logs/result["log"]).read_bytes(),b"status applied\n")

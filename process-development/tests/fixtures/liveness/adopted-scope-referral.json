@@ -1,0 +1,759 @@
+{
+ "actions": {
+  "07db0cf08b0585c218579739796f4a25b46c531a1cdcc0334b385e257d2585fb": {
+   "acknowledgedAt": 1797646554,
+   "architectRequest": {
+    "lead": "5b76ba2ec2b47032b665ad2fed01412443183fcb4e2c45bbeae1e3c0121a0083",
+    "nonce": "6cfef08f-26a0-493b-b086-f4876d86536b"
+   },
+   "assessment": "bc4e1e55761fc21094879cbfd8004880a27a1f3d5892a084b5547836377b0f32",
+   "cause": "existing-pr-qa/b9f41875e36ead8df0866e080076eb49412ed5c924fa474f2d3010165c359cba",
+   "criteria": [
+    "criterion 1",
+    "criterion 2"
+   ],
+   "disposition": "approved",
+   "epoch": 11,
+   "existingPr": 461,
+   "id": "07db0cf08b0585c218579739796f4a25b46c531a1cdcc0334b385e257d2585fb",
+   "inputHead": "dac983210d70e61ddff0a10665552d66ca81de7d",
+   "issue": 451,
+   "ordinal": 1,
+   "reservedAt": 1797646495,
+   "sendClaimedAt": 1797646498,
+   "settledAt": 1797646642,
+   "stage": "qa",
+   "status": "settled",
+   "terminal": "t513",
+   "transport": "send-claimed"
+  },
+  "245eebddc173a48abbd4a185ca8cfe03d436ac4c648bd651c9603248c6a8bfcf": {
+   "acknowledgedAt": 1797649291,
+   "assessment": "8a142a71276a43ad6d8fa37a869d5e50e7d5328f60a3d8454c3dd257f212b3f4",
+   "cause": "f31d792990226ad8b5a0f85d692ede2863529a90fcbc91da3076de1f201ef07d",
+   "disposition": "approved",
+   "epoch": 11,
+   "evidence": "f37924cc384be98c661dc6fd0743f2033d86792ba3e9a45035f66b2b1e14e801",
+   "id": "245eebddc173a48abbd4a185ca8cfe03d436ac4c648bd651c9603248c6a8bfcf",
+   "issue": 451,
+   "ordinal": 1,
+   "reservedAt": 1797649243,
+   "sendClaimedAt": 1797649249,
+   "settledAt": 1797649294,
+   "stage": "backlog-filing",
+   "status": "settled",
+   "terminal": "t51f",
+   "transport": "send-claimed"
+  },
+  "2a6aa70bf75bf65771671c09737f58c7e3278fca4fd724852830f1cfac44bd96": {
+   "acknowledgedAt": 1797652781,
+   "approvedRepairFiles": [
+    "apps/mobile",
+    "apps/mobile/App.tsx",
+    "apps/mobile/src/push/register.test.ts",
+    "apps/mobile/src/push/register.ts"
+   ],
+   "architectRequest": {
+    "lead": "466e0b908d7d488ca4e64577edbb8c85967170103066ea60ac0627fa519c066c",
+    "nonce": "cd5fd158-1976-41a3-b62d-dc5b29f80a7f"
+   },
+   "cause": "qa-correction/917613c493eaea352dbf27d8acee474faea957fd58eef30bb7945f655b7bc6e9",
+   "criteria": [
+    "criterion 1",
+    "criterion 2"
+   ],
+   "deliveryLane": "Standard",
+   "disposition": "referred-to-owner",
+   "epoch": 11,
+   "id": "2a6aa70bf75bf65771671c09737f58c7e3278fca4fd724852830f1cfac44bd96",
+   "inputHead": "4e9ed416c461e69d033e0206ff4380954ebc0aa8",
+   "issue": 451,
+   "ordinal": 7,
+   "qaRejection": "917613c493eaea352dbf27d8acee474faea957fd58eef30bb7945f655b7bc6e9",
+   "repairFiles": [
+    "apps/mobile",
+    "apps/mobile/App.tsx",
+    "apps/mobile/src/push/register.test.ts",
+    "apps/mobile/src/push/register.ts"
+   ],
+   "repairPr": 461,
+   "reservedAt": 1797652760,
+   "sendClaimedAt": 1797652763,
+   "settledAt": 1797652813,
+   "stage": "development",
+   "status": "settled",
+   "terminal": "t523",
+   "transport": "send-claimed"
+  },
+  "359b1db2650a018af24967022547bd2e6c6918c972da73af05b0875c4365da4b": {
+   "acknowledgedAt": 1797649641,
+   "approvedRepairFiles": [
+    "apps/mobile",
+    "apps/mobile/App.tsx",
+    "apps/mobile/src/push/register.test.ts",
+    "apps/mobile/src/push/register.ts"
+   ],
+   "architectRequest": {
+    "lead": "b074eea4ff0662f3288b804003cf9bbbf4322e905f8fc0ff33eac0ee35782a58",
+    "nonce": "619b5661-817a-4861-9d9f-06eaed762deb"
+   },
+   "attribution": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+   "cause": "repair-recovery/b1e01d1a6fc36603eef63a61239648a8d9836299051b21d820f18b6604eacdd4",
+   "criteria": [
+    "criterion 1",
+    "criterion 2"
+   ],
+   "deliveryLane": "Standard",
+   "disposition": "approved",
+   "epoch": 11,
+   "head": "34c2283f8b8d69d42bfb54e324115c935755d195",
+   "id": "359b1db2650a018af24967022547bd2e6c6918c972da73af05b0875c4365da4b",
+   "inputHead": "116c1b16cca6a585cfb5965c256f770a5836cbef",
+   "issue": 451,
+   "ordinal": 4,
+   "repairFiles": [
+    "apps/mobile",
+    "apps/mobile/App.tsx",
+    "apps/mobile/src/push/register.test.ts",
+    "apps/mobile/src/push/register.ts"
+   ],
+   "repairPr": 461,
+   "repairPublication": "published",
+   "reservedAt": 1797649621,
+   "sendClaimedAt": 1797649624,
+   "settledAt": 1797650248,
+   "stage": "development",
+   "status": "settled",
+   "terminal": "t51j",
+   "threadRejection": "5681783142914ddef8e8beac73bbb100f3d9dc17f0f04425cdfc37ab849a44a2",
+   "threadsChecked": false,
+   "threadsClosed": [
+    "PRRT_kwDOWBses87GaPY8",
+    "PRRT_kwDOWBses87GaPZR"
+   ],
+   "threadsResolved": [
+    "PRRT_kwDOWBses87GaPY8",
+    "PRRT_kwDOWBses87GaPZR"
+   ],
+   "transport": "send-claimed"
+  },
+  "3905d00b0557ab408e7673c24840ce7c979286fd104a17f9099e3a70ad5321ce": {
+   "acknowledgedAt": 1797645788,
+   "approvedRepairFiles": [
+    "apps/mobile",
+    "apps/mobile/App.tsx",
+    "apps/mobile/src/push/register.test.ts",
+    "apps/mobile/src/push/register.ts"
+   ],
+   "architectRequest": {
+    "lead": "5b76ba2ec2b47032b665ad2fed01412443183fcb4e2c45bbeae1e3c0121a0083",
+    "nonce": "a3a71827-aab9-4f38-8a2e-ac9613aa6abf"
+   },
+   "attribution": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+   "baseMerge": {
+    "base": "c958efabda7f085b37381555a20bfa7e9d11785f",
+    "files": [
+     "apps/mobile/src/push/register.test.ts"
+    ],
+    "head": "cb7b125417272c77ef041f8ab19fddd770ca9727",
+    "merge": "9f9283634c51e8d00f1c33dab7e3a5630887bfd2"
+   },
+   "cause": "base-merge/cb7b125417272c77ef041f8ab19fddd770ca9727/c958efabda7f085b37381555a20bfa7e9d11785f",
+   "criteria": [
+    "criterion 1",
+    "criterion 2"
+   ],
+   "deliveryLane": "Standard",
+   "disposition": "approved",
+   "epoch": 11,
+   "head": "dac983210d70e61ddff0a10665552d66ca81de7d",
+   "id": "3905d00b0557ab408e7673c24840ce7c979286fd104a17f9099e3a70ad5321ce",
+   "inputHead": "cb7b125417272c77ef041f8ab19fddd770ca9727",
+   "issue": 451,
+   "ordinal": 1,
+   "repairFiles": [
+    "apps/mobile",
+    "apps/mobile/App.tsx",
+    "apps/mobile/src/push/register.test.ts",
+    "apps/mobile/src/push/register.ts"
+   ],
+   "repairPr": 461,
+   "repairPublication": "published",
+   "reservedAt": 1797645750,
+   "sendClaimedAt": 1797645761,
+   "settledAt": 1797645918,
+   "stage": "development",
+   "status": "settled",
+   "terminal": "t511",
+   "transport": "send-claimed"
+  },
+  "3bdc23c49de749b1f20b1aa236403e65ffa335dc18b123fc6f7470c032b9a0e0": {
+   "assignedAgent": {
+    "harness": "claude",
+    "model": "claude-opus-5-5"
+   },
+   "cause": "d961c01c283e871f1aab1b32b1873299e596d178acab94c933150901f2f0451e",
+   "diagnostic": {
+    "boundary": "proposed_route",
+    "kind": "validation"
+   },
+   "disposition": "referred-to-owner",
+   "epoch": 11,
+   "failure": "governor-invocation",
+   "id": "3bdc23c49de749b1f20b1aa236403e65ffa335dc18b123fc6f7470c032b9a0e0",
+   "issue": 451,
+   "ordinal": 3,
+   "stage": "governor",
+   "status": "settled"
+  },
+  "3f4b6dfcd4860ad3e85696c0ed9a781f32c4b80e4f096855e4b394e2934def9b": {
+   "acknowledgedAt": 1797650293,
+   "assessment": "8bffe49196f5c5062655678ff979666ad1be9b0cabdc19c1c5d57a047bdfeff5",
+   "cause": "0a5051bb5541adaed1626edd66ca58b53b02c8f065aaa51becc6f1274c97a736",
+   "disposition": "approved",
+   "epoch": 11,
+   "evidence": "72fffc88b7fdcb963b2b109b4284e664c566fa080c49afd529315243b1143178",
+   "id": "3f4b6dfcd4860ad3e85696c0ed9a781f32c4b80e4f096855e4b394e2934def9b",
+   "issue": 451,
+   "ordinal": 1,
+   "reservedAt": 1797650256,
+   "sendClaimedAt": 1797650260,
+   "settledAt": 1797650297,
+   "stage": "backlog-filing",
+   "status": "settled",
+   "terminal": "t51m",
+   "transport": "send-claimed"
+  },
+  "466e0b908d7d488ca4e64577edbb8c85967170103066ea60ac0627fa519c066c": {
+   "acknowledgedAt": 1797651274,
+   "assignedAgent": {
+    "harness": "claude",
+    "model": "claude-opus-5-5"
+   },
+   "cause": "issue-assignment",
+   "disposition": "owner-decision",
+   "epoch": 11,
+   "id": "466e0b908d7d488ca4e64577edbb8c85967170103066ea60ac0627fa519c066c",
+   "idleReminders": {
+    "at": 1797652365,
+    "count": 1,
+    "step": "5ea42ec16776972d"
+   },
+   "issue": 451,
+   "ordinal": 1,
+   "reservedAt": 1797651254,
+   "sendClaimedAt": 1797651259,
+   "stage": "issue-team",
+   "status": "settled",
+   "terminal": "t51t",
+   "transport": "send-claimed"
+  },
+  "5b76ba2ec2b47032b665ad2fed01412443183fcb4e2c45bbeae1e3c0121a0083": {
+   "acknowledgedAt": 1797645722,
+   "assignedAgent": {
+    "harness": "claude",
+    "model": "claude-opus-5-5"
+   },
+   "cause": "issue-assignment",
+   "disposition": "owner-decision",
+   "epoch": 11,
+   "id": "5b76ba2ec2b47032b665ad2fed01412443183fcb4e2c45bbeae1e3c0121a0083",
+   "idleReminders": {
+    "at": 1797646358,
+    "count": 1,
+    "step": "5ea42ec16776972d"
+   },
+   "issue": 451,
+   "ordinal": 1,
+   "reservedAt": 1797645700,
+   "sendClaimedAt": 1797645703,
+   "stage": "issue-team",
+   "status": "settled",
+   "terminal": "t50z",
+   "transport": "send-claimed"
+  },
+  "72eb8118e7e06359925555c8849f7c85269a31a5590f29c6ee4f9e46e599628e": {
+   "acknowledgedAt": 1797653972,
+   "assignedAgent": {
+    "harness": "claude",
+    "model": "claude-opus-5-5"
+   },
+   "cause": "issue-assignment",
+   "epoch": 11,
+   "id": "72eb8118e7e06359925555c8849f7c85269a31a5590f29c6ee4f9e46e599628e",
+   "issue": 451,
+   "ordinal": 1,
+   "reservedAt": 1797653948,
+   "sendClaimedAt": 1797653954,
+   "stage": "issue-team",
+   "status": "acknowledged",
+   "terminal": "t52b",
+   "transport": "send-claimed"
+  },
+  "776504b9ff607a17d657e5b76f5c8f539eb8813a299b7329fd9075c2c6f744b7": {
+   "assignedAgent": {
+    "harness": "claude",
+    "model": "claude-opus-5-5"
+   },
+   "cause": "42e792758300a580f8a58c9484a8ee9609760de8a64a37cd68f8414b6c73e3da",
+   "disposition": "approved",
+   "epoch": 11,
+   "evidence": "9e9fea1395e6f7c7c97b22798c2af48d2809243325290657390e20dde8942a94",
+   "id": "776504b9ff607a17d657e5b76f5c8f539eb8813a299b7329fd9075c2c6f744b7",
+   "issue": 451,
+   "ordinal": 2,
+   "stage": "governor",
+   "status": "settled",
+   "terminal": "governor-executor"
+  },
+  "8299cf955f1d3df2d8e7250c487b3096d4edcceb65593a05a9aa80816a180bc8": {
+   "acknowledgedAt": 1797650801,
+   "approvedRepairFiles": [
+    "apps/mobile",
+    "apps/mobile/App.tsx",
+    "apps/mobile/src/push/register.test.ts",
+    "apps/mobile/src/push/register.ts"
+   ],
+   "architectRequest": {
+    "lead": "b074eea4ff0662f3288b804003cf9bbbf4322e905f8fc0ff33eac0ee35782a58",
+    "nonce": "65e00fc41cef505d0dcfdc70bc7e62fa"
+   },
+   "cause": "thread-correction/34c2283f8b8d69d42bfb54e324115c935755d195",
+   "criteria": [
+    "criterion 1",
+    "criterion 2"
+   ],
+   "deliveryLane": "Standard",
+   "disposition": "referred-to-owner",
+   "epoch": 11,
+   "id": "8299cf955f1d3df2d8e7250c487b3096d4edcceb65593a05a9aa80816a180bc8",
+   "inputHead": "34c2283f8b8d69d42bfb54e324115c935755d195",
+   "issue": 451,
+   "ordinal": 5,
+   "repairFiles": [
+    "apps/mobile",
+    "apps/mobile/App.tsx",
+    "apps/mobile/src/push/register.test.ts",
+    "apps/mobile/src/push/register.ts"
+   ],
+   "repairPr": 461,
+   "reservedAt": 1797650780,
+   "sendClaimedAt": 1797650783,
+   "settledAt": 1797651081,
+   "stage": "development",
+   "status": "settled",
+   "terminal": "t51q",
+   "threadRejection": "6bb968ae522f3a77f35b9781e2127458284c0dcf02d721c9d611774626122ee8",
+   "transport": "send-claimed"
+  },
+  "86553af196470c250fa0efc3b73943280723481bfe4ba8b29204cb4d0ae204eb": {
+   "acknowledgedAt": 1797647493,
+   "approvedRepairFiles": [
+    "apps/mobile",
+    "apps/mobile/App.tsx",
+    "apps/mobile/src/push/register.test.ts",
+    "apps/mobile/src/push/register.ts"
+   ],
+   "architectRequest": {
+    "lead": "5b76ba2ec2b47032b665ad2fed01412443183fcb4e2c45bbeae1e3c0121a0083",
+    "nonce": "f3b7cbfb55cacb135d4269e827c62650"
+   },
+   "attribution": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+   "cause": "thread-correction/dac983210d70e61ddff0a10665552d66ca81de7d",
+   "criteria": [
+    "criterion 1",
+    "criterion 2"
+   ],
+   "deliveryLane": "Standard",
+   "disposition": "approved",
+   "epoch": 11,
+   "head": "116c1b16cca6a585cfb5965c256f770a5836cbef",
+   "id": "86553af196470c250fa0efc3b73943280723481bfe4ba8b29204cb4d0ae204eb",
+   "inputHead": "dac983210d70e61ddff0a10665552d66ca81de7d",
+   "issue": 451,
+   "ordinal": 2,
+   "repairFiles": [
+    "apps/mobile",
+    "apps/mobile/App.tsx",
+    "apps/mobile/src/push/register.test.ts",
+    "apps/mobile/src/push/register.ts"
+   ],
+   "repairPr": 461,
+   "repairPublication": "published",
+   "reservedAt": 1797647459,
+   "sendClaimedAt": 1797647463,
+   "settledAt": 1797648007,
+   "stage": "development",
+   "status": "settled",
+   "terminal": "t518",
+   "threadRejection": "0bd4156f86f9b055a06214b8e9157c8ecfdb0b515dd29b2593583710025021b6",
+   "threadsChecked": false,
+   "threadsClosed": [
+    "PRRT_kwDOWBses87GZ93E"
+   ],
+   "threadsResolved": [
+    "PRRT_kwDOWBses87GZ93E"
+   ],
+   "transport": "send-claimed"
+  },
+  "866e86faaaa26123b3191c60f523e459c115ea2a1c95f2d73ec6945e0bfa1ab5": {
+   "assignedAgent": {
+    "harness": "claude",
+    "model": "claude-opus-5-5"
+   },
+   "cause": "a62843935fb3fba80ab032be6297ae0d5536064fc4bad41f1215a72a65bf0ba7",
+   "disposition": "approved",
+   "epoch": 11,
+   "evidence": "d193cc4bcf885f051fa902ef363ee5c06fe11c58eb2787442e1cfba7f0f03e7e",
+   "id": "866e86faaaa26123b3191c60f523e459c115ea2a1c95f2d73ec6945e0bfa1ab5",
+   "issue": 451,
+   "ordinal": 1,
+   "stage": "governor",
+   "status": "settled",
+   "terminal": "governor-executor"
+  },
+  "8fca1860f98fd7d26507160ba81d44d24364067e8e96ed075f99374fa32c3d20": {
+   "assignedAgent": {
+    "harness": "claude",
+    "model": "claude-opus-5-5"
+   },
+   "cause": "ea75618de43adfa27e9bdb7678b41523979cf1d567fe336f04d463e792874ac8",
+   "disposition": "approved",
+   "epoch": 11,
+   "evidence": "46fbb6f18532fd50c7536783a8c3534e4254fdc690f9eedb1ef221c334aa3074",
+   "id": "8fca1860f98fd7d26507160ba81d44d24364067e8e96ed075f99374fa32c3d20",
+   "issue": 451,
+   "ordinal": 4,
+   "stage": "governor",
+   "status": "settled",
+   "terminal": "governor-executor"
+  },
+  "917613c493eaea352dbf27d8acee474faea957fd58eef30bb7945f655b7bc6e9": {
+   "acknowledgedAt": 1797652640,
+   "architectRequest": {
+    "lead": "466e0b908d7d488ca4e64577edbb8c85967170103066ea60ac0627fa519c066c",
+    "nonce": "ace09e28-61eb-4209-8188-73a003ac5e43"
+   },
+   "assessment": "e4de14e4f63c5e0a82ed0a8533047077ba258d770f7ef37224041d2791f05dfa",
+   "cause": "existing-pr-qa/fe5ef8204ee26ddb031e6a0b18cd836ce4102fd16c62265ad00cc812d55cdf27",
+   "criteria": [
+    "criterion 1",
+    "criterion 2"
+   ],
+   "disposition": "revision-required",
+   "epoch": 11,
+   "existingPr": 461,
+   "id": "917613c493eaea352dbf27d8acee474faea957fd58eef30bb7945f655b7bc6e9",
+   "inputHead": "4e9ed416c461e69d033e0206ff4380954ebc0aa8",
+   "issue": 451,
+   "ordinal": 2,
+   "qaFollowup": "repair",
+   "reservedAt": 1797652583,
+   "sendClaimedAt": 1797652589,
+   "settledAt": 1797652740,
+   "stage": "qa",
+   "status": "settled",
+   "terminal": "t522",
+   "transport": "send-claimed"
+  },
+  "9edc66db1bec61c414dd135d4cf37cabc6899eabd5ea62b4f6265e563c79a915": {
+   "acknowledgedAt": 1797651778,
+   "approvedRepairFiles": [
+    "apps/mobile",
+    "apps/mobile/App.tsx",
+    "apps/mobile/src/push/register.test.ts",
+    "apps/mobile/src/push/register.ts"
+   ],
+   "architectRequest": {
+    "lead": "466e0b908d7d488ca4e64577edbb8c85967170103066ea60ac0627fa519c066c",
+    "nonce": "8e91a779751d2856f591230684f7c98a"
+   },
+   "attribution": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+   "cause": "repair-recovery/8299cf955f1d3df2d8e7250c487b3096d4edcceb65593a05a9aa80816a180bc8",
+   "criteria": [
+    "criterion 1",
+    "criterion 2"
+   ],
+   "deliveryLane": "Standard",
+   "disposition": "approved",
+   "epoch": 11,
+   "head": "4e9ed416c461e69d033e0206ff4380954ebc0aa8",
+   "id": "9edc66db1bec61c414dd135d4cf37cabc6899eabd5ea62b4f6265e563c79a915",
+   "inputHead": "34c2283f8b8d69d42bfb54e324115c935755d195",
+   "issue": 451,
+   "ordinal": 6,
+   "repairFiles": [
+    "apps/mobile",
+    "apps/mobile/App.tsx",
+    "apps/mobile/src/push/register.test.ts",
+    "apps/mobile/src/push/register.ts"
+   ],
+   "repairPr": 461,
+   "repairPublication": "published",
+   "reservedAt": 1797651760,
+   "sendClaimedAt": 1797651763,
+   "settledAt": 1797651975,
+   "stage": "development",
+   "status": "settled",
+   "terminal": "t51w",
+   "threadRejection": "6bb968ae522f3a77f35b9781e2127458284c0dcf02d721c9d611774626122ee8",
+   "threadsChecked": false,
+   "threadsClosed": [
+    "PRRT_kwDOWBses87GanZ4"
+   ],
+   "transport": "send-claimed"
+  },
+  "a38b3ad95c96aae3bce01486acbdc3738595b5968f43789edbc4a5345aa072ef": {
+   "acknowledgedAt": 1797651140,
+   "assessment": "76ac97b685efe34acff0f0de8ba4f158c17fe3b5260c472860e20a3f9c47fa03",
+   "cause": "2007e7fda941037da8827a271fa956ca04eec40dc3d95c3b05cdae22cee6bab1",
+   "disposition": "approved",
+   "epoch": 11,
+   "evidence": "1b97ff2dc63d809149edd95c9247ba9b3a6c6c3c15e20c080be4143072582bfe",
+   "id": "a38b3ad95c96aae3bce01486acbdc3738595b5968f43789edbc4a5345aa072ef",
+   "issue": 451,
+   "ordinal": 1,
+   "reservedAt": 1797651115,
+   "sendClaimedAt": 1797651122,
+   "settledAt": 1797651143,
+   "stage": "backlog-filing",
+   "status": "settled",
+   "terminal": "t51s",
+   "transport": "send-claimed"
+  },
+  "a673aac4bf700f7127c2001c6ea381b90f8b0f4cc6c8ee616f8c1283860d850c": {
+   "acknowledgedAt": 1797652030,
+   "assessment": "0a53ac1a028d1e55a26b8cc8bd8311746f55c472794f6e98b5428fdf4734b715",
+   "cause": "08523d0ecde2f05692feb9347cde7b32ebfa804987d58f18f88bde99cd5b7875",
+   "disposition": "approved",
+   "epoch": 11,
+   "evidence": "bc120c57b78a69177576b54b6dcb74766d36e01a5ef8740f27ed9a7ebb55baff",
+   "id": "a673aac4bf700f7127c2001c6ea381b90f8b0f4cc6c8ee616f8c1283860d850c",
+   "issue": 451,
+   "ordinal": 1,
+   "reservedAt": 1797652003,
+   "sendClaimedAt": 1797652011,
+   "settledAt": 1797652033,
+   "stage": "backlog-filing",
+   "status": "settled",
+   "terminal": "t51z",
+   "transport": "send-claimed"
+  },
+  "b074eea4ff0662f3288b804003cf9bbbf4322e905f8fc0ff33eac0ee35782a58": {
+   "acknowledgedAt": 1797649597,
+   "assignedAgent": {
+    "harness": "claude",
+    "model": "claude-opus-5-5"
+   },
+   "cause": "issue-assignment",
+   "disposition": "owner-decision",
+   "epoch": 11,
+   "id": "b074eea4ff0662f3288b804003cf9bbbf4322e905f8fc0ff33eac0ee35782a58",
+   "idleReminders": {
+    "at": 1797650646,
+    "count": 1,
+    "step": "5ea42ec16776972d"
+   },
+   "issue": 451,
+   "ordinal": 1,
+   "reservedAt": 1797649579,
+   "sendClaimedAt": 1797649583,
+   "stage": "issue-team",
+   "status": "settled",
+   "terminal": "t51h",
+   "transport": "send-claimed"
+  },
+  "b1e01d1a6fc36603eef63a61239648a8d9836299051b21d820f18b6604eacdd4": {
+   "acknowledgedAt": 1797649128,
+   "approvedRepairFiles": [
+    "apps/mobile",
+    "apps/mobile/App.tsx",
+    "apps/mobile/src/push/register.test.ts",
+    "apps/mobile/src/push/register.ts"
+   ],
+   "architectRequest": {
+    "lead": "5b76ba2ec2b47032b665ad2fed01412443183fcb4e2c45bbeae1e3c0121a0083",
+    "nonce": "9f7ef9a0f241481a6a807b287b413145"
+   },
+   "cause": "thread-correction/116c1b16cca6a585cfb5965c256f770a5836cbef",
+   "criteria": [
+    "criterion 1",
+    "criterion 2"
+   ],
+   "deliveryLane": "Standard",
+   "disposition": "referred-to-owner",
+   "epoch": 11,
+   "id": "b1e01d1a6fc36603eef63a61239648a8d9836299051b21d820f18b6604eacdd4",
+   "inputHead": "116c1b16cca6a585cfb5965c256f770a5836cbef",
+   "issue": 451,
+   "ordinal": 3,
+   "repairFiles": [
+    "apps/mobile",
+    "apps/mobile/App.tsx",
+    "apps/mobile/src/push/register.test.ts",
+    "apps/mobile/src/push/register.ts"
+   ],
+   "repairPr": 461,
+   "reservedAt": 1797649091,
+   "sendClaimedAt": 1797649094,
+   "settledAt": 1797649228,
+   "stage": "development",
+   "status": "settled",
+   "terminal": "t51d",
+   "threadRejection": "5681783142914ddef8e8beac73bbb100f3d9dc17f0f04425cdfc37ab849a44a2",
+   "transport": "send-claimed"
+  }
+ },
+ "epoch": 11,
+ "fileWaits": {},
+ "issueTeams": {
+  "451": "72eb8118e7e06359925555c8849f7c85269a31a5590f29c6ee4f9e46e599628e"
+ },
+ "landedTasks": {},
+ "migrationInventory": {
+  "451": {
+   "criteriaDigest": "a47d60450efc33c437a0f96d5523319760c79a76e983be3599f9fddbb0d17eea",
+   "delivery": {
+    "checks": "SUCCESS",
+    "draft": false,
+    "mergeable": "MERGEABLE",
+    "missingQa": [],
+    "openThreads": 2,
+    "qaWithoutExactHead": [
+     1,
+     2
+    ],
+    "reviewedHead": true
+   },
+   "evidence": "a0a4c76746100dde16b4a8df4965fc12bc1e9bc9af763d229082ba79afb9d8a3",
+   "governorBinding": {
+    "at": 1797653539,
+    "case": "stop/pr/461-4e9ed416c461e69d033e0206ff4380954ebc0aa8/3",
+    "head": "4e9ed416c461e69d033e0206ff4380954ebc0aa8",
+    "statement": "(removed)"
+   },
+   "governorRulings": [
+    {
+     "at": 1797649277,
+     "case": "stop/pr/461-116c1b16cca6a585cfb5965c256f770a5836cbef/0",
+     "choice": "resume-with-turns",
+     "criterion": "(removed)",
+     "ran": 4,
+     "stage": "stop",
+     "statement": "(removed)"
+    },
+    {
+     "at": 1797651107,
+     "case": "stop/pr/461-34c2283f8b8d69d42bfb54e324115c935755d195/1",
+     "choice": "resume-with-turns",
+     "criterion": "(removed)",
+     "ran": 6,
+     "stage": "stop",
+     "statement": "(removed)"
+    },
+    {
+     "at": 1797652913,
+     "case": "stop/pr/461-4e9ed416c461e69d033e0206ff4380954ebc0aa8/2",
+     "ran": 9,
+     "reason": "governor invocation failed",
+     "stage": "stop"
+    },
+    {
+     "at": 1797653539,
+     "case": "stop/pr/461-4e9ed416c461e69d033e0206ff4380954ebc0aa8/3",
+     "choice": "resume-with-turns",
+     "criterion": "(removed)",
+     "ran": 9,
+     "stage": "stop",
+     "statement": "(removed)"
+    }
+   ],
+   "head": "4e9ed416c461e69d033e0206ff4380954ebc0aa8",
+   "minimumSpent": {
+    "conformance": 0,
+    "plan": 0
+   },
+   "next": "resume-existing-pr",
+   "observedAt": 1797653925,
+   "ownerTurns": {
+    "development": 3
+   },
+   "planGate": {
+    "approved": false,
+    "conforms": false,
+    "reason": "no-record",
+    "scope": false
+   },
+   "pr": 461,
+   "row": {
+    "closingPulls": {
+     "nodes": [
+      {
+       "headRefOid": "4e9ed416c461e69d033e0206ff4380954ebc0aa8",
+       "number": 461,
+       "state": "OPEN",
+       "updatedAt": "2026-12-19T03:50:48Z"
+      }
+     ],
+     "totalCount": 1
+    },
+    "issue": 451,
+    "issueUpdatedAt": "2026-12-19T02:17:29Z",
+    "item": "PVTI_lAHOALQbis4Bt8EfzhN7raQ",
+    "iteration": "0a861d98",
+    "parent": 443,
+    "project": "PVT_kwHOALQbis4Bt8Ef",
+    "status": "Not Ready"
+   },
+   "ruledReferral": "2a6aa70bf75bf65771671c09737f58c7e3278fca4fd724852830f1cfac44bd96"
+  }
+ },
+ "owner": {
+  "machine": "m",
+  "terminal": "t0"
+ },
+ "productQuestions": {},
+ "project": "o/r",
+ "repairQueue": {},
+ "requests": {},
+ "reviewAssignments": {},
+ "stages": {
+  "451/backlog-filing": [
+   "245eebddc173a48abbd4a185ca8cfe03d436ac4c648bd651c9603248c6a8bfcf",
+   "3f4b6dfcd4860ad3e85696c0ed9a781f32c4b80e4f096855e4b394e2934def9b",
+   "a38b3ad95c96aae3bce01486acbdc3738595b5968f43789edbc4a5345aa072ef",
+   "a673aac4bf700f7127c2001c6ea381b90f8b0f4cc6c8ee616f8c1283860d850c"
+  ],
+  "451/development": [
+   "3905d00b0557ab408e7673c24840ce7c979286fd104a17f9099e3a70ad5321ce",
+   "86553af196470c250fa0efc3b73943280723481bfe4ba8b29204cb4d0ae204eb",
+   "b1e01d1a6fc36603eef63a61239648a8d9836299051b21d820f18b6604eacdd4",
+   "359b1db2650a018af24967022547bd2e6c6918c972da73af05b0875c4365da4b",
+   "8299cf955f1d3df2d8e7250c487b3096d4edcceb65593a05a9aa80816a180bc8",
+   "9edc66db1bec61c414dd135d4cf37cabc6899eabd5ea62b4f6265e563c79a915",
+   "2a6aa70bf75bf65771671c09737f58c7e3278fca4fd724852830f1cfac44bd96"
+  ],
+  "451/governor": [
+   "866e86faaaa26123b3191c60f523e459c115ea2a1c95f2d73ec6945e0bfa1ab5",
+   "776504b9ff607a17d657e5b76f5c8f539eb8813a299b7329fd9075c2c6f744b7",
+   "3bdc23c49de749b1f20b1aa236403e65ffa335dc18b123fc6f7470c032b9a0e0",
+   "8fca1860f98fd7d26507160ba81d44d24364067e8e96ed075f99374fa32c3d20"
+  ],
+  "451/qa": [
+   "07db0cf08b0585c218579739796f4a25b46c531a1cdcc0334b385e257d2585fb",
+   "917613c493eaea352dbf27d8acee474faea957fd58eef30bb7945f655b7bc6e9"
+  ]
+ },
+ "tasks": {},
+ "workerLaunchParents": {
+  "07db0cf08b0585c218579739796f4a25b46c531a1cdcc0334b385e257d2585fb": "t50z",
+  "2a6aa70bf75bf65771671c09737f58c7e3278fca4fd724852830f1cfac44bd96": "t51t",
+  "359b1db2650a018af24967022547bd2e6c6918c972da73af05b0875c4365da4b": "t51h",
+  "3905d00b0557ab408e7673c24840ce7c979286fd104a17f9099e3a70ad5321ce": "t50z",
+  "8299cf955f1d3df2d8e7250c487b3096d4edcceb65593a05a9aa80816a180bc8": "t51h",
+  "86553af196470c250fa0efc3b73943280723481bfe4ba8b29204cb4d0ae204eb": "t50z",
+  "917613c493eaea352dbf27d8acee474faea957fd58eef30bb7945f655b7bc6e9": "t51t",
+  "9edc66db1bec61c414dd135d4cf37cabc6899eabd5ea62b4f6265e563c79a915": "t51t",
+  "b1e01d1a6fc36603eef63a61239648a8d9836299051b21d820f18b6604eacdd4": "t50z"
+ }
+}

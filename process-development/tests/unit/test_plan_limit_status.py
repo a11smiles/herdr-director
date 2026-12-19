@@ -59,6 +59,8 @@ class StoppedPlanTests(unittest.TestCase):
                                 ("too few turns",state(history=dict(turns=4,completed=[c*64 for c in "abcd"]))),
                                 ("latest approved",state(history=dict(latest=dict(result="approved",candidate="e"*64)))),
                                 ("approved plan",state(tasks={"5":dict(stage="plan",approvedPlan="p")})),
+                                ("a turn of the Task is out",state(tasks={"5":dict(stage="plan",active="review")})),
+                                ("its owner added a turn",state(tasks={"5":dict(stage="plan",ownerTurns=dict(plan=1))})),
                                 ("later stage",state(tasks={"5":dict(stage="development")}))):
             with self.subTest(label):
                 self.assertIsNone(plan_limit.stopped(candidate,5))

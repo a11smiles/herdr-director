@@ -15,6 +15,9 @@ ATTEMPTS=2
 IDLE=frozenset(("idle","done"))
 OWN_RECOVERY=frozenset(("issue-team","backlog-filing"))
 REVIEWS=frozenset(("plan","conformance","qa"))
+# Every review whose turn the process ends when its worker stops without a verdict: the stage is then free for its
+# next turn. A security or delivery review that never settled held its stage, and three of them every review.
+ENDED=REVIEWS|{"security","delivery-review"}
 OUTAGE="tool-outage.json"
 
 
@@ -79,11 +82,14 @@ def end_turn(state,action,now,outage):
     """Close the turn as not delivered. A review stage is free for its next turn; a developer's goes to its refill."""
     record=dict(terminal=action["terminal"],reminders=(action.get("idleReminders") or {}).get("count",0),at=now,toolOutage=outage)
     action["idleClosed"]=record
-    if action["stage"] not in REVIEWS:
+    if action["stage"] not in ENDED:
         return
     spent=last_turn(state,action) and not outage
     action.update(status="settled",disposition="exhausted" if spent else "interrupted",settledAt=now)
     task=state.get("tasks",{}).get(str(action["issue"]))
+    from .workflow import restore_recheck
+    # A recheck the turn took at its reservation was not answered: it is the stage's again.
+    restore_recheck(state,action)
     if task and task.get("active")==action["id"]:
         task["active"]=None
         if spent:
@@ -111,13 +117,18 @@ def attend(cfg,store,area,action_id,*,enabled=None,clock=time.time,read=launch_i
             from .worker_receipts import notify_worker as send
         send(terminal,reminder(action,outage,(area/"grant/settle-refused.json").is_file()))
         return "reminded"
-    if action.get("idleClosed") or action["stage"] not in REVIEWS|{"development"}:
+    if action["stage"] not in ENDED|{"development"}:
         return None
+    if action.get("idleClosed"):
+        # The journal already closed this turn and its session still answers: closing the session failed. It is
+        # closed again each pass until it is gone, so the developer's refill can see the exit.
+        run(["hc","kill",terminal],text=True,capture_output=True,timeout=15)
+        return "closed"
     if not update(cfg,store,area,action_id,lambda state,live:end_turn(state,live,now,outage)):
         return None
     # The session is closed after the journal says so: a late settle from it is no longer accepted.
     run(["hc","kill",terminal],text=True,capture_output=True,timeout=15)
-    if action["stage"] in REVIEWS:
+    if action["stage"] in ENDED:
         from .worker_receipts import release_worker_grant
         release_worker_grant(area,cfg["project"],action_id)
     return "ended"

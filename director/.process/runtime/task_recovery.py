@@ -176,30 +176,35 @@ def escalate_fallback(channel,live,key,row,task,owner,epoch,now,deadline,send=No
 
 def send_reminder(channel,key,row,owner,epoch,now,send=None,*,again=False):
     """Claim the reminder in the journal, deliver it to the Director, then record the delivery outcome."""
-    tip,current=channel.store.read()
-    record=current.get("taskRecovery",{}).get(key,{})
-    if (not owned(channel,current) or current["owner"]!=owner or current["epoch"]!=epoch
-            or record.get("source")!=row["source"] or (record.get("escalation") and not again)
-            or assignment(current,key,current["tasks"][key])["source"]!=row["source"]):
+    from .journal import settle
+    claimed={}
+    def claim(current):
+        record=current.get("taskRecovery",{}).get(key,{})
+        if (not owned(channel,current) or current["owner"]!=owner or current["epoch"]!=epoch
+                or record.get("source")!=row["source"] or (record.get("escalation") and not again)
+                or assignment(current,key,current["tasks"][key])["source"]!=row["source"]):
+            return False
+        record["escalation"]=dict(state="claimed",at=now)
+        record["reminders"]=record.get("reminders",0)+1
+        lead=current["actions"].get(current.get("issueTeams",{}).get(key),{})
+        record["escalationOwner"]=(lead["terminal"] if lead.get("epoch")==epoch and
+                                   lead.get("status")=="acknowledged" else owner["terminal"])
+        claimed["target"]=record["escalationOwner"]
+    if settle(channel.store,claim) is None:
         return
-    record["escalation"]=dict(state="claimed",at=now)
-    record["reminders"]=record.get("reminders",0)+1
-    lead=current["actions"].get(current.get("issueTeams",{}).get(key),{})
-    record["escalationOwner"]=(lead["terminal"] if lead.get("epoch")==epoch and
-                               lead.get("status")=="acknowledged" else owner["terminal"])
-    channel.store.append(tip,current)
     try:
-        target=record["escalationOwner"]
+        target=claimed["target"]
         delivered=(send or subprocess.run)(["hc","send",target,"start" if target==owner["terminal"] else "resume"],
                                            capture_output=True,timeout=15)
         outcome="sent" if delivered.returncode==0 else "send-failed"
     except (OSError,subprocess.SubprocessError):
         outcome="delivery-unconfirmed"
-    tip,current=channel.store.read()
-    record=current.get("taskRecovery",{}).get(key,{})
-    if current["owner"]==owner and current["epoch"]==epoch and record.get("source")==row["source"]:
+    def result(current):
+        record=current.get("taskRecovery",{}).get(key,{})
+        if current["owner"]!=owner or current["epoch"]!=epoch or record.get("source")!=row["source"]:
+            return False
         record["escalation"]=dict(state=outcome,at=now)
-        channel.store.append(tip,current)
+    settle(channel.store,result)
 
 
 def recover_task(channel,area,owner,epoch,key,row,now,deadline,attempted,send=None):
@@ -209,6 +214,10 @@ def recover_task(channel,area,owner,epoch,key,row,now,deadline,attempted,send=No
         return False
     task=live["tasks"].get(key)
     if not task or assignment(live,key,task)["source"]!=row["source"] or under_review(live,row["issue"]):
+        return True
+    from .dispatch_wait import unseated
+    if unseated(live,row["issue"]):
+        # The process holds its dispatch and seats it again when the hold lifts: nobody is reminded of it.
         return True
     if not attempted and row["next"] in {"dispatch","recover-development"}:
         if launch_pending(channel,area,owner,epoch,key,row):

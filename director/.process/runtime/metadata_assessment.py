@@ -15,6 +15,7 @@ from pathlib import Path
 
 from .dispatch import Refused
 from .plans import read_plan
+from .seat_yield import fault
 
 
 LEVELS=("R0","R1","R2","R3")
@@ -34,6 +35,7 @@ FILES_LISTED=400
 HARNESS={"claude":("claude-code","Claude Code"),"codex":("codex","Codex"),"copilot":("copilot-cli","GitHub Copilot CLI")}
 DEFAULT_MODEL={"codex":"gpt-6.2-astra"}
 SWEEP_SECONDS=1800
+UNREAD_SECONDS=300
 RISK_LEVELS=("R0: localized UI, copy, styling, docs or test-only; no auth, data-handling or external-contract change. "
              "R1: business logic in non-sensitive areas, additive API changes, non-security dependency additions, "
              "limited-scope configuration. R2: authentication or authorization, personal data, schema or data "
@@ -267,6 +269,11 @@ def recorded(cfg,state,issue,head,evidence,*,load=read_plan):
         level=ceiling if ceiling in CONFIDENCE else "C0"
         notes.append("confidence from the ceiling "+level)
     confidence=dict(level=level,assessor=approver(cfg,"qa",qa) if qa else approver(cfg,"conformance",conformance))
+    ruled=[row["limitation"] for row in state.get("tasks",{}).get(str(issue),{}).get("governorRulings",[])
+           if row.get("limitation") and row.get("head")==head]
+    if ruled:
+        # A review settled by a Governor ruling is stated where the confidence is read.
+        confidence["limitations"]=ruled
     return dict(risk=risk,confidence=confidence),notes
 
 
@@ -354,7 +361,7 @@ def assess_task(cfg,state,issue,binding,pr,head,measurement,body,fence,*,write=w
     try:
         assess,notes=recorded(cfg,state,issue,head,measurement["evidence"])
     except (OSError,KeyError,TypeError,ValueError) as error:
-        log("PR #%d metadata not written from the recorded verdicts: %s"%(pr,str(error)[:300] or type(error).__name__))
+        log("PR #%d metadata not written from the recorded verdicts: %s"%(pr,str(error)[:300] or fault(error)))
         return False
     named=outside(notes)
     task=state.get("tasks",{}).get(str(issue)) or {}
@@ -369,7 +376,7 @@ def assess_task(cfg,state,issue,binding,pr,head,measurement,body,fence,*,write=w
         fence()
         write(binding,pr,head,assess)
     except (Refused,OSError,subprocess.SubprocessError) as error:
-        log("PR #%d metadata not written from the recorded verdicts: %s"%(pr,str(error)[:300] or type(error).__name__))
+        log("PR #%d metadata not written from the recorded verdicts: %s"%(pr,str(error)[:300] or fault(error)))
         return False
     log("PR #%d metadata written from the recorded verdicts%s"%(pr,": "+"; ".join(notes) if notes else ""))
     return True
@@ -382,18 +389,20 @@ def announce(line):
 def open_pulls(binding,state,*,read=None):
     """(pr, head, issue, train) of the project's open train PRs and Task PRs: a Task PR is one the process
     published, or one into the default branch that closes exactly one issue. A Task still being delivered is left
-    out: its publication writes the description, block included, until the Task completes."""
+    out: its publication writes the description, block included, until the Task completes. So is a draft train none
+    of whose recorded members is still open: it delivers nothing and is closed by the train cleanup."""
     if read is None:
         from .tracker import query as read
     rows=read(["pr","list","--repo",binding["slug"],"--state","open","--limit","100","--json",
-               "number,headRefOid,headRefName,baseRefName,closingIssuesReferences"])
+               "number,headRefOid,headRefName,baseRefName,closingIssuesReferences,isDraft,body"])
     prefix=((binding.get("project") or {}).get("train") or {}).get("branchPrefix")
     tasks={(task.get("publication") or {}).get("pr"):int(key) for key,task in state.get("tasks",{}).items()
            if isinstance(task.get("publication"),dict)}
     found=[]
     for row in rows:
         if prefix and row["headRefName"].startswith(prefix):
-            found.append((row["number"],row["headRefOid"],None,True))
+            if not spent_train(row,rows):
+                found.append((row["number"],row["headRefOid"],None,True))
             continue
         closing=[entry["number"] for entry in row.get("closingIssuesReferences") or []]
         issue=tasks.get(row["number"]) or (closing[0] if len(closing)==1 else None)
@@ -402,6 +411,25 @@ def open_pulls(binding,state,*,read=None):
         if issue is not None and row["baseRefName"]==binding["branch"]:
             found.append((row["number"],row["headRefOid"],issue,False))
     return found
+
+
+def spent_train(row,rows):
+    """True for a draft train whose record includes pull requests and none of them is still open."""
+    from .train_cleanup import members
+    included=members(row.get("body")) if row.get("isDraft") else []
+    return bool(included) and not {entry["number"] for entry in rows}.intersection(included)
+
+
+def undelivered(state,issue,pr,head):
+    """Whether this is an existing pull request whose team still owes this head a review: registered for the Task,
+    and not measured complete at this head."""
+    entry=state.get("migrationInventory",{}).get(str(issue)) or {}
+    check=entry.get("completionCheck") or {}
+    return bool(str(issue) not in state.get("tasks",{}) and entry.get("pr")==pr and entry.get("next")=="resume-existing-pr"
+                and (check.get("next"),check.get("head"))!=("complete",head))
+
+
+SECURITY_OWED="needs a completed security review"
 
 
 def first_reason(report):
@@ -431,6 +459,19 @@ def repair_pull(cfg,state,binding,pr,head,issue,*,measure,write=write_block,log=
         return "invalid"
     before=first_reason(measurement["validationReport"] if not measurement.get("valid") else measurement["attributionReport"])
     assess,notes=recorded(cfg,state,issue,head,measurement["evidence"])
+    owed=undelivered(state,issue,pr,head)
+    if owed and not assess:
+        # Nobody has approved this head yet, so there is no assessor to name: a block that says "unknown" is never
+        # published as a stand-in. The block is written from the verdict once the head's QA approves it.
+        log("PR #%d metadata waits: no role has approved %s yet; its block names its assessor when QA approves this head"
+            %(pr,head[:12]))
+        return "pending"
+    def waits(reason):
+        # A level that needs a security review is not a field to repair: the Task's team owes this head the review.
+        if owed and SECURITY_OWED in reason:
+            log("PR #%d metadata waits: %s; its team dispatches the security review of %s after QA"%(pr,reason,head[:12]))
+            return True
+        return False
     if outside(notes):
         # The reviewer is asked again by the Task's own completion check; the sweep publishes no stand-in.
         log("PR #%d metadata held: %s"%(pr,next(note for note in notes if note.startswith(OUTSIDE_NOTE))))
@@ -438,6 +479,8 @@ def repair_pull(cfg,state,binding,pr,head,issue,*,measure,write=write_block,log=
     try:
         if same_text(write(binding,pr,head,assess,write=False),body(binding,pr)):
             # The writer has nothing to change: what is left is a gate, not a field the process fills.
+            if waits(before):
+                return "pending"
             log("PR #%d metadata invalid: %s"%(pr,before))
             return "invalid"
         fence()
@@ -449,7 +492,10 @@ def repair_pull(cfg,state,binding,pr,head,issue,*,measure,write=write_block,log=
     if after.get("valid"):
         log("PR #%d metadata repaired: %s"%(pr,before))
         return "repaired"
-    log("PR #%d metadata repaired: %s; still invalid: %s"%(pr,before,first_reason(after["validationReport"])))
+    left=first_reason(after["validationReport"])
+    if waits(left):
+        return "pending"
+    log("PR #%d metadata repaired: %s; still invalid: %s"%(pr,before,left))
     return "invalid"
 
 
@@ -470,10 +516,22 @@ def repair_train(binding,pr,head,*,run=subprocess.run,log=announce,fence=lambda:
         nameless=[]
     body=hosted_body(binding,pr,read)
     found=re.search(r"<!-- train-metadata:[ \t]*\r?\n(.*?)\r?\n[ \t]*-->",body,re.DOTALL)
+    # The promotion publishes the principal review's results into the members' rows; the members' own figures do
+    # not contain them. They are no difference, and a rewrite from the members would take the review out again.
+    reviewed=False
     try:
-        current=found is not None and json.loads(found.group(1))==json.loads(wanted.stdout)
+        recorded=json.loads(found.group(1)) if found else None
+        rows=recorded.get("prs") if isinstance(recorded,dict) else None
+        if isinstance(rows,list) and all(isinstance(row,dict) for row in rows):
+            reviewed=any("security" in row for row in rows)
+            recorded=dict(recorded,prs=[{key:value for key,value in row.items() if key!="security"} for row in rows])
+        current=found is not None and recorded==json.loads(wanted.stdout)
     except ValueError:
         current=False
+    if reviewed and not current:
+        log("PR #%d metadata invalid: its train block differs from its members and carries the principal review's "
+            "results; the promotion rewrites it with them, so it is left as it is"%pr)
+        return "invalid"
     unknown="PR #%d metadata invalid: agent %s has an unknown role, harness or model in its commit notes"
     if current:
         if nameless:
@@ -489,14 +547,44 @@ def repair_train(binding,pr,head,*,run=subprocess.run,log=announce,fence=lambda:
     return "repaired"
 
 
+def train_busy(state,pr):
+    """Whether a build is assembling a train, or a build or promotion that names this train pull request has not
+    ended. Such a job writes the train's description itself; a second writer makes it refuse its own write."""
+    for job in state.get("jobs",{}).values():
+        if job.get("job") not in ("train-build","train-promotion") or job.get("state")=="complete":
+            continue
+        named={(job.get(key) or {}).get("pr") for key in ("publication","published")}
+        named.add(((job.get("promotion") or {}).get("train") or {}).get("pr"))
+        if pr in named or (job["job"]=="train-build" and not named-{None}):
+            return True
+    return False
+
+
+VERDICT_STAGES=("security","qa","conformance","delivery-review")
+
+
+def verdicts(state,issue,head):
+    """What is recorded about a Task PR's head that its block is written from: the settled security, QA, conformance
+    and delivery review turns on it, and the security verdict the process published for it."""
+    record=state.get("tasks",{}).get(str(issue)) or state.get("migrationInventory",{}).get(str(issue)) or {}
+    review=record.get("securityReview") or {}
+    return (sorted(row["id"] for row in state.get("actions",{}).values()
+                   if row.get("issue")==issue and row.get("status")=="settled" and row.get("stage") in VERDICT_STAGES
+                   and head in (row.get("head"),row.get("inputHead"))),
+            [review.get(name) for name in ("review","verdict","base")] if review.get("head")==head else None)
+
+
 class MetadataSweep:
-    """Each cycle, validate the block of every open Task PR and train PR, a few at a time, and repair it."""
+    """Each cycle, validate the block of every open Task PR and train PR, a few at a time, and repair it. A Task PR
+    whose head has a newly recorded verdict is read in the same cycle, ahead of the rest, so a pull request that
+    passed is valid for a train at once and not at its next interval."""
 
     def __init__(self,cfg,store,enabled,*,clock=time.monotonic,every=SWEEP_SECONDS,batch=2):
         self.cfg,self.store,self.enabled,self.clock,self.every,self.batch=cfg,store,enabled,clock,every,batch
         self.checked={}
         self.said={}
         self.flagged=set()
+        self.recorded={}
         self.next_at=0
 
     def due(self,pulls):
@@ -521,7 +609,20 @@ class MetadataSweep:
         from .pull_review import _read_metadata,review_checkout
         results=[]
         try:
-            rows=self.due(pulls(binding,state))
+            found=pulls(binding,state)
+            # A busy train is left out without being stamped, so it is read as soon as its job ends.
+            busy=[row for row in found if row[3] and train_busy(state,row[0])]
+            for row in busy:
+                self.log(row[0],"PR #%d metadata left to its train job: a build or promotion of this train is writing "
+                         "its description"%row[0])
+            for pr,head,issue,is_train in found:
+                if not is_train:
+                    mark=verdicts(state,issue,head)
+                    if self.recorded.get((pr,head),mark)!=mark:
+                        # A verdict was recorded since this head was last read: it is due now, first.
+                        self.checked[(pr,head)]=float("-inf")
+                    self.recorded[(pr,head)]=mark
+            rows=self.due([row for row in found if row not in busy])
         except Exception:
             # A host that cannot list the pull requests is asked again after a full interval, not every cycle.
             self.next_at=self.clock()+self.every
@@ -540,7 +641,17 @@ class MetadataSweep:
                                      fence=self.fence)
                 except (Refused,OSError,ValueError,KeyError,subprocess.SubprocessError) as error:
                     outcome="invalid"
-                    say("PR #%d metadata invalid: %s"%(pr,str(error)[:200] or type(error).__name__))
+                    if isinstance(error,Refused) and " unavailable (exit " in str(error):
+                        # The validator could not read its evidence: nothing was found wrong with the pull request.
+                        # It is read again after five minutes instead of a full interval, and the line says so.
+                        outcome="unread"
+                        self.checked[(pr,head)]=self.clock()-self.every+UNREAD_SECONDS
+                        say("PR #%d metadata not read, tried again in %d minutes: %s"%(pr,UNREAD_SECONDS//60,str(error)[:400]))
+                    else:
+                        say("PR #%d metadata invalid: %s"%(pr,str(error)[:200] or fault(error)))
+                if outcome in ("valid","repaired") and not is_train:
+                    from .metadata_owners import end_defect
+                    end_defect(self.cfg,pr)
                 if outcome=="ungrounded" and issue is not None:
                     self.flagged.add(str(issue))
                 results.append((pr,outcome))

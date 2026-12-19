@@ -30,6 +30,7 @@ from .task_security import verify_security
 from .task_source import materialize_source
 from .incidental import retain_worker_report
 from .update import export_worker_payload
+from .seat_yield import fault
 
 
 def action_area(cfg, action):
@@ -181,6 +182,9 @@ def issue_grant(cfg, action, argv, *, base=None, plan=None, criteria=(), correct
         from .plans import SCOPE_ITEM
         (grant/"scope-format.json").write_text(json.dumps(SCOPE_ITEM))
         (grant/"scope-format.json").chmod(0o444)
+        from .plans import NO_CHANGE
+        (grant/"scope-none-format.json").write_text(json.dumps(NO_CHANGE))
+        (grant/"scope-none-format.json").chmod(0o444)
     assigned_stage = action.get("reviewStage",action["stage"]) if action["stage"]=="native-review" else action["stage"]
     if assigned_stage=="coaching-qa":
         assigned_stage="qa"
@@ -230,8 +234,8 @@ def verify_worker_head(cfg, area, state, action, head, attribution=None):
             from .base_merge import adopted_source
             source = adopted_source(cfg, action["baseMerge"])
     else:
-        text = read_plan(witness_area(cfg,".plans"),action["plan"]).decode()
-        scope = extract_scope(text,state["tasks"][str(action["issue"])]["criteria"])
+        from .reviews import handoff_scope
+        scope = handoff_scope(witness_area(cfg,".plans"),state,action,read=read_plan,extract=extract_scope)
         source = source_for(cfg, state, action["issue"])
     from .base_merge import pending,unresolved
     merge = action.get("baseMerge") if action.get("repairPr") else pending(state["tasks"][str(action["issue"])])
@@ -274,6 +278,12 @@ def verify_worker_finding(cfg, area, state, action, digest):
                 if key in action["priorPlanReviews"] or ref in inherited:
                     prior[ref]=row
     retain_finding(area,digest,state["tasks"][str(action["issue"])]["criteria"],text,stage=action["stage"],prior_findings=prior)
+    if action["stage"] in ("conformance","qa"):
+        from .convergence import check_review_finding
+        check_review_finding(cfg,state,action,json.loads((area/("finding-"+digest)).read_bytes()))
+    if action["stage"]=="plan":
+        from .reviews import finding_rows
+        return finding_rows(json.loads((area/"outbox"/(digest+".finding")).read_bytes()))
 
 
 def verify_worker_coaching(cfg, area, digest):
@@ -324,6 +334,9 @@ def assess_requirement(env):
     if env.action.get("planningSubject")=="description":
         from .description_rewrite import verify_rewrite
         return env.receive(".requirement-evidence",verify_rewrite)
+    if env.action.get("planningSubject")=="correction":
+        from .requirement_correction import verify_correction
+        return env.receive(".requirement-evidence",verify_correction)
     from .requirement_review import evaluate,verify_source
     def validate(packet,assigned,report,disposition):
         if (disposition!="approved" or packet["context"]["requirement"]["number"]!=assigned["issue"]
@@ -359,22 +372,36 @@ def assess_refinement(env):
     fields={"issue","previous","text"}
     if task.get("resourceAssessment"):
         fields.add("resources")
-    if (not isinstance(data,dict) or set(data)!=fields or data["issue"]!=action["issue"]
-            or data["previous"]!=action["previousPlan"]):
+    if not isinstance(data,dict) or set(data)!=fields:
+        # The fields are named, so a draft that names the Task and the candidate rightly is not told that it did not.
+        given=set(data) if isinstance(data,dict) else set()
+        raise Refused("draft must hold exactly the fields "+", ".join(sorted(fields))
+                      +("; it lacks "+", ".join(sorted(fields-given)) if fields-given else "")
+                      +("; it adds "+", ".join(sorted(str(name) for name in given-fields)) if given-fields else ""))
+    if data["issue"]!=action["issue"] or data["previous"]!=action["previousPlan"]:
         raise Refused("draft must identify the assigned Task and previous candidate")
     plans=witness_area(cfg,".plans")
     contract=review_contract(data["text"],task.get("reviewContract"))
     sha,paths=save_plan(plans,data["text"],task["criteria"])
     prior=[state["actions"][key].get("plan") for key in state["stages"].get(f'{action["issue"]}/plan',[])]
-    if sha in prior or sha==action["previousPlan"]:
+    from .operational import resubmits
+    again=resubmits(action,sha,data["text"])
+    if (sha in prior or sha==action["previousPlan"]) and not again:
         raise Refused("draft repeats a previously reviewed candidate")
     resources=resource_scope(dict(files=paths,**data["resources"])) if "resources" in data else None
     if task.get("scopeDecision"):
         approved=task["scopeDecisions"][task["scopeDecision"]]["resources"]
         if paths!=approved["files"] or (resources is not None and resources!=approved):
-            raise Refused("successor resources differ from the recorded scope decision")
+            from .scope_amendment import draft_refusal
+            raise Refused(draft_refusal(action["issue"],sorted(set(paths)-set(approved["files"]))))
     result=dict(plan=sha,resources=resources)
     probes=probe_contracts(data["text"],task["criteria"],task.get("probeContracts",()))
+    from .operational import require_probe
+    from .plans import no_change
+    result["noChange"]=no_change(data["text"])
+    if again:
+        result["resubmitted"]=action["planReturn"]["answer"]
+    require_probe(result["noChange"],probes)
     if probes or "probeContracts" in task:
         result["probeContracts"]=probes
     if contract is not None:
@@ -395,9 +422,20 @@ def assess_qa(env):
     from .carried_checks import carried
     task=state["tasks"][str(action["issue"])]
     from .metadata_assessment import CONFIDENCE_FILE
-    verify_qa_report(state,action,json.loads(raw),json.loads(case_file.read_bytes()) if case_file.exists() else None,
-                     {row["check"] for row in carried(cfg,state,action["issue"],task)},
+    from .carried_checks import unrunnable
+    report=json.loads(raw)
+    known={row["check"] for row in carried(cfg,state,action["issue"],task)}
+    fresh=unrunnable(task,report,known)
+    verify_qa_report(state,action,report,json.loads(case_file.read_bytes()) if case_file.exists() else None,
+                     known|{row["check"] for row in fresh},
                      confidence=(env.area/"grant"/CONFIDENCE_FILE).exists())
+    if fresh:
+        # Recorded with the report that is accepted, so every later reviewer is told and the delivery says it.
+        head=state["actions"][task["artifact"]]["head"]
+        task.setdefault("unavailableProbes",[]).extend(dict(row,receipt=action["id"],head=head) for row in fresh)
+        print(f"Task #{action['issue']} carries "+", ".join(row["check"] for row in fresh)+" as not run: its QA reviewer "
+              f"{action['id'][:12]} cannot run it ("+"; ".join(str(row["reason"])[:200] for row in fresh)+"). The pull request "
+              "says so, a backlog item asks for the run and the delivery review decides the criterion",file=sys.stderr,flush=True)
     return save_bytes(witness_area(cfg,".qa-evidence"),raw)
 
 
@@ -660,7 +698,7 @@ def reconsider_refused_proof(cfg, store, area, action_id, *, clock=time.time, se
     digest=str(refused.get("settlement"))
     reason=str(refused.get("reason"))
     probe="is inconclusive for criterion" in reason
-    if (refused.get("receipt")!=action_id or "example" in refused or not ("proof" in reason or probe)
+    if (refused.get("receipt")!=action_id or ("example" in refused and not probe) or not ("proof" in reason or probe)
             or not re.fullmatch("[0-9a-f]{64}",digest) or (area/("reconsidered-"+digest)).exists()):
         return None
     _,state=store.read()
@@ -683,14 +721,14 @@ def reconsider_refused_proof(cfg, store, area, action_id, *, clock=time.time, se
     if probe:
         from .carried_checks import carried
         task=state.get("tasks",{}).get(str(action["issue"]),{})
-        names={row["check"] for row in carried(cfg,state,action["issue"],task)}
+        named=reason.split("probe ",1)[-1].split(" is inconclusive",1)[0]
         example={row["id"]:probe_examples(row,action.get("inputHead"),True)["unavailable"]
-                 for row in task.get("probeContracts",[]) if row["id"] in names}
+                 for row in task.get("probeContracts",[]) if row["id"]==named}
         if not example:
             return None
-        reason=("The QA report was refused under a rule that has since been relaxed. A probe this Task carries as not "
-                "runnable in the worker image is accepted with the field unavailable, one sentence naming what this "
-                "worker lacks, in place of its observation. Accepted in the probes field: "
+        reason=("The QA report was refused under a rule that has since been relaxed. A probe this worker cannot run "
+                "is accepted with the field unavailable, one sentence naming what this worker lacks, in place of its "
+                "observation; the Task then carries the check. Accepted in the probes field: "
                 +json.dumps(example,separators=(",",":")))
     else:
         example=proof_examples(action["proofAssignment"],action.get("head"))
@@ -702,6 +740,157 @@ def reconsider_refused_proof(cfg, store, area, action_id, *, clock=time.time, se
 
 
 RECEIPT_REFUSALS = 3
+EARLY_ACK = "acknowledgment lacks matching launch receipt"
+LAUNCH_RECORD_SECONDS = 300
+
+
+UNACKNOWLEDGED=("the assignment was settled before it was acknowledged, so the result was not read: run process-worker ack "
+                "for this assignment with its grant and outbox, then settle again")
+
+
+def own_assignment(area, action):
+    """Whether its lead carries this assignment out itself, with the grant and the outbox the process put inside the
+    lead's session and nowhere else (issue_team.attach_stage)."""
+    return bool((action.get("architectRequest") or {}).get("selfStage")) and (Path(area)/"attached-in-lead").is_file()
+
+
+def own_session(area, action):
+    """Whether this assignment was launched into its lead's own session and is not acknowledged yet."""
+    return own_assignment(area,action) and action.get("status")=="launched" and bool(action.get("terminal"))
+
+
+def settle_again(area, action, request):
+    """The exact command that hands the same result in again from the lead's session. The file is the one in the
+    assignment's outbox folder that holds the signed result, when the lead wrote it there."""
+    from .issue_team import stage_packet
+    packet=stage_packet(action["id"])
+    file=""
+    if request.get("assessment"):
+        held=next((path.name for path in sorted((Path(area)/"outbox").glob("*.json"))
+                   if path.is_file() and not path.is_symlink() and path.stat().st_size<=131072
+                   and hashlib.sha256(path.read_bytes()).hexdigest()==request["assessment"]),None)
+        file=" "+(packet["outbox"]+"/"+held if held else "<the file you settled with>")
+    return (f"PROCESS_WORKER_GRANT={packet['grant']} PROCESS_WORKER_OUTBOX={packet['outbox']} "
+            f"{packet['grant']}/process-worker settle {request['target']}{file}")
+
+
+def expired_own(area, action, request, now):
+    """Why a signed result of an own-session assignment is handed back, or None: its request ran out before it was
+    read. A signed request lasts one hour, and the same result handed in again is never read while the old request
+    lies in the outbox, so the process frees the slot and names the command."""
+    if not own_assignment(area,action) or type(request.get("expires")) is not int or request["expires"]>now:
+        return None
+    return ("the signed request of this result ran out before the process read it (a signed request lasts one hour). "
+            "Nothing in the result was judged and nothing in it needs to change. The old request is set aside; run "
+            "this now in your session to hand the same result in again: "+settle_again(area,action,request))
+
+
+def acknowledge_with_result(store, trust, area, action, *, clock=time.time, out=None):
+    """Record the acknowledgment of an own-session assignment with its result, and return the action, or None.
+
+    An acknowledgment proves that the holder of the assignment's grant sits in the terminal the process launched it
+    into, and it starts the turn's clock. A result signed with that grant, lying in the outbox the process mounted
+    into the same session only, proves the same holder in the same place; the clock no longer matters for a turn that
+    has ended. So the result is read, and said once. A signature that does not verify leaves the refusal standing."""
+    from .contracts import event_principal
+    from .dispatch import acknowledge
+    from .journal import Conflict
+    packet=read_outbox(area,"settle",action["id"])
+    if packet is None:
+        return None
+    request=packet["request"]
+    trust.verify(request,packet["signature"],event_principal(request))
+    if (request.get("cause"),request.get("epoch"),request.get("issue"))!=(action["id"],action["epoch"],action["issue"]):
+        return None
+    for _ in range(8):
+        tip,state=store.read()
+        row=state["actions"][action["id"]]
+        if row["status"]!="launched":
+            return row
+        acknowledge(state,row["id"],row["epoch"],row["terminal"])
+        row.update(acknowledgedAt=int(clock()),acknowledgedWith="result")
+        row.pop("receiptRefusal",None)
+        try:
+            store.append(tip,state)
+        except Conflict:
+            continue
+        (out or (lambda text:print(text,file=sys.stderr,flush=True)))(
+            f"Worker receipt {action['id']} acknowledged with its result: its lead carried the {row['stage']} assignment "
+            "out in its own session and settled without acknowledging; the result is signed with the assignment's grant "
+            "and is read")
+        return row
+    return None
+
+
+def unread_settle(area, action):
+    """Whether a result was handed in for an assignment nobody acknowledged. Such a result was never read, in
+    silence; the worker is told, and after the usual cycles it becomes its lead's step."""
+    return (action.get("status") in ("reserved","launched") and (Path(area)/"outbox/settle.json").is_file()
+            and not (Path(area)/"outbox/ack.json").is_file())
+
+
+def launch_unrecorded(store, action_id, error, *, clock=time.time):
+    """Whether an acknowledgment was refused only because its worker answered before the launch was recorded: the
+    action is still reserved with its send claimed and no terminal yet. That is a worker that started quickly, not a
+    refusal: the acknowledgment is taken up again a moment later and nothing is logged."""
+    if store is None or not isinstance(error, Refused) or str(error) != EARLY_ACK:
+        return False
+    action = ((store.read()[1] or {}).get("actions") or {}).get(action_id) or {}
+    return (action.get("status") == "reserved" and action.get("transport") == "send-claimed" and not action.get("terminal")
+            and clock() - action.get("sendClaimedAt", 0) < LAUNCH_RECORD_SECONDS)
+
+
+SCOPE_MARK = "developer changes exceed the approved plan scope: "
+
+
+def remeasured_scope(cfg,state,action):
+    """The plan scope refusal of the handoff this worker left, measured again from its signed receipt, or None.
+
+    A receipt refused for hours expires, and the expiry is then the only refusal the process reports. What the
+    handoff changed outside the plan is still the lead's decision, so it is read from the handoff itself."""
+    try:
+        area = action_area(cfg,action["id"])
+        packet = read_outbox(area,"settle",action["id"])
+        if packet is None or not packet["request"].get("head"):
+            return None
+        verify_worker_head(cfg,area,state,dict(action),packet["request"]["head"],packet["request"].get("attribution"))
+    except Refused as refusal:
+        return str(refusal) if SCOPE_MARK in str(refusal) else None
+    except (OSError,KeyError,TypeError,ValueError,subprocess.SubprocessError):
+        return None
+    return None
+
+
+def record_refusal(action,reason,count,remeasure):
+    """Record a repeated refusal on its turn. A plan scope refusal names the files its lead decides on: it is kept
+    with its file list, and a later refusal of the same handoff for another reason never replaces it."""
+    if SCOPE_MARK not in reason and action.get("stage")=="development" and not action.get("scopeRefusal") and reason=="expired request":
+        found = remeasure()
+        if found:
+            action["scopeRefusal"] = dict(reason=found,files=scope_files(found))
+    if SCOPE_MARK in reason:
+        action["scopeRefusal"] = dict(reason=reason,files=scope_files(reason))
+    kept = action.get("scopeRefusal")
+    if kept and SCOPE_MARK not in reason:
+        action["receiptRefusal"] = dict(reason=kept["reason"],count=count,also=reason)
+    elif reason=="expired request" and (action.get("receiptRefusal") or {}).get("reason") not in (None,reason):
+        # The request of a refused handoff ran out while it waited: what the process refused it for stays the reason.
+        action["receiptRefusal"] = dict(action["receiptRefusal"],count=count,also=reason)
+    else:
+        action["receiptRefusal"] = dict(reason=reason,count=count)
+
+
+def scope_files(reason):
+    return [name.strip() for name in reason[reason.index(SCOPE_MARK)+len(SCOPE_MARK):].split(", ") if name.strip()]
+
+
+def refusal_reset(cfg,action_id):
+    """Take the mark the lead's decision left for this action. True once, when there was one."""
+    try:
+        (action_area(cfg,action_id)/"refusal-reset").unlink()
+        return True
+    except (OSError,KeyError,Refused):
+        return False
 
 
 def note_receipt_refusal(cfg, store, seen, action_id, text, *, send=None, observe=None):
@@ -710,6 +899,9 @@ def note_receipt_refusal(cfg, store, seen, action_id, text, *, send=None, observ
     where it becomes its lead's step, and that is said once. Nothing is said after that."""
     from .journal import Conflict
     prior = seen.get(action_id)
+    if prior and refusal_reset(cfg,action_id):
+        # The lead answered this refusal: the same handoff coming back is counted, said and recorded afresh.
+        prior = None
     count = prior[1]+1 if prior and prior[0]==text else 1
     seen[action_id] = (text,count)
     if store is None:
@@ -721,7 +913,10 @@ def note_receipt_refusal(cfg, store, seen, action_id, text, *, send=None, observ
             action = (state or {}).get("actions",{}).get(action_id) or {}
             if action.get("terminal") and text.startswith("Refused "):
                 from .herdr import launch_info,worker_launch_parent
-                info = (observe or launch_info)(action_id,worker_launch_parent(state,action_id),cfg.get("worktree"))
+                # An assignment its lead carries out itself has no terminal of its own: the one to tell is the lead's.
+                seat = (action.get("architectRequest") or {}).get("lead") if (action.get("architectRequest") or {}).get("selfStage") else None
+                launched = seat if seat in state.get("actions",{}) else action_id
+                info = (observe or launch_info)(launched,worker_launch_parent(state,launched),cfg.get("worktree"))
                 if info and info.get("state")=="live" and info.get("address")==action["terminal"]:
                     (send or notify_worker)(action["terminal"],"The process refused your handoff: "+text[len("Refused "):]
                                             +". Correct it and settle again, or say in your report why it must stand.")
@@ -730,12 +925,19 @@ def note_receipt_refusal(cfg, store, seen, action_id, text, *, send=None, observ
         return [f"Worker receipt pending {action_id} {text}"]
     if count!=RECEIPT_REFUSALS or not text.startswith("Refused "):
         return []
+    found = []
     for _ in range(8):
         tip,state = store.read()
         action = (state or {}).get("actions",{}).get(action_id)
         if not action or action["status"]=="settled":
             return []
-        action["receiptRefusal"] = dict(reason=text[len("Refused "):],count=count)
+        def measured(state=state,action=action):
+            # Measured once: the journal write below is retried, the handoff is not read again for each try.
+            if not found:
+                found.append(remeasured_scope(cfg,state,action))
+            return found[0]
+        record_refusal(action,text[len("Refused "):],count,measured)
+        action["receiptRefusal"]["at"]=int(time.time())
         try:
             store.append(tip,state)
             return [f"Worker receipt {action_id} refused {count} times ({text}): it is now its lead's step"]
@@ -811,7 +1013,29 @@ def receive(cfg, store, action_id, *, enabled=None):
             continue
         packet = read_outbox(area,op,action_id)
         if packet is None:
+            if op=="ack" and unread_settle(area,action):
+                taken=acknowledge_with_result(store,trust,area,action) if own_session(area,action) else None
+                if not taken:
+                    raise Refused(UNACKNOWLEDGED)
+                action=taken
+                continue
             break
+        if op == "settle":
+            late=expired_own(area,action,packet["request"],time.time())
+            if late:
+                # Handed back in this pass with the command, as a refused settlement is: the outbox slot is freed.
+                raise SettlementRefused(late)
+            # A referral for files outside the plan is the lead's plan scope decision, not a stop for the owner.
+            from .referral import already_decided,lead_decides,note_scope
+            lead_decides(cfg,state,action,packet["request"])
+            # A referral that names the pull request's description and no file is no scope matter at all.
+            from .referral import note_body
+            note_body(cfg,store,state,action,packet["request"])
+            already_decided(cfg,state,action,packet["request"])
+            note_scope(cfg,store,state,action,packet["request"])
+            # A turn that answers every review comment with a reason settles on its unchanged head.
+            from .comment_rounds import note_answers
+            note_answers(cfg,store,state,action,packet["request"])
         action = broker.apply(packet["request"],packet["signature"])
     if action["status"] == "settled":
         if action.get("repairPr") and action["disposition"]=="approved" and action.get("repairPublication")!="superseded":
@@ -924,13 +1148,24 @@ class ReceiptCollector:
                     return_settlement(self.cfg, self.store, area, action_id, str(refusal),
                                       example=getattr(refusal,"example",None))
                 except (OSError, RuntimeError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
-                    print("Worker refusal pending", action_id, type(error).__name__, file=sys.stderr, flush=True)
+                    print("Worker refusal pending", action_id, fault(error), file=sys.stderr, flush=True)
             except (OSError, RuntimeError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
                 # Diagnostics contain no worker-supplied text, signatures or credentials.
+                try:
+                    early = launch_unrecorded(self.store, action_id, error)
+                except (OSError, RuntimeError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+                    early = False
+                if early:
+                    self.retry_after[action_id] = now + 2
+                    continue
                 self.retry_after[action_id] = now + 30
                 # A refusal is worded by the process itself and names the cause.
                 # One write, so nothing else printed at the same moment lands inside the line.
-                text = " ".join([type(error).__name__, *([str(error)[:400]] if isinstance(error, Refused) else [])])
+                # A plan scope refusal is read back for its files: it is not cut inside a path.
+                # Any other error is a fault of the process: it is named with what it missed and where, so the
+                # line is never an exception's bare name.
+                text = (" ".join([fault(error), str(error)[:4000 if SCOPE_MARK in str(error) else 400]])
+                        if isinstance(error, Refused) else fault(error))
                 for line in note_receipt_refusal(self.cfg, self.store, self.__dict__.setdefault("refused", {}), action_id, text):
                     print(line, file=sys.stderr, flush=True)
             if self.store is not None and not settled.exists() and now >= self.idle_check.get(action_id, 0):
@@ -941,7 +1176,7 @@ class ReceiptCollector:
                     if moved:
                         print("Idle worker", action_id, moved, file=sys.stderr, flush=True)
                 except (OSError, RuntimeError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
-                    print("Idle worker check pending", action_id, type(error).__name__, file=sys.stderr, flush=True)
+                    print("Idle worker check pending", action_id, fault(error), file=sys.stderr, flush=True)
             complete=True
             for report in (area/"outbox").glob("*.json"):
                 if not re.fullmatch(r"(incidental|product-question|rate-limit)-[a-f0-9]{64}\.json",report.name):
@@ -958,6 +1193,6 @@ class ReceiptCollector:
                     marker.touch(mode=0o600)
                 except (OSError,RuntimeError,ValueError,KeyError,TypeError,subprocess.SubprocessError) as error:
                     complete=False
-                    print("Worker report pending",action_id,type(error).__name__,file=sys.stderr,flush=True)
+                    print("Worker report pending",action_id,fault(error),file=sys.stderr,flush=True)
             if complete and settled.exists():
                 (area/"received-reports").touch(mode=0o600)
