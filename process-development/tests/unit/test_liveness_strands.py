@@ -1833,6 +1833,21 @@ class DescriptionLineTheDeliveryCheckFaulted(unittest.TestCase):
         self.assertEqual((live["stage"], live["approvedPlan"], live["resources"]["files"], live["scopeDecision"], bool(live["scopeAmendments"][0]["void"])),
                          ("development", successor, files, decided, True))
         self.assertIn("its resources lose PR #656 body (Head: line); the plan stands", said[-1])
+        # 12:35Z: the successor was approved with the name in its scope and nothing was built on it. Its dispatch was
+        # refused, the Task stopped as a process defect. The published head was reviewed against the plan before it:
+        # that plan stands again, the stop and the successor's start record go, and the head is measured again.
+        built = "b" * 64
+        store.state["actions"][built] = dict(id=built, stage="development", plan=plan, head=self.HEAD, disposition="approved")
+        store.state["tasks"]["340"] = task(stage="owner-decision", active=None, approvedPlan=successor, candidatePlan=successor,
+                                           artifact=built, started=dict(branch="issue-340-form-save-hook", plan=successor),
+                                           launchAdmission=dict(requiresStart=True, writeFiles=sorted([name, *files])),
+                                           ownerDecision=dict(governor="stop", defect=True, stage="development"))
+        self.assertTrue(sweep())
+        live = store.state["tasks"]["340"]
+        self.assertEqual((live["stage"], live["approvedPlan"], live["started"]["plan"], "ownerDecision" in live, live.get("gateCorrection"),
+                          live["launchAdmission"]["writeFiles"], "scopeDecision" in live),
+                         ("verify-task-completion", plan, plan, False, None, files, False))
+        self.assertIn("the plan 444444444444 stands as approved, and the published head is measured again", said[-1])
         # the amendment of 12:18Z kept no start record: it is read back from the handoff and the approving review
         import json
         review = "3" * 64
@@ -1847,6 +1862,39 @@ class DescriptionLineTheDeliveryCheckFaulted(unittest.TestCase):
         store.state["tasks"]["340"] = task()
         store.state["tasks"]["340"]["scopeAmendments"][0]["files"] = [files[0]]
         self.assertFalse(sweep())
+
+    def test_a_gate_correction_left_by_a_succeeded_plan_never_refuses_the_dispatch_the_process_names(self):
+        """A scope decision clears the Task's correction and leaves its gate finding. The development dispatch after
+        the successor was approved was refused: "delivery gate correction belongs to another task head"."""
+        from kit.runtime.dispatch import new_state
+        from test_owner_stop import HEAD, delivered
+        from kit.runtime import scope_amendment
+        digest = "d" * 64
+        state = new_state("project")
+        state["epoch"] = 1
+        task = delivered(state)
+        task.update(stage="development", correction=None, gateCorrection=dict(digest=digest, head=HEAD), active=None)
+        turn = dispatch_development(state)
+        self.assertEqual((turn["status"], turn["cause"], turn["gateEvidence"], task["correction"]),
+                         ("reserved", "correction/" + digest, digest, digest))
+        # found on a head the Task has since replaced: closed by the sweep, and the published head is measured again
+        store = MemoryStore()
+        store.state.update(new_state("project"))
+        store.state.update(epoch=1, owner=dict(machine="m", terminal="d"))
+        stale = delivered(store.state)
+        stale.update(stage="development", correction=None, gateCorrection=dict(digest=digest, head="0" * 40), active=None,
+                     publication=dict(pr=656, head=HEAD))
+        said = []
+        sweep = lambda: scope_amendment.settle_gates({}, store, store.read()[1], lambda: True, out=said.append)
+        self.assertTrue(sweep())
+        live = store.state["tasks"]["31"]
+        self.assertEqual((live["stage"], "gateCorrection" in live, digest in live["resolved"]), ("verify-task-completion", False, True))
+        self.assertIn("is closed: it was found on 000000000000, which the Task has replaced", said[0])
+        self.assertFalse(sweep())
+        # found on the head that stands, with the correction cleared: the sweep binds it again without a dispatch
+        live.update(stage="development", gateCorrection=dict(digest="e" * 64, head=HEAD))
+        self.assertTrue(sweep())
+        self.assertEqual(store.state["tasks"]["31"]["correction"], "e" * 64)
 
     def test_a_faulted_description_goes_back_to_its_architect_once_and_no_developer_is_sent(self):
         from kit.runtime import gate_findings

@@ -109,9 +109,11 @@ def start_record(cfg, state, key, task, approved, *, read=None):
 def withdraw(state, key, task, now, *, started=None):
     """Withdraw a recorded scope amendment that names no file. While its successor is still being drafted or
     reviewed the decision is taken back whole: the draft or review turn that is out ends uncounted, the plan that
-    was approved stands again with its resources, and a published Task returns to its completion check. Once a
-    successor plan was approved the plan stands, and only its resources lose the names that are no files. Returns
-    what was done, or None."""
+    was approved stands again with its resources, and a published Task returns to its completion check. The same
+    holds for a successor that was approved and that no developer has delivered a head to: nothing was built on it,
+    and the published head was reviewed against the plan before it. A stop of that successor's dispatch goes with
+    it. Once a head was delivered to the successor the plan stands, and only its resources lose the names that are
+    no files. Returns what was done, or None."""
     from .referral import is_path
     row = void_amendment(task)
     if not row:
@@ -119,12 +121,23 @@ def withdraw(state, key, task, now, *, started=None):
     resources = dict(task.get("resources") or {})
     resources["files"] = [name for name in resources.get("files") or [] if is_path(name)]
     decision = (task.get("scopeDecisions") or {}).get(row.get("decision")) or {}
-    drafting = (task.get("stage") == "plan" and not task.get("approvedPlan") and task.get("scopeDecision") == row.get("decision")
-                and decision.get("approved") and not row.get("successor"))
+    built = (state.get("actions", {}).get(task.get("artifact")) or {}).get("plan")
+    drafting = bool(task.get("scopeDecision") == row.get("decision") and decision.get("approved") and not row.get("successor")
+                    and (not task.get("approvedPlan") and task.get("stage") == "plan"
+                         or task.get("approvedPlan") and built == decision["approved"]))
     row["void"] = dict(at=now, reason="it names no file of the repository")
     task["resources"] = resources
+    admission = task.get("launchAdmission") or {}
+    if admission.get("writeFiles"):
+        task["launchAdmission"] = dict(admission, writeFiles=[name for name in admission["writeFiles"] if is_path(name)])
     if not drafting:
         return "its resources lose " + ", ".join(row["files"])[:300] + "; the plan stands"
+    superseded = task.get("approvedPlan")
+    if superseded:
+        # What was recorded for the successor goes with it: its start record, and a stop of its dispatch.
+        task.pop("ownerDecision", None)
+        if (task.get("started") or {}).get("plan") == superseded:
+            task.pop("started")
     turn = state.get("actions", {}).get(task.get("active")) or {}
     if turn and turn.get("status") != "settled":
         # Uncounted, like a turn whose handoff the process kept refusing: the work it was given never existed.
@@ -152,6 +165,52 @@ def withdraw(state, key, task, now, *, started=None):
             + (", and the published head is measured again" if published else ", and the Task is at development"))
 
 
+def unbound_gate(state, task):
+    """'rebind' or 'close' for an idle Task at development whose delivery gate correction is no longer the Task's
+    correction, else None. A scope decision cleared the correction and left the finding: on the head it was found
+    on it is owed again; on a head the Task has since replaced it measures nothing that exists."""
+    gate = task.get("gateCorrection") or {}
+    if task.get("stage") != "development" or task.get("active") or not gate.get("digest") or task.get("correction") == gate["digest"]:
+        return None
+    head = (state.get("actions", {}).get(task.get("artifact")) or {}).get("head")
+    return "rebind" if gate.get("head") == head and task.get("correction") is None else "close" if gate.get("head") != head else None
+
+
+def settle_gates(cfg, store, snapshot, enabled, *, write=None, out=None):
+    """Bind every such gate correction to its Task again, or close it and return a published Task to its completion
+    check, which measures the head that is published now. Otherwise the development dispatch the process names is
+    refused as belonging to another head, and no turn of anybody gets past that."""
+    from .owner_stop import _write
+    say = out or (lambda text: print(text, file=sys.stderr, flush=True))
+    changed = False
+    for key, task in snapshot.get("tasks", {}).items():
+        what = unbound_gate(snapshot, task)
+        if not what or key in snapshot.get("landedTasks", {}):
+            continue
+
+        def change(state, live, what=what):
+            if unbound_gate(state, live) != what:
+                return
+            gate = live["gateCorrection"]
+            if what == "rebind":
+                live["correction"] = gate["digest"]
+                return
+            live.pop("gateCorrection")
+            if gate["digest"] not in live.setdefault("resolved", []):
+                live["resolved"].append(gate["digest"])
+            if (live.get("publication") or {}).get("pr") and not live.get("correction"):
+                live["stage"] = "verify-task-completion"
+
+        if (write or _write)(store, snapshot, enabled, key, task, change):
+            changed = True
+            gate = task["gateCorrection"]
+            say(f"Task #{key} delivery gate correction {gate['digest'][:12]} "
+                + ("is its correction again: the plan was succeeded and the finding on this head is still owed" if what == "rebind"
+                   else f"is closed: it was found on {str(gate.get('head'))[:12]}, which the Task has replaced, and the "
+                        "published head is measured again"))
+    return changed
+
+
 def withdraw_void(cfg, store, snapshot, enabled, *, write=None, clock=time.time, out=None):
     """Withdraw every recorded scope amendment that names no file (an earlier release let a lead add the description
     of a pull request to a plan). One journal write for each Task."""
@@ -164,7 +223,8 @@ def withdraw_void(cfg, store, snapshot, enabled, *, write=None, clock=time.time,
             continue
         done, now = [], int(clock())
         decision = (task.get("scopeDecisions") or {}).get(row.get("decision")) or {}
-        started = None if (row.get("kept") or {}).get("started") or task.get("started") or not decision.get("approved") \
+        started = None if ((row.get("kept") or {}).get("started") or not decision.get("approved")
+                           or (task.get("started") or {}).get("plan") == decision["approved"]) \
             else start_record(cfg, snapshot, key, task, decision["approved"])
 
         def change(state, live, done=done, now=now, key=key, started=started):
@@ -932,6 +992,7 @@ def sweep(cfg, store, snapshot, enabled, *, write=None, clock=time.time, observe
                     "no further turn or review is given until the scope is decided")
     changed = lift_no_file_stops(cfg, store, snapshot if not changed else store.read()[1], enabled, write=write, out=out) or changed
     changed = withdraw_void(cfg, store, snapshot if not changed else store.read()[1], enabled, write=write, clock=clock, out=out) or changed
+    changed = settle_gates(cfg, store, snapshot if not changed else store.read()[1], enabled, write=write, out=out) or changed
     if changed:
         snapshot = store.read()[1]
     for key, task in snapshot.get("tasks", {}).items():

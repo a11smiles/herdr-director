@@ -89,6 +89,18 @@ def authorize_draft(state,issue,epoch):
     return action
 
 
+def bound_gate(state,task):
+    """The delivery gate correction a development dispatch works on, bound to the Task as it stands. A scope decision
+    that returned the Task to plan cleared its correction and left the gate finding: on the head it was found on, it
+    is this dispatch's correction again, so the dispatch the process names is not refused for a finding the process
+    itself left behind. One found on a head the Task has since replaced is closed by the scope sweep
+    (scope_amendment.settle_gates)."""
+    gate=task.get("gateCorrection")
+    if gate and task.get("correction") is None and gate.get("head")==(state["actions"].get(task.get("artifact")) or {}).get("head"):
+        task["correction"]=gate["digest"]
+    return gate
+
+
 def stage_cause(state,task,stage,history,recheck,gate):
     """The operation identity of the next turn: first, repeated, successor, recheck or gate correction."""
     cause="after/"+history[-1] if history else "initial"
@@ -204,7 +216,7 @@ def authorize_stage(state,issue,stage,epoch):
         return state["actions"][task["active"]]
     history=state["stages"].get(f"{issue}/{stage}",[])
     recheck = owed_recheck(state,issue,task,stage)
-    gate=task.get("gateCorrection") if stage=="development" else None
+    gate=bound_gate(state,task) if stage=="development" else None
     cause=stage_cause(state,task,stage,history,recheck,gate)
     failed,cause=failed_turn(state,task,stage,history,cause)
     action=reserve(state,issue,stage,cause,epoch,approved_correction=bool(recheck or gate))
