@@ -278,6 +278,30 @@ class SweepTests(unittest.TestCase):
         found = assessment.open_pulls(dict(slug="o/n", branch="main"), state, read=Mock(return_value=rows))
         self.assertEqual(found, [(5, "h5", 5, False)])
 
+    def test_a_pull_request_whose_head_has_a_newly_recorded_verdict_is_read_in_that_cycle_ahead_of_the_rest(self):
+        # As it stood for #440: its review on the new base passed, and its block said not-performed for half an hour.
+        now = [0]
+        sweep = assessment.MetadataSweep(dict(), None, lambda: True, clock=lambda: now[0], every=1800, batch=1)
+        pulls = lambda binding, state: [(2, "h2", 7, False), (3, "h3", 9, False), (4, "h4", None, True)]
+        state = dict(actions={}, migrationInventory={"9": dict(pr=3, head="h3")})
+        task = Mock(return_value="valid")
+        run = lambda: sweep.run(dict(root="/r"), state, pulls=pulls, checkout=lambda binding: _Checkout(binding),
+                                measure=Mock(), task=task, train=Mock(return_value="valid"))
+        found = []
+        for now[0] in (0, 61, 122, 183):
+            found += run()
+        self.assertEqual(found, [(2, "valid"), (3, "valid"), (4, "valid")])
+        # The turn settles: read at once. The process then publishes its verdict: read again. Neither is repeated.
+        state["actions"]["s"] = dict(id="s", issue=9, stage="security", status="settled", head="h3")
+        state["actions"]["other"] = dict(id="other", issue=9, stage="security", status="settled", head="earlier")
+        now[0] = 244
+        self.assertEqual(run(), [(3, "valid")])
+        state["migrationInventory"]["9"]["securityReview"] = dict(head="h3", review=5, verdict="pass", base="b")
+        now[0] = 305
+        self.assertEqual(run(), [(3, "valid")])
+        now[0] = 366
+        self.assertEqual(run(), [])
+
     def test_each_cycle_checks_a_few_pull_requests_and_returns_to_one_only_after_its_interval(self):
         now = [0]
         sweep = assessment.MetadataSweep(dict(), None, lambda: True, clock=lambda: now[0], every=1800, batch=2)

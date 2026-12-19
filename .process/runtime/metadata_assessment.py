@@ -559,14 +559,31 @@ def train_busy(state,pr):
     return False
 
 
+VERDICT_STAGES=("security","qa","conformance","delivery-review")
+
+
+def verdicts(state,issue,head):
+    """What is recorded about a Task PR's head that its block is written from: the settled security, QA, conformance
+    and delivery review turns on it, and the security verdict the process published for it."""
+    record=state.get("tasks",{}).get(str(issue)) or state.get("migrationInventory",{}).get(str(issue)) or {}
+    review=record.get("securityReview") or {}
+    return (sorted(row["id"] for row in state.get("actions",{}).values()
+                   if row.get("issue")==issue and row.get("status")=="settled" and row.get("stage") in VERDICT_STAGES
+                   and head in (row.get("head"),row.get("inputHead"))),
+            [review.get(name) for name in ("review","verdict","base")] if review.get("head")==head else None)
+
+
 class MetadataSweep:
-    """Each cycle, validate the block of every open Task PR and train PR, a few at a time, and repair it."""
+    """Each cycle, validate the block of every open Task PR and train PR, a few at a time, and repair it. A Task PR
+    whose head has a newly recorded verdict is read in the same cycle, ahead of the rest, so a pull request that
+    passed is valid for a train at once and not at its next interval."""
 
     def __init__(self,cfg,store,enabled,*,clock=time.monotonic,every=SWEEP_SECONDS,batch=2):
         self.cfg,self.store,self.enabled,self.clock,self.every,self.batch=cfg,store,enabled,clock,every,batch
         self.checked={}
         self.said={}
         self.flagged=set()
+        self.recorded={}
         self.next_at=0
 
     def due(self,pulls):
@@ -597,6 +614,13 @@ class MetadataSweep:
             for row in busy:
                 self.log(row[0],"PR #%d metadata left to its train job: a build or promotion of this train is writing "
                          "its description"%row[0])
+            for pr,head,issue,is_train in found:
+                if not is_train:
+                    mark=verdicts(state,issue,head)
+                    if self.recorded.get((pr,head),mark)!=mark:
+                        # A verdict was recorded since this head was last read: it is due now, first.
+                        self.checked[(pr,head)]=float("-inf")
+                    self.recorded[(pr,head)]=mark
             rows=self.due([row for row in found if row not in busy])
         except Exception:
             # A host that cannot list the pull requests is asked again after a full interval, not every cycle.
