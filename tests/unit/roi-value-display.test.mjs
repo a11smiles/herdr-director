@@ -13,15 +13,16 @@ const { roiView } = await import("../../mods/director/views/roi.js");
 test("ROI shows the API equivalent divided by the plan cost for days with priced usage", () => {
   const now = Date.now();
   setShared("director.roi.period", 30);
-  S.config = { repos: [{ repo: "org/project" }], roi: {
+  S.config = { repos: [{ repo: "org/project" }], projects: [{ repo: "org/project", project: { owner: "org", number: 1 } }], roi: {
     licenses: [{ name: "Monthly subscription", monthly: MONTH_DAYS }],
     apiEquivalent: { "fixture-model": { input: 4, cachedInput: 0, output: 0 } },
   } };
+  R.gh.repo = "org/project";
   R.gh.at = now;
   R.gh.since = now - 61 * DAY;
   const ledger = [{ day: isoDay(now - DAY), harness: "claude", session: "one", repo: "org/project",
     models: [{ model: "fixture-model", calls: 1 }], tokens: { input: 1000000, output: 0 } }];
-  R.model = buildRoi({ now, periodDays: 30, conf: roiConf(), prs: [], trains: [], evidence: {}, ledger, inference: [] });
+  R.model = buildRoi({ now, periodDays: 30, repo: "org/project", conf: roiConf(), prs: [], trains: [], evidence: {}, ledger, inference: [] });
   const chartLabels = [];
   const tileLabels = [];
   walk(roiView.render(), (el) => {

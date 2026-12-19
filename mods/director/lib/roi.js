@@ -1,5 +1,9 @@
-// Data for the ROI view: PRs, trains and Bugs from the shared GitHub snapshot (lib/ghsync.js), the
-// session ledger and local-inference samples from every machine (CONTRACT §1 and §7). The model is
+// Data for the ROI view, for one project at a time: the repository picked in ROI's project pane (only
+// repositories with a GitHub project are listed; one with none is never read or counted). Its PRs, trains and
+// Bugs come from the shared GitHub snapshot (lib/ghsync.js), its sessions from the session ledger on every
+// machine (rows whose repo is that repository), and the local-inference samples, which name no repository
+// (CONTRACT §1 and §7). Only the picked project's PRs are parsed and only its model is held: every mod shares
+// one script engine's memory (see lib/ghsync.js), so picking another project replaces both. The model is
 // built as soon as the data changes (a sync that changed something, the cached load at startup, a
 // file load, the period or the config), whether or not the view is open, so opening ROI only reads
 // R.model. The status bar's timer calls roiTick(), which notices what changed and builds in a
@@ -10,8 +14,8 @@
 // between them, each PR and issue is parsed once and reused until GitHub's copy changes, and a read
 // that never finished is started again.
 import { readTextFile, writeTextFile, machines, home, appHome, exec, checking } from "herdr";
-import { S, cfg, bump, expandPath, editConfig, allItems, requests, GH, BILL, RUNS, repoOwners, billedRepos } from "./store.js";
-import { buildRoi, parseBlock, parseVerdicts, parseTrainBody, evidenceOf, isoDay, DAY } from "./roi-math.js";
+import { S, cfg, bump, expandPath, editConfig, allItems, requests, GH, BILL, RUNS, billedRepos, pickedProject } from "./store.js";
+import { buildRoi, parseBlock, parseVerdicts, parseTrainBody, evidenceOf, isoDay, DAY, sameRepo, ledgerOfRepo } from "./roi-math.js";
 import { pick } from "./nav.js";
 import * as fs from "fs/promises";
 
@@ -84,14 +88,18 @@ export async function saveRoiConf(patch) {
 export const PERIODS = [30, 90, 180];
 export const periodDays = () => { const p = Number(pick("roi.period", 90)); return PERIODS.includes(p) ? p : 90; };
 
+/** The repository ROI reports on: the one picked in its project pane ("owner/name"), or null when no repository has a project. */
+export const roiRepo = () => pickedProject("roi.project")?.repo ?? null;
+
 export const R = {
   ghStale: true, billStale: true, listening: false, ghStarted: 0, ver: 0, builtKey: null, model: null, buildError: null, builtAt: 0,
-  gh: { at: 0, since: null, loading: false, error: null, repos: {}, prs: [], trains: [], evidence: {}, notes: [] },
+  gh: { repo: null, at: 0, since: null, loading: false, error: null, repos: {}, prs: [], trains: [], evidence: {}, notes: [] }, // the picked repository's only
   files: { ledger: {}, inference: {} }, // kind -> machineKey -> { home, days: { day: { at, lines } }, error, loading }
   filesAt: { ledger: 0, inference: 0 }, filesBusy: { ledger: false, inference: false },
 };
 
-export const roiModel = () => R.model;
+/** The picked project's model, or null while it is being built (the last pick's model is never shown as this one's). */
+export const roiModel = () => (R.model && sameRepo(R.model.repo, roiRepo()) ? R.model : null);
 
 const FILES_EVERY = 5 * 60000;
 
@@ -123,7 +131,6 @@ function normPr(repo, n) {
   };
 }
 
-/** Task PRs, train PRs and Bug issues created since `since` in every configured repo, one batched query per page. */
 /**
  * ROI's GitHub inputs, derived from the shared snapshot (store's GH, lib/ghsync.js): ROI makes no GitHub calls
  * of its own. PRs and trains, the evidence that can take an acceptance back (non-train PRs, Bug issues by type
@@ -338,18 +345,26 @@ export function roiTick(cx) {
   if (R.billStale) { R.billStale = false; cx.spawn(async () => rebuild("billing")); }
   const P = periodDays();
   const since = Date.now() - 2 * P * DAY; // this period and the one before it
-  const repos = (cfg().repos ?? []).map((r) => r.repo).filter(Boolean);
+  const repo = roiRepo();
+  // Another project was picked: let go of the last one's PRs (parsed and derived) and read this one's.
+  if (R.gh.repo !== repo) {
+    PARSED.clear();
+    Object.assign(R.gh, { repo, at: 0, since: null, error: null, repos: {}, prs: [], trains: [], evidence: {}, notes: [], questions: [] });
+    R.ghStale = true;
+  }
   // A read that was cancelled never says so: after a minute, start it again.
   if (R.ghStarted && Date.now() - R.ghStarted > 60000) { logBuild({ at: new Date().toISOString(), reason: "github", error: "reading the snapshot didn't finish: started again" }); R.ghStarted = 0; R.ghStale = true; }
-  if (R.ghStale && !R.ghStarted && repos.some((r) => GH.snapshot(r))) {
+  if (R.ghStale && !R.ghStarted && repo && GH.snapshot(repo)) {
     R.ghStale = false; R.ghStarted = Date.now();
     cx.spawn(async () => {
       const t0 = Date.now();
       try {
-        const g = await fromSnapshot(GH, repos, cfg().types);
-        Object.assign(R.gh, g, { loading: false, error: null });
-        logBuild({ at: new Date(t0).toISOString(), reason: "snapshot", ms: Date.now() - t0, prs: g.prs.length });
-      } catch (e) { R.gh.error = String(e?.message ?? e); logBuild({ at: new Date(t0).toISOString(), reason: "snapshot", error: R.gh.error }); }
+        const g = await fromSnapshot(GH, [repo], cfg().types);
+        // The pick can change while this reads: what was read is then the wrong project's, and is dropped.
+        if (R.gh.repo !== repo) { R.ghStale = true; return; }
+        Object.assign(R.gh, g, { repo, loading: false, error: null });
+        logBuild({ at: new Date(t0).toISOString(), reason: "snapshot", repo, ms: Date.now() - t0, prs: g.prs.length });
+      } catch (e) { R.gh.error = String(e?.message ?? e); logBuild({ at: new Date(t0).toISOString(), reason: "snapshot", repo, error: R.gh.error }); }
       finally { R.ghStarted = 0; }
       await pauseForHost();
       R.ver += 1; rebuild("github");
@@ -366,32 +381,41 @@ export function roiTick(cx) {
   // The model is built when data arrives (end of each load) or when the period or the config changes, always in
   // a background task: the timer only notices the change. Building in the timer callback itself could run past
   // the app's per-callback budget and leave a stale model with no error.
-  const key = `${P}:${S.configText?.length ?? 0}:${S.configText ? hash(S.configText) : ""}`;
+  const key = `${P}:${repo ?? ""}:${S.configText?.length ?? 0}:${S.configText ? hash(S.configText) : ""}`;
   if (key !== R.settingsKey) { R.settingsKey = key; cx.spawn(async () => rebuild("settings")); }
 }
 
-/** GitHub's billed lines for the watched repositories' owners, and the repositories' names (the report names
- *  a repository without its owner). Personal accounts have none: their Actions and Copilot are free. */
-function githubBilling() {
-  const repos = (cfg().repos ?? []).map((r) => String(r.repo ?? "")).filter(Boolean);
-  return { items: BILL.items(repoOwners()), repos: repos.map((r) => r.split("/")[1]), owners: repoOwners().map((o) => ({ owner: o, kind: BILL.owner(o)?.kind ?? null, error: BILL.owner(o)?.error ?? null })) };
+/** GitHub's billed lines for the picked repository's owner, and the repository's name (the report names a
+ *  repository without its owner). Lines that name another repository are left out by the model; lines that name
+ *  none (the organization's licenses) can't be put on one project, and the view says so. Personal accounts have
+ *  none: their Actions and Copilot are free. */
+function githubBilling(repo) {
+  const [owner, name] = String(repo ?? "").split("/");
+  if (!owner || !name) return { items: [], repos: [], owners: [] };
+  return { items: BILL.items([owner]), repos: [name], owners: [{ owner, kind: BILL.owner(owner)?.kind ?? null, error: BILL.owner(owner)?.error ?? null }] };
 }
 
 /** Builds the model from what's loaded. Called by each load when it finishes, and when the period or config change. */
 export function rebuild(reason = "") {
   const t0 = Date.now();
-  const P = periodDays(), g = R.gh;
+  const P = periodDays(), repo = roiRepo();
+  // Until the picked project's PRs are read, R.gh still holds nothing of it (roiTick empties it on a new pick).
+  const g = R.gh.repo === repo ? R.gh : { prs: [], trains: [], evidence: {}, questions: [] };
   const since = Date.now() - 2 * P * DAY;
   try {
-    const ledger = allLines("ledger", since);
-    const inference = allLines("inference", since);
-    const earliestDay = [...ledger.map((l) => l.day), ...inference.map((l) => String(l.at ?? "").slice(0, 10))].filter(Boolean).sort()[0];
-    R.model = buildRoi({ now: Date.now(), periodDays: P, conf: roiConf(), prs: withComplete(g.prs), trains: g.trains, evidence: g.evidence, ledger, inference,
-      questions: g.questions ?? [], alerts: EV.data?.alerts ?? [], github: githubBilling(), ci: { runs: RUNS.runs(billedRepos()), ...RUNS.coverage(billedRepos()) },
-      earliest: earliestDay ? Date.parse(earliestDay) : null });
+    if (!repo) R.model = null; // no repository has a project: nothing is tracked
+    else {
+      const ledger = allLines("ledger", since); // every repository's rows: the model keeps this one's and counts the rest
+      const inference = allLines("inference", since);
+      const earliestDay = [...ledgerOfRepo(ledger, repo).map((l) => l.day), ...inference.map((l) => String(l.at ?? "").slice(0, 10))].filter(Boolean).sort()[0];
+      const billed = billedRepos().filter((r) => sameRepo(r, repo));
+      R.model = buildRoi({ now: Date.now(), periodDays: P, conf: roiConf(), repo, prs: withComplete(g.prs), trains: g.trains, evidence: g.evidence, ledger, inference,
+        questions: g.questions ?? [], alerts: EV.data?.alerts ?? [], github: githubBilling(repo), ci: { runs: RUNS.runs(billed), ...RUNS.coverage(billed) },
+        earliest: earliestDay ? Date.parse(earliestDay) : null });
+    }
     R.buildError = null; R.builtAt = Date.now();
   } catch (e) { R.buildError = String(e?.message ?? e); }
-  logBuild({ at: new Date(t0).toISOString(), reason, ms: Date.now() - t0, prs: g.prs.length, error: R.buildError ?? undefined });
+  logBuild({ at: new Date(t0).toISOString(), reason, repo: repo ?? undefined, ms: Date.now() - t0, prs: g.prs.length, error: R.buildError ?? undefined });
   bump();
 }
 
@@ -410,7 +434,7 @@ const hash = (s) => { let h = 0; for (let i = 0; i < s.length; i++) h = (h * 31 
 /** True once GitHub has been read back far enough for the period picked (so empty means empty). */
 export function githubCovers() {
   const g = R.gh;
-  if (!g.at || !g.since) return false;
+  if (!g.repo || g.repo !== roiRepo() || !g.at || !g.since) return false;
   return g.since <= Date.now() - 2 * periodDays() * DAY + DAY;
 }
 

@@ -49,18 +49,18 @@ function render(view, name, P = null, mode = null) {
   if (bad.length) failures++;
   return self;
 }
-roi.R.gh.at = Date.now(); roi.R.gh.since = Date.now() - 400 * D;
+roi.R.gh.repo = "o/app"; roi.R.gh.at = Date.now(); roi.R.gh.since = Date.now() - 400 * D;
 const conf0 = { repos: [], types: { bug: "Bug" }, editor: ["micro"] };
-const setCfg = (c) => { store.S.config = { ...conf0, ...c }; store.S.configText = JSON.stringify(c); };
+const setCfg = (c) => { store.S.config = { ...conf0, projects: (c.repos ?? []).filter((r) => r.repo === "o/app").map((r) => ({ repo: r.repo, project: { owner: "o", number: 1 } })), ...c }; store.S.configText = JSON.stringify(c); };
 
 // 1: no repos
 setCfg({}); roi.R.model = null; render(roiView, "no repositories");
 // 2: repos, nothing loaded
 setCfg({ repos: [{ repo: "o/app" }] }); render(roiView, "repos, model not built");
 // 3: model with no data at all
-const build = (P, d, conf) => M.buildRoi({ now, periodDays: P, conf: { ...roi.roiConf(), ...conf }, prs: d.prs ?? [], trains: d.trains ?? [], evidence: d.evidence ?? {}, ledger: d.ledger ?? [], inference: d.inference ?? [], earliest: d.earliest ?? null,
-  github: { repos: ["r"], owners: [{ owner: "o", kind: "org" }, { owner: "me", kind: "user" }], items: Array.from({ length: 60 }, (_x, i) => ({ at: now - i * 864e5, product: i % 3 ? "actions" : "code_quality", repo: "r", net: 3 + i % 5 })) },
-  ci: { from: now - 400 * 864e5, runs: (d.prs ?? []).flatMap((p, i) => [{ repo: p.repo, at: (p.createdAt ?? now) + 3600000, pr: p.number, minutes: 5 + (i * 7) % 40, weighted: 5 + (i * 7) % 40 }]).concat((d.trains ?? []).map((t) => ({ repo: t.repo, at: (t.createdAt ?? now) + 600000, pr: t.number, minutes: 30, weighted: 30 })), [{ repo: "o/r", at: now - 864e5, pr: null, minutes: 12, weighted: 12 }]) } });
+const build = (P, d, conf) => M.buildRoi({ now, periodDays: P, repo: "o/app", conf: { ...roi.roiConf(), ...conf }, prs: d.prs ?? [], trains: d.trains ?? [], evidence: d.evidence ?? {}, ledger: d.ledger ?? [], inference: d.inference ?? [], earliest: d.earliest ?? null,
+  github: { repos: ["app"], owners: [{ owner: "o", kind: "org" }, { owner: "me", kind: "user" }], items: Array.from({ length: 60 }, (_x, i) => ({ at: now - i * 864e5, product: i % 3 ? "actions" : "code_quality", repo: "app", net: 3 + i % 5 })) },
+  ci: { from: now - 400 * 864e5, runs: (d.prs ?? []).flatMap((p, i) => [{ repo: p.repo, at: (p.createdAt ?? now) + 3600000, pr: p.number, minutes: 5 + (i * 7) % 40, weighted: 5 + (i * 7) % 40 }]).concat((d.trains ?? []).map((t) => ({ repo: t.repo, at: (t.createdAt ?? now) + 600000, pr: t.number, minutes: 30, weighted: 30 })), [{ repo: "o/app", at: now - 864e5, pr: null, minutes: 12, weighted: 12 }]) } });
 roi.R.model = build(30, {}, {}); render(roiView, "built, no data, no config", 30);
 
 // synthetic data
@@ -158,7 +158,7 @@ roi.R.model = build(30, { inference, ledger }, { apiEquivalent: {} }); render(ro
   check("no repository offers to add one", draw("compliance: no repositories").includes("Add a repository"));
   setCfg({ repos: [{ repo: "o/app" }] }); state.C.model = null;
   check("while the model is built it says it is reading", draw("compliance: reading").includes("Reading pull requests and commit notes"));
-  state.C.model = buildCompliance({ now, periodDays: 30, prs, commits }); state.C.key = 30;
+  state.C.model = buildCompliance({ now, periodDays: 30, prs, commits, repo: "o/app" }); state.C.key = "o/app:30";
   const all = draw("compliance: full data");
   const stretches = (tileId) => { let row = null; walk(treeOf.full, (st) => { if (st.kids.some((k) => k?.__st?.id === tileId)) row = st; }); return Boolean(row?.calls.some(([n]) => n === "items_stretch")); };
   check("the headline tiles stretch to the tallest one, so no tile is shorter than its neighbors", stretches("cmp-cov"));
@@ -175,10 +175,10 @@ roi.R.model = build(30, { inference, ledger }, { apiEquivalent: {} }); render(ro
   // The checks' count column: every row shares one width, wide enough for the longest label ("125 of 126 passed").
   // With 1-, 2- and 3-digit counts the width must grow with the digits (a fixed 116 px wrapped three-digit counts).
   for (const w of [9, 99, 999]) {
-    const full = buildCompliance({ now, periodDays: 30, prs, commits });
+    const full = buildCompliance({ now, periodDays: 30, prs, commits, repo: "o/app" });
     full.prs.withMeta = w;
     full.assessments.checks = [1, Math.min(w, 42), w].map((passed, i) => ({ name: `check ${i}`, passed, notRun: 0, failed: 0 }));
-    state.C.model = full; state.C.key = 30;
+    state.C.model = full; state.C.key = "o/app:30";
     draw(`compliance: checks at ${w} PRs`);
     const cols = [];
     walk(treeOf.full, (st) => { const call = (n) => st.calls.find(([m]) => m === n)?.[1][0]; if (call("font_family") === "JetBrains Mono" && typeof st.kids[0] === "string" && /\bof [\d,]+ passed$/.test(st.kids[0])) cols.push({ width: call("w"), label: st.kids[0] }); });
@@ -186,7 +186,7 @@ roi.R.model = build(30, { inference, ledger }, { apiEquivalent: {} }); render(ro
     check(`count column at ${String(w).length} digits: one width on every row, wide enough for its longest label`,
       cols.length === 3 && new Set(cols.map((c) => c.width)).size === 1 && cols.every((c) => c.width >= longest * 7.2) && cols[0].width < longest * 7.2 + 12, JSON.stringify(cols));
   }
-  state.C.model = buildCompliance({ now, periodDays: 30, prs: [], commits: [] }); state.C.key = 30;
+  state.C.model = buildCompliance({ now, periodDays: 30, prs: [], commits: [], repo: "o/app" }); state.C.key = "o/app:30";
   const empty = draw("compliance: nothing merged");
   check("an empty period says so instead of showing zeros as data", empty.includes("No merged task PRs in this period") && empty.includes("No commits read"));
   state.C.model = null; roi.R.model = null;

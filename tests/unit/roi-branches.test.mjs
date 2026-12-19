@@ -13,7 +13,8 @@ let skew = 0;
 Date.now = () => realNow() + skew;
 const settle = async (c) => { while (c.jobs.length) await Promise.allSettled(c.jobs.splice(0)); };
 const cx = () => { const jobs = []; return { jobs, spawn: (f) => jobs.push(Promise.resolve().then(f)) }; };
-const setCfg = (roi, extra = {}) => { GH_T.cfg = { repos: [{ repo: "o/r" }], types: { bug: "Bug", question: "Question" }, statuses: { work: ["Complete"], done: ["Done"] }, roi, ...extra }; };
+const setCfg = (roi, extra = {}) => { GH_T.cfg = { repos: [{ repo: "o/r" }], projects: [{ repo: "o/r", project: { owner: "o", number: 1 } }], types: { bug: "Bug", question: "Question" }, statuses: { work: ["Complete"], done: ["Done"] }, roi, ...extra }; };
+X.R.gh.repo = "o/r"; // the project picked in the stub (roiTick sets it in the app)
 const EVENTS = "/home/test/.config/herdr-app/director/roi/events.json";
 
 await test("roiConf fills defaults and normalizes odd settings", () => {

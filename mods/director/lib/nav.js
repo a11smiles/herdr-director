@@ -8,8 +8,8 @@ export const VIEWS = [
   ["automations", "Automations"], ["machines", "Machines"],
 ];
 
-// Views that use the whole width: no navigation panel beside them.
-const FULL_WIDTH = new Set(["dashboard", "control", "roi", "compliance"]);
+// Views that use the whole width: no navigation panel beside them. (ROI and Compliance have one: the project pane.)
+const FULL_WIDTH = new Set(["dashboard", "control"]);
 
 export const currentView = () => shared("director.view") ?? "dashboard";
 

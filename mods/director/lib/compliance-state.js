@@ -1,10 +1,13 @@
-// Data for the Compliance view: merged PRs and their pr-metadata from the shared GitHub snapshot (lib/ghsync.js,
-// no GitHub calls of its own), and each commit's agent note, read with `git log --notes=agent` from the clone of
-// every configured repository on every machine that has one. Notes live in the clone (they are not pushed to
-// GitHub), so a machine that never fetched them shows commits without notes: the status line says which clones
-// were read. Nothing is read until the view has been opened; the status bar's timer calls complianceTick().
+// Data for the Compliance view, for one project at a time: the repository picked in Compliance's project pane
+// (only repositories with a GitHub project are listed; one with none is never read or counted). Its merged PRs
+// and their pr-metadata come from the shared GitHub snapshot (lib/ghsync.js, no GitHub calls of its own), and
+// each commit's agent note is read with `git log --notes=agent` from that repository's clone on every machine
+// that has one. Notes live in the clone (they are not pushed to GitHub), so a machine that never fetched them
+// shows commits without notes: the status line says which clones were read. Nothing is read until the view has
+// been opened; the status bar's timer calls complianceTick(). Only the picked repository's PRs, commits and
+// model are held (every mod shares one script engine's memory): picking another replaces them.
 import { readTextFile, machines, appHome, exec } from "herdr";
-import { S, cfg, bump, expandPath, repoPaths, GH } from "./store.js";
+import { S, cfg, bump, expandPath, repoPaths, GH, pickedProject } from "./store.js";
 import { parseBlock, DAY } from "./roi-math.js";
 import { buildCompliance, parseCommitLog } from "./compliance.js";
 import { pick } from "./nav.js";
@@ -14,16 +17,22 @@ export const periodDays = () => { const p = Number(pick("compliance.period", 30)
 const NOTES_EVERY = 10 * 60000;      // re-read the clones this often while the view is in use
 const HISTORY_DAYS = Math.max(...PERIODS) + 10;
 
+/** The repository Compliance reports on: the one picked in its project pane ("owner/name"), or null when no repository has a project. */
+export const complianceRepo = () => pickedProject("compliance.project")?.repo ?? null;
+const keyNow = () => `${complianceRepo() ?? ""}:${periodDays()}`;
+
 export const C = { wanted: false, model: null, key: null, ghStale: true, listening: false, building: false, error: null,
-  commits: {}, commitsAt: 0, commitsBusy: false, commitsVer: 0, builtVer: -1 };
+  commits: {}, commitsRepo: null, commitsAt: 0, commitsBusy: false, commitsVer: 0, builtVer: -1 }; // commits: the picked repository's only
 
 const pause = () => readTextFile(`${appHome()}/director/roi/.pause`).catch(() => null); // yields to the host (long tasks get cancelled)
 
 // Parsed PRs, by repo and number, kept until the snapshot's copy changes.
 const PARSED = new Map();
-function derivePrs() {
+let parsedRepo = null;
+function derivePrs(r) {
   const out = [];
-  for (const r of (cfg().repos ?? []).map((x) => x.repo).filter(Boolean)) {
+  if (parsedRepo !== r) { PARSED.clear(); parsedRepo = r; } // another project was picked: let go of the last one's
+  if (r) {
     for (const n of GH.prs(r)) {
       if (!n.mergedAt) continue;
       const key = `${r}#${n.number}`, hit = PARSED.get(key);
@@ -63,26 +72,27 @@ async function readRepo(repo) {
   return { repo, available: read > 0, error: read === 0 && errors.length ? errors.join("; ") : errors.length ? `partly read: ${errors.join("; ")}` : null, asOf: list[0]?.at ?? null, list };
 }
 
-async function loadCommits() {
+async function loadCommits(repo) {
   C.commitsBusy = true;
   try {
-    for (const r of (cfg().repos ?? []).map((x) => x.repo).filter(Boolean)) C.commits[r] = await readRepo(r);
+    C.commits = repo ? { [repo]: await readRepo(repo) } : {}; // the last pick's commits go
     C.commitsVer += 1;
-  } finally { C.commitsAt = Date.now(); C.commitsBusy = false; } // a failed read waits its turn too, not a retry every second
+  } finally { C.commitsRepo = repo; C.commitsAt = Date.now(); C.commitsBusy = false; } // a failed read waits its turn too, not a retry every second
 }
 
 function rebuild() {
+  const key = keyNow(), repo = complianceRepo();
   try {
-    const repos = (cfg().repos ?? []).map((x) => x.repo).filter(Boolean);
-    C.model = buildCompliance({ now: Date.now(), periodDays: periodDays(), prs: derivePrs(), since: Date.parse(cfg().compliance?.since ?? "") || null, commits: repos.map((r) => C.commits[r] ?? { repo: r, available: false, error: null, list: [] }) });
+    C.model = repo ? buildCompliance({ now: Date.now(), periodDays: periodDays(), repo, prs: derivePrs(repo), since: Date.parse(cfg().compliance?.since ?? "") || null,
+      commits: [C.commits[repo] ?? { repo, available: false, error: null, list: [] }] }) : null;
     C.error = null;
   } catch (e) { C.error = String(e?.message ?? e); }
-  C.key = periodDays(); C.builtVer = C.commitsVer; C.ghStale = false;
+  C.key = key; C.builtVer = C.commitsVer; C.ghStale = false;
   bump();
 }
 
-/** The model for the period on screen, or null while it is being built. */
-export const complianceModel = () => (C.model && C.key === periodDays() ? C.model : null);
+/** The model for the project and period on screen, or null while it is being built. */
+export const complianceModel = () => (C.model && C.key === keyNow() ? C.model : null);
 /** Called by the view each time it draws: nothing is read until it has been opened. */
 export const wantCompliance = () => { C.wanted = true; };
 export function refreshCompliance() { C.commitsAt = 0; C.ghStale = true; }
@@ -91,8 +101,10 @@ export const complianceStatus = () => ({ busy: C.commitsBusy, at: C.commitsAt, e
 export function complianceTick(cx) {
   if (!C.wanted || !S.config) return;
   if (!C.listening) { C.listening = true; GH.onSynced(() => { C.ghStale = true; }); }
-  if (!C.commitsBusy && Date.now() - C.commitsAt > NOTES_EVERY) { C.commitsBusy = true; cx.spawn(async () => loadCommits()); }
-  if (!C.building && (C.ghStale || C.key !== periodDays() || C.builtVer !== C.commitsVer)) {
+  const repo = complianceRepo();
+  // Read the picked repository's clones every NOTES_EVERY, and at once when another project is picked.
+  if (!C.commitsBusy && (Date.now() - C.commitsAt > NOTES_EVERY || C.commitsRepo !== repo)) { C.commitsBusy = true; cx.spawn(async () => loadCommits(repo)); }
+  if (!C.building && (C.ghStale || C.key !== keyNow() || C.builtVer !== C.commitsVer)) {
     C.building = true;
     cx.spawn(async () => { try { rebuild(); } finally { C.building = false; } });
   }

@@ -41,7 +41,7 @@ test("roadmap bars narrower than 80px draw no empty child", async () => {
   assert.deepEqual((await drawAll("pm", views.pm, {}, { "pm.tab": "roadmap" }, 1)).problems, []);
 });
 const SHARED_KEYS = ["view", "mode", "query", "nav.filter", "nav.terms", "alert", "auto.sel", "auto.run", "machine", "history", "q.filter", "q.project", "q.sel",
-  "board.project", "board.iter", "board.type", "board.card", "board.menu", "pm.project", "pm.tab", "pm.metric", "pm.drill", "pm.burndown", "pm.menu", "dep.sel", "dep.linked", "dep.lane", "rm.zoom", "rm.tasks", "rm.done"];
+  "board.project", "roi.project", "compliance.project", "board.iter", "board.type", "board.card", "board.menu", "pm.project", "pm.tab", "pm.metric", "pm.drill", "pm.burndown", "pm.menu", "dep.sel", "dep.linked", "dep.lane", "rm.zoom", "rm.tasks", "rm.done"];
 
 const textOf = (tree) => { const out = []; walk(tree, (st) => { for (const k of st.kids) if (typeof k === "string") out.push(k); }); return out.join(" | "); };
 
@@ -83,6 +83,7 @@ const SCENARIOS = [
   ["nav sessions blocked + terminals", "nav", {}, { view: "sessions", "nav.filter": "blocked", "nav.terms": true }, "Blocked"],
   ["nav sessions search", "nav", {}, { view: "sessions", query: "zzz" }, "No sessions"],
   ["nav board", "nav", {}, { view: "board" }, "Board"], ["nav pm", "nav", {}, { view: "pm" }, "Project management"],
+  ["nav roi", "nav", {}, { view: "roi" }, "Only repositories with a GitHub project are tracked"], ["nav compliance", "nav", {}, { view: "compliance" }, "Compliance"],
   ["nav questions", "nav", {}, { view: "questions" }, "Questions"], ["nav questions answered", "nav", {}, { view: "questions", "q.filter": "Answered", "q.project": "o/app" }],
   ["nav alerts", "nav", {}, { view: "alerts" }, "Run ls"], ["nav machines", "nav", {}, { view: "machines" }, "Machines"],
   ["nav automations", "nav", {}, { view: "automations" }, "Automations"], ["nav history", "nav", {}, { view: "history" }, "History"], ["nav other", "nav", {}, { view: "nope" }],

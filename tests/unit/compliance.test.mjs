@@ -155,5 +155,48 @@ test("a check's count column is sized to the longest count shown, so it never wr
   assert.ok(passedWidth([{ passed: 9 }], 9) < passedWidth(rows, 126), "small numbers, narrower column");
 });
 
+// ---------- one project at a time: buildCompliance({ repo }) ----------
+{
+  const P = (repo, number, daysAgo, m) => ({ repo, number, title: `PR ${number}`, url: `https://github.com/${repo}/pull/${number}`, isTrain: false, mergedAt: ago(daysAgo), meta: m });
+  // multipli adopted metadata 20 days ago, glory 5 days ago; herdr-director never did.
+  const prs = [P("org/multipli", 1, 25, null), P("org/multipli", 2, 20, meta()), P("org/multipli", 3, 10, null), P("org/multipli", 4, 3, meta()),
+    P("me/glory", 1, 15, null), P("me/glory", 2, 8, null), P("me/glory", 3, 5, meta({ humanLines: 40 })), P("me/glory", 4, 2, null),
+    P("me/herdr-director", 9, 6, null), { ...P("me/glory", 50, 4, null), isTrain: true }];
+  const C = (repo, shas, noted) => ({ repo, available: true, error: null, asOf: ago(1), list: shas.map((sha, i) => ({ sha, at: ago(i + 1), author: "A", subject: `c ${sha}`,
+    note: i < noted ? { harness: "claude-code", model: "m", effort: null, role: "developer", session: "s", added: 5, removed: 1 } : null })) });
+  const commits = [C("org/multipli", ["m1", "m2", "m3", "m4"], 3), C("me/glory", ["g1", "g2"], 1), C("me/herdr-director", ["h1", "h2", "h3"], 0)];
+
+  test("a project's compliance counts only its own PRs and commits", () => {
+    const m = buildCompliance({ now: NOW, periodDays: 30, prs, commits, repo: "org/multipli" });
+    assert.equal(m.repo, "org/multipli");
+    assert.equal(m.prs.merged, 3); assert.equal(m.prs.withMeta, 2); assert.equal(m.prs.train, 0);
+    assert.deepEqual(m.prs.missing.map((p) => `${p.repo}#${p.number}`), ["org/multipli#3"]);
+    assert.ok(m.attention.every((p) => p.repo === "org/multipli"));
+    assert.deepEqual(m.commits.repos.map((r) => r.repo), ["org/multipli"]);
+    assert.equal(m.commits.total, 4); assert.equal(m.commits.withNote, 3);
+    assert.deepEqual(m.commits.missing.map((c) => c.sha), ["m4"]);
+    assert.equal(m.retained.humanLines, 0, "the other project's human lines are not this one's");
+  });
+
+  test("the day metadata began is each repository's own first PR that carries it", () => {
+    const a = buildCompliance({ now: NOW, periodDays: 30, prs, commits, repo: "org/multipli" });
+    const b = buildCompliance({ now: NOW, periodDays: 30, prs, commits, repo: "me/glory" });
+    assert.equal(a.prs.adoptedAt, ago(20)); assert.equal(a.prs.before, 1);
+    assert.equal(b.prs.adoptedAt, ago(5)); assert.equal(b.prs.before, 2, "glory's PRs before its own first metadata, not before multipli's");
+    assert.equal(b.prs.merged, 2); assert.equal(b.prs.withMeta, 1); assert.equal(b.prs.train, 1);
+    assert.equal(b.retained.humanLines, 40);
+    assert.equal(b.commits.total, 2);
+    // Every repository together would hold glory to multipli's earlier date: the mistake a project's own model avoids.
+    assert.equal(buildCompliance({ now: NOW, periodDays: 30, prs, commits }).prs.adoptedAt, ago(20));
+  });
+
+  test("a repository with no metadata yet has no adoption date, and one nobody merged into is empty", () => {
+    const h = buildCompliance({ now: NOW, periodDays: 30, prs, commits, repo: "me/herdr-director" });
+    assert.equal(h.prs.adoptedAt, null); assert.equal(h.prs.before, 0); assert.equal(h.prs.merged, 1); assert.equal(h.prs.coverage, 0);
+    const none = buildCompliance({ now: NOW, periodDays: 30, prs, commits, repo: "x/none" });
+    assert.equal(none.prs.merged, 0); assert.equal(none.commits.total, 0); assert.deepEqual(none.commits.repos, []);
+  });
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 if (fail) process.exit(1);

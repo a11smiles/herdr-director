@@ -3,7 +3,7 @@ import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { theme, shared, machines, terminals } from "herdr";
 import { glyph, rollUp, pill, icon, STATUS_LABEL, ago, duration, button, chip } from "../lib/ui.js";
-import { S, cfg, sessionList, requests, allItems, projectKey, statusColor, machineName, isPlainTerminal, sessionLabel, sessionMeta, historyList } from "../lib/store.js";
+import { S, cfg, trackedProjects, pickedProject, sessionList, requests, allItems, projectKey, statusColor, machineName, isPlainTerminal, sessionLabel, sessionMeta, historyList } from "../lib/store.js";
 import { currentView, openSession, pick, setPick, openRepos } from "../lib/nav.js";
 import { automations, failures } from "../lib/automations.js";
 import { autoStatus, autoGlyph, nextRun } from "./automations.js";
@@ -73,10 +73,13 @@ function sessionsNav(self) {
       .when(list.length === 0, (el) => el.child(div().p(10).text_size(12.5).text_color(t.muted).child(filter === "blocked" ? "No session is blocked." : "No sessions. Start one from New session."))));
 }
 
-function projectPicker(title, key) {
+const BOARD_NOTE = "Columns, statuses and colors come from each project's fields in GitHub.";
+const TRACKED_NOTE = "Only repositories with a GitHub project are tracked: the ones that run the process. The figures are for the selected one alone.";
+
+function projectPicker(title, key, note = BOARD_NOTE) {
   const t = theme();
-  const ps = cfg().projects.filter((p) => p.repo && !p.repo.startsWith("OWNER/"));
-  const sel = pick(key, ps[0] ? projectKey(ps[0]) : null);
+  const ps = trackedProjects();
+  const picked = pickedProject(key), sel = picked ? projectKey(picked) : null;
   return v_flex().size_full().child(header(title))
     .child(v_flex().px(8).gap(2).children(ps.map((p) => {
       const k = projectKey(p), data = S.projects[k];
@@ -87,7 +90,7 @@ function projectPicker(title, key) {
     .child(h_flex().px(8).pt(8).child(h_flex().id(`${key}-add`).w_full().h(34).px(10).gap(8).items_center().rounded(8).cursor_pointer()
       .text_size(12.5).text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click(() => openRepos())
       .child(icon("plus", 14)).child(ps.length ? "Repositories" : "Add a repository")))
-    .child(div().px(16).pt(10).text_size(11.5).text_color(t.dim).child("Columns, statuses and colors come from each project's fields in GitHub."));
+    .child(div().px(16).pt(10).text_size(11.5).text_color(t.dim).child(note));
 }
 
 function questionsNav() {
@@ -179,6 +182,8 @@ export const nav = {
     if (view === "sessions") return sessionsNav(this);
     if (view === "board") return projectPicker("Board", "board.project");
     if (view === "pm") return projectPicker("Project management", "pm.project");
+    if (view === "roi") return projectPicker("ROI", "roi.project", TRACKED_NOTE);
+    if (view === "compliance") return projectPicker("Compliance", "compliance.project", TRACKED_NOTE);
     if (view === "questions") return questionsNav();
     if (view === "alerts") return alertsNav();
     if (view === "machines") return machinesNav();

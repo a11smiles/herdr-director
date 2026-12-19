@@ -105,8 +105,8 @@ await test("monthsUpTo: 13 months ending this one, across a year boundary", () =
 await test("compactItem fills missing fields; githubCost skips zero-cost lines, tolerates no items and unknown products", () => {
   assert.deepEqual(compactItem({}), { at: 0, product: "", sku: "", repo: "", qty: 0, unit: "", net: 0, gross: 0 });
   const items = [{ at: 5, product: "mystery", repo: "", net: 2 }, { at: 6, product: "actions", repo: "", net: 0 }];
-  assert.deepEqual(githubCost(items, [], 0, 10), { total: 2, byProduct: { mystery: 2 } });
-  assert.deepEqual(githubCost(undefined, [], 0, 10), { total: 0, byProduct: {} });
+  assert.deepEqual(githubCost(items, [], 0, 10), { total: 2, byProduct: { mystery: 2 }, orgWide: 2 });
+  assert.deepEqual(githubCost(undefined, [], 0, 10), { total: 0, byProduct: {}, orgWide: 0 });
   assert.equal(githubCost(items, [], 10, 20).total, 0, "the period end is exclusive");
 });
 

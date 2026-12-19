@@ -5,7 +5,7 @@
 // pr-metadata (JSON in an HTML comment in the PR body): agents[], attribution { contributionBand, retained },
 // assessments { confidence, risk { level, domains, securityReview } }.
 // Commit notes (git notes --ref=agent): { agent { role, harness, model, effort }, session { id }, lines { added, removed } }.
-import { harnessName } from "./roi-math.js";
+import { harnessName, sameRepo } from "./roi-math.js";
 
 const DAY = 86400000;
 const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
@@ -46,9 +46,13 @@ const unknown = (v) => v == null || /^(unknown|none|n\/a|)$/i.test(String(v).tri
 /**
  * input: { now, periodDays,
  *   prs: [{ repo, number, title, url, isTrain, mergedAt, meta }],
- *   commits: [{ repo, available, error, asOf, list: [{ sha, at, author, subject, note }] }] }
+ *   commits: [{ repo, available, error, asOf, list: [{ sha, at, author, subject, note }] }],
+ *   repo: "owner/name" (optional) }
+ * With `repo` the model is that one repository's: only its PRs and its commits are counted, so the day metadata
+ * began (the first merged task PR that carries it) is that repository's own, never another's.
  */
-export function buildCompliance({ now, periodDays, prs = [], commits = [], since = null }) {
+export function buildCompliance({ now, periodDays, prs = [], commits = [], since = null, repo = null }) {
+  if (repo) { prs = prs.filter((p) => sameRepo(p.repo, repo)); commits = commits.filter((c) => sameRepo(c.repo, repo)); }
   const start = now - periodDays * DAY;
   const merged = prs.filter((p) => p.mergedAt != null && p.mergedAt >= start && p.mergedAt <= now);
   // Metadata only started at some point: PRs merged before the first one that carries it (or before `since`, if
@@ -161,6 +165,7 @@ export function buildCompliance({ now, periodDays, prs = [], commits = [], since
   const cm = { repos, total, withNote, coverage: total > 0 ? withNote / total : null, byAgent: [...noted.values()].sort((a, b) => b.commits - a.commits), missing: missing.slice(0, 15), missingTotal: missing.length };
 
   return {
+    repo,
     period: { start, end: now, days: periodDays },
     prs: { before: early.length, adoptedAt: adopted, merged: tasks.length, train: trains.length, withMeta: withMeta.length, coverage: tasks.length ? withMeta.length / tasks.length : null,
       missing: tasks.filter((p) => !p.meta).sort((a, b) => b.mergedAt - a.mergedAt).map((p) => brief(p)) },

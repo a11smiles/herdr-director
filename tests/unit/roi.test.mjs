@@ -135,7 +135,7 @@ await test("ROI collects recorded usage on a fresh installation and prices the b
       collections++;
       assert.ok(args.includes(dir));
       assert.ok(args.at(-2) <= day);
-      host.files[dir + "/" + day + ".jsonl"] = JSON.stringify({day, harness:"codex", session:"1", tokens:{input:1000000}, models:[{model:"gpt-6-astra", calls:1}]});
+      host.files[dir + "/" + day + ".jsonl"] = JSON.stringify({day, harness:"codex", session:"1", repo:"o/r", tokens:{input:1000000}, models:[{model:"gpt-6-astra", calls:1}]});
     }
     return {code:0, stdout:args.at(-2), stderr:""};
   };
@@ -156,6 +156,38 @@ await test("recorded OpenAI models and Claude version spellings receive their co
   ]) assert.deepEqual(priceFor(X.DEFAULT_PRICES, model), {input, cachedInput, output}, model);
   const override = {input: 17, output: 24};
   assert.equal(priceFor({...X.DEFAULT_PRICES, "claude-opus-5.5": override}, "Claude-Opus-5.5-20261103"), override);
+});
+
+await test("ROI is built for the picked project only: a repository with no project is never read, and another pick replaces what is held", async () => {
+  const snaps = { "org/multipli": [prNode(1, 9, true), prNode(2, 5, false)], "me/glory": [prNode(7, 8, true)], "me/herdr-director": [prNode(3, 4, true), prNode(4, 3, true), prNode(5, 2, true)] };
+  const realSnap = SYNC.snapshot, asked = [];
+  SYNC.snapshot = (repo) => { asked.push(repo); return snaps[repo] ? { syncedAt: Date.now(), since: Date.now() - 400 * DAY, issues: {}, prs: Object.fromEntries(snaps[repo].map((n) => [n.number, n])) } : null; };
+  const day = iso(Date.now() - 2 * DAY).slice(0, 10);
+  const line = (repo, session, input) => ({ day, harness: "codex", session, repo, tokens: { input }, models: [{ model: "gpt-6-astra", calls: 1 }] });
+  const lines = [line("org/multipli", "a", 1000000), line("me/glory", "b", 2000000), line("me/herdr-director", "c", 4000000), line(undefined, "d", 8000000)];
+  X.R.files.ledger = { "": { home: "/home/test", days: { [day]: { lines, present: true, text: "x" } }, collectedAt: Date.now() } };
+  GH.cfg = { repos: Object.keys(snaps).map((repo) => ({ repo })), types: { bug: "Bug", question: "Question" }, statuses: { work: ["Complete"] }, roi: {},
+    projects: [{ repo: "org/multipli", project: { owner: "org", number: 4 } }, { repo: "me/glory", project: { owner: "me", number: 2 } }] };
+  try {
+    const tick = async () => { X.R.filesAt = { ledger: Date.now(), inference: Date.now() }; const c = cx(); X.roiTick(c); await settle(c); const c2 = cx(); X.roiTick(c2); await settle(c2); };
+    await tick();                                   // nothing picked: the first project
+    assert.equal(X.roiRepo(), "org/multipli");
+    assert.equal(X.roiModel().repo, "org/multipli");
+    assert.deepEqual(X.R.gh.prs.map((p) => `${p.repo}#${p.number}`), ["org/multipli#1", "org/multipli#2"]);
+    assert.equal(X.roiModel().cur.O, 2); assert.equal(X.roiModel().cur.apiEq, 10);
+    GH.picked = "me/glory";
+    assert.equal(X.roiModel(), null, "multipli's model is not shown as glory's while glory's is built");
+    assert.equal(X.githubCovers(), false);
+    await tick();
+    assert.equal(X.roiModel().repo, "me/glory");
+    assert.deepEqual(X.R.gh.prs.map((p) => `${p.repo}#${p.number}`), ["me/glory#7"], "the last pick's PRs are let go");
+    assert.equal(X.roiModel().cur.O, 1); assert.equal(X.roiModel().cur.apiEq, 20);
+    assert.deepEqual(X.roiModel().scope.ledger, { counted: 1, noRepo: 1, elsewhere: 2 });
+    assert.equal(asked.includes("me/herdr-director"), false, "a repository with no project is never read");
+    GH.cfg = { ...GH.cfg, projects: [] };          // no repository has a project: nothing is tracked
+    await tick();
+    assert.equal(X.roiRepo(), null); assert.equal(X.roiModel(), null); assert.equal(X.R.gh.prs.length, 0);
+  } finally { SYNC.snapshot = realSnap; GH.cfg = undefined; GH.picked = undefined; X.R.files.ledger = {}; }
 });
 
 console.log(`\n${pass} passed, ${fail} failed`);

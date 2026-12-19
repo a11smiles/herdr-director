@@ -10,10 +10,10 @@ const agent = (role, model) => ({ role, harness: "Claude Code", model, commits: 
 const meta = (o = {}) => ({ agents: [agent("developer", "m1")], attribution: { contributionBand: o.band ?? "100%", retained: { agentLines: 90, humanLines: o.human ?? 0, unattributedLines: o.un ?? 0, totalLines: 90 + (o.human ?? 0) + (o.un ?? 0) } },
   assessments: { confidence: { level: o.conf ?? "C3", assessor: "QA", basis: o.basis ?? ["Unit tests passed"], limitations: o.lim ?? [] }, risk: { level: o.risk ?? "R1", domains: o.domains ?? ["api"], securityReview: o.sec ?? "performed" } } });
 const pr = (i, over = {}) => ({ repo: "o/app", number: i, title: `Change ${i}`, url: `https://example.test/${i}`, isTrain: false, mergedAt: now - (i + 1) * DAY, lane: "Standard", meta: meta(), ...over });
-const model = (prs, commits = [], period = 30) => buildCompliance({ now, periodDays: period, prs, commits });
+const model = (prs, commits = [], period = 30) => buildCompliance({ now, periodDays: period, prs, commits, repo: "o/app" });
 function show(M, extra = () => {}) {
-  store.S.config = { repos: [{ repo: "o/app" }] };
-  C.model = M; C.key = period30; extra();
+  store.S.config = { repos: [{ repo: "o/app" }], projects: [{ repo: "o/app", project: { owner: "o", number: 1 } }] };
+  C.model = M; C.key = "o/app:30"; extra();
   return draw(complianceView, {}, { "compliance.period": 30 });
 }
 const period30 = 30;
@@ -47,7 +47,7 @@ test("every merged PR documented, nothing read yet, unread clones and commit lis
   const good = Array.from({ length: 3 }, (_x, i) => pr(i, { meta: meta({ band: "75-99%" }) }));
   const commits = [
     { repo: "o/app", available: false, error: "x: git failed", asOf: null, list: [] },
-    { repo: "o/two", available: true, error: null, asOf: now - DAY, list: Array.from({ length: 4 }, (_x, i) => ({ sha: `abcdef${i}00000`, at: i === 3 ? null : now - i * DAY, author: "A", subject: `S${i}`, note: i === 0 ? { harness: "claude-code", model: "m", effort: null, role: "developer", added: 1, removed: 0 } : null })) },
+    { repo: "o/app", available: true, error: null, asOf: now - DAY, list: Array.from({ length: 4 }, (_x, i) => ({ sha: `abcdef${i}00000`, at: i === 3 ? null : now - i * DAY, author: "A", subject: `S${i}`, note: i === 0 ? { harness: "claude-code", model: "m", effort: null, role: "developer", added: 1, removed: 0 } : null })) },
   ];
   let { tree } = show(model(good, commits), () => { C.error = "boom"; C.commitsBusy = true; });
   let text = textOf(tree);
@@ -58,24 +58,44 @@ test("every merged PR documented, nothing read yet, unread clones and commit lis
   assert.match(text, /o\/app: x: git failed/);
   assert.match(text, /LATEST COMMITS WITHOUT A NOTE/);
   C.error = null; C.commitsBusy = false; C.commitsAt = now;
-  ({ tree } = show(model(good, [{ repo: "o/two", available: true, error: null, asOf: null, list: [{ sha: "a".repeat(40), at: now - DAY, author: "A", subject: "S", note: null }] }]), () => { C.commitsAt = 0; }));
+  ({ tree } = show(model(good, [{ repo: "o/app", available: true, error: null, asOf: null, list: [{ sha: "a".repeat(40), at: now - DAY, author: "A", subject: "S", note: null }] }]), () => { C.commitsAt = 0; }));
   text = textOf(tree);
   assert.match(text, /No commit in this period has an agent note/);
   assert.match(text, /Waiting to read commit notes/);
   clickAll(tree);
-  ({ tree } = show(model([], [{ repo: "o/two", available: true, error: null, asOf: null, list: [] }])));
+  ({ tree } = show(model([], [{ repo: "o/app", available: true, error: null, asOf: null, list: [] }])));
   assert.match(textOf(tree), /No commits read yet|No commits read/);
 });
 
 test("a model that is still being built, no repositories, and the other periods", () => {
-  store.S.config = { repos: [{ repo: "o/app" }] };
+  store.S.config = { repos: [{ repo: "o/app" }], projects: [{ repo: "o/app", project: { owner: "o", number: 1 } }] };
   C.model = null;
   assert.match(textOf(draw(complianceView).tree), /Reading pull requests/);
   store.S.config = { repos: [] };
   assert.match(textOf(draw(complianceView).tree), /Add a repository/);
-  store.S.config = { repos: [{ repo: "o/app" }] };
-  C.model = model([pr(1)], [], 90); C.key = 90;
+  store.S.config = { repos: [{ repo: "o/app" }], projects: [{ repo: "o/app", project: { owner: "o", number: 1 } }] };
+  C.model = model([pr(1)], [], 90); C.key = "o/app:90";
   const { tree } = draw(complianceView, {}, { "compliance.period": 90 });
   assert.match(textOf(tree), /Last 90 days/);
   clickAll(tree);
+});
+
+test("Compliance is one project's: it names the repository, its own adoption day, and tracks nothing without a project", () => {
+  const PROJECTS = [{ repo: "o/app", project: { owner: "o", number: 1 } }, { repo: "o/two", project: { owner: "o", number: 2 } }];
+  const prs = [pr(1, { mergedAt: now - 20 * DAY, meta: null }), pr(2, { mergedAt: now - 10 * DAY }), pr(3, { repo: "o/two", mergedAt: now - 25 * DAY }), pr(4, { repo: "o/untracked", mergedAt: now - 5 * DAY, meta: null })];
+  const of = (repo) => buildCompliance({ now, periodDays: 30, prs, commits: [], repo });
+  store.S.config = { repos: [{ repo: "o/app" }, { repo: "o/two" }, { repo: "o/untracked" }], projects: PROJECTS };
+  C.model = of("o/app"); C.key = "o/app:30";
+  let text = textOf(draw(complianceView, {}, { "compliance.period": 30, "compliance.project": "o/1" }).tree);
+  assert.match(text, /o\/app/);
+  assert.match(text, /1 PR merged before .*, when metadata began in o\/app, aren't counted/);
+  assert.match(text, /1 of 1 merged PR carry it/);
+  // picking the other project never shows the first one's model as its own
+  text = textOf(draw(complianceView, {}, { "compliance.period": 30, "compliance.project": "o/2" }).tree);
+  assert.match(text, /Reading pull requests/);
+  C.model = of("o/two"); C.key = "o/two:30";
+  text = textOf(draw(complianceView, {}, { "compliance.period": 30, "compliance.project": "o/2" }).tree);
+  assert.match(text, /o\/two/); assert.doesNotMatch(text, /when metadata began/);
+  store.S.config = { repos: [{ repo: "o/untracked" }], projects: [] };
+  assert.match(textOf(draw(complianceView).tree), /Compliance tracks the repositories that have a GitHub project/);
 });

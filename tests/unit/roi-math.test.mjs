@@ -483,5 +483,91 @@ test("the comparison can be split by risk level, each split costed on the same b
   near(sumCost(G.byRisk.R0.rows) + sumCost(G.byRisk.R1.rows) + sumCost(G.byRisk.R2.rows) + sumCost(G.byRisk.unrated.rows), sumCost(G.rows), 1e-6);
 });
 
+// ---------- one project at a time: buildRoi({ repo }) ----------
+{
+  const D = M.DAY, now = Date.parse("2026-12-01T00:00:00Z");
+  const conf = { stabilizationDays: 28, enablementLabels: [], enablementLifeDays: 182, trainChecks: {}, costAttribution: "active", apiEquivalent: { m1: { input: 1, cachedInput: 0, output: 0 } },
+    licenses: [{ name: "Plan", monthly: M.MONTH_DAYS * 10 }], computeMonthly: M.MONTH_DAYS, loadedRate: 60, oversightHoursWeekly: 7, humanMinutes: { question: 60, merge: 0, train: 0, alert: 30 },
+    enablement: [{ name: "eval suite", cost: 182, date: "2026-11-21", lifeDays: 182 }] };
+  const pr = (repo, n, age) => ({ repo, number: n, title: `PR ${n}`, createdAt: now - age * D, mergedAt: now - (age - 1) * D, state: "MERGED", headRefName: `b${n}`, labels: [], closing: [], verdicts: [], changesRequested: [], meta: null });
+  const row = (repo, session, input) => ({ day: M.isoDay(now - 3 * D), harness: "claude-code", session, repo, branch: "b1", models: [{ model: "m1", calls: 1 }], activeSeconds: 600, tokens: { input, output: 0 } });
+  const input = () => ({ now, periodDays: 30, conf, earliest: now - 200 * D, inference: [{ at: new Date(now - 2 * D).toISOString(), machine: "mini", server: "s", model: "local", promptTokens: 10, outputTokens: 5, up: true }],
+    prs: [pr("org/multipli", 1, 20), pr("org/multipli", 2, 10), pr("me/glory", 1, 15), pr("me/herdr-director", 7, 12)],
+    trains: [{ repo: "org/multipli", number: 50, createdAt: now - 9 * D, mergedAt: now - 8 * D, state: "MERGED", checks: [], body: { included: [2], leftOut: [] }, meta: null },
+      { repo: "me/glory", number: 60, createdAt: now - 9 * D, mergedAt: now - 8 * D, state: "MERGED", checks: [], body: { included: [1], leftOut: [] }, meta: null }],
+    evidence: { "org/multipli": [], "me/glory": [M.evidenceOf({ kind: "bug", number: 900, title: "Bug", body: "Caused by #1", labels: [], createdAt: now - 5 * D, url: "u" }, "me/glory")], "me/herdr-director": [] },
+    questions: [{ repo: "org/multipli", number: 70, closedAt: now - 4 * D }, { repo: "me/glory", number: 71, closedAt: now - 4 * D }, { repo: "me/glory", number: 72, closedAt: now - 3 * D }],
+    alerts: [{ at: now - 2 * D }, { at: now - 2 * D }],
+    ledger: [row("org/multipli", "a", 1e6), row("ORG/Multipli", "b", 2e6), row("me/glory", "c", 4e6), row("me/herdr-director", "d", 8e6), row(null, "e", 16e6)],
+    ci: { from: now - 400 * D, runs: [{ repo: "org/multipli", at: now - 19 * D, pr: 1, minutes: 10, weighted: 10 }, { repo: "me/glory", at: now - 14 * D, pr: 1, minutes: 30, weighted: 30 }, { repo: "me/herdr-director", at: now - 11 * D, pr: 7, minutes: 99, weighted: 99 }] },
+    // one owner's billing lines: the name alone identifies the repository; the last line names none (a license)
+    github: { repos: ["multipli", "glory", "herdr-director"], owners: [{ owner: "org", kind: "org" }], items: [
+      { at: now - 6 * D, product: "actions", repo: "multipli", net: 5 }, { at: now - 6 * D, product: "actions", repo: "other", net: 7 }, { at: now - 6 * D, product: "ghas", repo: "", net: 11 }] } });
+
+  test("a project's ROI counts only its own PRs, trains, Questions, ledger rows, CI runs and billed lines", () => {
+    const m = M.buildRoi({ ...input(), repo: "org/multipli" });
+    assert.equal(m.repo, "org/multipli");
+    assert.deepEqual(m.cur.prs.map((p) => `${p.repo}#${p.number}`), ["org/multipli#1", "org/multipli#2"]);
+    assert.equal(m.sources.prs, 2); assert.equal(m.sources.trains, 1);
+    assert.deepEqual([...m.trainNumbers], ["org/multipli#50"]);
+    assert.equal(m.cur.events.question, 1, "the other project's closed Questions are not this one's");
+    assert.equal(m.cur.events.train, 1);
+    assert.equal(m.cur.tokens, 3e6, "sessions whose repo is this repository, whatever its case");
+    assert.equal(m.cur.apiEq, 3);
+    near(m.agentHours.reduce((a, r) => a + r.hours, 0), 2 * 600 / 3600, 1e-9);
+    assert.deepEqual(m.scope.ledger, { counted: 2, noRepo: 1, elsewhere: 2 });
+    assert.equal(m.cur.ci.runs, 1); assert.equal(m.cur.ci.minutes, 10);
+    assert.deepEqual(m.cur.direct.ghByProduct, { Actions: 5, "Advanced Security": 11 });
+    assert.equal(m.cur.counts.regressed ?? 0, 0, "a bug that blames the other project's #1 is no evidence here");
+  });
+
+  test("the other project gets its own figures from the same inputs, and a repository with no rows gets none", () => {
+    const g = M.buildRoi({ ...input(), repo: "me/glory" });
+    assert.deepEqual(g.cur.prs.map((p) => p.number), [1]);
+    assert.equal(g.cur.events.question, 2); assert.equal(g.cur.tokens, 4e6); assert.equal(g.cur.ci.minutes, 30);
+    assert.equal(g.cur.counts.regressed, 1);
+    assert.deepEqual(g.cur.direct.ghByProduct, { "Advanced Security": 11 }, "no line names glory; the license line names no repository");
+    const none = M.buildRoi({ ...input(), repo: "me/unknown" });
+    assert.equal(none.cur.O, 0); assert.equal(none.cur.tokens, 0); assert.equal(none.cur.ci.runs, 0);
+  });
+
+  test("what names no repository is carried whole and listed: plans, compute, oversight, alerts, organization lines, entered enablement", () => {
+    const a = M.buildRoi({ ...input(), repo: "org/multipli" }), b = M.buildRoi({ ...input(), repo: "me/glory" });
+    const by = (m) => Object.fromEntries(m.scope.unsplit.map((u) => [u.key, u.amount]));
+    assert.deepEqual(Object.keys(by(a)).sort(), ["alerts", "cmp", "enaRegister", "ghOrg", "lic", "oversight"]);
+    near(by(a).lic, 300, 1e-6); near(by(a).cmp, 30, 1e-6); near(by(a).ghOrg, 11, 1e-9);
+    near(by(a).alerts, 60 * 2 * 30 / 60, 1e-9, "two alerts at 30 minutes");
+    near(by(a).enaRegister, 10, 1e-6, "ten of the register item's 182 days");
+    // Weekly oversight is the account's one figure too; it starts at each project's own first PR (20 and 15 days ago).
+    near(by(a).oversight, 60 * 20, 1e-6); near(by(b).oversight, 60 * 15, 1e-6);
+    const rest = (m) => { const { oversight, ...o } = by(m); return o; };
+    assert.deepEqual(rest(a), rest(b), "the same amounts appear under every project");
+    assert.equal(a.scope.inferenceShared, true);
+    near(a.local.total.prompt, 10, 1e-9, "local inference samples name no repository: every project's together");
+    // your time counted from the project's own events is split: one Question here, two there, an hour each
+    near((b.cur.direct.hum - by(b).oversight) - (a.cur.direct.hum - by(a).oversight), 60, 1e-6);
+  });
+
+  test("without a repository the model is every repository's, as before, and says nothing about scope", () => {
+    const m = M.buildRoi(input());
+    assert.equal(m.repo, null); assert.equal(m.scope, null);
+    assert.equal(m.cur.O, 4); assert.equal(m.cur.tokens, 31e6); assert.equal(m.cur.ci.runs, 3);
+  });
+
+  test("monthly hours of your time are one figure for the account, listed whole", () => {
+    const m = M.buildRoi({ ...input(), conf: { ...conf, humanHoursMonthly: M.MONTH_DAYS }, repo: "org/multipli" });
+    const hum = m.scope.unsplit.find((u) => u.key === "hum");
+    near(hum.amount, 60 * 30, 1e-6);
+    assert.equal(m.scope.unsplit.some((u) => u.key === "oversight" || u.key === "alerts"), false);
+  });
+
+  test("sameRepo ignores case and never matches a missing name; ledgerOfRepo keeps only that repository's rows", () => {
+    assert.equal(M.sameRepo("Org/App", "org/app"), true);
+    assert.equal(M.sameRepo(null, null), false); assert.equal(M.sameRepo("", ""), false); assert.equal(M.sameRepo("org/app", "org/app2"), false);
+    assert.deepEqual(M.ledgerOfRepo([{ repo: "a/b", n: 1 }, { repo: "a/c", n: 2 }, { n: 3 }], "A/B").map((l) => l.n), [1]);
+    assert.deepEqual(M.ledgerOfRepo(undefined, "a/b"), []);
+  });
+}
+
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

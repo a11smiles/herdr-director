@@ -3,13 +3,14 @@
 // (N = A × (U₀ − U₁)), the rolled acceptance funnel, the escalation rule by harness and model,
 // and estimated savings from local models. Every figure carries its period P.
 // The model is built outside render (lib/roi.js, in the status bar's timer); this only draws it.
+// It is one project's: the repository picked in the project pane beside it (views/nav.js). Cost lines that name
+// no repository are in it whole, and scopeNote() says which.
 import { div, PathBuilder } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { theme, openOverlay } from "herdr";
 import { panel, muted, button, chip, shortDate, ago, icon } from "../lib/ui.js";
-import { cfg } from "../lib/store.js";
 import { pick, setPick, openRepos } from "../lib/nav.js";
-import { R, roiModel, periodDays, PERIODS, sourceStatus, refreshRoi, githubCovers } from "../lib/roi.js";
+import { R, roiModel, roiRepo, periodDays, PERIODS, sourceStatus, refreshRoi, githubCovers } from "../lib/roi.js";
 import { DAY } from "../lib/roi-math.js";
 
 // The categorical palette pm.js uses (validated for the dark surface); hues follow the entity.
@@ -506,7 +507,7 @@ function localSection(M) {
   const status = sourceStatus("inference");
   const head = h_flex().gap(10).items_center().pt(6)
     .child(div().text_size(15).font_semibold().child("Local models"))
-    .child(div().text_size(12).text_color(t.dim).child(`Last ${M.periodDays} days · ~/.process/state/inference on ${plural(status.machines.length, "machine")}`));
+    .child(div().text_size(12).text_color(t.dim).child(`Last ${M.periodDays} days · ~/.process/state/inference on ${plural(status.machines.length, "machine")}${M.scope ? " · every project together: a sample names no repository" : ""}`));
   if (!anyTokens) return [head, panel("roi-local-none", null, muted(status.loading ? "Reading inference samples…" : "No local inference samples in this period. They appear when a machine runs Director's inference server (its sampler writes ~/.process/state/inference/<day>.jsonl every 5 minutes)."))];
 
   const mode = pick("roi.localMode", "total");
@@ -559,7 +560,8 @@ function localSection(M) {
 function statusLine(M) {
   const t = theme(), g = R.gh, led = sourceStatus("ledger");
   const ghText = g.loading ? "GitHub: reading…" : g.error ? `GitHub: ${g.error}` : g.at ? `GitHub read ${ago(g.at)} (${g.prs.length} PRs, ${g.trains.length} trains)` : "GitHub: waiting";
-  const ledText = led.loading ? "ledger: reading…" : `ledger: ${led.machines.reduce((a, m) => a + m.files, 0)} day files on ${plural(led.machines.length, "machine")}`;
+  const ls = M?.scope?.ledger;
+  const ledText = led.loading ? "ledger: reading…" : `ledger: ${led.machines.reduce((a, m) => a + m.files, 0)} day files on ${plural(led.machines.length, "machine")}${ls ? ` (${compact(ls.counted)} session rows of this project; ${compact(ls.elsewhere)} of other repositories and ${compact(ls.noRepo)} that name none aren't counted)` : ""}`;
   const errs = [...led.machines, ...sourceStatus("inference").machines].filter((m) => m.error);
   return h_flex().gap(10).items_center().flex_wrap().text_size(12).text_color(g.error ? "#F2705F" : t.dim)
     .child(div().child(ghText)).child(div().text_color(t.dim).child(`· ${ledText}`))
@@ -575,6 +577,19 @@ function warnings(M) {
       .child(div().flex_none().child("!")).child(div().flex_1().line_height(1.4).child(w.text))));
 }
 
+/** What one project's report could not split: the cost lines that name no repository are in it whole. */
+function scopeNote(M) {
+  const s = M.scope;
+  if (!s) return null;
+  const t = theme();
+  const lines = s.unsplit.map((u) => `${u.label} ${money(u.amount)}`);
+  return v_flex().id("roi-scope").gap(4).p(12).rounded(10).bg(t.surface).border(1).border_color(t.border).text_size(12.5).line_height(1.4)
+    .child(div().text_color(t.foreground).child(`${s.repo} only: its pull requests, trains, Bugs, Questions, CI runs, GitHub lines that name it, and the sessions that ran in it.`))
+    .when(lines.length > 0, (el) => el.child(div().text_color(t.muted).child(`Not split by repository, so counted here in full (the same amounts appear under every project): ${lines.join(" · ")}. Total cost, cost per accepted PR and value for money include them.`)))
+    .when(lines.length === 0, (el) => el.child(div().text_color(t.muted).child("No cost in this period is shared with another project.")))
+    .when(Boolean(s.inferenceShared), (el) => el.child(div().text_color(t.muted).child("Local models are every project's together: an inference sample names no repository.")));
+}
+
 const openSettings = () => openOverlay({ mod: "director", props: { view: "roi-settings" }, kind: "dialog", width: 720, height: 760 });
 
 export const roiView = {
@@ -584,10 +599,11 @@ export const roiView = {
     DIM = 0;
     const P = periodDays();
     const M = roiModel();
-    const repos = (cfg().repos ?? []).length;
+    const repo = roiRepo();
     const header = v_flex().flex_none().px(28).pt(20).pb(14).gap(10).border_b(1).border_color(t.border)
       .child(h_flex().gap(10).items_center().flex_wrap()
         .child(div().text_size(18).font_semibold().child("ROI"))
+        .when(Boolean(repo), (el) => el.child(div().font_family("JetBrains Mono").text_size(12).text_color(t.dim).child(repo)))
         .child(div().text_size(12).text_color(t.dim).child(`Last ${P} days (${shortDate(Date.now() - P * DAY)} – today)`))
         .child(div().flex_1())
         .child(h_flex().gap(6).children(PERIODS.map((d) => seg(`roi-p-${d}`, `${d} days`, P === d, () => { setPick("roi.period", d); R.settingsKey = null; }))))
@@ -595,7 +611,7 @@ export const roiView = {
         .child(button("roi-settings", "Cost inputs…", () => openSettings(), "primary", { icon: "settings", h: 28 })))
       .child(statusLine(M));
     let body;
-    if (!repos) body = [panel("roi-norepo", null, muted("Director counts outcomes from your repositories' pull requests. Add one first."), h_flex().child(button("roi-addrepo", "Add a repository", () => openRepos(), "primary")))];
+    if (!repo) body = [panel("roi-norepo", null, muted("ROI tracks the repositories that have a GitHub project (the ones that run the process), one at a time. None has one yet: add a repository, or give one its project."), h_flex().child(button("roi-addrepo", "Add a repository", () => openRepos(), "primary")))];
     else if (!M || M.periodDays !== P) body = [muted(R.gh.loading ? "Reading PRs from GitHub…" : "Preparing…")];
     else if (!githubCovers()) body = [
       panel("roi-ghwait", null, R.gh.error && !R.gh.loading
@@ -604,6 +620,7 @@ export const roiView = {
       ...localSection(M),
     ];
     else body = [
+      scopeNote(M),
       warnings(M),
       kpis(M),
       cards(unitCostChart(M), acceptanceChart(M)),

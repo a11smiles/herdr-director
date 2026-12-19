@@ -3,15 +3,13 @@ import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { theme, openOverlay } from "herdr";
 import { glyph, pill, chip, button, empty, muted, ghColor, dropdown, dropdownCatcher } from "../lib/ui.js";
-import { S, cfg, projectKey, sessionList, setStatus, statusColor, toastError, refreshNow, findIssue, typeColor } from "../lib/store.js";
+import { S, cfg, projectKey, pickedProject, sessionList, setStatus, statusColor, toastError, refreshNow, findIssue, typeColor } from "../lib/store.js";
 import { pick, setPick, openSession, openRepos } from "../lib/nav.js";
 import { fmtRange } from "./dashboard.js";
 import { model } from "../lib/models.js";
 
 export function selectedProject(key) {
-  const ps = cfg().projects.filter((p) => p.repo && !p.repo.startsWith("OWNER/"));
-  const k = pick(key, ps[0] ? projectKey(ps[0]) : null);
-  const conf = ps.find((p) => projectKey(p) === k) ?? ps[0] ?? null;
+  const conf = pickedProject(key);
   return { conf, data: conf ? S.projects[projectKey(conf)] ?? null : null, error: conf ? S.projectErrors[projectKey(conf)] : null };
 }
 

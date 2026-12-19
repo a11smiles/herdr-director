@@ -10,7 +10,7 @@ import { runGuard, guardedRun } from "./runguard.js";
 import { agentNameFrom, processAgentName } from "./agent-label.js";
 import { createBilling } from "./ghbilling.js";
 import { createRuns } from "./ghruns.js";
-import { exec, hc, run, home, spaces, agents, terminals, machines, appHome, readTextFile, writeTextFile, setShared, checking, notify } from "herdr";
+import { exec, hc, run, home, spaces, agents, terminals, machines, appHome, readTextFile, writeTextFile, shared, setShared, checking, notify } from "herdr";
 import * as fs from "fs/promises";
 import { buildWanted, refreshBuilt } from "./models.js";
 import { refreshIterations } from "./iterations.js";
@@ -575,6 +575,16 @@ const PROJECT_QUERY = `query($owner: String!, $number: Int!, $cursor: String, $f
 
 
 export const projectKey = (p) => `${p.project.owner}/${p.project.number}`;
+
+/** The repositories that run the process: those with a GitHub project. The project panes list these, and ROI and
+ *  Compliance report on these only, one at a time (a repository with no project is never read or counted). */
+export const trackedProjects = () => (cfg().projects ?? []).filter((p) => p.repo && !p.repo.startsWith("OWNER/"));
+/** The project picked in a view's project pane (shared key "director.<key>"), else the first one; null with none. */
+export function pickedProject(key) {
+  const ps = trackedProjects();
+  const k = shared(`director.${key}`) ?? (ps[0] ? projectKey(ps[0]) : null);
+  return ps.find((p) => projectKey(p) === k) ?? ps[0] ?? null;
+}
 
 // A full read every PROJECT_FULL_EVERY (and the first time); in between, only the items updated since the day
 // before the last read (GitHub's project filter takes a date, not a time), merged into what we have. The full

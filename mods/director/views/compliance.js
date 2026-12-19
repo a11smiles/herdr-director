@@ -5,10 +5,9 @@ import { div, PathBuilder } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { theme } from "herdr";
 import { button, chip, panel, muted, shortDate, ago } from "../lib/ui.js";
-import { cfg } from "../lib/store.js";
 import { openRepos, setPick } from "../lib/nav.js";
 import { LANES, laneNeeded, passedLabel, passedWidth } from "../lib/compliance.js";
-import { PERIODS, periodDays, complianceModel, complianceStatus, wantCompliance, refreshCompliance } from "../lib/compliance-state.js";
+import { PERIODS, periodDays, complianceModel, complianceRepo, complianceStatus, wantCompliance, refreshCompliance } from "../lib/compliance-state.js";
 import { PALETTE, OTHER, compact, rate, plural, help, cards, frame, stackedBars, stackBar, bars, tableRow, seg, tile } from "./roi.js";
 
 const GOOD = "#3FBFA0", WARN = "#E8A33D", BAD = "#F2705F";
@@ -196,7 +195,7 @@ function attentionPanel(M) {
     list.length ? v_flex().children(list.slice(0, CAP).map(row)) : div().text_size(12.5).text_color(GOOD).child("Every merged task PR is fully documented: metadata, risk and confidence rated, security review done, and no human or unattributed lines."),
     h_flex().gap(8).flex_wrap()
       .when(list.length > CAP, (el) => el.child(muted(`and ${list.length - CAP} more.`)))
-      .when(M.prs.before > 0, (el) => el.child(muted(`${plural(M.prs.before, "PR")} merged before ${shortDate(M.prs.adoptedAt)}, when metadata began, aren't counted.`))),
+      .when(M.prs.before > 0, (el) => el.child(muted(`${plural(M.prs.before, "PR")} merged before ${shortDate(M.prs.adoptedAt)}, when metadata began${M.repo ? ` in ${M.repo}` : ""}, aren't counted.`))),
     dimLine("Merged task PRs in this period that are missing something: no metadata at all, risk or confidence still unknown, no security review, or lines that git blame ties to a human or to no agent note. PRs with the most gaps come first. Click one to open it."));
 }
 
@@ -258,17 +257,18 @@ export const complianceView = {
     DIM = 0;
     wantCompliance();
     const P = periodDays(), M = complianceModel();
-    const repos = (cfg().repos ?? []).length;
+    const repo = complianceRepo();
     const header = v_flex().flex_none().px(28).pt(20).pb(14).gap(10).border_b(1).border_color(t.border)
       .child(h_flex().gap(10).items_center().flex_wrap()
         .child(div().text_size(18).font_semibold().child("Compliance"))
+        .when(Boolean(repo), (el) => el.child(div().font_family("JetBrains Mono").text_size(12).text_color(t.dim).child(repo)))
         .child(div().text_size(12).text_color(t.dim).child(`Last ${P} days (${shortDate(Date.now() - P * 86400000)} – today)`))
         .child(div().flex_1())
         .child(h_flex().gap(6).children(PERIODS.map((d) => seg(`cmp-p-${d}`, `${d} days`, P === d, () => setPick("compliance.period", d)))))
         .child(button("cmp-refresh", "Refresh", () => refreshCompliance(), null, { icon: "refresh", h: 28 })))
       .child(statusLine(M));
     let body;
-    if (!repos) body = [panel("cmp-norepo", null, muted("Compliance reads your repositories' merged pull requests and commits. Add one first."), h_flex().child(button("cmp-addrepo", "Add a repository", () => openRepos(), "primary", { icon: "plus" })))];
+    if (!repo) body = [panel("cmp-norepo", null, muted("Compliance tracks the repositories that have a GitHub project (the ones that run the process), one at a time. None has one yet: add a repository, or give one its project."), h_flex().child(button("cmp-addrepo", "Add a repository", () => openRepos(), "primary", { icon: "plus" })))];
     else if (!M) body = [muted("Reading pull requests and commit notes…")];
     else body = [
       kpis(M),

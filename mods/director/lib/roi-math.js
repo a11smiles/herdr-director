@@ -532,7 +532,7 @@ function directCosts(conf, pStart, pEnd, O, ledgerLines, events, github, activit
   }
   else notes.push("hum");
   const ghc = githubCost(github?.items, github?.repos ?? [], pStart, pEnd);
-  return { tok, hum, cmp, lic, gh: ghc.total, ghByProduct: ghc.byProduct, humBasis, human, overages: over, notes, premiumRequests: sum(ledgerLines, (l) => l.cost?.premiumRequests), credits: sum(ledgerLines, (l) => l.cost?.credits) };
+  return { tok, hum, cmp, lic, gh: ghc.total, ghByProduct: ghc.byProduct, ghOrgWide: ghc.orgWide, humBasis, human, overages: over, notes, premiumRequests: sum(ledgerLines, (l) => l.cost?.premiumRequests), credits: sum(ledgerLines, (l) => l.cost?.credits) };
 }
 
 /**
@@ -827,11 +827,57 @@ export function buckets(pStart, pEnd) {
   return out;
 }
 
+/** True when two "owner/name" strings name the same repository (GitHub ignores case). */
+export const sameRepo = (a, b) => Boolean(a) && Boolean(b) && String(a).trim().toLowerCase() === String(b).trim().toLowerCase();
+
+/** The session-ledger rows of one repository (a row's `repo` is "owner/name"; a row that names none belongs to no project). */
+export const ledgerOfRepo = (lines, repo) => (lines ?? []).filter((l) => sameRepo(l.repo, repo));
+
+/**
+ * One repository's slice of buildRoi's input: its PRs, trains, evidence, closed Questions, ledger rows, CI runs
+ * and the GitHub billing lines that name it. What names no repository stays whole (see unsplitCosts).
+ */
+export function scopeToRepo(input, repo) {
+  const mine = (x) => sameRepo(x.repo, repo);
+  const ledger = input.ledger ?? [];
+  const kept = ledgerOfRepo(ledger, repo);
+  return { ...input, repo,
+    prs: (input.prs ?? []).filter(mine), trains: (input.trains ?? []).filter(mine), questions: (input.questions ?? []).filter(mine),
+    evidence: Object.fromEntries(Object.entries(input.evidence ?? {}).filter(([r]) => sameRepo(r, repo))),
+    ledger: kept,
+    ledgerScope: { counted: kept.length, noRepo: ledger.filter((l) => !l.repo).length, elsewhere: ledger.filter((l) => l.repo && !sameRepo(l.repo, repo)).length },
+    ci: input.ci ? { ...input.ci, runs: (input.ci.runs ?? []).filter(mine) } : input.ci,
+    github: input.github ? { ...input.github, repos: [String(repo).split("/")[1] ?? String(repo)] } : input.github };
+}
+
+/**
+ * The cost lines of a period that name no repository, so one project's report carries them whole: plans,
+ * overages and compute (account-wide settings), your time where it isn't counted from the project's own events
+ * (monthly hours, weekly oversight, alerts answered), the organization-wide GitHub lines (licenses) and the
+ * enablement register. [{ key, label, amount }], only those above zero.
+ */
+export function unsplitCosts(fig) {
+  const d = fig.direct ?? {}, out = [];
+  const add = (key, label, amount) => { if (amount > 0) out.push({ key, label, amount }); };
+  add("lic", "Plans", d.lic); add("tok", "Overages", d.tok); add("cmp", "Compute", d.cmp);
+  if (d.humBasis === "monthly") add("hum", "Your time (monthly hours)", d.hum);
+  else if (d.human) {
+    add("oversight", "Your weekly oversight hours", d.human.rate * d.human.weeklyHours);
+    add("alerts", "Your time answering alerts", d.human.rate * (d.human.rows.find((r) => r.kind === "alert")?.hours ?? 0));
+  }
+  add("ghOrg", "GitHub lines billed to the whole organization", d.ghOrgWide);
+  add("enaRegister", "Enablement you entered", sum((fig.ena?.items ?? []).filter((i) => i.source === "register"), (i) => i.share));
+  return out;
+}
+
 /**
  * The model the ROI view draws. input: { now, periodDays, conf (resolved roi config),
- * prs (task PRs, all fetched), trains (with body: parseTrainBody()), evidence: {repo: [evidenceOf()]}, ledger, inference, earliest }.
+ * prs (task PRs, all fetched), trains (with body: parseTrainBody()), evidence: {repo: [evidenceOf()]}, ledger, inference, earliest,
+ * repo }. With `repo` ("owner/name") the model is that one repository's: everything that names a repository is
+ * filtered to it (scopeToRepo), and `scope` says what could not be (unsplitCosts, local inference samples).
  */
 export function buildRoi(input) {
+  if (input.repo) input = scopeToRepo(input, input.repo);
   const { now, periodDays, conf } = input;
   const pEnd = now, pStart = now - periodDays * DAY;
   const trainIndex = new Map();
@@ -924,7 +970,10 @@ export function buildRoi(input) {
   if (recentEna.length) warnings.push({ kind: "jcurve", text: `Enablement landed in the last 8 weeks (${recentEna.length} item${recentEna.length === 1 ? "" : "s"}). Expect U to rise for 4–8 weeks before acceptance improves (the J-curve); one period alone will look like a loss.` });
   if (cur.counts.pending > 0) warnings.push({ kind: "pending", text: `${cur.counts.pending} merged PR${cur.counts.pending === 1 ? " is" : "s are"} under ${conf.stabilizationDays} days old: counted as accepted provisionally until a revert or bug says otherwise.` });
 
-  return { trend,
+  // One project's report: what it was filtered to, and what it carries whole because it names no repository.
+  const scope = input.repo ? { repo: input.repo, unsplit: unsplitCosts(cur), ledger: input.ledgerScope, inferenceShared: inference.length > 0 } : null;
+
+  return { trend, repo: input.repo ?? null, scope,
     now, periodDays, pStart, pEnd, conf, cur, prev, U0, N, Nprev, dN,
     funnel: funnel(cur.settled, trainsOf, conf.trainChecks),
     agents: byAgent(cur, ledgerBySession, conf.costAttribution),

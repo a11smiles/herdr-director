@@ -115,20 +115,22 @@ export function createBilling(deps) {
 
 /**
  * GitHub's billed cost in [pStart, pEnd): lines dated inside it, for the watched repositories (by name)
- * and the organization-wide lines (licenses, which name no repository). Grouped by product for the view.
+ * and the organization-wide lines (licenses, which name no repository; their sum is also returned as orgWide).
+ * Grouped by product for the view.
  */
 export function githubCost(items, repoNames, pStart, pEnd) {
   const names = new Set(repoNames);
   const byProduct = {};
-  let total = 0;
+  let total = 0, orgWide = 0;
   for (const i of items ?? []) {
     if (!(i.at >= pStart && i.at < pEnd)) continue;
     if (i.repo && !names.has(i.repo)) continue;
     if (!i.net) continue;
     total += i.net;
+    if (!i.repo) orgWide += i.net; // names no repository: it can't be put on one project
     const k = PRODUCT_NAMES[i.product] ?? i.product;
     byProduct[k] = (byProduct[k] ?? 0) + i.net;
   }
-  return { total, byProduct };
+  return { total, byProduct, orgWide };
 }
 export const PRODUCT_NAMES = { actions: "Actions", code_quality: "Code Quality", ghas: "Advanced Security", copilot: "Copilot", packages: "Packages", git_lfs: "Git LFS", codespaces: "Codespaces" };

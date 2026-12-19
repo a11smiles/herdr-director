@@ -38,3 +38,11 @@ test("the repository dialog opens for the selected project on the selected machi
   assert.equal(T.overlay.mod, "director");
   assert.deepEqual(T.overlay.props, { view: "repos", start });
 });
+
+test("ROI and Compliance keep the navigation panel: it holds their project pane", () => {
+  go("control");
+  for (const view of ["roi", "compliance", "board", "pm"]) {
+    go(view);
+    assert.deepEqual(T.commands.slice(-2), [["layout.select", { stack: "content", child: view }], ["layout.show", { id: "nav" }]], view);
+  }
+});

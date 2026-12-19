@@ -6,6 +6,9 @@ register("../render/hooks.mjs", import.meta.url);
 const { setShared } = await import("../render/stubs/herdr.mjs");
 const { DAY } = await import("../../mods/director/lib/roi-math.js");
 const { R, githubCovers, sourceStatus } = await import("../../mods/director/lib/roi.js");
+const { S } = await import("../../mods/director/lib/store.js");
+S.config = { repos: [{ repo: "org/project" }], projects: [{ repo: "org/project", project: { owner: "org", number: 1 } }] };
+R.gh.repo = "org/project";
 
 test("ROI waits for both comparison periods when the owner extends the selected period", () => {
   const now = Date.now();
