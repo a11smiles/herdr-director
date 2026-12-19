@@ -585,7 +585,27 @@ class PromotionService:
                 "review-principal-evidence":self.review_principal,"publish-principal-findings":self.publish_principal_findings,
                 "compare-matrix-baseline":self.compare_matrix_baseline,"resolve-matrix-failures":self.resolve_matrix_failures,
                 "verify-baseline-bugs":self.verify_baseline_bugs,"await-baseline-bugs":self.verify_baseline_bugs,
-                "file-baseline-bugs":self.file_baseline_bugs}.get(name)
+                "file-baseline-bugs":self.file_baseline_bugs,
+                **{step:self.reject_unresolved for step in self.UNRESOLVED}}.get(name)
+
+    # A preparation that ends here has no step left that this train can take: the train is rejected with the reason,
+    # so its slot completes and its members ride the next train instead of waiting on a step nobody runs.
+    UNRESOLVED = {"reconcile-principal-review-limit":"its principal review has no turn left",
+                  "reconcile-matrix-evidence":"its matrix failures could not be attributed to one member",
+                  "reconcile-existing-build-failure":"its build fails before any of its members"}
+    # Steps the slot's own record answers: the stamp completes the slot, or the next pass prepares the train afresh.
+    SETTLED = {"reject-train","empty-promotion","reload-rebuilt-record","repair-included-metadata",
+               "resolve-train-security-findings"}
+
+    def reject_unresolved(self,run,candidate):
+        train = run.observation["train"]
+        reason = self.UNRESOLVED[candidate["next"]]
+        receipt = save_bytes(self.evidence_storage(),canonical(dict(
+            step=candidate["next"],reason=reason,pr=train["pr"],head=train["head"],unsettled=candidate.get("unsettled"))))
+        print(f"Train PR #{train['pr']} rejected at {candidate['next']}: {reason}; its members ride the next train",
+              file=sys.stderr,flush=True)
+        run.preparation = dict(candidate,next="reject-train",rejection=receipt)
+        return True
 
     def prepare_train(self,run):
         """Prepare an open train for its next step; False ends the whole pass."""
@@ -595,6 +615,9 @@ class PromotionService:
             run.preparation = run.seam.prepare(run.binding,run.observation)
         candidate = run.preparation or run.current
         step = self.step_for(candidate["next"])
+        if not step and candidate["next"] not in self.SETTLED:
+            # A step no handler runs would leave the slot reserved for ever behind a pass that reports success.
+            raise Refused(f"promotion step {candidate['next']} has no handler")
         return step(run,candidate) if step else True
 
     def advance_slot(self,run):
@@ -647,11 +670,20 @@ class PromotionService:
                 raise Refused("promotion checkout belongs to another project")
             if "matrixExecutor" in self.cfg:
                 binding["matrixExecutor"] = self.cfg["matrixExecutor"]
+            failed = None
             for slot in sorted(pending):
                 if not self.enabled():
                     return
-                if not self.advance_slot(SimpleNamespace(seam=seam,binding=binding,slot=slot,lock=lock,state=state)):
-                    return
+                try:
+                    if not self.advance_slot(SimpleNamespace(seam=seam,binding=binding,slot=slot,lock=lock,state=state)):
+                        return
+                except Exception as error:
+                    # One slot that cannot advance never keeps a later slot from its train: the later slots are
+                    # advanced in this same pass, and the first failure is then reported and counted as before.
+                    failed = failed or error
+                    _,state = self.store.read()
+            if failed:
+                raise failed
 
     def sweep_drafts(self,state):
         """Every half hour, close the draft trains of slots a later slot has followed; a failure only says so."""
