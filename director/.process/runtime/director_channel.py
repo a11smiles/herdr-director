@@ -276,6 +276,47 @@ def past_conflicts(step,*,tries=4,said=None,what="Selection step"):
 BOOKKEEPING_LIMIT=25
 
 
+LAND_EVERY=600
+
+
+def land_finished(channel,epoch,*,binding=None,queue=None,inspect=None,land=None,out=None):
+    """Record the existing pull requests that merged, without selecting anything. Selection records them as its
+    first answer, but it does not run while every team seat is taken, and a merged Task would stay open work for as
+    long as the seats stay full. Returns the Tasks recorded."""
+    say=out or (lambda text:print(text,file=sys.stderr,flush=True))
+    _,state=channel.store.read()
+    if (not state or state.get("epoch")!=epoch or (state.get("owner") or {}).get("machine")!=channel.cfg["machine"]
+            or not channel.enabled()):
+        return []
+    tracked=(set(map(int,state.get("migrationInventory",{})))-set(map(int,state.get("tasks",{})))
+             -set(map(int,state.get("landedTasks",{}))))
+    if not tracked:
+        return []
+    binding=binding or project_binding(channel.cfg["worktree"])
+    if queue is None:
+        queue=lambda binding,tracked:selection_queue(binding,date.today(),include_items=True,tracked=tracked,
+                                                     selected=selected_iteration(binding))
+    if inspect is None:
+        from .migration import inspect_existing_task as inspect
+    if land is None:
+        from .manual_merge import import_landed_task as land
+    done=[]
+    for issue in queue(binding,tracked).get("finished",[]):
+        inventory=inspect(binding,issue)
+        merged=next((pull for pull in inventory["pulls"] if pull["state"]=="MERGED"),None)
+        if inventory["next"]!="verify-landed-task" or not merged:
+            continue
+        try:
+            receipt=land(channel.store,channel.cfg["machine"],binding,issue,merged["pr"],merged["head"])
+        except (Refused,Conflict) as error:
+            say(f"Task #{issue} not landed yet: {' '.join(str(error).split())[:300] or type(error).__name__}")
+            continue
+        say(f"Task #{issue} landed: PR #{merged['pr']} merged and its tracker status is {receipt.get('status')}; "
+            "recorded while every team seat is taken")
+        done.append(issue)
+    return done
+
+
 def bookkeeping(result):
     """Whether this selection answer only records something that already happened and seats nobody."""
     return result.get("next")=="imported-merge" and type(result.get("issue")) is int
@@ -357,8 +398,25 @@ class DirectorChannel:
             return
         if still_at_capacity(self,state,saved):
             self.say_no_selection(self.full_seats(state))
+            self.land_while_full(now,state["epoch"])
             return
         self.boot_future=self.pool.submit(continue_queue,self,mailbox(self.cfg,launch["id"]),owner,state["epoch"])
+
+    def land_while_full(self,now,epoch):
+        """Every ten minutes while no Task can be selected, record the merges that landed, on the selection thread."""
+        future=self.__dict__.get("land_future")
+        if future and not future.done():
+            return
+        if future:
+            self.land_future=None
+            error=future.exception()
+            if error:
+                print("Landing of merged Tasks pending",type(error).__name__," ".join(str(error).split())[:300],
+                      file=sys.stderr,flush=True)
+        if now<self.__dict__.get("land_at",0):
+            return
+        self.land_at=now+LAND_EVERY
+        self.land_future=self.pool.submit(land_finished,self,epoch)
 
     def full_seats(self,state):
         """Why no Task is selected while every team seat is taken: who holds each seat."""

@@ -122,7 +122,9 @@ class AssemblyService:
 
     def advance(self,*,capture=assembly_inputs,assemble=assemble_snapshot,build=build_bundle,screen=screen_train,
                 publish=publish_build,metadata=train_metadata,provenance=draft_provenance,report=publish_report,
-                isolate=isolate_build_failure,empty=publish_empty,member_checks=member_failures):
+                isolate=isolate_build_failure,empty=publish_empty,member_checks=member_failures,close=None):
+        if close is None:
+            from .train_cleanup import close_empty_train as close
         if not self.enabled():
             return
         storage = Path(self.cfg["witness"]).with_suffix(".build-evidence")
@@ -143,7 +145,7 @@ class AssemblyService:
             if binding["slug"]!=state["project"]:
                 raise Refused("train builder belongs to another project")
             fns = dict(capture=capture,assemble=assemble,build=build,screen=screen,publish=publish,metadata=metadata,
-                       provenance=provenance,isolate=isolate,empty=empty,member_checks=member_checks)
+                       provenance=provenance,isolate=isolate,empty=empty,member_checks=member_checks,close=close)
             failed = None
             for index,(slot,job) in enumerate(pending):
                 turn = _Turn(binding=binding,storage=storage,slot=slot,job=job,state=state,lock=lock,fns=fns)
@@ -234,8 +236,17 @@ class AssemblyService:
         if packet["prior"] and not packet["prior"]["draft"]:
             return dict(state="complete",result="train-under-test",receipt=save_bytes(storage,canonical(packet["prior"])))
         if not packet["prs"]:
-            return (dict(next="report-empty-assembly") if drops or reported else
-                    dict(state="complete",result="empty-train",receipt=save_bytes(storage,canonical(packet))))
+            if drops or reported:
+                return dict(next="report-empty-assembly")
+            prior = packet["prior"]
+            if prior and prior.get("number"):
+                # A draft from an earlier hour whose members all left the Ready inventory would stay open with nothing
+                # to deliver until a later promotion slot superseded it: it is closed now, with the reason.
+                turn.fns["close"](binding,prior["number"])
+                print(f"Train PR #{prior['number']} closed: no Ready pull request is left for it",file=sys.stderr,flush=True)
+                return dict(state="complete",result="empty-train",closedTrain=prior["number"],
+                            receipt=save_bytes(storage,canonical(packet)))
+            return dict(state="complete",result="empty-train",receipt=save_bytes(storage,canonical(packet)))
         if (job.get("next","screen-train")=="screen-train"
                 and ({"exemptionCheck","exemptionVerifier"} & binding["project"].get("train",{}).keys())):
             return self._screen(turn,packet)

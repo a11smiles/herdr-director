@@ -155,6 +155,12 @@ class AdvanceTests(unittest.TestCase):
         self.assertEqual(json.loads(read_plan(self.storage, update["receipt"])), prior)
         update = self.step("screen-train", {}, capture=Mock(return_value=self.packet(prs=[])))
         self.assertEqual((update["state"], update["result"]), ("complete", "empty-train"))
+        # a draft whose only member left the Ready inventory is closed with a reason and the slot ends
+        close = Mock()
+        update = self.step("screen-train", {}, capture=Mock(return_value=self.packet(prs=[], prior=dict(draft=True, number=671))),
+                           close=close)
+        self.assertEqual((update["state"], update["result"], update["closedTrain"]), ("complete", "empty-train", 671))
+        self.assertEqual(close.call_args.args[1], 671)
         update = self.step("assemble-train", dict(buildDrops={"2": dict(head=HEAD)}),
                            capture=Mock(return_value=self.packet(prs=[])))
         self.assertEqual(update, dict(next="report-empty-assembly"))

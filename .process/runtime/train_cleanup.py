@@ -20,6 +20,9 @@ LANDED=("Promotion slot %s has ended and %s, so this draft train is closed. Noth
         "member pull requests are untouched.")
 CARRIED="every pull request it carried has since merged or closed"
 SAME_TREE="its branch holds exactly the files of the default branch"
+EMPTY=("The hourly train build found no Ready pull request left for this draft train: every pull request it carried "
+       "left the Ready inventory. It is closed; its branch and its member pull requests are untouched, and a pull "
+       "request that becomes Ready again rides the train the next build makes.")
 NOTE=("Promotion slot %s %s, and a later slot has followed it, so this draft train is closed. Its member pull "
       "requests are untouched: every one that is still Ready rides the next train.")
 
@@ -165,6 +168,14 @@ def without_riding(observed,held):
     dropped=[dict(issue=issue,pr=row["pr"],head=row["head"],reason="rides-train-%d"%held[row["pr"]])
              for row in observed["candidates"] if row["pr"] in held for issue in row["issues"]]
     return dict(observed,candidates=kept,excluded=[*observed.get("excluded",[]),*dropped])
+
+
+def close_empty_train(binding,number,*,run=subprocess.run):
+    """Close a draft train whose members all left the Ready inventory, with one comment saying why."""
+    reply=run(["gh","pr","close",str(number),"--repo",binding["slug"],"--comment",EMPTY],text=True,capture_output=True,timeout=90)
+    if reply.returncode:
+        raise Refused(f"empty train #{number} could not be closed: "+reply.stderr.strip()[:300])
+    return number
 
 
 def close_superseded_trains(binding,state,*,read=query,run=subprocess.run):
