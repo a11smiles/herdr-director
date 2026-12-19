@@ -33,6 +33,7 @@ from .worker_receipts import verify_pr_handoff,source_for
 
 # How long the project may refuse the start of an approved plan for one reason before the Task is stopped.
 START_BOUND=600
+PUBLICATION_BOUND=1800
 
 
 class _Turn:
@@ -485,9 +486,21 @@ class TaskPublication:
                             if int(time.time())-since>=START_BOUND and self._stop_start(turn,said):
                                 continue
                         if not starting:
-                            self._say_held(key,task["stage"],error,witness)
+                            said = self._say_held(key,task["stage"],error,witness)
                             # A branch the moved default branch conflicts with goes back to its developer.
-                            changes = self._base_moved(turn) or changes
+                            moved = self._base_moved(turn)
+                            if moved:
+                                changes = moved
+                            else:
+                                # The step is tried again every pass. The same refusal standing past its bound has
+                                # no step left for the team: the Governor rules on it and the seat is free.
+                                before = task.get("publicationError") or {}
+                                since = before.get("since") if before.get("detail")==detail and before.get("since") else int(time.time())
+                                changes["publicationError"]["since"] = since
+                                from .admission import LaunchHeld
+                                if (not isinstance(error,LaunchHeld) and int(time.time())-since>=PUBLICATION_BOUND
+                                        and self._stop_start(turn,said,stage=task["stage"])):
+                                    continue
                     self._record(turn,changes)
             self._follow_up(binding,state)
 
@@ -587,15 +600,19 @@ class TaskPublication:
                   file=sys.stderr,flush=True)
         return changes
 
-    def _stop_start(self,turn,said):
-        """Stop a Task whose start the project keeps refusing: nobody on its team can lift that, so the Governor
-        rules on it and its seat and files are free. True when the stop was written."""
+    def _stop_start(self,turn,said,stage=None):
+        """Stop a Task whose start the project keeps refusing, or (`stage`) whose publication or completion check
+        keeps being refused for the same reason: nobody on its team can lift that, so the Governor rules on it and
+        its seat and files are free. True when the stop was written."""
         import hashlib
         from .authority import canonical
         from .stop_rulings import task_stop
         key,issue = turn.key,turn.issue
         reason = (f"the project's start of the approved plan has been refused for {START_BOUND//60} minutes ({said[:300]}); "
                   "no development turn can be given until it starts and no step is left to the team")
+        if stage:
+            reason = (f"{stage} has been refused for {PUBLICATION_BOUND//60} minutes for the same reason ({said[:300]}); "
+                      "the process tries it itself and no step is left to the team")
         for _ in range(8):
             try:
                 tip,live = turn.fence()
@@ -603,9 +620,12 @@ class TaskPublication:
                 return False
             task = live["tasks"][key]
             now = int(time.time())
-            receipt = hashlib.sha256(canonical([live["project"],issue,"refused-start",task.get("approvedPlan"),said[:300]])).hexdigest()
-            own = task_stop(live,issue,task,dict(stage="development",resume="development",receipt=receipt,reason=reason),now)
+            receipt = hashlib.sha256(canonical([live["project"],issue,"refused-"+(stage or "start"),task.get("approvedPlan"),said[:300]])).hexdigest()
+            own = task_stop(live,issue,task,dict(stage=stage or "development",resume=stage or "development",receipt=receipt,reason=reason),now)
             task.update(stage="owner-decision",ownerDecision=own,active=None)
+            if stage:
+                # A ruling that returns the Task to this step gives it the whole bound again.
+                task.pop("publicationError",None)
             lead = live["actions"].get(live.get("issueTeams",{}).get(key)) or {}
             if lead.get("status") in ("reserved","launched","acknowledged"):
                 lead.update(status="settled",disposition="owner-decision",settledAt=now)

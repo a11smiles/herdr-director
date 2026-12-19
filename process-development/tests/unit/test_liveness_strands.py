@@ -96,3 +96,37 @@ class RequirementReviewOfANewWrittenState(unittest.TestCase):
         self.assertEqual([row["action"] for row in self.store.state["questions"].values()], ["requirement-review/32"])
 
 
+class PublicationRefusedForTheSameReason(unittest.TestCase):
+    """A registered Task whose publication the process keeps being refused: passes for 40 minutes, nobody acting."""
+
+    def test_it_is_said_once_tried_every_pass_and_stopped_for_the_governor_at_its_bound(self):
+        import contextlib
+        import io
+        from unittest.mock import Mock, patch
+        from kit.runtime import task_publication as tp
+        from kit.runtime.dispatch import Refused
+        from kit.runtime.stop_rulings import STOP
+        from test_task_publication_flow import AdvanceTests as Flow
+        flow = Flow("test_publication_records_the_receipt_or_imports_a_landed_task_and_isolates_failures")
+        flow.setUp()
+        self.addCleanup(flow.doCleanups)
+        flow.store.state.update(epoch=1, actions=dict(lead=dict(id="lead", issue=7, stage="issue-team", status="acknowledged", epoch=1)),
+                                issueTeams={"7": "lead"}, stages={})
+        flow.task()
+        refuse = Mock(side_effect=Refused("project PR opener needs readback (exit 1, log none)"))
+        job, heard, clock, held = flow.job(), io.StringIO(), [1000], []
+        with patch.object(tp.time, "time", side_effect=lambda: clock[0]), contextlib.redirect_stderr(heard), \
+                patch.object(tp.TaskPublication, "_base_moved", return_value=None):
+            for minute in range(40):
+                clock[0] = 1000 + 60 * minute
+                job.advance(publish=refuse, materialize=Mock())
+                task = flow.store.state["tasks"]["7"]
+                held.append((task["stage"], flow.store.state["actions"]["lead"]["status"]))
+        bound = tp.PUBLICATION_BOUND // 60
+        self.assertEqual(set(held[:bound]), {("publish-task-pr", "acknowledged")})
+        self.assertEqual(set(held[bound:]), {("owner-decision", "settled")})          # the seat is free from the bound on
+        self.assertEqual(refuse.call_count, bound + 1)
+        own = flow.store.state["tasks"]["7"]["ownerDecision"]
+        self.assertEqual((own["governor"], own["resume"]), (STOP, "publish-task-pr"))
+        self.assertIn("publish-task-pr has been refused for 30 minutes for the same reason", own["reason"])
+        self.assertNotIn("publicationError", flow.store.state["tasks"]["7"])      # a ruling back to the step starts the bound anew
