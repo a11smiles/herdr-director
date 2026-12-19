@@ -181,7 +181,7 @@ await test("the tick reads the ledger and inference files on every available mac
   assert.equal(X.sourceStatus("inference").machines.length, 2);
 });
 
-await test("ledger collection reports a missing helper, a missing collector and a failed run, and waits an hour before retrying", async () => {
+await test("ledger collection reports a missing helper and a failed run (a missing collector is no error), and waits an hour before retrying", async () => {
   H.machines = [{ name: null, layout: "ready" }];
   const run = async (helper, testCode, execCode) => {
     X.R.files.ledger = {}; X.R.filesAt = { ledger: 0, inference: 1e15 }; X.R.filesBusy = { ledger: false, inference: false }; X.R.filesSince = { ledger: undefined, inference: realNow() - 2 * 90 * DAY };
@@ -191,7 +191,9 @@ await test("ledger collection reports a missing helper, a missing collector and 
     return X.R.files.ledger[""];
   };
   assert.match((await run(null, 0, 0)).error, /helper is missing/);
-  assert.match((await run("x", 1, 0)).error, /unavailable/);
+  const bare = await run("x", 1, 0);
+  assert.equal(bare.error, null, "a machine with no collector is a machine with no ledger rows, not an error");
+  assert.equal(X.sourceStatus("ledger").machines.some((m) => m.error), false);
   const st = await run("x", 0, 3);
   assert.match(st.error, /exit 3/);
   const at = st.collectedAt;

@@ -220,7 +220,9 @@ async function collectLedger(st, dir, machine) {
     if (!helper) throw new Error("ROI ledger helper is missing");
     const collector = st.home + "/.process/scripts/agent-ledger";
     const installed = await exec("test", ["-x", collector], options);
-    if (installed.code !== 0) throw new Error("Session ledger collector is unavailable on this machine");
+    // A machine with no collector is a machine with no ledger rows of its own: not an error.
+    if (installed.code !== 0) { st.collectionError = null; st.noCollector = true; return null; }
+    st.noCollector = false;
     const first = isoDay(Date.now() - 2 * Math.max(...PERIODS) * DAY);
     const result = await exec("python3", ["-I", "-c", helper, collector, dir, first, isoDay(Date.now())], options);
     if (result.code !== 0) throw new Error("Session ledger collection failed (exit " + result.code + ")");
