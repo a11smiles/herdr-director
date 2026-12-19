@@ -591,8 +591,9 @@ def refused_receipt_step(action):
     worker=f"the {action['stage']} worker {action['id'][:12]}"
     if "plan scope" in reason:
         issue=action["issue"]
+        named=" ".join("--add "+name for name in (action.get("scopeRefusal") or {}).get("files") or []) or "--add <path> [--add <path> ...]"
         return (f"amend-plan-scope: the process refused the handoff of {worker}: {reason}. Decide it now. If the Task "
-                f"needs those files, run process-director amend-plan-scope {issue} --add <path> [--add <path> ...] "
+                f"needs those files, run process-director amend-plan-scope {issue} {named} "
                 "--reason \"<why the criteria need them>\". That records the scope decision, ends the refused turn "
                 "without counting it and returns the Task to plan: you then draft the successor plan with the same "
                 "criteria and those files in its Scope, dispatch its plan review, and development follows. If the Task "

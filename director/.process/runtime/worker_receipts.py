@@ -840,6 +840,7 @@ def note_receipt_refusal(cfg, store, seen, action_id, text, *, send=None, observ
                 found.append(remeasured_scope(cfg,state,action))
             return found[0]
         record_refusal(action,text[len("Refused "):],count,measured)
+        action["receiptRefusal"]["at"]=int(time.time())
         try:
             store.append(tip,state)
             return [f"Worker receipt {action_id} refused {count} times ({text}): it is now its lead's step"]
@@ -1047,7 +1048,9 @@ class ReceiptCollector:
                 self.retry_after[action_id] = now + 30
                 # A refusal is worded by the process itself and names the cause.
                 # One write, so nothing else printed at the same moment lands inside the line.
-                text = " ".join([type(error).__name__, *([str(error)[:400]] if isinstance(error, Refused) else [])])
+                # A plan scope refusal is read back for its files: it is not cut inside a path.
+                text = " ".join([type(error).__name__, *([str(error)[:4000 if SCOPE_MARK in str(error) else 400]]
+                                                         if isinstance(error, Refused) else [])])
                 for line in note_receipt_refusal(self.cfg, self.store, self.__dict__.setdefault("refused", {}), action_id, text):
                     print(line, file=sys.stderr, flush=True)
             if self.store is not None and not settled.exists() and now >= self.idle_check.get(action_id, 0):

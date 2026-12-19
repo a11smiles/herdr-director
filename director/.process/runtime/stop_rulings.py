@@ -137,7 +137,10 @@ def task_stop(state,issue,task,own,now):
     asked=own.get("asked") or own["receipt"]
     count=len(rows(task))
     receipt=hashlib.sha256(canonical([state["project"],issue,"governor-stop",asked,count])).hexdigest()
-    kept={key:own[key] for key in ("stage","resume","correction","head") if key in own}
+    kept={key:own[key] for key in ("stage","resume","correction","head","scopeHandoff") if key in own}
+    if "scopeHandoff" in own:
+        # The scope a refused developer handoff asked for stays with its stop until it is decided.
+        kept["scope"]=list(own.get("scope") or [])
     ruled=unmoved(state,issue,task,f"stop/task/{asked}/") or closed_case(task,f"stop/task/{asked}/")
     over=spent(task,f"stop/task/{asked}/") or bool(ruled)
     told={} if over or not own.get("noticed") else dict(noticed=True)
@@ -344,9 +347,19 @@ def case(cfg,state,issue,record,own,*,entry=False,words=worker_words,load=None,t
         # The stop is a successor plan that needs files beyond its scope decision: the Governor can grant them.
         options.insert(0,GRANT_SCOPE)
         facts["scopeRequest"]=dict(files=own["scope"])
-        facts["question"]+=(" "+GRANT_SCOPE+": the written criteria cannot be met without the files in scopeRequest; they "
-                            "are added to the plan scope decision and the Task resumes; closure states why the criteria "
-                            "need them.")
+        asked=own.get("scopeHandoff")
+        if asked:
+            # A developer's correction needed them and its lead left the decision unmade: the developer's own words.
+            facts["scopeRequest"].update(finding=asked.get("finding") or "",reason=asked.get("reason") or "")
+            facts["question"]+=(" "+GRANT_SCOPE+": the written criteria cannot be met without the files in scopeRequest; "
+                                "they are added to the plan scope, the Task returns to its plan for a successor with the "
+                                "same criteria and development follows; closure states why the criteria need them. "
+                                +RESUME_TURNS+": the criteria are met without those files; development goes on within "
+                                "the approved plan and closure says what the developer leaves out.")
+        else:
+            facts["question"]+=(" "+GRANT_SCOPE+": the written criteria cannot be met without the files in scopeRequest; they "
+                                "are added to the plan scope decision and the Task resumes; closure states why the criteria "
+                                "need them.")
     if entry:
         from . import referral
         asked=referral.scope_referral(cfg,state,issue,record)
@@ -418,14 +431,22 @@ def apply_task(cfg,store,epoch,issue,packet,result,now,*,parent=None):
             row=dict(stage=STOP,case=packet["action"],at=now,reason="the Task's parent could not be read to file the product Question")
         task.setdefault("governorRulings",[]).append(row)
         if row.get("choice")==GRANT_SCOPE:
-            from .scope_amendment import widen_successor
+            from .scope_amendment import grant_handoff,widen_successor
             task.update(stage=own.get("resume","plan"))
             try:
-                widen_successor(state,issue,own["scope"],row["statement"],f"Governor ruling {row['case']}",now,governor=row["case"])
-            except Refused as error:
+                if own.get("scopeHandoff"):
+                    # The decision its lead left unmade: recorded as the lead's own command would have recorded it.
+                    grant_handoff(cfg,state,issue,own,row["statement"],f"Governor ruling {row['case']}",now,governor=row["case"])
+                    own["resume"]="plan"
+                else:
+                    widen_successor(state,issue,own["scope"],row["statement"],f"Governor ruling {row['case']}",now,governor=row["case"])
+            except (Refused,OSError,RuntimeError,ValueError,KeyError) as error:
                 row=dict(stage=STOP,case=packet["action"],at=now,reason=f"the scope could not be granted: {error}")
                 task["governorRulings"][-1]=row
             task.update(stage="owner-decision")
+        if own.get("scopeHandoff") and row.get("choice")==RESUME_TURNS:
+            # Decided without the files: a referral that names them again is let through, not sent to a lead again.
+            task["scopeDeclined"]=sorted({*task.get("scopeDeclined",[]),*own["scope"]})
         if row.get("choice") in (RESUME_TURNS,GRANT_SCOPE):
             stage=own.get("resume",own["stage"])
             resume(state,issue,task,grant=GRANT)

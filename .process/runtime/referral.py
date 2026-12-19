@@ -136,7 +136,7 @@ def lead_decides(cfg, state, action, request, *, read=None):
         return
     said = (read or written)(cfg, action["id"])
     found = classify(said, (task.get("resources") or {}).get("files") or []) if said is not None else None
-    if found and found["class"] == "scope":
+    if found and found["class"] == "scope" and not set(found["files"]) <= set(task.get("scopeDeclined") or []):
         raise Refused(LEAD_DECIDES + MARK + ", ".join(found["files"][:10]))
 
 

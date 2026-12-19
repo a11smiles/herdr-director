@@ -255,6 +255,40 @@ def kept_gate(kept,name,gate,clock,*,fresh):
     return ask
 
 
+
+def record_successor(state,request,*,machine,read_plan_text,check_registration):
+    """Record a plan scope decision in `state`: the Task returns to its plan with the decided criteria and
+    resources. Returns the reply and whether the state changed; the caller writes the journal."""
+    if not state or (state.get("owner") or {}).get("machine")!=machine:
+        raise Refused("plan scope change requires the owning broker")
+    check_epoch(state,request["epoch"])
+    issue=request["issue"]
+    task=state.get("tasks",{}).get(str(issue),{})
+    resources=resource_scope(request["resources"])
+    decision={key:request[key] for key in ("approved","criteria","source","reason")}
+    decision["resources"]=resources
+    identity=hashlib.sha256(canonical(decision)).hexdigest()
+    if identity in task.get("scopeDecisions",{}):
+        return dict(issue=issue,decision=identity),False
+    if (not request["approved"] or task.get("approvedPlan")!=request["approved"] or task.get("active")
+            or task.get("stage") not in {"development","conformance","qa","completion"} or str(issue) in state.get("landedTasks",{})):
+        raise Refused("scope decision must identify the current inactive approved plan")
+    if not resources["files"] or (task["criteria"]==request["criteria"] and
+            extract_scope(read_plan_text(request["approved"]),task["criteria"])==resources["files"]):
+        raise Refused("evidence clarification or in-scope correction retains the approved plan")
+    if check_registration:
+        check_registration(issue,task.get("publication") or {},request["criteria"])
+    task.setdefault("scopeDecisions",{})[identity]=decision
+    task.update(scopeDecision=identity,stage="plan",criteria=list(request["criteria"]),candidatePlan=None,
+                resources=resources,recheckClaims=True,correction=None)
+    del task["approvedPlan"]
+    for key in ("started","reviewPermit","reviewStop","adjudicatedCandidate","reviewRoute"):
+        task.pop(key,None)
+    if "probeContracts" in task:
+        task["probeContracts"]=[p for p in task["probeContracts"] if p["criterion"] in request["criteria"]]
+    return dict(issue=issue,decision=identity),True
+
+
 class Broker:
     def __init__(self, project, store, trust, executor, clock=time.time, *, machine=None, capacity=None,
                  verify_head=None, archive_plan=None, verify_finding=None, load_finding=None,
@@ -784,33 +818,8 @@ class Broker:
     def decide_successor(self,state,request):
         """Record a plan scope decision in `state`: the Task returns to its plan with the decided criteria and
         resources. Returns the reply and whether the state changed; the caller writes the journal."""
-        if not state or (state.get("owner") or {}).get("machine")!=self.machine:
-            raise Refused("plan scope change requires the owning broker")
-        check_epoch(state,request["epoch"])
-        issue=request["issue"]
-        task=state.get("tasks",{}).get(str(issue),{})
-        resources=resource_scope(request["resources"])
-        decision={key:request[key] for key in ("approved","criteria","source","reason")}
-        decision["resources"]=resources
-        identity=hashlib.sha256(canonical(decision)).hexdigest()
-        if identity in task.get("scopeDecisions",{}):
-            return dict(issue=issue,decision=identity),False
-        if (not request["approved"] or task.get("approvedPlan")!=request["approved"] or task.get("active")
-                or task.get("stage") not in {"development","conformance","qa","completion"} or str(issue) in state.get("landedTasks",{})):
-            raise Refused("scope decision must identify the current inactive approved plan")
-        if not resources["files"] or (task["criteria"]==request["criteria"] and
-                extract_scope(self.read_plan_text(request["approved"]),task["criteria"])==resources["files"]):
-            raise Refused("evidence clarification or in-scope correction retains the approved plan")
-        self.check_registration(issue,task.get("publication") or {},request["criteria"])
-        task.setdefault("scopeDecisions",{})[identity]=decision
-        task.update(scopeDecision=identity,stage="plan",criteria=list(request["criteria"]),candidatePlan=None,
-                    resources=resources,recheckClaims=True,correction=None)
-        del task["approvedPlan"]
-        for key in ("started","reviewPermit","reviewStop","adjudicatedCandidate","reviewRoute"):
-            task.pop(key,None)
-        if "probeContracts" in task:
-            task["probeContracts"]=[p for p in task["probeContracts"] if p["criterion"] in request["criteria"]]
-        return dict(issue=issue,decision=identity),True
+        return record_successor(state,request,machine=self.machine,read_plan_text=self.read_plan_text,
+                                check_registration=self.check_registration)
 
     def _submit_plan(self, request):
         fields = {"schema","operation","project","issue","epoch","previous","text","expires"}
