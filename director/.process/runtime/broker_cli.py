@@ -782,6 +782,9 @@ class ServeServices:
         self.tab_names = TabNames(cfg)
         from .places import PlaceAudit
         self.places = PlaceAudit(cfg,store,rt.dispatch_enabled,rt.capacity)
+        # The train inventory holds out what the hosted validator on the default branch cannot verify; it needs the journal.
+        from . import hosted_validator
+        hosted_validator.JOURNAL = store
         from .temp_cleanup import Sweeper
         self.cleanup = Sweeper(cfg,store)
 

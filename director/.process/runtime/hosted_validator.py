@@ -48,6 +48,58 @@ def older(binding, *, read=export, files=None):
                       if not path.is_file() or path.read_bytes() != content)
 
 
+# The serving broker's journal. The train inventory is read in many places that hold no journal; the hold below needs
+# to know which pull requests the process adopted, so the broker names its store here when it starts to serve.
+JOURNAL = None
+READS_ADOPTED = b"migrationInventory"
+VALIDATOR = ".github/process-validator/pr-metadata.py"
+_CAPABLE = {}
+_SAID = {}
+
+
+def reads_adopted(binding, *, run=subprocess.run, tip=None):
+    """Whether the hosted validator on the default branch looks for a recorded security review on an adopted pull
+    request's inventory entry. A copy older than that lookup finds no review for such a pull request and fails every
+    train that carries it. A copy that cannot be read is taken as able: nothing is held on a guess."""
+    head = (tip or default_head)(binding)
+    if head not in _CAPABLE:
+        shown = run(["git", "-C", str(binding["root"]), "show", f"refs/remotes/origin/{binding['branch']}:{VALIDATOR}"],
+                    capture_output=True, stdin=subprocess.DEVNULL, timeout=60)
+        if shown.returncode:
+            return True
+        _CAPABLE.clear()
+        _CAPABLE[head] = READS_ADOPTED in shown.stdout
+    return _CAPABLE[head]
+
+
+def unverifiable(binding, rows, *, journal=None, capable=reads_adopted, out=None):
+    """{pull request: reason} for each Ready candidate that is certain to fail hosted validation: an adopted existing
+    pull request whose security review is recorded on its inventory entry, while the hosted validator on the default
+    branch does not read that entry. It stays Ready and joins a train once the default branch carries the kit's
+    validator. Without the serving broker's journal nothing is held."""
+    store = journal or JOURNAL
+    if store is None or not rows or capable(binding):
+        return {}
+    _, state = store.read()
+    adopted, tasks = (state or {}).get("migrationInventory", {}), (state or {}).get("tasks", {})
+    reason = f"the hosted validator on {binding['branch']} cannot verify its security review"
+    found = {}
+    for row in rows:
+        for issue in row.get("issues", ()):
+            entry = adopted.get(str(issue)) or {}
+            if (entry.get("securityReview") or {}).get("head") == row["head"] and not (
+                    (tasks.get(str(issue)) or {}).get("securityReview") or {}).get("head") == row["head"]:
+                found[row["pr"]] = reason
+    for number, why in sorted(found.items()):
+        head = next(row["head"] for row in rows if row["pr"] == number)
+        if _SAID.get(number) != head:
+            _SAID[number] = head
+            (out or (lambda line: print(line, file=sys.stderr, flush=True)))(
+                f"PR #{number} is held out of the train at {head[:12]}: {why}; it joins a train once {binding['branch']} "
+                "carries the kit's validator")
+    return found
+
+
 def text(slug, branch, names):
     return (f"Hosted validator on {slug} {branch} is older than the kit: {', '.join(names)}; trains may need re-runs "
             "until it is updated (process-broker init-project in a checkout, delivered as a pull request)")

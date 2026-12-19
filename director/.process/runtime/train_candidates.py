@@ -2,6 +2,7 @@
 from datetime import datetime
 import os
 import re
+import subprocess
 import sys
 
 from .delivery import SHA
@@ -131,7 +132,7 @@ def security_owed(binding,rows,*,run=None,checkout=None):
     return found
 
 
-def train_inventory(binding,ready,*,read=query,comments=open_comments,metadata=security_owed):
+def train_inventory(binding,ready,*,read=query,comments=open_comments,metadata=security_owed,hosted=None):
     board = status_queue(binding,ready,read=read)
     items = board["items"]
     prs,excluded,commented = {},[],{}
@@ -209,5 +210,18 @@ def train_inventory(binding,ready,*,read=query,comments=open_comments,metadata=s
             OWED_SAID[number] = row["head"]
             print(f"PR #{number} is held out of the train at {row['head'][:12]}: {reason}; its security review is made "
                   "again on the default branch's head",file=sys.stderr,flush=True)
+    # An adopted pull request whose security review the hosted validator on the default branch cannot find would
+    # fail the hosted validation of every train that carries it: it stays Ready and joins none until that copy is
+    # the kit's (hosted_validator).
+    try:
+        from .hosted_validator import unverifiable
+        blind = (hosted or unverifiable)(binding,list(prs.values())) if prs else {}
+    except (Refused,OSError,KeyError,TypeError,ValueError,subprocess.SubprocessError):
+        blind = {}
+    for number,reason in sorted(blind.items()):
+        row = prs.pop(number,None)
+        if row is not None:
+            excluded.extend(dict(issue=issue,pr=number,head=row["head"],reason="hosted-validator-cannot-verify",detail=reason)
+                            for issue in row["issues"])
     ordered = sorted(prs.values(),key=order)
     return dict(board,candidates=ordered,excluded=excluded)
