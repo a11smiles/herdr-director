@@ -25,7 +25,6 @@ from .train_provenance import draft_provenance, SCRIPTED_PROVENANCE_STEPS, scrip
 from .promotion_record import member_failures
 from .train_report import publish_report,report_confirmed
 from .train_bisect import train_prefixes,next_probe
-from .seat_yield import fault
 
 
 @contextmanager
@@ -372,10 +371,9 @@ def failure_words(error):
     nothing, so the place is always given."""
     import traceback
     frames=traceback.extract_tb(error.__traceback__)
-    # fault() gives the place of an error of the process; a refusal is placed here, after its words.
-    place=[f"at {Path(frames[-1].filename).name}:{frames[-1].lineno}"] if frames and " at " not in fault(error) else []
+    place=[f"at {Path(frames[-1].filename).name}:{frames[-1].lineno}"] if frames else []
     text=" ".join(str(error).split())[:400]
-    return [fault(error),*([text] if text else []),*place]
+    return [type(error).__name__,*([text] if text else []),*place]
 
 
 # Every step a build job can stand at, and the method that performs it. A name outside this table is refused.

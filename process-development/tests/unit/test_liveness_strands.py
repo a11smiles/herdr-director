@@ -2134,8 +2134,9 @@ class NoBareExceptionNameIsAReason(unittest.TestCase):
                 indent = len(line) - len(line.lstrip())
                 if inside is not None and line.strip() and indent <= inside:
                     inside = None
-                if line.strip() == "def fault(error):":
-                    # fault itself, and its copy in a file the host supervisor runs outside the package.
+                if line.strip() in ("def fault(error):", "def failure_words(error):"):
+                    # fault itself, its copy in a file the host supervisor runs outside the package, and the train
+                    # build's own wording, which always gives the kind, the words and the place.
                     inside = indent
                 if inside is None and re.search(r"type\([^()]*(\(\))?\)\.__name__|__class__\.__name__", line):
                     found.append(f"{path.name}:{number}")

@@ -32,7 +32,8 @@ class WorkerReleaseTests(unittest.TestCase):
         owner=self.store.state["owner"]
         with patch("kit.runtime.refill.project_binding",return_value={"slug":"r"}),patch("kit.runtime.herdr.find_director",return_value=None):
             dep=refresh_dependencies(channel,self.receipt,owner,1,clock=lambda:20,observe=Mock(side_effect=OSError))
-            self.assertEqual((dep["due"],dep["unknown"],dep["leaves"]),(20,"OSError",[]))
+            self.assertEqual((dep["due"],dep["leaves"]),(20,[]))
+            self.assertRegex(dep["unknown"],r"^OSError at refill\.py:\d+ in refresh_dependencies$")
             send=Mock()
             dependency_delivery(channel,self.receipt,owner,1,clock=lambda:20,run=send)
             send.assert_not_called()
