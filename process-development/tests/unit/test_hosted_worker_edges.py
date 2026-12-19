@@ -87,5 +87,48 @@ class HostedWorkerEdgeTests(unittest.TestCase):
             self.assertEqual(governed_command(dict(harness="claude"), no_kit, IMAGE, grant), no_kit)
 
 
+class HostedTurnRecordTests(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.root = Path(scratch.name).resolve()
+        self.grant = self.root / "grant"
+        self.grant.mkdir()
+        self.turns = self.root / "state" / "hosted-turns"
+        self.turns.parent.mkdir(mode=0o700)
+
+    def lines(self):
+        return [json.loads(line) for file in sorted(self.turns.glob("*.jsonl")) for line in file.read_text().splitlines()]
+
+    def test_a_turn_records_its_project_task_stage_role_and_folder_when_it_starts(self):
+        (self.grant / "assignment.json").write_text(json.dumps(dict(project="o/one", issue=456, stage="development", cause="act-1")))
+        cwd = self.root / "slot-1" / "session"
+        cwd.mkdir(parents=True)
+        turn = hosted_worker.begin_turn(self.turns, self.grant, ["--label", "x", "--env=PROCESS_ROLE=csharp-api-developer"], "claude", cwd)
+        hosted_worker.note_turn(self.turns, turn, "session", session="s-1")
+        hosted_worker.note_turn(self.turns, turn, "end")
+        start, session, end = self.lines()
+        self.assertEqual((start["event"], start["project"], start["issue"], start["stage"], start["role"], start["cwd"], start["action"]),
+                         ("start", "o/one", 456, "development", "csharp-api-developer", str(cwd), "act-1"))
+        self.assertEqual((session["session"], end["event"], {line["turn"] for line in self.lines()}), ("s-1", "end", {turn}))
+        self.assertEqual(oct(next(self.turns.glob("*.jsonl")).stat().st_mode & 0o777), "0o600")
+
+    def test_a_record_that_cannot_be_made_or_written_never_stops_the_turn(self):
+        self.assertIsNone(hosted_worker.begin_turn(None, self.grant, [], "claude", self.root))
+        self.assertIsNone(hosted_worker.begin_turn(self.turns, self.grant, [], "claude", self.root))
+        (self.grant / "assignment.json").write_text(json.dumps(dict(project="not a slug", issue=1)))
+        self.assertIsNone(hosted_worker.begin_turn(self.turns, self.grant, [], "claude", self.root))
+        self.turns.write_text("a file where the folder belongs")
+        (self.grant / "assignment.json").write_text(json.dumps(dict(project="o/one", issue=1)))
+        with patch.object(hosted_worker.sys, "stderr") as stderr:
+            turn = hosted_worker.begin_turn(self.turns, self.grant, [], "claude", self.root)
+            hosted_worker.note_turn(self.turns, turn, "end")
+        self.assertIn("Hosted turn not recorded:", "".join(call.args[0] for call in stderr.write.call_args_list))
+
+    def test_nothing_is_recorded_outside_an_installed_kit(self):
+        self.assertIsNone(hosted_worker.turn_records())
+        self.assertEqual(hosted_worker.turn_records(self.root / "state"), self.turns)
+
+
 if __name__ == "__main__":
     unittest.main()

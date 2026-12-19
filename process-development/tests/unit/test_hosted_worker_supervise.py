@@ -52,7 +52,7 @@ class Harness(unittest.TestCase):
             grant = Path(tmp) / "grant"
             grant.mkdir()
             for name in grant_files:
-                (grant / name).write_text("director instructions")
+                (grant / name).write_text(json.dumps(plan["assignment"]) if name == "assignment.json" else "director instructions")
 
             def popen(args, **kw):
                 if args[1:2] == ["run"]:
@@ -122,6 +122,18 @@ class SuperviseTests(Harness):
         self.assertEqual(status, 3)
         status, plan, _ = self.supervise("worker", "claude", run_status=0, plan=dict(metrics_status=9))
         self.assertEqual(status, 9)
+
+    def test_an_installed_worker_turn_records_its_start_and_end_for_the_ledger_and_a_director_none(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp).resolve() / "state" / "hosted-turns"
+            folder.parent.mkdir(mode=0o700)
+            with patch.object(hosted_worker, "turn_records", return_value=folder):
+                self.supervise("worker", "claude", grant_files=("assignment.json",), plan=dict(assignment=dict(project="o/one", issue=456, stage="qa", cause="act-1")))
+                self.supervise("director", "claude")
+            lines = [json.loads(line) for file in folder.glob("*.jsonl") for line in file.read_text().splitlines()]
+        self.assertEqual([(line["event"], line.get("project"), line.get("issue"), line.get("stage")) for line in lines],
+                         [("start", "o/one", 456, "qa"), ("end", None, None, None)])
+        self.assertEqual(lines[0]["turn"], lines[1]["turn"])
 
     def test_director_and_terminal_controllers_get_private_trusted_homes_instructions_and_a_stopping_observer(self):
         for harness, instruction in (("claude", "CLAUDE.md"), ("copilot", ".github/copilot-instructions.md"),

@@ -292,6 +292,24 @@ class SourceAndHintTests(AgentLogsCase):
         self.assertEqual((self.logs["codex_dir"](), self.logs["copilot_dir"]()),
                          (str(self.root / "cx/sessions"), str(self.root / "cp/session-state")))
 
+    def test_a_claude_session_records_the_config_folder_its_transcript_came_from(self):
+        main = write_lines(self.home / ".claude-work/projects/p/aaaa.jsonl", [{"type": "x"}])
+        sub = write_lines(self.home / ".claude/projects/p/s1/subagents/agent-b.jsonl", [{"type": "x"}])
+        outside = write_lines(self.root / "elsewhere/projects/p/cc.jsonl", [{"type": "x"}])
+        self.assertEqual(self.logs["parse_claude"](str(main)).account, "~/.claude-work")
+        self.assertEqual(self.logs["parse_claude"](str(sub)).account, "~/.claude")
+        self.assertEqual(self.logs["parse_claude"](str(outside)).account, str((self.root / "elsewhere").resolve()))
+        self.assertIsNone(self.logs["claude_account"](str(self.root / "no-projects-folder/x.jsonl")))
+        self.assertIsNone(self.logs["parse_codex"](str(write_lines(self.root / "cx/sessions/r.jsonl", [{}]))).account)
+        merged = self.logs["merge_sessions"]([session_item(account=None), session_item(account="~/.claude-work")])
+        self.assertEqual(merged[("claude-code", "s1")]["account"], "~/.claude-work")
+
+    def test_a_row_carries_the_account_of_its_session_and_null_without_one(self):
+        day = {DAY1: day_item(1795046400, 1795046460, durations=30)}
+        found = self.logs["rows"]({("claude-code", "a"): session_item(session="a", days=day, account="~/.claude"),
+                                   ("codex", "b"): session_item("codex", "b", days=day)}, DAY1, DAY1)
+        self.assertEqual([(r["harness"], r["account"]) for r in found], [("claude-code", "~/.claude"), ("codex", None)])
+
     def test_hint_path_accepts_only_plain_session_ids(self):
         hint_path = self.logs["hint_path"]
         self.assertEqual(hint_path("codex", "a-B_1"), str(self.state / "session-hints/codex/a-B_1.json"))
@@ -446,6 +464,79 @@ class MergeAndRowTests(AgentLogsCase):
         self.assertEqual([(r["day"], r["harness"]) for r in both], [(DAY1, "claude-code"), (DAY1, "codex"), (DAY2, "claude-code")])
         self.assertEqual(both[0]["activeSeconds"], 30)
         self.assertEqual((both[1]["agent"], both[1]["cost"]["premiumRequests"], both[1]["automation"]), ("unknown", None, None))
+
+
+SLOT = "/nonexistent/state/hosted-slots/slot-1/session"
+T0 = 1795046400  # DAY1 00:00:00 UTC
+
+
+class HostedSessionTests(AgentLogsCase):
+    def turns(self, *lines, day=DAY1):
+        write_lines(self.state / "hosted-turns" / (day + ".jsonl"), lines)
+
+    def start(self, turn, at, project, cwd=SLOT, **extra):
+        return {"schema": 1, "event": "start", "turn": turn, "at": at, "project": project, "cwd": cwd, "harness": "claude",
+                "issue": 456, "stage": "development", "role": "csharp-api-developer", **extra}
+
+    def row(self, session="s1", started=T0 + 100, cwd=SLOT, **extra):
+        item = session_item(session=session, cwd=cwd, days={DAY1: day_item(started, started + 50, durations=10)}, **extra)
+        return self.logs["rows"]({("claude-code", session): item}, DAY1, DAY1)[0]
+
+    def test_a_row_without_a_repository_takes_the_project_task_and_role_of_the_turn_that_ran_it(self):
+        self.turns(self.start("a", T0 + 90, "o/one"), {"event": "end", "turn": "a", "at": T0 + 400, "schema": 1})
+        row = self.row()
+        self.assertEqual((row["repo"], row["task"], row["agent"], row["role"]), ("o/one", 456, "csharp-api-developer", "developer"))
+        known = self.row(role="architect")
+        self.assertEqual((known["repo"], known["agent"]), ("o/one", "architect"))
+        placed = self.row(repo="o/own")
+        self.assertEqual((placed["repo"], placed["task"]), ("o/own", None))
+
+    def test_a_slot_reused_by_two_projects_gives_each_session_its_own_project(self):
+        self.turns(self.start("a", T0 + 90, "o/one"), {"event": "end", "turn": "a", "at": T0 + 200, "schema": 1},
+                   self.start("b", T0 + 1000, "o/two", issue=789), {"event": "end", "turn": "b", "at": T0 + 1300, "schema": 1})
+        self.assertEqual([self.row(started=T0 + 100)["repo"], self.row(started=T0 + 1010)["repo"]], ["o/one", "o/two"])
+        self.assertIsNone(self.row(started=T0 + 600)["repo"])
+        self.turns(self.start("c", T0 + 3000, "o/one"), {"event": "session", "turn": "c", "at": T0 + 3001, "session": "later", "schema": 1})
+        self.assertEqual(self.row(session="later", started=T0 + 500)["repo"], "o/one")
+        self.assertEqual(self.row(session="later", started=T0 + 500, cwd="/nonexistent/elsewhere")["repo"], "o/one")
+
+    def test_no_record_an_unreadable_one_or_a_doubt_leaves_the_repository_null(self):
+        self.assertIsNone(self.row()["repo"])
+        (self.state / "hosted-turns" / "2026-11-18.jsonl").mkdir(parents=True)
+        self.turns("not json", [1], {"event": "start", "turn": 5, "at": "x"}, {"event": "start", "turn": "z", "at": T0, "project": "nope", "cwd": SLOT})
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            row = self.row()
+        self.assertIsNone(row["repo"])
+        self.assertIn("2026-11-18.jsonl not read", stderr.getvalue())
+        self.turns(self.start("a", T0 + 50, "o/one"), self.start("b", T0 + 60, "o/two"))
+        self.assertIsNone(self.row()["repo"])
+
+    def test_a_turn_that_never_ended_covers_its_folder_until_the_next_turn_starts(self):
+        self.turns(self.start("a", T0 + 90, "o/one"), self.start("b", T0 + 1000, "o/two"))
+        first, second = self.logs["hosted_turns"]()
+        self.assertEqual((first["bound"], second["bound"]), (T0 + 1000, T0 + 1000 + self.logs["TURN_OPEN"]))
+        self.assertEqual(self.row(started=T0 + 900)["repo"], "o/one")
+
+    def test_conversation_stores_attribute_sessions_from_before_turns_were_recorded(self):
+        witness = self.root / "state" / "projects" / "abc" / "head"
+        meta = witness.parent / "head.conversations" / "123-development-0123456789abcdef" / "meta.json"
+        meta.parent.mkdir(parents=True)
+        meta.write_text(json.dumps({"harness": "claude", "session": "old-1"}))
+        bad = witness.parent / "head.conversations" / "124-qa-0123456789abcdef" / "meta.json"
+        bad.parent.mkdir()
+        bad.write_text("{")
+        write_lines(self.root / "brokers" / "x.json", [{"project": "o/one", "witness": str(witness),
+                                                       "targets": {"development": {"role": "csharp-api-developer"}}}])
+        write_lines(self.root / "brokers" / "y.json", ["[]"])
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            row = self.row(session="old-1")
+            other = self.row(session="old-2")
+        self.assertEqual((row["repo"], row["task"], row["role"]), ("o/one", 123, "developer"))
+        self.assertIsNone(other["repo"])
+        self.assertIn("y.json not read", stderr.getvalue())
+        self.assertIn("conversation 124-qa-0123456789abcdef not read", stderr.getvalue())
 
 
 class CollectAndMainTests(AgentLogsCase):

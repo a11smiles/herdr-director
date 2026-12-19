@@ -174,6 +174,31 @@ class HostedFolderTests(Case):
         self.assertEqual((absent["folders"], absent["kept"]), ([], []))
 
 
+class TurnRecordTests(Case):
+    def test_only_day_files_older_than_the_retention_are_removed(self):
+        folder = self.root / "hosted-turns"
+        folder.mkdir()
+        for name in ("2026-12-19.jsonl", "2025-11-01.jsonl", "2025-12-19.jsonl", "notes.txt", "2024-13-45.jsonl"):
+            (folder / name).write_text("{}\n")
+        now = 1797681600  # 2026-12-19 12:00 UTC
+        self.assertEqual(tc.sweep_turn_records(folder, now=now, dry=True), ["2025-11-01.jsonl"])
+        self.assertEqual(len(list(folder.iterdir())), 5)
+        self.assertEqual(tc.sweep_turn_records(folder, now=now), ["2025-11-01.jsonl"])
+        self.assertEqual(sorted(path.name for path in folder.iterdir()),
+                         ["2024-13-45.jsonl", "2025-12-19.jsonl", "2026-12-19.jsonl", "notes.txt"])
+        self.assertEqual(tc.sweep_turn_records(self.root / "absent", now=now), [])
+
+    def test_a_pass_prunes_the_records_it_is_given(self):
+        folder = self.root / "hosted-turns"
+        folder.mkdir()
+        (folder / "2020-01-01.jsonl").write_text("{}\n")
+        cfg = {"witness": str(self.root.parent / "state/witness.json")}
+        with patch.object(tc, "processes", return_value={}), patch.object(tc, "containers", return_value=(set(), "", {})), \
+                patch.object(tc, "sweep_containers", return_value=[]):
+            tc.sweep(cfg, {}, root=self.root, records=folder)
+        self.assertEqual(list(folder.iterdir()), [])
+
+
 class OwnershipTests(Case):
     def test_new_temporary_folders_carry_our_prefix_and_their_maker_and_nothing_is_written_beside_them(self):
         plain = getattr(tempfile.mkdtemp, "plain", tempfile.mkdtemp)
