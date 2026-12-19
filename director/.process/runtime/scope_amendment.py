@@ -145,7 +145,62 @@ def keep_ended(cfg, store, snapshot, enabled, *, write=None, out=None):
                 say(f"Task #{key}: the development turn {turn['id'][:12]} ended without delivering a head and had committed "
                     f"{len(work['commits'])} commit(s) on {work['base'][:12]} ({'; '.join(work['commits'])[:300]}); they are "
                     "kept and given to the next developer that starts on that commit")
+    return keep_repairs(cfg, store, snapshot, enabled, out=out) or changed
+
+
+def repair_unkept(state):
+    """The repair turns of existing pull requests that ended without delivering a head and that nobody has looked
+    at for commits. Such a pull request may have no Task record, so what its turn committed is kept on the turn."""
+    return [row for row in state.get("actions", {}).values()
+            if row.get("stage") == "development" and row.get("repairPr") and row.get("status") == "settled"
+            and row.get("epoch") == state.get("epoch") and not row.get("head") and not row.get("workChecked")
+            and isinstance(row.get("inputHead"), str)]
+
+
+def keep_repairs(cfg, store, snapshot, enabled, *, out=None):
+    """Keep what every such repair turn committed on the head it was given, for the repair developer that follows
+    on that head (repair_carried). The turn is marked as looked at either way, and its tree then goes like any other."""
+    from .dispatch import check_epoch
+    from .journal import Conflict
+    say = out or (lambda text: print(text, file=sys.stderr, flush=True))
+    changed = False
+    for turn in repair_unkept(snapshot):
+        work = keep_work(cfg, snapshot, turn)
+        for _ in range(8):
+            tip, state = store.read()
+            check_epoch(state, snapshot["epoch"])
+            row = state.get("actions", {}).get(turn["id"])
+            if not enabled() or state["owner"] != snapshot["owner"] or row != turn:
+                break
+            row["workChecked"] = True
+            if work:
+                row["keptWork"] = work
+            try:
+                store.append(tip, state)
+            except Conflict:
+                continue
+            changed = True
+            if work:
+                say(f"PR #{turn['repairPr']} of Task #{turn['issue']}: the repair turn {turn['id'][:12]} ended without "
+                    f"delivering a head and had committed {len(work['commits'])} commit(s) on {work['base'][:12]} "
+                    f"({'; '.join(work['commits'])[:300]}); they are kept and given to the next repair developer that "
+                    "starts on that commit")
+            break
     return changed
+
+
+def repair_carried(state, action):
+    """The commits an earlier repair turn of this pull request made on the head this repair turn starts on and never
+    delivered, or None: the newest such turn's."""
+    if not action.get("repairPr") or action.get("stage") != "development" or not action.get("inputHead"):
+        return None
+    for key in reversed(state.get("stages", {}).get(f"{action.get('issue')}/development") or []):
+        row = state.get("actions", {}).get(key) or {}
+        work = row.get("keptWork") or {}
+        if (key != action.get("id") and row.get("repairPr") == action["repairPr"] and work.get("patch")
+                and work.get("base") == action["inputHead"]):
+            return dict(work)
+    return None
 
 
 def carried_work(task, start):
@@ -169,11 +224,30 @@ def work_brief(cfg, action, correction, *, read=None):
     packet = dict(correction) if isinstance(correction, dict) else dict(finding=correction) if correction else {}
     packet["carriedWork"] = dict(base=work["base"], head=work["head"], commits=work["commits"], patch=patch)
     return ("\nThe developer before you made " + str(len(work["commits"])) + " commit(s) on " + work["base"][:12]
-            + " before its turn was ended for a plan scope decision: " + "; ".join(work["commits"]) + ". They are kept as "
+            + (" before its turn ended without delivering them: " if action.get("repairPr")
+               else " before its turn was ended for a plan scope decision: ") + "; ".join(work["commits"]) + ". They are kept as "
             "a patch under carriedWork.patch in /run/process-grant/correction.json. Write that text to a file and apply "
             "it with git am before anything else, so your head carries those commits; what their messages say was "
             "corrected or answered there (review comments included) is done and is not redone. Then continue with "
             "what is still owed."), packet
+
+
+def repair_packet(cfg, state, action, data, *, read=None):
+    """The packet of a repair turn with the commits the repair turn before it made on the same head and never
+    delivered, and what to do with them. Every repair brief tells its developer to read packet.json first."""
+    import json
+    from .authority import canonical
+    kept = repair_carried(state, action)
+    if not kept:
+        return data
+    try:
+        said, packet = work_brief(cfg, dict(action, carriedWork=kept), json.loads(data), read=read)
+    except (ValueError, TypeError):
+        return data
+    if not said:
+        return data
+    packet["carriedWork"]["note"] = said.strip().replace("/run/process-grant/correction.json", "this packet")
+    return canonical(packet)
 
 
 def scope_history(cfg, state, action, *, read=None):

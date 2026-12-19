@@ -1112,6 +1112,45 @@ class CommitsOfATurnThatAlreadyEnded(ScopeDecisionItsLeadLeftUnmade):
                          (True, self.DEV), "nothing was there to keep and what was kept before stays")
         self.assertFalse(keep())
 
+    def test_a_repair_turn_s_commits_are_kept_on_the_turn_and_go_with_the_next_repair_packet_on_that_head(self):
+        """PRs #461 and #432: repair turns of an existing pull request that referred and delivered no head. Such a
+        pull request may have no Task record, so nothing looked at what the turn had committed."""
+        import json
+        from kit.runtime import scope_amendment
+        from kit.runtime.authority import canonical
+        from kit.runtime.worker_receipts import action_area
+        first, second = "6" * 64, "7" * 64
+        checkout = action_area(self.cfg, first) / "checkout"
+        git = lambda *args: subprocess.run(["git", "-C", str(checkout), "-c", "user.name=D", "-c", "user.email=d@example.invalid", *args],
+                                           check=True, capture_output=True, text=True).stdout.strip()
+        checkout.mkdir(parents=True)
+        subprocess.run(["git", "init", "-q", str(checkout)], check=True)
+        git("commit", "--allow-empty", "-qm", "the pull request head")
+        base = git("rev-parse", "HEAD")
+        (checkout / "push.ts").write_text("ordered\n")
+        git("add", "push.ts")
+        git("commit", "-qm", "fix: order the registration")
+        state = self.store.state
+        state["actions"][first] = dict(id=first, issue=451, stage="development", status="settled", epoch=1, repairPr=461,
+                                       disposition="referred-to-owner", inputHead=base, settledAt=self.START)
+        state["stages"]["451/development"] = [first]
+        keep = lambda: scope_amendment.keep_repairs(self.cfg, self.store, self.store.read()[1], lambda: True, out=self.said.append)
+        self.assertTrue(keep())
+        turn = self.store.state["actions"][first]
+        self.assertEqual((turn["workChecked"], turn["keptWork"]["base"], len(turn["keptWork"]["commits"])), (True, base, 1))
+        self.assertIn("PR #461 of Task #451: the repair turn " + first[:12], self.said[-1])
+        self.assertFalse(keep(), "looked at once")
+        packet = canonical(dict(ciFailure="x", files=["push.ts"]))
+        follows = dict(id=second, issue=451, stage="development", status="reserved", epoch=1, repairPr=461, inputHead=base)
+        given = json.loads(scope_amendment.repair_packet(self.cfg, self.store.state, follows, packet))
+        self.assertEqual((given["ciFailure"], given["carriedWork"]["base"]), ("x", base))
+        self.assertIn("fix: order the registration", given["carriedWork"]["patch"])
+        self.assertRegex(given["carriedWork"]["note"], r"before its turn ended without delivering them: \w+ fix: order the registration\..*"
+                                                       r"carriedWork\.patch in this packet.*git am")
+        # a repair that starts on another head, or on another pull request, gets its packet as it was
+        for other in (dict(follows, inputHead="9" * 40), dict(follows, repairPr=462)):
+            self.assertEqual(scope_amendment.repair_packet(self.cfg, self.store.state, other, packet), packet)
+
     def test_a_lead_that_keeps_the_plan_keeps_the_commits_and_the_next_developer_is_told_what_was_refused(self):
         from kit.runtime import scope_amendment
         from kit.runtime.worker_receipts import action_area
