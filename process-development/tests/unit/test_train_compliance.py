@@ -199,5 +199,130 @@ class FilledFromTheJournal(unittest.TestCase):
         self.assertIn("development supplies it", said[0])
 
 
+class RecomputedBand(unittest.TestCase):
+    """A band known and wrong: some commits of the Task's developer turns carry notes and the rest carry none."""
+
+    def setUp(self):
+        metadata_assessment.RECORDED.clear()
+        metadata_assessment.NOTICES.clear()
+        self.dir = Path(tempfile.mkdtemp())
+        self.addCleanup(__import__("shutil").rmtree, self.dir, True)
+        git(self.dir, "init", "-q", "--bare", "-b", "main", "origin.git")
+        git(self.dir, "clone", "-q", "origin.git", "clone")
+        self.clone = self.dir/"clone"
+        self.cfg = dict(targets=dict(development=dict(harness="claude", role="developer", model="model-5")))
+        self.binding = dict(root=str(self.clone), branch="main", slug="o/n")
+        self.commits, self.sizes = [], {}
+
+    def commit(self, name, lines):
+        (self.clone/name).write_text("x\n"*lines)
+        git(self.clone, "add", "-A")
+        git(self.clone, "commit", "-qm", name)
+        self.commits.append(git(self.clone, "rev-parse", "HEAD"))
+        self.sizes[self.commits[-1]] = lines
+        return self.commits[-1]
+
+    def publish(self):
+        git(self.clone, "push", "-q", "origin", self.commits[0]+":refs/heads/main", self.commits[-1]+":refs/pull/12/head")
+
+    def worker_note(self, commit):
+        value = json.dumps(dict(schemaVersion=1, agent=dict(role="developer", harness="codex", model="worker-model"),
+                                session=dict(id="worker-session"), lines=dict(added=1, removed=0),
+                                recordedAt="2026-01-01T00:00:00Z", recordedBy="worker"), sort_keys=True)
+        git(self.clone, "notes", "--ref=agent", "add", "-m", value, commit)
+        git(self.clone, "push", "-q", "origin", "refs/notes/agent")
+        return value
+
+    def turns(self, *heads, issue=123):
+        return dict(tasks={str(issue): dict(started=dict(head=self.commits[0]))}, actions={
+            "t%d" % n: dict(id=str(n)*64, issue=issue, stage="development", status="settled", disposition="approved",
+                            head=head, settledAt=n, acknowledgedAt=1797685040) for n, head in enumerate(heads, 1)})
+
+    def band(self):
+        """The contribution band the validator's own code gives the commits after the first, from origin's notes."""
+        view = self.dir/"view.git"
+        __import__("shutil").rmtree(view, True)
+        git(self.dir, "clone", "-q", "--bare", "origin.git", "view.git")
+        if git(view, "ls-remote", "origin", "refs/notes/agent"):
+            git(view, "fetch", "-q", "origin", "+refs/notes/agent:refs/notes/agent")
+        here = os.getcwd()
+        os.chdir(view)
+        try:
+            found = META["notes"](("refs/notes/agent",))
+            rest = self.commits[1:]
+            authors = {commit: "t <t@t>" for commit in rest}
+            counts = {str(n): {commit: self.sizes[commit]} for n, commit in enumerate(rest)}
+            retained, _, _, counted = META["retained_from"](counts, authors, META["agent_commits"](authors, found, dict(agentAuthors=[])), False)
+            return META["band"](retained["agentLines"], retained["humanLines"], counted)
+        finally:
+            os.chdir(here)
+
+    def notes(self):
+        return git(self.dir/"origin.git", "notes", "--ref=agent", "list") if git(self.dir/"origin.git", "for-each-ref", "refs/notes/agent") else ""
+
+    def inventory(self):
+        return dict(candidates=[dict(pr=12, head=self.commits[-1], created="2026-01-01T00:00:00Z", issues=[123])], excluded=[])
+
+    def test_a_known_band_made_from_partial_notes_is_recomputed_and_the_pull_request_rides_again(self):
+        base = self.commit("base", 1)
+        first, second, third = self.commit("first", 1), self.commit("second", 5), self.commit("third", 5)
+        self.publish()
+        self.worker_note(first)
+        state = self.turns(first, third)
+        self.assertEqual(self.band(), "1-24%")           # known, and wrong: the process's own commits count as human
+        said = []
+        held = metadata_assessment.without_unrecorded(self.cfg, state, self.binding, self.inventory(), log=said.append)
+        self.assertEqual(held["candidates"], [])
+        self.assertEqual(held["excluded"], [dict(issue=123, pr=12, head=third, detail="attribution not yet recorded for 2 developer commits",
+                                                 reason="metadata-out-of-compliance")])
+        self.assertEqual(len(said), 1)
+        self.assertEqual(metadata_owners.kind(held["excluded"][0]["detail"])[1], metadata_owners.PROCESS)
+        self.assertEqual(len(self.notes().splitlines()), 1)      # checking records and pushes nothing
+        # the metadata repair records them whatever the band says, and measures the block again
+        reads = iter([dict(valid=True, current=True, evidence={}, validationReport="", attributionReport=""),
+                      dict(valid=True, current=True, evidence={}, validationReport="", attributionReport="")])
+        fenced, logged = [], []
+        outcome = metadata_assessment.repair_pull(
+            self.cfg, state, self.binding, 12, third, 123, measure=lambda *a: next(reads), log=logged.append,
+            body=lambda binding, pr: "", fence=lambda: fenced.append(1))
+        self.assertEqual((outcome, fenced), ("valid", [1]))
+        self.assertEqual(logged, ["PR #12 attribution recorded from the journal: 2 commit(s) of its developer turns had no note"])
+        self.assertEqual(len(self.notes().splitlines()), 3)
+        self.assertEqual(self.band(), "100%")
+        again = metadata_assessment.without_unrecorded(self.cfg, state, self.binding, self.inventory(), log=said.append)
+        self.assertEqual([row["pr"] for row in again["candidates"]], [12])
+        # a second pass finds nothing to record, pushes nothing and says nothing, with or without what it remembers
+        before = git(self.dir/"origin.git", "rev-parse", "refs/notes/agent")
+        for _ in range(2):
+            metadata_assessment.RECORDED.clear()
+            reads = iter([dict(valid=True, current=True, evidence={}, validationReport="", attributionReport="")])
+            self.assertEqual(metadata_assessment.repair_pull(
+                self.cfg, state, self.binding, 12, third, 123, measure=lambda *a: next(reads), log=logged.append,
+                body=lambda binding, pr: "", fence=lambda: self.fail("pushed again")), "valid")
+        self.assertEqual((git(self.dir/"origin.git", "rev-parse", "refs/notes/agent"), len(logged)), (before, 1))
+
+    def test_genuinely_human_commits_stay_compliant_and_untouched(self):
+        self.commit("base", 1)
+        human = self.commit("human", 5)
+        self.publish()
+        for state in (dict(tasks={}, actions={}), self.turns("f"*40), self.turns(human, issue=456)):
+            held = metadata_assessment.without_unrecorded(self.cfg, state, self.binding, self.inventory(),
+                                                          log=lambda line: self.fail(line))
+            self.assertEqual(held, self.inventory())
+        self.assertEqual(metadata_assessment.unrecorded(self.cfg, self.turns("f"*40), self.binding, 12, human, 123), 0)
+        self.assertEqual((self.notes(), self.band()), ("", "unknown"))
+
+    def test_a_note_a_worker_wrote_is_never_replaced(self):
+        self.commit("base", 1)
+        first, second = self.commit("first", 1), self.commit("second", 5)
+        self.publish()
+        written = self.worker_note(second)
+        state = self.turns(second)
+        self.assertEqual(metadata_assessment.unrecorded(self.cfg, state, self.binding, 12, second, 123), 1)
+        self.assertEqual(metadata_assessment.backfill_notes(self.cfg, state, self.binding, 12, second, 123), 1)
+        self.assertEqual(git(self.dir/"origin.git", "notes", "--ref=agent", "show", second), written)
+        self.assertEqual(json.loads(git(self.dir/"origin.git", "notes", "--ref=agent", "show", first))["recordedBy"], "process")
+
+
 if __name__ == "__main__":
     unittest.main()

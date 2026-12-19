@@ -356,10 +356,18 @@ UNATTRIBUTED="attribution.contributionBand is unknown: none of"
 UNCOMPUTED=(UNATTRIBUTED,"assessments.confidence.level is unknown: ")
 
 
+def developer_turns(state,issue):
+    """The ids of a Task's approved developer turns in the journal: what attributes its commits to the process."""
+    return tuple(sorted(row.get("id") or "" for row in (state.get("actions") or {}).values()
+                        if row.get("issue")==issue and row.get("stage")=="development"
+                        and row.get("status")=="settled" and row.get("disposition")=="approved" and row.get("head")))
+
+
 def name_lines(cfg,state,binding,pr,head,issue,measurement,fence,log,backfill=None):
-    """Record from the journal the notes of a head whose block is refused because nobody is named for its lines.
-    How many commits were noted; a failure is said and counts as none."""
-    if (UNATTRIBUTED not in (measurement.get("validationReport") or "") or issue is None or measurement.get("malformed")):
+    """Record from the journal the notes of the commits of a head's approved developer turns that have none, whatever
+    band the block states: a band computed from a partial set of notes is known and wrong. How many commits were
+    noted; a failure is said and counts as none. A Task whose journal records no developer turn is left alone."""
+    if issue is None or measurement.get("malformed") or not (backfill or developer_turns(state,issue)):
         return 0
     try:
         noted=(backfill or backfill_notes)(cfg,state,binding,pr,head,issue,fence=fence)
@@ -369,6 +377,50 @@ def name_lines(cfg,state,binding,pr,head,issue,measurement,fence,log,backfill=No
     if noted:
         log("PR #%d attribution recorded from the journal: %d commit(s) of its developer turns had no note"%(pr,noted))
     return noted
+
+
+UNRECORDED="attribution not yet recorded for %d developer commits"
+RECORDED=set()
+
+
+def unrecorded(cfg,state,binding,pr,head,issue,*,run=subprocess.run):
+    """How many commits of the head's approved developer turns carry no attribution note yet. Nothing is recorded or
+    pushed. A head already found complete for these turns is not read again."""
+    if issue is None or not developer_turns(state,issue):
+        return 0
+    return backfill_notes(cfg,state,binding,pr,head,issue,run=run,push=False)
+
+
+def without_unrecorded(cfg,state,binding,observed,*,count=None,log=None):
+    """A train inventory without the pull requests whose approved developer turns have commits no attribution note
+    names yet: the band of such a pull request is computed from a partial set of notes, so none joins a train until
+    the sweep has recorded them and rewritten its block. A head that cannot be read is not held back."""
+    if not isinstance(observed,dict) or not observed.get("candidates"):
+        return observed
+    count=count or unrecorded
+    log=log or announce
+    out,found=[],[]
+    for row in observed["candidates"]:
+        try:
+            owed=sum(count(cfg,state,binding,row["pr"],row["head"],issue) for issue in row["issues"])
+        except (Refused,OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError):
+            owed=0
+        if owed:
+            out.append(row)
+            found.extend(dict(issue=issue,pr=row["pr"],head=row["head"],detail=UNRECORDED%owed,
+                              reason="metadata-out-of-compliance") for issue in row["issues"])
+            line="PR #%d is held out of the train at %s: %s; the process records them from the journal and rewrites its block"%(
+                row["pr"],row["head"][:12],UNRECORDED%owed)
+            if NOTICES.get(row["pr"])!=(row["head"],line):
+                NOTICES[row["pr"]]=(row["head"],line)
+                log(line)
+    if not out:
+        return observed
+    return dict(observed,candidates=[row for row in observed["candidates"] if row not in out],
+                excluded=[*observed.get("excluded",[]),*found])
+
+
+NOTICES={}
 
 
 def assess_task(cfg,state,issue,binding,pr,head,measurement,body,fence,*,write=write_block,log=None,backfill=None):
@@ -463,12 +515,17 @@ def hosted_body(binding,pr,read=None):
     return read(["pr","view",str(pr),"--repo",binding["slug"],"--json","body"])["body"] or ""
 
 
-def backfill_notes(cfg,state,binding,pr,head,issue,*,fence=lambda:None,run=subprocess.run):
+def backfill_notes(cfg,state,binding,pr,head,issue,*,fence=lambda:None,run=subprocess.run,push=True):
     """Record the attribution notes of an open pull request's developer turns from the journal and push them: how
     many commits were noted. The commits are those of the Task's approved developer turns on the pull request's own
     line, from where it left the default branch. Nothing is pushed when
-    every such commit has a note, or the journal records no developer turn of the Task."""
+    every such commit has a note, or the journal records no developer turn of the Task. A note a worker wrote is never
+    replaced. With push=False the notes are counted and left unrecorded. A head found complete is remembered for the
+    Task's turns, so the next pass reads nothing."""
     from .artifacts import record_rounds
+    seen=(pr,head,developer_turns(state,issue))
+    if seen in RECORDED:
+        return 0
     from .worker_receipts import task_rounds
     env={k:v for k,v in os.environ.items() if not k.startswith("GIT_")}
     with tempfile.TemporaryDirectory(prefix="process-notes-") as scratch:
@@ -509,7 +566,10 @@ def backfill_notes(cfg,state,binding,pr,head,issue,*,fence=lambda:None,run=subpr
         record_rounds(git,start,rounds)
         added=len(set(git("notes","--ref=agent","list",check=False).splitlines())-before)
         if not added:
+            RECORDED.add(seen)
             return 0
+        if not push:
+            return added
         git("config","user.name","Process")
         git("config","user.email","process@localhost")
         fence()
@@ -517,6 +577,7 @@ def backfill_notes(cfg,state,binding,pr,head,issue,*,fence=lambda:None,run=subpr
                    capture_output=True,stdin=subprocess.DEVNULL,timeout=110)
         if shared.returncode or shared.stderr:
             raise Refused("attribution notes were recorded and could not be pushed")
+        RECORDED.add(seen)
         return added
 
 

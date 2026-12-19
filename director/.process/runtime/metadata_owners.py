@@ -46,8 +46,11 @@ KINDS = (
     ("confidence-unknown", r"assessments\.confidence\.level is unknown: ", PROCESS),
     ("band-unknown", r"attribution\.contributionBand is unknown: ", PROCESS),
 )
+# Refusals the process itself words from the journal, not the validator: a head whose developer turns have commits no note
+# names yet. The process records them and rewrites the block.
+JOURNALED = (("attribution-unrecorded", r"attribution not yet recorded for \d+ developer commits", PROCESS),)
 # The stage that owns a field the process could not compute after BOUND passes: the member is returned to it.
-STAGES = {"confidence-unknown": "qa", "band-unknown": "development", "value-not-allowed": "conformance",
+STAGES = {"confidence-unknown": "qa", "band-unknown": "development", "attribution-unrecorded": "development", "value-not-allowed": "conformance",
           "assessor-unnamed": "conformance"}
 ROLES = {"security-review-owed": "security"}
 BOUND = 3
@@ -56,7 +59,7 @@ SAID = {}
 
 def kind(reason):
     """(kind, owner) of one refusal line, or None for a wording no row names."""
-    return next(((name, owner) for name, pattern, owner in KINDS if re.search(pattern, reason)), None)
+    return next(((name, owner) for name, pattern, owner in (*KINDS, *JOURNALED) if re.search(pattern, reason)), None)
 
 
 def reasons(measurement):

@@ -143,6 +143,14 @@ class PromotionTests(unittest.TestCase):
         self.assertEqual((checks["next"],checks["invalidMetadata"]),("repair-included-metadata",[1,2]))
         self.assertEqual([(row["pr"],row["reasons"]) for row in checks["blockedMembers"]],
                          [(1,["its block is not current"]),(2,["its block is not current"])])
+        # A valid block whose band predates the journal's developer notes blocks its member with the reason the process repairs.
+        for owed,expected in ((0,"screen-promotion-inventory"),(2,"repair-included-metadata")):
+            checks = prepare_open_train(self.binding,found,record=lambda *args:record,metadata=meta,aggregate=lambda *_:None,
+                                        member_checks=lambda *_:{},queue=lambda *_:ready,
+                                        unrecorded=lambda change:owed if change["pr"]==2 else 0)
+            self.assertEqual(checks["next"],expected)
+        self.assertEqual([(row["pr"],row["reasons"]) for row in checks["blockedMembers"]],
+                         [(2,["attribution not yet recorded for 2 developer commits"])])
         metadata = Mock(side_effect=AssertionError("stale base must stop before reading PR metadata"))
         checks = prepare_open_train(self.binding,found,record=lambda *args:dict(record,base="f"*40),metadata=metadata)
         self.assertEqual(checks,dict(next="refresh-train-assembly"))

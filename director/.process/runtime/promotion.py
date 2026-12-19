@@ -146,7 +146,7 @@ def left_inventory(binding,included,blocked,queue):
 
 
 def prepare_open_train(binding, observation, *, record=read_record, metadata=review_metadata, aggregate=assembly_principal, member_checks=member_failures,
-                       queue=train_inventory):
+                       queue=train_inventory, unrecorded=lambda change: 0):
     train = observation["train"]
     value = record(binding,train)
     if value["train"] != observation["branch"] or value["head"] != train["head"] or value["base"] != train["base"]:
@@ -173,6 +173,13 @@ def prepare_open_train(binding, observation, *, record=read_record, metadata=rev
             blocked.append(change["pr"])
             from .metadata_owners import reasons
             refused.append(dict(pr=change["pr"],head=change["head"],issue=change.get("issue"),reasons=reasons(evidence)))
+        elif unrecorded(change):
+            # Valid, but its band was computed before the journal's developer commits were noted: the process records
+            # them and rewrites the block before this member may merge.
+            from .metadata_assessment import UNRECORDED
+            blocked.append(change["pr"])
+            refused.append(dict(pr=change["pr"],head=change["head"],issue=change.get("issue"),
+                                reasons=[UNRECORDED%unrecorded(change)]))
         risk = evidence["evidence"]["risk"]["floor"]
         if risk not in levels:
             raise Refused("included PR has no verified risk floor")
@@ -640,6 +647,21 @@ class PromotionService:
         run.preparation = dict(candidate,next="reject-train",rejection=receipt)
         return True
 
+    def unrecorded_for(self,run):
+        """How many commits of a member's approved developer turns have no attribution note, read once for each head;
+        a head that cannot be read counts none."""
+        from .metadata_assessment import unrecorded
+        owed = {}
+        def count(change):
+            key = (change["pr"],change["head"])
+            if key not in owed:
+                try:
+                    owed[key] = unrecorded(self.cfg,run.state,run.binding,change["pr"],change["head"],change.get("issue"))
+                except (Refused,OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError):
+                    owed[key] = 0
+            return owed[key]
+        return count
+
     def prepare_train(self,run):
         """Prepare an open train for its next step; False ends the whole pass."""
         run.saved = run.state["jobs"][run.slot]
@@ -653,7 +675,10 @@ class PromotionService:
                       "metadata step is taken up",file=sys.stderr,flush=True)
                 run.preparation = resumed
                 return True
-            run.preparation = run.seam.prepare(run.binding,run.observation)
+            options = {}
+            if run.seam.prepare is prepare_open_train:
+                options["unrecorded"] = self.unrecorded_for(run)
+            run.preparation = run.seam.prepare(run.binding,run.observation,**options)
             if run.preparation.get("next")=="repair-included-metadata":
                 # Each refused block has an owner, and the train waits on it for a bounded number of passes.
                 from .metadata_owners import settle

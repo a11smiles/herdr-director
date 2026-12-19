@@ -143,6 +143,11 @@ def train_queue(state,binding,read_queue,read_riders=None,cfg=None):
     if read_riders and observed.get("candidates"):
         observed = without_riding(observed,read_riders(binding,state))
     if cfg and isinstance(observed,dict) and observed.get("candidates"):
+        # A band computed before the process recorded its developer turns' notes is wrong: no pull request joins a
+        # train until they are recorded and its block rewritten.
+        from .metadata_assessment import without_unrecorded
+        observed = without_unrecorded(cfg,state,binding,observed)
+    if cfg and isinstance(observed,dict) and observed.get("candidates"):
         # A block the process could not repair is its open defect: the pull request joins no train until it validates.
         from .metadata_owners import held,without_held as without_defects
         try:
