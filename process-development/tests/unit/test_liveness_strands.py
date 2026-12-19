@@ -1693,3 +1693,30 @@ def json_of(packet):
     import json
     return json.loads(packet["evidence"])
 
+
+
+    def test_a_pr_read_with_a_field_null_or_missing_is_an_incomplete_read_that_is_refused_and_read_again(self):
+        """Straight after a push the host can answer with a PR, its head, its page or its list null. Each was a
+        TypeError in the reader, logged as a bare name."""
+        from kit.runtime.dispatch import Refused
+        from kit.runtime.migration import linked_pull_inventory
+        pr = dict(number=8, headRefOid="a" * 40, headRefName="work", baseRefName="main", state="OPEN", isDraft=False,
+                  mergeCommit=None, headRepository=None, baseRepository=None)
+
+        def answer(**change):
+            page = dict(totalCount=1, nodes=[pr], pageInfo=dict(hasNextPage=False, endCursor=None))
+            page.update({key: value for key, value in change.items() if key in page})
+            if "pr" in change:
+                page["nodes"] = [change["pr"]]
+            task = dict(number=7, id="I_1", state="OPEN", issueType=dict(name="Task"), closedByPullRequestsReferences=page)
+            if "references" in change:
+                task["closedByPullRequestsReferences"] = change["references"]
+            return dict(data=dict(repository=dict(nameWithOwner="o/r", defaultBranchRef=dict(name="main"), issue=task)))
+        binding = dict(slug="o/r", branch="main")
+        self.assertEqual(linked_pull_inventory(binding, 7, read=lambda args: answer())["pulls"][0]["head"], "a" * 40)
+        shapes = dict(node=dict(pr=None), head=dict(pr=dict(pr, headRefOid=None)), page=dict(pageInfo=None),
+                      list=dict(nodes=None), references=dict(references=None),
+                      missing=dict(pr={key: value for key, value in pr.items() if key != "headRefOid"}))
+        for name, change in shapes.items():
+            with self.subTest(name), self.assertRaisesRegex(Refused, r"incomplete migration PR inventory: the host left out \w+Error .*at migration\.py:\d+"):
+                linked_pull_inventory(binding, 7, read=lambda args: answer(**change))
