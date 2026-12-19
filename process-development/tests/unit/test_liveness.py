@@ -15,11 +15,10 @@ BASE = "no gate forced (GitHub and Governor unreachable)"
 # An error other than a refusal in the minute check of a lead (issue_team.service_lead) no longer skips the seat
 # yield: the seat is judged all the same and the Task is held as a process defect. Nothing is known stuck.
 STUCK = set()
-# A hold on an existing pull request's dispatch is lifted after its retry interval without the gate being asked
-# again (only the iteration gate is asked for a Task the process did not plan): its lead is seated for another
-# fifteen idle minutes each round.
-CYCLES = {(fixture, "dispatch " + name) for fixture in ("adopted-failed-check.json", "adopted-scope-referral.json")
-          for name in ("LaunchHeld", "ReviewStopped", "CapacityFull")}
+# A hold on an existing pull request's dispatch is no longer lifted by the clock: it lifts when the gate that refused
+# admits or the pull request's state changes, so no lead is seated to be refused the same dispatch. Nothing is known
+# to cycle.
+CYCLES = set()
 KNOWN = {**{row: "stuck" for row in STUCK}, **{row: "cycles" for row in CYCLES}}
 FREE_WITHIN = 30
 

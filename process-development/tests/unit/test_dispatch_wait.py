@@ -82,6 +82,35 @@ class HeldDispatchTests(unittest.TestCase):
                          ["Task #432 dispatch is held by the process (task belongs to Sprint 1; selected iteration is Sprint 2)",
                           "Task #432 freed its seat", "Task #432 no longer waits on a held dispatch"])
 
+    def test_an_adopted_pull_request_leaves_its_hold_only_when_its_gate_admits_or_its_state_changes(self):
+        entry = dict(next="resume-existing-pr", pr=7, head="a" * 40)
+        state = dict(project="r", epoch=1, actions={}, issueTeams={}, tasks={}, migrationInventory={"432": entry})
+        asked = []
+        def check(issue):
+            asked.append(issue)
+            if len(asked) < 3:
+                raise LaunchHeld(MOVED)
+        live = channel(state)
+        live.broker.check_iteration = check
+        said = []
+        sweep = lambda now: dispatch_wait.sweep(live, clock=lambda: now, out=said.append, close=lambda *a: None)
+        for reason in ("launch held by cpu", MOVED):
+            self.assertTrue(dispatch_wait.note(state, 432, "gate", reason, 100))
+        live.store.state = state
+        marked = state["migrationInventory"]["432"]["dispatchWait"]["mark"]
+        # Hours later the gate still refuses: the hold stands, named, and no lead is seated to try it.
+        self.assertEqual([sweep(100 + 7200), sweep(100 + 7260)], [[], []])
+        self.assertTrue(dispatch_wait.unseated(live.store.state, 432) and dispatch_wait.overdue(live.store.state["migrationInventory"]["432"], 7300))
+        self.assertEqual(sweep(100 + 7320), [(432, "lift")])
+        self.assertIn("the gate that held it admits now", said[0])
+        # A gate that cannot be asked again keeps the hold until the pull request itself changes.
+        other = dict(entry, dispatchWait=dict(kind="gate", reason="launch held by cpu", at="dispatch", since=100,
+                                              mark=marked))
+        self.assertIsNone(dispatch_wait.entry_admits(live, dict(state, migrationInventory={"432": other}), 432, other["dispatchWait"]))
+        moved = dict(other, head="b" * 40)
+        self.assertEqual(dispatch_wait.entry_admits(live, dict(state, migrationInventory={"432": moved}), 432, moved["dispatchWait"]),
+                         "the pull request's state changed since")
+
     def test_the_bound_counts_from_the_last_move_and_a_review_that_is_out_keeps_the_seat(self):
         held = "Task #432 under Requirement #32 requires await-requirement-review"
         state, said = idle_team(), []
