@@ -158,6 +158,68 @@ def granted(entry):
     return sorted({name for row in (entry or {}).get("scopeGrants", []) for name in row["files"]})
 
 
+def restore_grants(cfg, state, issue, entry, *, read=None):
+    """Put back the files of a scope ruling whose grant this pull request's record no longer holds (the record was
+    written afresh when the pull request was measured again, without them). The ruling says what it granted; one
+    made before rulings said so granted what the referral it decided asked for. Returns the files put back."""
+    held = {row.get("case") for row in entry.get("scopeGrants", [])}
+    back = []
+    for row in entry.get("governorRulings", []):
+        if row.get("choice") != "grant-plan-scope" or row.get("case") in held:
+            continue
+        files = list(row.get("files") or [])
+        turn = state.get("actions", {}).get(entry.get("ruledReferral")) or {}
+        if not files and turn.get("repairPr") == entry.get("pr") and turn.get("inputHead") == row.get("scopeCase"):
+            said = (read or written)(cfg, turn["id"]) if cfg else None
+            found = classify(said, repair_scope(turn)) if said is not None else None
+            files = found["files"] if found and found["class"] == "scope" else []
+        if files:
+            entry.setdefault("scopeGrants", []).append(dict(files=files, case=row.get("case"), at=row.get("at"), restored=True))
+            back.extend(files)
+    return back
+
+
+def withheld(cfg, state, issue, entry, *, read=None):
+    """The development turns of this pull request head that were issued after a ruling had added files to the repair
+    scope, without those files, and referred their correction for them, each with the granted files it asked for.
+    Such a turn never worked with the scope the ruling gave: that is the process's fault, not a decision anyone
+    owes, whatever else the turn asked for besides."""
+    grants = entry.get("scopeGrants", [])
+    found = []
+    for key in state.get("stages", {}).get(f"{issue}/development", []) if grants else []:
+        turn = state["actions"].get(key) or {}
+        have = {name for row in grants if (row.get("at") or 0) <= (turn.get("reservedAt") or 0) for name in row["files"]}
+        if (turn.get("disposition") != "referred-to-owner" or turn.get("scopeWithheld") or not have
+                or (turn.get("repairPr"), turn.get("inputHead")) != (entry.get("pr"), entry.get("head"))
+                or have <= set(repair_scope(turn))):
+            continue
+        said = (read or written)(cfg, turn["id"]) if cfg else None
+        asked = classify(said, repair_scope(turn)) if said is not None else None
+        again = [name for name in asked["files"] if name in have] if asked and asked["class"] == "scope" else []
+        if again:
+            found.append((turn, again))
+    return found
+
+
+def correct_withheld(cfg, state, issue, entry, now, *, read=None):
+    """Correct, in this pass, a pull request whose developers were held to a scope a ruling had widened: the grant
+    is put back, each such turn is left uncounted, the referral no longer closes the head and a stop raised for it
+    ends, so the correction is sent again with the granted files. No Governor turn is spent on what it already
+    decided. Returns (files put back, turns left uncounted)."""
+    back = restore_grants(cfg, state, issue, entry, read=read)
+    turns = withheld(cfg, state, issue, entry, read=read)
+    for turn, _ in turns:
+        turn["scopeWithheld"] = True
+    if turns:
+        entry["ruledReferral"] = turns[-1][0]["id"]
+        own = entry.get("ownerDecision") or {}
+        if own.get("governor") and own.get("stage") == "development" and not own.get("productQuestion"):
+            entry.pop("ownerDecision")
+            entry.update(slotWait=now)
+            entry.pop("slotResumed", None)
+    return back, [turn["id"] for turn, _ in turns]
+
+
 def grant(entry, files, case, now):
     if len(entry.get("scopeGrants", [])) >= LIMIT:
         raise Refused(f"the repair scope of this pull request was already widened {LIMIT} times")

@@ -559,7 +559,8 @@ def apply_entry(cfg,store,epoch,issue,packet,result,now,*,debt=None):
         if row.get("choice")==GRANT_SCOPE:
             from . import referral
             try:
-                referral.grant(entry,json.loads(packet["evidence"])["scopeRequest"]["files"],row["case"],now)
+                row["files"]=list(json.loads(packet["evidence"])["scopeRequest"]["files"])
+                referral.grant(entry,row["files"],row["case"],now)
             except (Refused,KeyError,ValueError) as error:
                 row=dict(stage=STOP,case=packet["action"],at=now,scopeCase=own["head"],reason=f"the scope could not be granted: {error}")
                 entry["governorRulings"][-1]=row

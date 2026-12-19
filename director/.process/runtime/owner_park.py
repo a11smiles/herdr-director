@@ -222,6 +222,20 @@ def park_exhausted(cfg,store,binding,snapshot,enabled,*,post=post_notice,head=li
             continue
         issue=int(key)
         try:
+            from .referral import correct_withheld,restore_grants,withheld
+            if restore_grants(cfg,snapshot,issue,dict(entry,scopeGrants=list(entry.get("scopeGrants",[])))) or withheld(cfg,snapshot,issue,entry):
+                done=[]
+                def correct(state,live):
+                    done[:]=correct_withheld(cfg,state,issue,live,int(clock()))
+                if _write(store,snapshot,enabled,key,entry,correct) and any(done):
+                    changed=True
+                    from .referral import granted
+                    print(f"Existing Task #{key}: PR #{entry['pr']} has "+", ".join(granted(store.read()[1]["migrationInventory"][key]))
+                          +" in its repair scope by a Governor ruling"+(", put back after its record was written without them" if done[0] else "")
+                          +(f"; {len(done[1])} development turn(s) were issued without them and referred them again: that is a "
+                            "fault of the process, they are not counted, and the correction is sent again with the granted "
+                            "scope. No Governor turn is spent" if done[1] else ""),file=sys.stderr,flush=True)
+                    continue
             if entry.get("ownerDecision") and not parked(entry):
                 # The head moved under the park (a correction was published): the park ends with fresh turns, as
                 # it does when intake measures a new head, and the PR queues for a seat when its team was released.

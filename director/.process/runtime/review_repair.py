@@ -668,7 +668,7 @@ def delegate_base_merge(channel,issue,*,measure=None):
                     receipt=prior["id"],status=prior["status"],terminal=prior.get("terminal"))
     gate=pull.get("planGate") or {}
     files=gate["files"] if gate.get("approved") and gate.get("files") else correction_scope(pull_files(binding,pull["pr"]))
-    paths=resource_scope(dict(files=sorted({*files,*merge["files"]}),sql=False,heavy=False))["files"]
+    paths=resource_scope(dict(files=sorted({*files,*merge["files"],*granted_files(state,issue)}),sql=False,heavy=False))["files"]
     criteria=[row["text"] for row in task_evidence(binding,issue,pull["pr"],pull["head"],require_ticked=False)["criteria"]]
     lane=delivery_lane(cfg,pull)
     record=dict(base=merge["base"],merge=merge["merge"],files=merge["files"],head=pull["head"])

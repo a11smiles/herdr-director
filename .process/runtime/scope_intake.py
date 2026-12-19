@@ -258,7 +258,9 @@ def carry_history(receipt,previous,inventory,pull,state,issue):
         receipt["ownerTurns"]=previous["ownerTurns"]
     # What the Governor ruled stays with the pull request when it is measured again. Without it the referral a
     # ruling decided parks the head again, and the same case is carried out over and over.
-    for name in ("governorRulings","ruledReferral","seatYields"):
+    # The files a ruling added to the repair scope stay granted too: without them the next developer is held to the
+    # scope the ruling widened and can only refer the same files again.
+    for name in ("governorRulings","ruledReferral","seatYields","scopeGrants"):
         if name in previous:
             receipt[name]=previous[name]
     if previous.get("slotYielded") and previous.get("slotWait")==previous["slotYielded"] and "slotWait" not in receipt:
