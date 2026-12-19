@@ -6,6 +6,7 @@ place that has a name. `python3 liveness_world.py` prints the whole table.
 
 KNOWN lists what the rehearsal finds wrong today. A row leaves it when the process is repaired; a new row is a
 regression. Nothing here is repaired by the test."""
+import json
 import unittest
 
 from liveness_world import ISSUES, gates, matrix
@@ -126,6 +127,28 @@ class FreshPath(unittest.TestCase):
                          (HEAD, True, None, set()))
         lead = next(row for row in state["actions"].values() if row["stage"] == "issue-team")
         self.assertEqual((lead["status"], lead["disposition"]), ("settled", "owner-decision"))
+
+    def test_a_task_already_stopped_for_an_empty_delivery_is_parked_for_its_owner_before_any_ruling(self):
+        from kit.runtime import director, operational, scope_amendment
+        from liveness_world import empty_delivery_stop
+        from test_effects import MemoryStore
+        store, said = MemoryStore(), []
+        store.state = empty_delivery_stop()
+        cfg = dict(machine="m")
+        self.assertTrue(scope_amendment.release_repairs(cfg, store, store.read()[1], lambda: True, clock=lambda: 5000, out=said.append))
+        state = store.read()[1]
+        task = state["tasks"]["123"]
+        own = task["ownerDecision"]
+        # the Governor's hold is gone with its cause, the owner is asked once and the Task holds no seat
+        self.assertEqual((task["stage"], own.get("governor"), own["ask"], own["verify"]["delivered"][:8], own["receipt"], "slotWait" in task),
+                         ("owner-decision", None, True, "d7df806a", "p" * 64, False))
+        self.assertEqual((len(said), said[0][:33], director.seat_line(state, 5000)),
+                         (1, "Task #123 delivered no change: th", []))
+        self.assertIn("delivered no change", operational.packet(state, 123, task, own, "Site build")["evidence"])
+        # the next pass finds a Task that waits for its owner and changes nothing
+        before = json.dumps(state, sort_keys=True)
+        self.assertFalse(scope_amendment.release_repairs(cfg, store, state, lambda: True, clock=lambda: 6000, out=said.append))
+        self.assertEqual((json.dumps(store.read()[1], sort_keys=True), len(said)), (before, 1))
 
     def test_a_new_task_whose_team_stops_at_any_stage_gives_up_its_seat_and_reaches_an_owner(self):
         from liveness_world import PATH, fresh_path

@@ -664,6 +664,33 @@ def asks_seat(world, issue):
         return str(refused)
 
 
+def empty_delivery_stop():
+    """Task #123 as a Task was recorded on 19 December: its developer handed off the commit its branch started from,
+    conformance, QA and completion approved that head, publication was refused for 30 minutes because the host opens
+    no pull request without a commit, the Task gave up its seat and the Governor held it for a process repair."""
+    key = lambda letter: letter * 64
+    head = "d7df806a" + "0" * 32
+    turn = lambda letter, stage, **more: dict(dict(id=key(letter), issue=123, stage=stage, epoch=11, status="settled",
+                                                   disposition="approved", plan="plan"), **more)
+    actions = {key("l"): turn("l", "issue-team", disposition="interrupted", seatYield=dict(step="s", at=3000)),
+               key("p"): turn("p", "plan"), key("d"): turn("d", "development", head=head),
+               key("c"): turn("c", "conformance", inputHead=head), key("q"): turn("q", "qa", inputHead=head),
+               key("h"): turn("h", "completion", inputHead=head)}
+    refused = ("publish-task-pr has been refused for 30 minutes for the same reason (project PR opener needs readback: "
+               "open-pr: gh pr create failed (exit 1): No commits between main and issue-123-site-build)")
+    task = dict(stage="owner-decision", active=None, approvedPlan="plan", candidatePlan="plan", artifact=key("d"), prReceipt=key("h"),
+                qaReceipt=key("q"), criteria=["The build script assembles the pages."], slotEpoch=11, slotWait=3000, slotYielded=3000,
+                iterationStart="2026-11-30", scope_evidence="e" * 64,
+                launchAdmission=dict(hotFiles=[], policy="launch-rules", requiresStart=True, writeFiles=["site/build.ts", "site.toml"]),
+                started=dict(branch="issue-123-site-build", head=head, plan="plan", status="In progress"),
+                governorRulings=[dict(at=3100, case="stop/task/" + key("s") + "/0", choice="hold-for-process-repair", ran=8,
+                                      reason="The process must stop retrying a create call that cannot succeed.")],
+                ownerDecision=dict(ask=False, asked=key("a"), at=3200, governor="stop", receipt=key("r"), resume="publish-task-pr",
+                                   stage="publish-task-pr", stopped=refused, reason=refused + "; the Governor decides how it goes on"))
+    return dict(project="o/r", epoch=11, owner=dict(machine="m", terminal="t0"), actions=actions, landedTasks={}, migrationInventory={},
+                stages={"123/plan": [key("p")], "123/development": [key("d")]}, issueTeams={"123": key("l")}, tasks={"123": task})
+
+
 def stranded_turn():
     """Task #341 as recorded on 19 December: it gave up its seat after 15 idle minutes with its developer's refused
     handoff still out, and the developer's container ended afterwards. Four other Tasks are seated and Task #7 has
