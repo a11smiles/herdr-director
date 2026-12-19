@@ -1833,6 +1833,16 @@ class DescriptionLineTheDeliveryCheckFaulted(unittest.TestCase):
         self.assertEqual((live["stage"], live["approvedPlan"], live["resources"]["files"], live["scopeDecision"], bool(live["scopeAmendments"][0]["void"])),
                          ("development", successor, files, decided, True))
         self.assertIn("its resources lose PR #656 body (Head: line); the plan stands", said[-1])
+        # the amendment of 12:18Z kept no start record: it is read back from the handoff and the approving review
+        import json
+        review = "3" * 64
+        state = dict(stages={"340/plan": [review, "2" * 64]},
+                     actions={review: dict(id=review, plan=plan, disposition="approved"), "2" * 64: dict(id="2" * 64, plan="7" * 64, disposition="revision-required")})
+        lost = dict(publication=dict(pr=656, head=self.HEAD, handoff="h"), launchAdmission=dict(source=dict(revision="c" * 40)))
+        read = lambda storage, digest: json.dumps(dict(branch="issue-340-form-save-hook")).encode()
+        self.assertEqual(scope_amendment.start_record(dict(witness="/w/head"), state, "340", lost, plan, read=read),
+                         dict(plan=plan, receipt=review, head="c" * 40, branch="issue-340-form-save-hook", status="In progress", restored=True))
+        self.assertIsNone(scope_amendment.start_record(dict(witness="/w/head"), state, "340", lost, "0" * 64, read=read))
         # an amendment that names a file is nobody's to withdraw
         store.state["tasks"]["340"] = task()
         store.state["tasks"]["340"]["scopeAmendments"][0]["files"] = [files[0]]

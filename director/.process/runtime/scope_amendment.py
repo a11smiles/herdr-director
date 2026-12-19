@@ -89,7 +89,24 @@ def void_amendment(task):
                  if not row.get("void") and row.get("files") and not any(is_path(name) for name in row["files"])), None)
 
 
-def withdraw(state, key, task, now):
+def start_record(cfg, state, key, task, approved, *, read=None):
+    """The start record of a published Task, as far as the journal and the pull request handoff still show it, for
+    an amendment recorded before a withdrawal could give the record back: the branch its handoff published, the
+    revision it started from and the review that approved the plan. None when any of them cannot be read."""
+    import json
+    from pathlib import Path
+    from .plans import read_plan
+    try:
+        handoff = json.loads((read or read_plan)(Path(cfg["witness"]).with_suffix(".pr-evidence"), task["publication"]["handoff"]))
+        review = next(state["actions"][ident] for ident in reversed(state.get("stages", {}).get(f"{key}/plan") or [])
+                      if state["actions"][ident].get("plan") == approved and state["actions"][ident].get("disposition") == "approved")
+        return dict(plan=approved, receipt=review["id"], head=task["launchAdmission"]["source"]["revision"],
+                    branch=handoff["branch"], status="In progress", restored=True)
+    except (OSError, KeyError, TypeError, ValueError, StopIteration, Refused):
+        return None
+
+
+def withdraw(state, key, task, now, *, started=None):
     """Withdraw a recorded scope amendment that names no file. While its successor is still being drafted or
     reviewed the decision is taken back whole: the draft or review turn that is out ends uncounted, the plan that
     was approved stands again with its resources, and a published Task returns to its completion check. Once a
@@ -123,7 +140,7 @@ def withdraw(state, key, task, now):
         task.pop("scopeDecision", None)
     task.update(approvedPlan=decision["approved"], candidatePlan=decision["approved"], criteria=list(decision["criteria"]),
                 active=None)
-    for name, value in (row.get("kept") or {}).items():
+    for name, value in dict(dict(started=started) if started else {}, **(row.get("kept") or {})).items():
         task.setdefault(name, value)
     published = (task.get("publication") or {}).get("pr")
     gate = task.pop("gateCorrection", None) if published else None
@@ -146,9 +163,12 @@ def withdraw_void(cfg, store, snapshot, enabled, *, write=None, clock=time.time,
         if not row or key in snapshot.get("landedTasks", {}):
             continue
         done, now = [], int(clock())
+        decision = (task.get("scopeDecisions") or {}).get(row.get("decision")) or {}
+        started = None if (row.get("kept") or {}).get("started") or task.get("started") or not decision.get("approved") \
+            else start_record(cfg, snapshot, key, task, decision["approved"])
 
-        def change(state, live, done=done, now=now, key=key):
-            done[:] = [withdraw(state, key, live, now)]
+        def change(state, live, done=done, now=now, key=key, started=started):
+            done[:] = [withdraw(state, key, live, now, started=started)]
 
         if (write or _write)(store, snapshot, enabled, key, task, change) and done and done[0]:
             changed = True
