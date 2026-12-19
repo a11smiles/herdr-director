@@ -68,6 +68,20 @@ class ParkTests(unittest.TestCase):
             self.assertFalse(self.advance(clock=260))
             owner_park.apply(state, rec, details, owner_park.RESUME)
             self.assertEqual((entry.get("ownerDecision"), entry["ownerTurns"], entry["row"]["resumedHead"]), (None, dict(qa=5), HEAD))
+        with self.subTest("a park the Governor had no turn left for stays with its owner: one notice, then one Alert"):
+            state = spent(MemoryStore())
+            self.store.state = state
+            state["migrationInventory"]["7"]["ownerDecision"] = dict(pr=81, head=HEAD, stage="development", governorSpent=True, at=300,
+                                                                      stopped="it referred the correction without delivering a change",
+                                                                      reason="it referred the correction, and nobody has a turn")
+            self.post.reset_mock()
+            self.ask.return_value = "question"
+            self.assertTrue(self.advance(clock=310))
+            self.assertTrue(self.advance(clock=320))
+            own = self.store.state["migrationInventory"]["7"]["ownerDecision"]
+            self.assertEqual((own.get("governor"), own["noticed"], own["alert"], self.post.call_count, self.ask.call_count),
+                             (None, True, "question", 1, 1))
+            self.assertFalse(self.advance(clock=330))
 
     def test_a_pr_with_no_turns_left_is_parked_for_the_governor_its_team_released_and_nobody_asked(self):
         spent(self.store)

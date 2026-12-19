@@ -44,20 +44,32 @@ REVIEW_NOTE=("\nThis plan declares `No repository change` in ## Scope: once appr
 ROUTE_RULE=1
 
 
-def unruled_reviews(state,issue,task):
-    """The rejections of the Task's declared no-change plan made by a review that was not told the route's rule."""
+def stored_declaration(cfg):
+    """Whether the stored plan of this digest declares no repository change: the journal keeps the declaration of
+    the Task's newest draft only, and a rejected no-change plan is often followed by a draft that names a file."""
+    from .plans import no_change,read_plan
+    def declares(digest):
+        try:
+            return bool(no_change(read_plan(Path(cfg["witness"]).with_suffix(".plans"),digest).decode()))
+        except (OSError,ValueError,KeyError,Refused):
+            return False
+    return declares
+
+
+def unruled_reviews(state,issue,task,declares=None):
+    """The rejections of a declared no-change plan of the Task made by a review that was not told the route's rule."""
     plan=(task.get("noRepositoryChange") or {}).get("plan")
     actions=state.get("actions",{})
     return [key for key in state.get("stages",{}).get(f"{issue}/plan",[])
-            if plan and (actions.get(key) or {}).get("plan")==plan and actions[key].get("disposition")=="revision-required"
-            and not actions[key].get("routeRule")]
+            if (actions.get(key) or {}).get("plan") and actions[key].get("disposition")=="revision-required"
+            and not actions[key].get("routeRule") and (actions[key]["plan"]==plan or (declares and declares(actions[key]["plan"])))]
 
 
-def note_unruled(state,issue,task):
+def note_unruled(state,issue,task,declares=None):
     """Record those rejections on the Task as turns lost to a fault of the process, once: the record stands when a
     later draft replaces the plan. Returns the newly recorded ones."""
     kept=list(task.get("processFaultTurns",[]))
-    new=[key for key in unruled_reviews(state,issue,task) if key not in kept]
+    new=[key for key in unruled_reviews(state,issue,task,declares) if key not in kept]
     if new:
         task["processFaultTurns"]=kept+new
     return new

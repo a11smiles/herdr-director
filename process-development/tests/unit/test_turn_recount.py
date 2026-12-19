@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
-from kit.runtime import convergence, dispatch, operational, owner_stop, stop_rulings, worker_receipts
+from kit.runtime import convergence, dispatch, operational, owner_park, owner_stop, stop_rulings, worker_receipts
 from kit.runtime.dispatch import Refused
 
 SPENT = "dispatching refinement was refused because the stage has no turn left (stage limit reached); only a ruling gives it one"
@@ -37,6 +37,9 @@ class TurnRecountTests(unittest.TestCase):
         task = state["tasks"]["7"]
         self.assertEqual([dispatch.process_fault_turns(state, 7, stage) for stage in ("refinement", "plan", "governor")], [1, 0, 5])
         self.assertEqual(stop_rulings.spent_stage(task["ownerDecision"]), "refinement")
+        # The stop of a stage's last turn is the same stop in its other words; a spent stage with a finding is not.
+        self.assertEqual(stop_rulings.spent_stage(dict(stopped="the plan turn budget is used up")), "plan")
+        self.assertIsNone(stop_rulings.spent_stage(dict(stopped="the plan turn budget is used up and the qa review still has an open finding")))
         what = stop_rulings.reexamine(state, 7, task, 50)
         self.assertIn("its refinement stage has a turn again", what)
         self.assertIn("no Governor turn is spent on it", what)
@@ -56,6 +59,22 @@ class TurnRecountTests(unittest.TestCase):
         self.assertEqual(task["processFaultTurns"], ["p2"])
         task["noRepositoryChange"] = dict(plan="a later draft", reason="live settings only")
         self.assertEqual((dispatch.process_fault_turns(state, 7, "plan"), operational.note_unruled(state, 7, task)), (1, []))
+        # The journal keeps the declaration of the newest draft only: a rejected no-change plan that a draft naming a
+        # file replaced before the rule existed is known by its stored text.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp, "head.plans")
+            root.mkdir()
+            texts = {name: f"## Criterion 1\nAC1\n\n## Scope\n\n{scope}\n".encode()
+                     for name, scope in (("declared", "No repository change: live settings only"), ("file", "- `docs/a.txt`"))}
+            digests = {name: hashlib.sha256(raw).hexdigest() for name, raw in texts.items()}
+            for name, raw in texts.items():
+                (root / digests[name]).write_bytes(raw)
+            state = held_task()
+            task = state["tasks"]["7"]
+            state["actions"].update(p1=review("p1", digests["declared"]), p2=review("p2", digests["file"]), p3=review("p3", "0" * 64))
+            state["stages"]["7/plan"] = ["p1", "p2", "p3"]
+            declares = operational.stored_declaration(dict(witness=str(Path(tmp, "head"))))
+            self.assertEqual((operational.unruled_reviews(state, 7, task), operational.unruled_reviews(state, 7, task, declares)), ([], ["p1"]))
         self.assertIn("No development, conformance, QA or delivery step is expected", operational.REVIEW_NOTE)
         self.assertIn("the owner's answer to the Alert, which the process records with the Task, is that record", operational.REVIEW_NOTE)
         # A referred turn whose stop the Governor gave a way on, and a Governor ruling that did, are turns.
@@ -92,6 +111,34 @@ class TurnRecountTests(unittest.TestCase):
         task["governorRulings"].append(dict(stage="stop", case="stop/task/a1/5", choice="hold-for-process-repair", reason="x", at=9))
         own = stop_rulings.task_stop(state, 7, task, dict(asked, reason=SPENT), 60)
         self.assertEqual((own["governor"], own["ask"], own["defect"]), ("stop", False, True))
+
+
+class ExistingPullRequestEndTests(unittest.TestCase):
+    def test_an_existing_pull_request_nobody_in_the_process_can_move_asks_its_owner_once(self):
+        stopped = "it referred the correction without delivering a change"
+        turn = lambda key, stage, how="approved": dict(id=key, issue=7, stage=stage, status="settled", disposition=how, epoch=1,
+                                                       cause="c", terminal="t1")
+        rulings = [dict(stage="stop", case=f"stop/pr/9-h1/{index}", choice="resume-with-turns", statement="do it", criterion="AC1",
+                        reason="act on it", at=index, ran=index) for index in range(5)]
+        rulings.append(dict(stage="stop", case="stop/pr/9-h1/5", reason=stop_rulings.NO_TURNS, at=9))
+        entry = dict(pr=9, head="h1", next="resume-existing-pr", governorRulings=rulings)
+        state = dict(project="r", epoch=1, actions={**{f"d{n}": turn(f"d{n}", "development", "referred-to-owner") for n in range(3)},
+                                                    **{f"g{n}": turn(f"g{n}", "governor") for n in range(5)}},
+                     stages={"7/development": ["d0", "d1", "d2"], "7/governor": [f"g{n}" for n in range(5)]},
+                     migrationInventory={"7": entry}, tasks={}, issueTeams={})
+        asked = dict(pr=9, head="h1", stage="development", reason=stopped, noticed=True, quiet=True)
+        own = stop_rulings.entry_stop(state, 7, entry, asked, 60)
+        self.assertEqual((own.get("governorSpent"), "governor" in own, "defect" in own, "noticed" in own, "quiet" in own),
+                         (True, False, False, False, False))
+        self.assertEqual(own["reason"], stopped + ", and " + stop_rulings.NO_TURNS + ". Turns used: development 3, governor 5")
+        self.assertTrue(stop_rulings.asks_owner(own), "the pass gives it one notice and one Alert")
+        entry["ownerDecision"] = own
+        self.assertIn("The development worker stopped: " + own["reason"], owner_park.notice(entry, own, None))
+        packet = owner_park.alert_packet(state, 7, own)
+        self.assertEqual(packet["options"], [owner_park.RESUME, owner_park.HOLD])
+        rec = dict(issue=7)
+        owner_park.apply(state, rec, dict(action=packet["action"], options=packet["options"]), owner_park.RESUME)
+        self.assertEqual((entry.get("ownerDecision"), entry["ownerTurns"]["governor"], rec["applied"]), (None, 5, True))
 
 
 class RouteRuleMarkTests(unittest.TestCase):

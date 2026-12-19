@@ -162,7 +162,11 @@ def apply(state,rec,details,answer):
     entry=state["migrationInventory"][str(rec["issue"])]
     if answer==RESUME:
         head=entry["head"]
+        spent=entry["ownerDecision"].get("governorSpent")
         resume_turns(state,rec["issue"],entry)
+        if spent:
+            # The Governor's turns were spent too: the owner's answer gives it five more with the stages'.
+            entry["ownerTurns"]=dict(entry.get("ownerTurns",{}),governor=entry.get("ownerTurns",{}).get("governor",0)+5)
         # Its team was released: it takes the next free slot after the Tasks a held Task waits on.
         entry.update(slotWait=int(time.time()),slotResumed=True)
         # Selection measures the PR again because its recorded row moved, as it does after a push.
@@ -286,7 +290,7 @@ def park_exhausted(cfg,store,binding,snapshot,enabled,*,post=post_notice,head=li
                                   f"({turns_used(snapshot,key+'/'+own['stage'])} used); a launch that never started is not a turn",
                                   file=sys.stderr,flush=True)
                     continue
-                if asks_owner(own):
+                if asks_owner(own) and not own.get("governorSpent"):
                     # Parked by a release that asked the owner to resume it: the question is withdrawn and the
                     # Governor decides how it goes on.
                     def withdraw(state,live):

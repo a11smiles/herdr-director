@@ -126,13 +126,13 @@ def refused_step(own):
     return "start" if str(own.get("stopped") or own.get("reason") or "").startswith(START_REFUSED) else None
 
 
-SPENT_STAGE=re.compile(r"dispatching ([a-z-]+) was refused because the stage has no turn left")
+SPENT_STAGE=re.compile(r"dispatching ([a-z-]+) was refused because the stage has no turn left|the ([a-z-]+) turn budget is used up$")
 
 
 def spent_stage(own):
-    """The stage whose spent turns are this stop (refused_handoff.park_dispatch), else None."""
+    """The stage whose spent turns are this stop (refused_handoff.park_dispatch, owner_stop.stop), else None."""
     found=SPENT_STAGE.match(str(own.get("stopped") or own.get("reason") or ""))
-    return found[1] if found else None
+    return (found[1] or found[2]) if found else None
 
 
 def owner_end(state,issue,task,kept,receipt,asked,stopped,now):
@@ -155,7 +155,7 @@ def refused_start(own):
     return refused_step(own)=="start"
 
 
-def reexamine(state,issue,record,now,*,entry=False):
+def reexamine(state,issue,record,now,*,entry=False,declares=None):
     """Open a defect hold again when the kit release or the Task's state changed since it was judged. The stop gets
     a new name, so the Governor is asked afresh within the same bounds. Returns what changed, or None."""
     own=record.get("ownerDecision") or {}
@@ -174,7 +174,7 @@ def reexamine(state,issue,record,now,*,entry=False):
     spent=None if entry or step else spent_stage(own)
     if not entry:
         from .operational import note_unruled
-        note_unruled(state,issue,record)
+        note_unruled(state,issue,record,declares)
     if spent:
         from .dispatch import exhausted_stages
         if not exhausted_stages(state,record,issue,[spent]):
@@ -272,6 +272,10 @@ def entry_stop(state,issue,entry,own,now):
     kept={key:own[key] for key in ("pr","head","stage","rejection","asked") if key in own}
     stopped=own.get("stopped") or own["reason"]
     ruled=unmoved(state,issue,entry,entry_prefix(own)) or closed_case(entry,entry_prefix(own))
+    if ruled and not ruled.get("choice") and ruled.get("reason")==NO_TURNS:
+        # Nobody in the process can move it: its owner is asked once (owner_park), as for a registered Task.
+        end=owner_end(state,issue,entry,kept,None,own.get("asked"),stopped,now)
+        return {key:value for key,value in end.items() if key not in ("receipt","ask") and value is not None}
     over=spent(entry,entry_prefix(own)) or bool(ruled)
     told={} if over else {key:own[key] for key in ("noticed","quiet") if key in own}
     return held(dict(kept,stopped=stopped,at=now,governor=STOP,**told,**stop_reason(stopped,over,len(rows(entry)),ruled)),state,issue)
@@ -667,13 +671,13 @@ def waits(record,clock):
     return bool(done) and not done[-1].get("choice") and clock()-done[-1]["at"]<RETRY
 
 
-def reopen(store,epoch,key,now,entry):
+def reopen(store,epoch,key,now,entry,declares=None):
     """Journal the re-examination of one defect hold and say it."""
     for _ in range(8):
         tip,state=store.read()
         check_epoch(state,epoch)
         record=state.get("migrationInventory" if entry else "tasks",{}).get(key)
-        what=record and reexamine(state,int(key),record,now,entry=entry)
+        what=record and reexamine(state,int(key),record,now,entry=entry,declares=declares)
         if not what:
             return False
         try:
@@ -749,12 +753,14 @@ def rule(cfg,store,authority,*,evaluate=None,clock=time.time,parent=None,binding
         return
     target=ruling_target(cfg)
     evaluate=evaluate or evaluator(cfg,authority,target)
+    from .operational import stored_declaration
+    declares=stored_declaration(cfg)
     for key,held_record,entry in ([(key,task,False) for key,task in state.get("tasks",{}).items() if task.get("stage")=="owner-decision"]+
                                   [(key,item,True) for key,item in state.get("migrationInventory",{}).items()
                                    if key not in state.get("tasks",{})]):
         # A defect hold waits for a repair: it is looked at again once the kit or the Task's state has changed.
-        if key not in state.get("landedTasks",{}) and reexamine(state,int(key),dict(held_record),int(clock()),entry=entry):
-            reopen(store,state["epoch"],key,int(clock()),entry)
+        if key not in state.get("landedTasks",{}) and reexamine(state,int(key),dict(held_record),int(clock()),entry=entry,declares=declares):
+            reopen(store,state["epoch"],key,int(clock()),entry,declares)
     _,state=store.read()
     for key,task in state.get("tasks",{}).items():
         own=task.get("ownerDecision") or {}
