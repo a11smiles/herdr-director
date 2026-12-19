@@ -286,7 +286,7 @@ test("startLoops runs once, ticks every job through its stand-ins and marks the 
     S.last = { github: 1 };
     await st.refreshNow();
     assert.deepEqual(S.last, {});
-  } finally { globalThis.__checking = true; S.loopsStarted = false; }
+  } finally { globalThis.__checking = true; S.loopBeat = 0; }
 });
 
 const projectReply = (items, hasNext = false) => ({ data: { repositoryOwner: { projectV2: { id: "P", title: "Plan", url: "u",
@@ -360,10 +360,73 @@ test("loadCached shows saved snapshots and project items without a network call"
     S.configText = null; S.projects = {}; S.last = {};
     const timers = [], tasks = [];
     const cx = { spawn(f) { const p = Promise.resolve().then(() => f(cx)); tasks.push(p); return p; }, notify() {}, timer: { every: (ms, f) => timers.push([ms, f]) } };
-    S.loopsStarted = false;
+    S.loopBeat = 0;
     st.startLoops(cx);
     await Promise.all(tasks.splice(0, 1));
     assert.equal(S.projects["o/1"].title, "Cached");
     assert.equal(S.last.github, 1234);
-  } finally { globalThis.__checking = true; S.loopsStarted = false; }
+  } finally { globalThis.__checking = true; S.loopBeat = 0; }
+});
+
+// A reload can stop the copy that ran the loops, or leave the module with none: any copy must be able to start them.
+const loopRig = () => {
+  const mk = () => {
+    const c = { timers: [], cancelled: 0 };
+    c.cx = { spawn: (f) => Promise.resolve().then(() => f(c.cx)), notify() {}, timer: { every: (ms, f) => { const t = { ms, f, cancel() { c.cancelled++; t.dead = true; } }; c.timers.push(t); return t; } } };
+    return c;
+  };
+  return mk;
+};
+const live = (c) => c.timers.filter((t) => !t.dead);
+
+test("a module with no loop gets one from a non-status copy once the stale window has passed, and a live loop is not duplicated", async () => {
+  globalThis.__checking = false;
+  const realNow = Date.now; let clock = realNow();
+  Date.now = () => clock;
+  try {
+    files.set(`${dir}/config.json`, JSON.stringify({ repos: [] }));
+    S.loopBeat = 0; S.loopOwner = null;
+    const mk = loopRig(), a = mk(), b = mk();
+    st.ensureLoops(a.cx);                      // first copy: nothing ticks yet, so it starts them
+    assert.deepEqual(a.timers.map((t) => t.ms).slice(0, 4), [5000, 250, 1000, 700]);
+    const nA = a.timers.length;
+    st.ensureLoops(b.cx);                      // another copy while a loop ticks: only its watch timer
+    assert.deepEqual(b.timers.map((t) => t.ms), [10000]);
+    clock += 10000; a.timers[0].f(a.cx);       // the owner's tick beats
+    clock += 25000; b.timers[0].f(b.cx);       // 25s after the beat: still live
+    assert.equal(b.timers.length, 1);
+    assert.equal(a.timers.length, nA);
+  } finally { Date.now = realNow; globalThis.__checking = true; S.loopBeat = 0; S.loopOwner = null; }
+});
+
+test("an owner that stops ticking is replaced by another copy, and the old loop exits when it wakes late", async () => {
+  globalThis.__checking = false;
+  const realNow = Date.now; let clock = realNow();
+  Date.now = () => clock;
+  try {
+    files.set(`${dir}/config.json`, JSON.stringify({ repos: [] }));
+    S.loopBeat = 0; S.loopOwner = null;
+    const mk = loopRig(), a = mk(), b = mk();
+    st.ensureLoops(a.cx); st.ensureLoops(b.cx);
+    const ownerA = S.loopOwner;
+    clock += st.LOOP_STALE_MS + 1000;          // A's copy is gone: no tick for longer than the window
+    b.timers[0].f(b.cx);                       // B's watch timer notices
+    assert.notEqual(S.loopOwner, ownerA);
+    assert.deepEqual(b.timers.slice(1).map((t) => t.ms), [5000, 250, 1000, 700]);
+    const beat = S.loopBeat;
+    clock += 1000; a.timers[0].f(a.cx);        // A wakes late: it must not tick, and cancels its timers
+    assert.equal(S.loopBeat, beat);
+    assert.equal(live(a).length, 1, "only its watch timer is left");
+    assert.equal(live(b).length, 5);
+    clock += 1000; b.timers[1].f(b.cx);        // the new owner beats
+    assert.ok(S.loopBeat > beat);
+  } finally { Date.now = realNow; globalThis.__checking = true; S.loopBeat = 0; S.loopOwner = null; }
+});
+
+test("under herdr-app check no loop and no watch timer starts", () => {
+  globalThis.__checking = true; S.loopBeat = 0; S.loopOwner = null;
+  const c = loopRig()();
+  st.ensureLoops(c.cx); st.startLoops(c.cx);
+  assert.equal(c.timers.length, 0);
+  assert.equal(S.loopOwner, null);
 });

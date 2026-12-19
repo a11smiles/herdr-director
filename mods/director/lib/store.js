@@ -1446,11 +1446,37 @@ async function snapshot(key) {
 export const snapshotsOf = (key) => S.snapshots[key]?.data ?? null;
 export async function ensureSnapshots(key) { try { await loadSnapshots(key); } catch { /* none yet */ } }
 
-// ---------- the loops (run by one copy) ----------
+// ---------- the loops (run by one copy, taken over by another when it stops) ----------
+// A reload can end the copy that runs the loops (its timers stop) while the module, and every other copy, lives on;
+// or leave copies on a module whose loops never started. So the loops are not tied to one view: the running timers
+// write a heartbeat into module state, and every copy, of any view, checks it at init and on its own slow timer.
+// When no tick has run here for LOOP_STALE_MS that copy starts the loops with its own cx and becomes the owner. A loop
+// whose token is no longer S.loopOwner cancels its timers on its next tick, so two never run at once in a module.
+
+export const LOOP_STALE_MS = 30000;
+const LOOP_WATCH_MS = 10000;
+
+export function ensureLoops(cx) {
+  if (checking()) return;
+  startLoops(cx);
+  cx.timer.every(LOOP_WATCH_MS, (cx) => startLoops(cx));
+}
 
 export function startLoops(cx) {
-  if (checking() || S.loopsStarted) return;
-  S.loopsStarted = true;
+  if (checking()) return;
+  if (S.loopBeat && Date.now() - S.loopBeat < LOOP_STALE_MS) return;
+  const token = {};
+  S.loopOwner = token;
+  S.loopBeat = Date.now();
+  const tasks = [];
+  // Every loop timer goes through here: a replaced owner stops, the owner proves it is alive.
+  const every = (ms, f) => {
+    tasks.push(cx.timer.every(ms, (cx) => {
+      if (S.loopOwner !== token) { for (const t of tasks) t.cancel?.(); return; }
+      S.loopBeat = Date.now();
+      f(cx);
+    }));
+  };
   const due = (name, seconds) => Date.now() - (S.last[name] ?? 0) >= seconds * 1000;
   cx.spawn(async () => { await loadConfig(); await loadCached(); });
   const tick = (cx) => cx.spawn(async () => {
@@ -1469,13 +1495,13 @@ export function startLoops(cx) {
     bump();
   });
   tick(cx);
-  cx.timer.every(5000, tick);
+  every(5000, tick);
   // Heavy view models (charts, dependencies, roadmap, board) are built here, outside render.
-  cx.timer.every(250, () => { buildWanted(); });
+  every(250, () => { buildWanted(); });
   // The ROI view's data and model (lib/roi.js), once that view has been opened.
-  cx.timer.every(1000, (cx) => { roiTick(cx); complianceTick(cx); });
+  every(1000, (cx) => { roiTick(cx); complianceTick(cx); });
   // The request card above the agent's terminal takes room only while that session's agent waits on you.
-  cx.timer.every(700, (cx) => {
+  every(700, (cx) => {
     // A new space gets its repo looked up within a second, not on the next 30-second pass.
     if (!S.busy.repos && spaces().some((sp) => !S.repoOf[sp.id])) cx.spawn(async () => { await resolveRepos(); bump(); });
     if (!S.busy.reqScreens) { S.busy.reqScreens = true; cx.spawn(async () => { try { await refreshRequestScreens(); } finally { S.busy.reqScreens = false; } }); }

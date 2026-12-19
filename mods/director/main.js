@@ -2,7 +2,7 @@
 // view shares the same data module (lib/store.js) and look (lib/ui.js).
 import { View, div } from "gpui-kit";
 import { props, theme } from "herdr";
-import { startLoops } from "./lib/store.js";
+import { ensureLoops } from "./lib/store.js";
 import { rail, topbar, status } from "./views/chrome.js";
 import { nav } from "./views/nav.js";
 import { dashboard } from "./views/dashboard.js";
@@ -36,8 +36,8 @@ export default class Director extends View {
     // A view's helper methods run with this copy as `this`, like init and render do.
     for (const [k, f] of Object.entries(this.v ?? {})) if (typeof f === "function" && k !== "init" && k !== "render") this[k] = f.bind(this);
     this.v?.init?.call(this, cx);
-    // The status bar is in every Director layout, so it runs the refresh loops for everyone.
-    if (this.view === "status") startLoops(cx);
+    // Any copy starts the refresh loops if none is ticking in this module, and replaces one whose copy is gone.
+    ensureLoops(cx);
   }
 
   render(cx) {

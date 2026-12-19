@@ -171,7 +171,7 @@ test("a Claude meter without data names its own identity's status line heartbeat
 const tickLoops = async (setup) => {
   const timers = [], tasks = [];
   const cx = { spawn(f) { const p = Promise.resolve().then(() => f(cx)); tasks.push(p); return p; }, notify() {}, timer: { every: (ms, f) => timers.push([ms, f]) } };
-  S.loopsStarted = false;
+  S.loopBeat = 0;
   files.set(`${dir}/config.json`, JSON.stringify({ repos: [] }));
   setup?.();
   st.startLoops(cx);
