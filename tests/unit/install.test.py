@@ -40,10 +40,14 @@ class Install(unittest.TestCase):
         run(self.home)
         store = os.path.join(self.home, "mods/director/lib/store.js")
         os.utime(store, (1, 1))
+        before = os.stat(store).st_ino
         r = run(self.home)
         lines = r.stdout.strip().splitlines()
         self.assertEqual([l for l in lines if l.startswith("installed ")], [], "nothing differs")
-        self.assertGreater(os.stat(store).st_mtime, 1, "store.js saved again")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        # Saved again means a new file put in its place (a new inode) whose time is no longer the one set above.
+        self.assertNotEqual(os.stat(store).st_ino, before, "store.js saved again")
+        self.assertGreater(os.stat(store).st_mtime_ns, 1_000_000_000, "store.js saved again")
 
     def test_only_a_changed_file_is_copied(self):
         run(self.home)
