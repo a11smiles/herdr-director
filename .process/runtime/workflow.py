@@ -231,10 +231,11 @@ def reviewed_head(state,issue,stage,task):
 
 
 def stage_refusal(state,issue,stage):
-    """Why a dispatch of this Task's stage would be refused now, or None: the admission itself, run on a scratch
-    copy, and the rule that closes a head its stage already judged.
+    """Why the stage's own rules refuse a dispatch of this Task's stage now, or None: its authorization, run on a
+    scratch copy, and the rule that closes a head its stage already judged.
 
-    What a lead is told to dispatch is checked with this, so the guidance and the admission cannot disagree."""
+    This reads the journal state alone. What a lead is told to dispatch is decided by
+    director_channel.dispatch_refusal, which starts here and adds every gate the broker's admission applies."""
     import copy
     task=state.get("tasks",{}).get(str(issue))
     if not task or stage not in NEXT or task.get("stage")!=stage or task.get("active"):

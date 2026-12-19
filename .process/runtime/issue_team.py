@@ -628,8 +628,8 @@ def owed_step(channel,state,lead):
                    f"{time.strftime('%H:%M:%SZ',time.gmtime(last.get('settledAt',0)+launch_delay(failed)))})")
         return text
     if status["role"] and status["stage"] in channel.cfg.get("targets",{}):
-        from .workflow import stage_refusal
-        refused=stage_refusal(state,issue,status["stage"])
+        from .director_channel import dispatch_refusal
+        refused=dispatch_refusal(channel,state,issue,status["stage"])
         if refused:
             # A dispatch the broker would refuse is never asked for. A lead is not reminded of a step it cannot
             # take: that the Task cannot move is a defect of the process, and it is said once in the log.
