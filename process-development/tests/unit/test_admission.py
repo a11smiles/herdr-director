@@ -178,6 +178,20 @@ Free text is not a path.
             # a wait whose lead is gone holds nobody
             state["actions"]["L"]["status"] = "settled"
             self.assertEqual(check_files(binding, state, 8, ["c.ts"]), (["c.ts"], []))
+            # but a Task that gave its seat up to wait for those files keeps its place in line for them
+            state["tasks"]["9"] = dict(stage="development", slotWait=50, slotYielded=50, seatYields=[dict(kind="files", at=50)])
+            self.assertEqual([issue for issue, _ in file_waits(state)], [8], "it is no seated wait")
+            with self.assertRaises(FilesHeld) as held:
+                check_files(binding, state, 8, ["c.ts"])
+            self.assertIn("is next for task #9, which has waited for it longer", str(held.exception))
+            # and it takes the next free seat by the time it began to wait for the files, ahead of later waiters
+            from kit.runtime.director import seat_wait_since
+            state["tasks"]["40"] = dict(stage="development", slotWait=30)
+            state["tasks"]["41"] = dict(stage="development", slotWait=5)
+            self.assertEqual([seat_wait_since(state, key, state["tasks"][key]) for key in ("41", "9", "40")], [5, 10, 30])
+            # once it is seated again or moved on, the kept place ends
+            state["tasks"]["9"].update(slotWait=None)
+            self.assertEqual(check_files(binding, state, 8, ["c.ts"]), (["c.ts"], []))
         # an idle claim behind an older waiter does not block that waiter
         from kit.runtime.admission import behind, claim_conflict
         with tempfile.TemporaryDirectory() as root:
