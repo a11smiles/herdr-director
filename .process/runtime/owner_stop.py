@@ -119,6 +119,11 @@ def describe(state,issue,task,last,now):
 def refundable(state,issue,task):
     """The rejection that stopped this Task as its stage's last turn although overturned turns are owed back to it."""
     own=task.get("ownerDecision") or {}
+    if own.get("scope") or own.get("scopeHandoff"):
+        # Stopped for a plan scope decision, not by that rejection: the turns the stop left uncounted make the
+        # rejection look refundable, and a refund would end the stop with its scope undecided and review the same
+        # unchanged head once more.
+        return None
     last=stopping_action(state,issue,task)
     if (not last or last["stage"] not in ("conformance","qa") or last.get("disposition")!="exhausted" or not last.get("finding")
             or task.get("gateDecision") or task.get("exhaustedLaunch") or own.get("held") or own.get("waitsOn") or own.get("waitsOnTasks") or own.get("waitsOnFiling") or last_turn(state,last)

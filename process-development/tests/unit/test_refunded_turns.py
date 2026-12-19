@@ -63,6 +63,7 @@ class RefundTests(unittest.TestCase):
         for label, change in (("gate", lambda s: s["tasks"]["7"].update(gateDecision=dict(reason="x"))),
                               ("launch", lambda s: s["tasks"]["7"].update(exhaustedLaunch="c5")),
                               ("owner kept it parked", lambda s: s["tasks"]["7"].update(ownerDecision=dict(held=True))),
+                              ("stopped for a plan scope decision", lambda s: s["tasks"]["7"].update(ownerDecision=dict(governor="stop", scope=["infra/main.tf"], scopeHandoff=dict(id="h")))),
                               ("no verdict", lambda s: s["actions"]["c5"].pop("finding")),
                               ("really the last turn", lambda s: s["actions"]["c3"].update(disposition="revision-required"))):
             with self.subTest(label):
