@@ -196,8 +196,13 @@ class UndecidedTests(unittest.TestCase):
 
     def test_each_kind_of_decision_gets_one_turn_beyond_the_spent_budget_and_a_plain_stop_gets_none(self):
         from kit.runtime.dispatch import BudgetExhausted
-        self.assertEqual([stop_rulings.kind(self.packet(**{key: dict(files=["a"])})) for key in
-                          ("scopeRequest", "referredQuestion", "referredComment", "other")], ["scope", "product", "comment", None])
+        kinds = [stop_rulings.kind(self.packet(**{key: dict(files=["a"])})) for key in
+                 ("scopeRequest", "referredQuestion", "referredComment", "other")]
+        self.assertEqual((kinds[0][:6], kinds[1:]), ("scope:", ["product", "comment", None]))
+        # One scope turn for each set of files, whatever their order; another set is another decision.
+        self.assertEqual(stop_rulings.kind(self.packet(scopeRequest=dict(files=["b", "a"]))),
+                         stop_rulings.kind(self.packet(scopeRequest=dict(files=["a", "b"]))))
+        self.assertNotEqual(kinds[0], stop_rulings.kind(self.packet(scopeRequest=dict(files=["b"]))))
         self.assertIsNone(stop_rulings.kind(dict(evidence="not json")))
         state = journal()
         state["migrationInventory"]["451"]["ownerTurns"] = dict(development=3)
@@ -213,9 +218,13 @@ class UndecidedTests(unittest.TestCase):
             ruled = stop_rulings.decide(cfg, store, state, None, None, None, self.packet(scopeRequest=dict(files=API)))
             self.assertEqual((ruled["choice"], len(tries)), (stop_rulings.GRANT_SCOPE, 2))
             entry = store.state["migrationInventory"]["451"]
-            self.assertEqual((entry["kindTurns"], entry["ownerTurns"]), (["scope"], dict(development=3, governor=1)))
+            asked = stop_rulings.kind(self.packet(scopeRequest=dict(files=API)))
+            self.assertEqual((entry["kindTurns"], entry["ownerTurns"]), ([asked], dict(development=3, governor=1)))
             self.assertEqual(stop_rulings.decide(cfg, store, state, None, None, None, self.packet())["route"], "implement")
-        self.assertFalse(stop_rulings.grant_kind(store, 3, 451, "scope"), "one turn for each kind, no more")
+        self.assertFalse(stop_rulings.grant_kind(store, 3, 451, asked), "one turn for each kind, no more")
+        self.assertTrue(stop_rulings.grant_kind(store, 3, 451, "scope:b"))
+        self.assertTrue(stop_rulings.grant_kind(store, 3, 451, "scope:c"))
+        self.assertFalse(stop_rulings.grant_kind(store, 3, 451, "scope:d"), "three sets of files at most")
         self.assertFalse(stop_rulings.grant_kind(store, 3, 451, None))
         with patch("kit.runtime.governor.decide_case", side_effect=BudgetExhausted("stage limit reached")):
             self.assertEqual(stop_rulings.decide(cfg, Store(journal()), journal(), None, None, None, self.packet()),

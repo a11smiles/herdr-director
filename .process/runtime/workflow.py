@@ -325,6 +325,16 @@ def forward_referral(state,issue,action):
             or action.get("inputHead") not in (None,head) or task.get("gateCorrection")
             or any(row["receipt"]==action["id"] for row in task.get("unverifiedChecks",[]))):
         return False
+    if action.get("scopeAsked"):
+        # A correction that needs files outside the plan is a scope decision: no review of the unchanged head decides it.
+        return False
+    before=[state["actions"][key] for key in state["stages"].get(f"{issue}/development",[]) if key!=action["id"]]
+    if (before and before[-1].get("disposition")=="referred-to-owner" and before[-1].get("inputHead")==action.get("inputHead")
+            and any(row["receipt"]==before[-1]["id"] for row in task.get("unverifiedChecks",[]))):
+        # The turn before referred this same head, it was reviewed again and nothing changed: a third turn and another
+        # review of it would be a loop. This turn is the loop's and is not counted; the stop goes to its decider.
+        action["referralLoop"]=before[-1]["id"]
+        return False
     proof=action.get("proofAssignment") or {}
     row=dict(receipt=action["id"],head=head,**{name:proof[name] for name in ("check","criterion") if proof.get(name)})
     task.setdefault("unverifiedChecks",[]).append(row)

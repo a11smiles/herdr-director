@@ -63,7 +63,8 @@ def outage_turns(state,issue,stage):
     # Nor is a turn that was issued without the scope a ruling had granted: it could only refer the same files again.
     return (sum(1 for record in closed if record.get("toolOutage") or record.get("question") or record.get("scopeAmended")
                 or record.get("refusedHandoff"))
-            +sum(1 for key in state.get("stages",{}).get(f"{issue}/{stage}",[]) if state.get("actions",{}).get(key,{}).get("scopeWithheld")))
+            +sum(1 for key in state.get("stages",{}).get(f"{issue}/{stage}",[])
+                 if state.get("actions",{}).get(key,{}).get("scopeWithheld") or state.get("actions",{}).get(key,{}).get("referralLoop")))
 
 
 def review_receipts(state,issue,stage):

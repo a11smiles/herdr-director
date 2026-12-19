@@ -550,6 +550,9 @@ def apply_task(cfg,store,epoch,issue,packet,result,now,*,parent=None):
         row=dict(ruling_row(packet,result,now),ran=ran(state,issue))
         if row.get("choice")==PRODUCT and parent is None:
             row=dict(stage=STOP,case=packet["action"],at=now,reason="the Task's parent could not be read to file the product Question")
+        if own.get("scope") and row.get("choice"):
+            # These files had their scope decision: the same ones asked again get no second case.
+            row.update(scopeCase=own.get("asked") or "task",scopeFiles=sorted(own["scope"]))
         task.setdefault("governorRulings",[]).append(row)
         if row.get("choice")==GRANT_SCOPE:
             from .scope_amendment import grant_handoff,widen_successor
@@ -731,8 +734,11 @@ def kind(packet):
         facts=json.loads(packet["evidence"])
     except (KeyError,TypeError,ValueError):
         return None
-    return next((name for name,key in (("scope","scopeRequest"),("product","referredQuestion"),("comment","referredComment"))
-                 if facts.get(key)),None)
+    name=next((name for name,key in (("scope","scopeRequest"),("product","referredQuestion"),("comment","referredComment"))
+               if facts.get(key)),None)
+    files=(facts.get("scopeRequest") or {}).get("files") if name=="scope" else None
+    # One scope decision for each set of files: a set never put to the Governor has its turn, the same set has none.
+    return name+":"+hashlib.sha256(canonical(sorted(files))).hexdigest()[:12] if files else name
 
 
 def grant_kind(store,epoch,issue,name):
@@ -744,13 +750,17 @@ def grant_kind(store,epoch,issue,name):
         record=state.get("tasks",{}).get(str(issue)) or state.get("migrationInventory",{}).get(str(issue))
         if not name or not record or name in record.get("kindTurns",[]):
             return False
+        from .referral import CASES
+        if name.startswith("scope") and len([given for given in record.get("kindTurns",[]) if given.startswith("scope")])>=CASES:
+            # Three sets of files had their turn: a fourth scope decision is the owner's.
+            return False
         record["kindTurns"]=[*record.get("kindTurns",[]),name]
         record["ownerTurns"]=dict(record.get("ownerTurns") or {},governor=(record.get("ownerTurns") or {}).get("governor",0)+1)
         try:
             store.append(tip,state)
         except Conflict:
             continue
-        print(f"Task #{issue}: the Governor's turns are used up and this is its first {name} decision: one turn is given for it",
+        print(f"Task #{issue}: the Governor's turns are used up and this is its first {name.split(':')[0]} decision"+(" on these files" if ":" in name else "")+": one turn is given for it",
               file=sys.stderr,flush=True)
         return True
     return False
@@ -803,7 +813,12 @@ def rule(cfg,store,authority,*,evaluate=None,clock=time.time,parent=None,binding
         issue=int(key)
         try:
             packet=build(cfg,state,issue,task,own)
-            result=bounded(task,packet,decide(cfg,store,state,authority,evaluate,target,packet))
+            from . import referral
+            if own.get("scope") and referral.bound_reached(task):
+                # Three scope decisions were made for this Task: a fourth is the owner's, not a ratchet.
+                result=dict(route="owner",reason=f"{referral.CASES} scope decisions were already made for this Task")
+            else:
+                result=bounded(task,packet,decide(cfg,store,state,authority,evaluate,target,packet))
             if result["route"]=="await-evidence":
                 continue
             from .referral import ask_owner
