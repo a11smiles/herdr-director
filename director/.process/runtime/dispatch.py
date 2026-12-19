@@ -157,6 +157,18 @@ def extend_for_finding(state,rec):
     return True
 
 
+def turn_closes(state,holder,last):
+    """Whether this last turn of a stage, recorded as the one that used its budget, still closes the stage.
+
+    It does until turns are given after it (an owner's resume, a Governor ruling, a moved head, a refund) and the
+    stage has room for them. The park and the admission of the next turn both read this."""
+    if last.get("disposition")!="exhausted":
+        return False
+    issue,stage=last["issue"],last["stage"]
+    given=owner_turns(state,issue,stage)+refunded_turns(state,issue,stage)
+    return not given or bool(exhausted_stages(state,holder,issue,[stage]))
+
+
 def exhausted_stages(state,task,issue,stages):
     remaining=task.get("historyBaseline",{}).get("remaining",{})
     closed=[]
@@ -410,6 +422,10 @@ def reserve(state, issue, stage, cause, epoch, *, approved_correction=False, new
         reopen = reopens(state, issue, stage, cause, previous, backlog=backlog, approved_correction=approved_correction,
                          new_governor_measurement=new_governor_measurement, verified_delivery_head=verified_delivery_head,
                          existing_qa=existing_qa, train_repair=train_repair, qa_repair=qa_repair)
+        if previous["disposition"]=="exhausted" and not reopen:
+            # The count that parks the work is the count that admits its next turn.
+            holder=state.get("tasks",{}).get(str(issue)) or state.get("migrationInventory",{}).get(str(issue),{}).get("registration") or {}
+            reopen=not turn_closes(state,holder,previous)
         if previous["disposition"] in TERMINAL and not reopen:
             raise Refused("stage is closed")
     task = reservation_task(state, issue, stage, backlog=backlog, project_scope=stage=="iteration-conflict-review",

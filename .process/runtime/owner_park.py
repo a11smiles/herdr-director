@@ -58,8 +58,11 @@ def closed_stage(state,issue,entry):
     stage=needed_stage(state,issue,entry)
     if not stage:
         return None
+    # One counting rule, the one dispatch admits a turn by (dispatch.turn_closes). A last turn recorded as exhausted
+    # closes the stage only until turns are given: a ruling or a moved head that gave them must find the stage open.
+    from .dispatch import turn_closes
     history=state.get("stages",{}).get(f"{issue}/{stage}",[])
-    spent=bool(history) and state["actions"][history[-1]].get("disposition")=="exhausted"
+    spent=bool(history) and turn_closes(state,entry.get("registration",{}),state["actions"][history[-1]])
     return stage if spent or referred(state,issue,entry,stage) or exhausted_stages(state,entry.get("registration",{}),issue,[stage]) else None
 
 
