@@ -80,7 +80,7 @@ def graphql(argv):
             pageInfo=dict(hasNextPage=False, endCursor=None), nodes=[]))))))
     if "rateLimit{remaining}" in query:
         reply(dict(data=dict(rateLimit=dict(remaining=5000))))
-    if "pullRequests" in query and "repository" in query and "$owner" in query and "$name" in query:
+    if "pullRequests" in query and "repository" in query and "$owner" in query and ("$name" in query or "$repo" in query):
         reply(dict(data=dict(repository=dict(pullRequests=dict(totalCount=0, nodes=[], pageInfo=dict(hasNextPage=False, endCursor=None))))))
     if "projectItems(first:100,after:$cursor)" in query:
         row = issue(int(given["issue"]))
