@@ -1,6 +1,9 @@
+import tempfile
 import threading
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
+import unittest.mock
 from unittest.mock import Mock
 
 from kit.runtime import broker_cli
@@ -105,3 +108,65 @@ class ReleaseRestart(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ServingThroughARestartWait(unittest.TestCase):
+    """A release installed while the train verifies its build: the broker serves on until that step ends."""
+
+    def serving(self, root, now):
+        manifest = Path(root) / "release-manifest.json"
+        manifest.write_text("one")
+        polled = []
+        fake = object.__new__(broker_cli.ServeServices)
+        for name in ("snapshot", "worker_image", "collector", "delivery_watch", "director_channel", "publications", "owner_stops",
+                     "question_holds", "debts", "adjudicator", "promotions", "assemblies", "scheduled_reviews", "context",
+                     "tab_names", "places", "cleanup"):
+            setattr(fake, name, SimpleNamespace(poll=lambda name=name: polled.append(name), future=None))
+        fake.release = broker_cli.ReleaseWatch(manifest, clock=lambda: now[0], interval=5)
+        build = dict(job="train-build", state="open", candidates=[123], next="verify-build")
+        fake.watch_release(SimpleNamespace(read=lambda: (1, dict(jobs=dict(build=build)))))
+        return fake, manifest, polled
+
+    def test_receipts_and_selection_go_on_while_a_build_is_verified_and_the_broker_restarts_when_it_ends(self):
+        now, said = [0.0], []
+        with tempfile.TemporaryDirectory() as root, unittest.mock.patch("sys.stderr", SimpleNamespace(
+                write=lambda text: said.append(text) if text.strip() else None, flush=lambda: None)):
+            fake, manifest, polled = self.serving(root, now)
+            fake.assemblies.future = Mock(done=Mock(return_value=False))  # the verify-build container is running
+            manifest.write_text("two")
+            for second in range(6, 190, 6):  # three minutes of passes after the install
+                now[0] = second
+                fake.poll()
+            # every pass collected receipts and ran the Director's pass (selection, dispatch, seats); nothing new was
+            # started on the train or published, and the wait was said once a minute
+            self.assertEqual((polled.count("collector"), polled.count("director_channel"), polled.count("adjudicator")), (31, 31, 31))
+            self.assertEqual([polled.count(name) for name in ("publications", "assemblies", "promotions")], [0, 0, 0])
+            self.assertEqual(len(said), 4)
+            self.assertRegex(said[0], r"^Process release changed: the restart on the new release waits for assemblies at verify-build, "
+                                      r"0 minute\(s\) so far\. Receipts, selection, dispatch and seats go on as usual; no new Task "
+                                      r"publication or train step is started\. The broker restarts the moment that step ends, and "
+                                      r"after 120 minutes at most$")
+            self.assertIn("3 minute(s) so far", said[3])
+            # the build ends: the next check restarts the broker on the new release
+            fake.assemblies.future.done.return_value = True
+            now[0] += 6
+            with self.assertRaises(SystemExit) as stopped:
+                fake.poll()
+            self.assertEqual((stopped.exception.code, said[-1]), (broker_cli.RELEASE_RELOAD_EXIT,
+                             "Process release changed; restarting the broker on the new release"))
+
+    def test_a_release_change_restarts_at_once_beside_a_step_that_may_be_left_and_after_the_longest_wait(self):
+        now = [0.0]
+        with tempfile.TemporaryDirectory() as root, unittest.mock.patch("sys.stderr"):
+            fake, manifest, polled = self.serving(root, now)
+            fake.adjudicator.future = Mock(done=Mock(return_value=False))  # a review: fenced by the journal, never waited for
+            manifest.write_text("two")
+            now[0] = 6
+            self.assertRaises(SystemExit, fake.poll)
+            fake, manifest, polled = self.serving(root, now)
+            fake.publications.future = Mock(done=Mock(return_value=False))
+            manifest.write_text("two")
+            now[0] = 12
+            fake.poll()
+            now[0] = 12 + broker_cli.UNCUT_WAIT
+            self.assertRaises(SystemExit, fake.poll)

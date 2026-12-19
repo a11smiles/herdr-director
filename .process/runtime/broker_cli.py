@@ -727,6 +727,9 @@ class ReleaseWatch:
         # The release this process runs is the one it loaded, which for an installed broker is a private snapshot.
         self.baseline = self.digest(self.manifest if manifest else loaded)
         self.next_check = clock() + interval
+        # What the restart must not cut off, in words, or None (set by the serving loop). While there is such a step
+        # the broker serves on and restarts the moment it ends.
+        self.defer, self.deferred, self.since, self.said_at = None, False, None, None
 
     def digest(self, path=None):
         try:
@@ -740,6 +743,19 @@ class ReleaseWatch:
         self.next_check = self.clock() + self.interval
         current = self.digest()
         if current is not None and current != self.baseline:
+            now = self.clock()
+            self.since = now if self.since is None else self.since
+            waits = self.defer() if self.defer else None
+            if waits and now - self.since < UNCUT_WAIT:
+                # Leaving now would stop every service for as long as that step runs. The broker serves on instead.
+                self.deferred = True
+                if self.said_at is None or now - self.said_at >= 60:
+                    self.said_at = now
+                    print(f"Process release changed: the restart on the new release waits for {waits}, "
+                          f"{int(now - self.since)//60} minute(s) so far. Receipts, selection, dispatch and seats go on as "
+                          "usual; no new Task publication or train step is started. The broker restarts the moment that "
+                          f"step ends, and after {int(UNCUT_WAIT)//60} minutes at most", file=sys.stderr, flush=True)
+                return
             print("Process release changed; restarting the broker on the new release", file=sys.stderr, flush=True)
             raise SystemExit(RELEASE_RELOAD_EXIT)
 
@@ -831,6 +847,7 @@ class ServeServices:
         self.scheduled_reviews = ScheduledReview(cfg,store,train_enabled,launch=launch_hourly,publish=publish_hourly)
         self.adjudicator = ReviewService(cfg,store,rt.trust,rt.dispatch_on)
         self.release = ReleaseWatch()
+        self.watch_release(store)
         self.snapshot = SnapshotWatch()
         from .worker_tools import WorkerImageWatch
         self.worker_image = WorkerImageWatch(cfg,config,reload_exit=RELEASE_RELOAD_EXIT)
@@ -849,6 +866,11 @@ class ServeServices:
         from .temp_cleanup import Sweeper
         self.cleanup = Sweeper(cfg,store)
 
+    def watch_release(self, store):
+        """A new release restarts the broker at once unless a Task publication or a train step that runs a container
+        is in flight: then the restart waits for that step while every other service is served as usual."""
+        self.release.defer = lambda: uncut_now(self, lambda: train_steps(store))
+
     def poll(self):
         self.snapshot.poll()
         self.release.poll()
@@ -856,13 +878,17 @@ class ServeServices:
         self.collector.poll()
         self.delivery_watch.poll()
         self.director_channel.poll()
-        self.publications.poll()
+        # A restart that waits for a publication or a train step starts no new one: it leaves when that one ends.
+        waiting = self.release.deferred is True
+        if not waiting:
+            self.publications.poll()
         self.owner_stops.poll()
         self.question_holds.poll()
         self.debts.poll()
         self.adjudicator.poll()
-        self.promotions.poll()
-        self.assemblies.poll()
+        if not waiting:
+            self.promotions.poll()
+            self.assemblies.poll()
         self.scheduled_reviews.poll()
         self.context.poll()
         self.tab_names.poll()
@@ -927,6 +953,23 @@ def train_steps(store):
     return found
 
 
+def uncut(still, at, unknown=False):
+    """The services among `still` whose step in flight a restart never cuts off: a Task publication, and a train
+    step that runs a container (or one the journal does not name)."""
+    return [name for name in still if name in UNCUT_SERVICES
+            or (name in TRAIN_SERVICES and (unknown or (at or {}).get(name) in HEAVY_STEPS))]
+
+
+def uncut_now(services, steps):
+    """Those steps in words, each train service with the step it is at, or None when a restart cuts nothing off."""
+    still = [name for name in in_flight(services) if name in UNCUT_SERVICES or name in TRAIN_SERVICES]
+    if not still:
+        return None
+    at = steps() if any(name in TRAIN_SERVICES for name in still) else {}
+    held = uncut(still, at, at is None)
+    return ", ".join(f"{name} at {at[name]}" if (at or {}).get(name) else name for name in held) or None
+
+
 def restart_on_release(services, *, wait=RELOAD_WAIT, uncut_wait=UNCUT_WAIT, steps=None, out=None, leave=os._exit,
                        clock=time.monotonic):
     """Close the services for a restart on a new release. Every close waits for the step its service has in flight,
@@ -950,8 +993,7 @@ def restart_on_release(services, *, wait=RELOAD_WAIT, uncut_wait=UNCUT_WAIT, ste
     at = steps() if steps and any(name in TRAIN_SERVICES for name in still) else {}
     unknown, at = at is None, at or {}
     label = lambda name: f"{name} at {at[name]}" if at.get(name) else name
-    held = [name for name in still if name in UNCUT_SERVICES
-            or (name in TRAIN_SERVICES and (unknown or at.get(name) in HEAVY_STEPS))]
+    held = uncut(still, at, unknown)
     if held:
         say(f"Restart on the new release waits for {', '.join(label(name) for name in held)}, {int(clock()-began)} seconds so "
             "far: a Task publication is not cut off, and a build or matrix run would go on beside the one the new broker "
