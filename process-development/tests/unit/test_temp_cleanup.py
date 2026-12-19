@@ -79,6 +79,21 @@ class TempFolderTests(Case):
         self.sweep()
         self.assertFalse((self.root / "process-owners").exists())
 
+    def test_the_tree_of_a_test_run_under_way_is_never_taken(self):
+        hour = 3600
+        deep = self.folder("process-tests-deep", 5 * hour, files=("kit/x", "home/.process/state/journal"))
+        os.utime(deep / "home/.process/state/journal", (NOW - 600, NOW - 600))
+        os.utime(deep / "home/.process/state", (NOW - 600, NOW - 600))
+        self.folder("process-tests-p41-young", hour - 60)
+        self.folder("process-tests-p41-ended", hour + 60)
+        self.folder("process-tests-used", 9 * hour)
+        self.folder("process-tests-idle", 2 * hour + 60)
+        live = {43: (BEGUN, "python -m unittest discover -s tests/unit HOME=" + str(self.root / "process-tests-used/home") + " TMPDIR=/x/pt-1")}
+        removed, kept = self.sweep(live)
+        self.assertEqual(removed, ["process-tests-idle", "process-tests-p41-ended"])
+        self.assertEqual(kept, {"process-tests-deep": "changed 10 minutes ago", "process-tests-p41-young": "changed 59 minutes ago",
+                                "process-tests-used": "a live process or container uses it"})
+
     def test_a_worker_home_keeps_its_transcript_and_stays_while_its_container_runs(self):
         home = self.folder("process-hosted-one", 3 * 3600, files=("cid", ".claude/projects/-tmp-session/abc.jsonl", ".claude/plugins/big"))
         (home / "cid").write_text("c1\n")
@@ -194,32 +209,81 @@ class StateTests(Case):
         self.assertEqual(tc.sweep_turns(self.root, "p-", state, now=NOW, measure=lambda path: 3), [(ident, 3)])
         self.assertFalse((area / "checkout").exists())
 
-    def test_only_exited_containers_and_volumes_of_this_kit_are_removed(self):
-        workers = self.root.parent / "state/workers"
-        listing = "@@process-row@@".join("\t".join(row) for row in (
-            ("c-run", "running", '{"process.kit":"1"}', str(self.root / "process-hosted-live") + "\n"),
-            ("c-label", "exited", '{"process.kit":"1"}', ""),
-            ("c-build", "exited", "{}", "/private" + str(self.root / "process-build-x/tree") + "\n" if str(self.root).startswith("/var/") else str(self.root / "process-build-x/tree") + "\n"),
-            ("c-turn", "exited", "null", str(workers / "p-aaa/checkout") + "\n"),
-            ("c-sql", "exited", '{"multipli.fixture":"repos"}', "/Users/x/data\n"),
-            ("c-other", "exited", "{}", str(self.root / "multipli-local-web-state-1") + "\n")))
+    def test_a_turn_that_left_commits_nobody_has_keeps_its_tree_for_a_week(self):
+        start, other = "1" * 40, "2" * 40
+        rows = dict(same=("3" * 64, "ref: refs/heads/issue-5\n", start, 3600), moved=("4" * 64, "ref: refs/heads/issue-5\n", other, 3600),
+                    packed=("5" * 64, "ref: refs/heads/packed\n", None, 3600), detached=("6" * 64, other + "\n", None, 3600),
+                    week=("a" * 64, "ref: refs/heads/issue-5\n", other, 8 * 86400))
+        actions = {}
+        for name, (ident, head, branch, age) in rows.items():
+            store = self.area(ident, age=age) / "checkout/.git"
+            (store / "refs/heads").mkdir(parents=True)
+            (store / "HEAD").write_text(head)
+            if branch:
+                (store / "refs/heads/issue-5").write_text(branch + "\n")
+            (store / "packed-refs").write_text("# pack-refs with: peeled\n" + start + " refs/heads/packed\n")
+            actions[ident] = dict(id=ident, issue=5, stage="development", status="settled", disposition="referred-to-owner",
+                                  repairPr=9, inputHead=start, settledAt=NOW - age)
+        state = dict(tasks={}, actions=actions)
+        removed = [ident for ident, _ in tc.sweep_turns(self.root, "p-", state, now=NOW, measure=lambda path: 3)]
+        self.assertEqual(removed, sorted(rows[name][0] for name in ("same", "packed", "week")))
+        for name in ("moved", "detached"):
+            self.assertTrue((self.root / ("p-" + rows[name][0]) / "checkout/.git/HEAD").is_file(), name)
+        # once its commits were looked at and kept, or it delivered a head, the tree goes like any other
+        actions[rows["moved"][0]]["workChecked"] = True
+        actions[rows["detached"][0]]["head"] = other
+        self.assertEqual(len(tc.sweep_turns(self.root, "p-", state, now=NOW, measure=lambda path: 3)), 2)
+
+    def containers(self, rows):
+        def at(age):
+            return "0001-01-01T00:00:00Z" if age is None else time.strftime("%Y-%m-%dT%H:%M:%S.000000000Z", time.gmtime(NOW - age))
+        listing = "@@process-row@@".join("\t".join((name, status, labels, at(made) + " " + at(ended), "".join(mount + "\n" for mount in mounts)))
+                                         for name, status, labels, made, ended, mounts in rows)
         calls = []
         def run(argv, **more):
             calls.append(argv[1:])
-            out = {"ps": "c-run c-label c-build c-turn c-sql c-other", "inspect": listing, "volume": "v1\n" if argv[2] == "ls" else ""}.get(argv[1], "")
+            out = {"ps": " ".join(row[0] for row in rows), "inspect": listing, "volume": "v1\n" if argv[2] == "ls" else ""}.get(argv[1], "")
             return SimpleNamespace(returncode=0, stdout=out)
+        return run, calls
+
+    def test_only_exited_containers_and_volumes_of_this_broker_are_removed(self):
+        workers = self.root.parent / "state/workers"
+        build = str(self.root / "process-build-x/tree")
+        kit, mine, theirs = '{"process.kit":"1"}', '{"process.kit":"1","process.worker.project":"o/r"}', '{"process.kit":"1","process.project":"other/project"}'
+        day, pass_, minute = 86400, 11 * 60, 60
+        run, calls = self.containers((
+            ("c-run", "running", kit, day, None, [str(self.root / "process-hosted-live")]),
+            ("c-label", "exited", kit, day, 31 * 60, []),
+            ("c-label-new", "exited", kit, day, 29 * 60, []),
+            ("c-build", "exited", "{}", day, pass_, ["/private" + build if build.startswith("/var/") else build]),
+            ("c-turn", "exited", "null", day, pass_, [str(workers / "p-aaa/checkout")]),
+            ("c-turn-new", "exited", "null", day, minute, [str(workers / "p-bbb/checkout")]),
+            ("c-made", "created", kit, 2 * minute, None, [str(workers / "p-ccc/checkout")]),
+            ("c-made-old", "created", kit, 31 * 60, None, [str(workers / "p-ddd/checkout")]),
+            ("c-mine", "exited", mine, day, pass_, ["/elsewhere/checkout"]),
+            ("c-test-run", "exited", kit, day, day, ["/private/tmp/run/pt-abc/process-scratch-p7-x/checkout"]),
+            ("c-theirs", "exited", theirs, day, day, []),
+            ("c-sql", "exited", '{"multipli.fixture":"repos"}', day, day, ["/Users/x/data"]),
+            ("c-other", "exited", "{}", day, day, [str(self.root / "multipli-local-web-state-1")])))
         with patch.object(tc.shutil, "which", return_value="docker"):
             running, mounts, exited = tc.containers(run=run)
-            self.assertEqual((running, "process-hosted-live" in mounts, sorted(exited)), ({"c-run"}, True, ["c-build", "c-label", "c-other", "c-sql", "c-turn"]))
+            self.assertEqual((running, "process-hosted-live" in mounts, len(exited)), ({"c-run"}, True, 12))
             del calls[:]
-            self.assertEqual(tc.sweep_containers([self.root, workers], dry=True, docker=(running, mounts, exited), run=run),
-                             ["c-build", "c-label", "c-turn", "v1"])
+            ours = ["c-build", "c-label", "c-made-old", "c-mine", "c-turn"]
+            self.assertEqual(tc.sweep_containers([self.root, workers], project="o/r", dry=True, docker=(running, mounts, exited), run=run, now=NOW),
+                             ours + ["v1"])
             self.assertEqual([call[0] for call in calls], ["volume"])
-            tc.sweep_containers([self.root, workers], docker=(running, mounts, exited), run=run)
-        self.assertIn(["rm", "-v", "c-build", "c-label", "c-turn"], calls)
-        self.assertIn(["volume", "rm", "v1"], calls)
-        self.assertEqual(calls[-2][:6], ["volume", "ls", "-q", "--filter", "dangling=true", "--filter"])
-        self.assertEqual(calls[-2][6], "label=process.kit=1")
+            tc.sweep_containers([self.root, workers], project="o/r", docker=(running, mounts, exited), run=run, now=NOW)
+            self.assertIn(["rm", "-v", *ours], calls)
+            self.assertIn(["volume", "rm", "v1"], calls)
+            # only an unused volume that names this broker's project is asked for
+            self.assertEqual(calls[-2], ["volume", "ls", "-q", "--filter", "dangling=true", "--filter", "label=process.kit=1",
+                                         "--filter", "label=process.project=o/r"])
+            del calls[:]
+            # a sweep that knows no project takes no volume, and no container that only names one
+            self.assertEqual(tc.sweep_containers([self.root, workers], docker=(running, mounts, exited), run=run, now=NOW),
+                             ["c-build", "c-label", "c-made-old", "c-turn"])
+            self.assertEqual([call[0] for call in calls], ["rm"])
 
     def test_the_broker_sweeps_at_start_and_every_ten_minutes_and_logs_only_what_it_removed(self):
         clock, passes = [100.0], []
