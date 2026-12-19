@@ -1,6 +1,7 @@
 """Liveness cases for strands the gate audit named: each runs the process's own code pass after pass with nobody
 acting and fails while the Task (or what it waits on) can never move."""
 import contextlib
+import io
 from contextlib import nullcontext
 from copy import deepcopy
 import hashlib
@@ -1307,6 +1308,91 @@ class ProductQuestionTheGovernorRaisedOnAStop(unittest.TestCase):
         self.assertIn("- Parent: #9\n- Status: Asked", body)
         row = self.store.state["productQuestions"][self.identity]
         self.assertEqual((row["status"], row["number"], row["parent"]), ("filed", 55, 9))
+
+    def test_it_is_reserved_and_created_once_while_other_writers_keep_moving_the_journal(self):
+        """As it stood after the body was completed: the placement check ran between each journal read and its write,
+        the journal moved every few seconds, and eight reservations in a row were refused as out of date. Nothing was
+        created and the pass ended on "Question filing needs journal reconciliation"."""
+        from kit.runtime import product_questions
+        from kit.runtime.dispatch import Refused
+        hosted, visible, created, checked = [], [], [], []
+
+        def moved(*_args, **_kw):
+            # Another writer of this host lands while the slow measurement runs.
+            self.store.tip += 1
+
+        def prepare(*_args, **_kw):
+            moved()
+            return 7, {}
+
+        def create(binding, parent, fields, body, *, kind):
+            created.append(parent)
+            hosted.append(dict(number=31, body=body, type=dict(name=kind), user=dict(id=7)))
+
+        def read(args):
+            return [list(visible)] if "--paginate" in args else self.parent
+
+        def write(binding, identity, spec, kind, parent, row):
+            self.writer(checked)(binding, identity, spec, kind, parent, row)   # the real writer, creating nothing
+            self.store.state["filedProductQuestions"].clear()
+            return product_questions.open_question(self.cfg, self.store, binding, identity, spec, lambda: True, read=read,
+                                                   prepare=prepare, send=create, placement=moved)["number"]
+
+        def advance():
+            product_questions.advance_question_filing(self.cfg, self.store, self.binding, self.identity, lambda: True, write, read=read)
+        # The create lands; the host does not list it yet. The pass ends there and nothing is created again.
+        with self.assertRaisesRegex(Refused, "awaits a unique hosted receipt"):
+            advance()
+        self.assertEqual(created, [9])
+        reserved = dict(self.store.state["filedProductQuestions"])
+        write = lambda binding, identity, spec, kind, parent, row: product_questions.open_question(
+            self.cfg, self.store, binding, identity, spec, lambda: True, read=read, prepare=prepare, send=create, placement=moved)["number"]
+        visible.extend(hosted)
+        advance()
+        self.assertEqual(created, [9])
+        self.assertEqual(list(self.store.state["filedProductQuestions"]), list(reserved))
+        row = self.store.state["productQuestions"][self.identity]
+        self.assertEqual((row["status"], row["number"], row["parent"]), ("filed", 31, 9))
+
+    def test_a_reserved_question_whose_create_never_landed_is_sent_again_under_the_same_token(self):
+        """A reservation is in the journal and the create failed outright: no issue carries its token. Every later
+        pass used to refuse with "awaits a unique hosted receipt" and never send again."""
+        from kit.runtime import product_questions
+        from kit.runtime.dispatch import Refused
+        visible, bodies, said = [], [], io.StringIO()
+
+        def create(binding, parent, fields, body, *, kind):
+            bodies.append(body)
+            if len(bodies) == 1:
+                raise Refused("Task creation needs hosted readback")
+
+        def read(args):
+            return [list(visible)] if "--paginate" in args else self.parent
+
+        def write(binding, identity, spec, kind, parent, row):
+            return product_questions.open_question(self.cfg, self.store, binding, identity, spec, lambda: True, read=read,
+                                                   prepare=lambda *a, **k: (7, {}), send=create, placement=lambda *a: None)["number"]
+
+        def advance():
+            with contextlib.redirect_stderr(said):
+                product_questions.advance_question_filing(self.cfg, self.store, self.binding, self.identity, lambda: True, write, read=read)
+        with self.assertRaisesRegex(Refused, "needs hosted readback"):
+            advance()
+        for _ in range(product_questions.RESEND_AFTER - 1):
+            with self.assertRaisesRegex(Refused, "awaits a unique hosted receipt"):
+                advance()
+            self.assertEqual(len(bodies), 1)
+        # The third look-up finds none: the create goes again, with the token it was reserved under.
+        with self.assertRaisesRegex(Refused, "awaits a unique hosted receipt"):
+            advance()
+        self.assertEqual((len(bodies), bodies[0]), (2, bodies[1]))
+        # Both creates turn out to have landed. The first is the Question; the second is said once and left alone.
+        visible.extend(dict(number=n, body=bodies[0], type=dict(name="Question"), user=dict(id=7)) for n in (32, 31))
+        advance()
+        advance()
+        row = self.store.state["productQuestions"][self.identity]
+        self.assertEqual((len(bodies), row["status"], row["number"]), (2, "filed", 31))
+        self.assertEqual(said.getvalue().count("#32 carry the same filing and are left for the owner to close"), 1)
 
     def test_a_refusal_for_its_arguments_is_said_once_with_the_writers_reason_and_not_sent_again_each_pass(self):
         from kit.runtime import debt_filing, product_questions
