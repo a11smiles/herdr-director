@@ -108,14 +108,27 @@ class TaskStopTests(unittest.TestCase):
         now = 20
         for count in range(2, stop_rulings.CASES + 1):
             now += stop_rulings.RETRY
-            choice = HOLD if count % 2 else RESUME_TURNS
-            self.assertEqual(len(ruled(cfg, store, choice, indeterminate=choice != HOLD, now=now)), 1)
+            self.assertEqual(len(ruled(cfg, store, RESUME_TURNS, indeterminate=True, now=now)), 1)
         own = task()["ownerDecision"]
         self.assertEqual((own["defect"], own["ask"], "noticed" in own, task()["stage"]), (True, False, False, "owner-decision"))
         self.assertEqual(ruled(cfg, store, RESUME_TURNS, now=now + 10 * stop_rulings.RETRY), [])
         self.assertTrue(stop_rulings.spent(task(), "stop/task/c1/"))
         self.assertFalse(stop_rulings.spent(task(), "stop/task/another/"), "a later stop has its own bound")
         self.assertEqual(store.state.get("questions", {}), {})
+        with self.subTest("a hold, or a Governor with no turn left, ends the stop at that one case"):
+            for closing in (dict(choice=HOLD), dict(reason=stop_rulings.NO_TURNS)):
+                held_cfg, held = harness(self, stopped_task())
+                if "choice" in closing:
+                    self.assertEqual(len(ruled(held_cfg, held, HOLD)), 1)
+                else:
+                    state = held.state
+                    state["tasks"]["7"]["governorRulings"] = [dict(stage="stop", case="stop/task/c1/0", at=20, **closing)]
+                    state["tasks"]["7"]["ownerDecision"] = stop_rulings.task_stop(state, 7, state["tasks"]["7"], state["tasks"]["7"]["ownerDecision"], 20)
+                    held.state = state
+                own = held.state["tasks"]["7"]["ownerDecision"]
+                self.assertEqual((own["defect"], len(held.state["tasks"]["7"]["governorRulings"])), (True, 1))
+                self.assertIn("held it for process repair" if "choice" in closing else stop_rulings.NO_TURNS, own["reason"])
+                self.assertEqual(ruled(held_cfg, held, RESUME_TURNS, now=20 + 10 * stop_rulings.RETRY), [])
         with self.subTest("a park an earlier release asked the owner about is withdrawn for the Governor"):
             state = stopped_task()
             task = state["tasks"]["7"]
@@ -304,6 +317,44 @@ class ReleasedWorkTests(unittest.TestCase):
             state["actions"]["lead"].update(change)
             with self.assertRaisesRegex(Refused, "conflicting launch receipt"):
                 record_launch(state, "lead", 1, "t8")
+
+
+class GrantedTurnTests(unittest.TestCase):
+    def test_turns_given_after_an_exhausted_turn_open_the_stage_for_the_park_and_for_dispatch_alike(self):
+        from kit.runtime.dispatch import BudgetExhausted, reserve
+        store = MemoryStore()
+        state = spent_pr(store, disposition="exhausted")
+        state.update(project="r", epoch=1)
+        state["owner"]["terminal"] = "t1"
+        state["actions"]["qa4"]["criteria"] = ["AC1"]
+        cfg, _ = harness(self, state)
+        with self.assertRaises(BudgetExhausted):
+            reserve(copy.deepcopy(state), 7, "qa", "existing-pr-qa/next", 1, existing_qa=HEAD)
+        self.assertTrue(park(cfg, store))
+        ruled(cfg, store, RESUME_TURNS, closure="Judge only the written criteria.")
+        entry = store.state["migrationInventory"]["7"]
+        self.assertEqual((entry.get("ownerDecision"), entry["ownerTurns"]), (None, dict(qa=stop_rulings.GRANT)))
+        self.assertFalse(park(cfg, store, clock=30), "the turn that used the budget no longer closes the stage")
+        self.assertNotIn("ownerDecision", store.state["migrationInventory"]["7"])
+        turn = reserve(store.state, 7, "qa", "existing-pr-qa/next", 1, existing_qa=HEAD)
+        self.assertEqual((turn["ordinal"], turn["status"]), (6, "reserved"))
+
+    def test_a_stop_that_comes_back_with_no_turn_run_since_its_ruling_is_a_defect_and_gets_no_second_case(self):
+        cfg, store = referred_pr(self)
+        ruled(cfg, store, RESUME_TURNS)
+        state = store.state
+        entry = state["migrationInventory"]["7"]
+        self.assertEqual(entry["governorRulings"][0]["ran"], stop_rulings.ran(state, 7))
+        asked = dict(pr=81, head=HEAD, stage="development", reason="the development turn budget is used up")
+        own = stop_rulings.entry_stop(state, 7, entry, asked, 50)
+        self.assertEqual((own["defect"], own["reason"]),
+                         (True, "the development turn budget is used up, and the Governor's ruling resume-with-turns produced no turn"))
+        entry["ownerDecision"] = own
+        self.assertEqual(ruled(cfg, store, RESUME_TURNS, now=9000), [], "no case is opened for the unchanged state")
+        state = store.state
+        state["actions"]["more"] = dict(id="more", issue=7, stage="development", status="settled", disposition="revision-required", epoch=1)
+        again = stop_rulings.entry_stop(state, 7, state["migrationInventory"]["7"], asked, 60)
+        self.assertNotIn("defect", again)
 
 
 class EvidenceTests(unittest.TestCase):

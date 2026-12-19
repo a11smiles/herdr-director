@@ -54,13 +54,43 @@ def task_stop(state,issue,task,own,now):
     count=len(rows(task))
     receipt=hashlib.sha256(canonical([state["project"],issue,"governor-stop",asked,count])).hexdigest()
     kept={key:own[key] for key in ("stage","resume","correction","head") if key in own}
-    over=spent(task,f"stop/task/{asked}/")
+    ruled=unmoved(state,issue,task,f"stop/task/{asked}/") or closed_case(task,f"stop/task/{asked}/")
+    over=spent(task,f"stop/task/{asked}/") or bool(ruled)
     told={} if over or not own.get("noticed") else dict(noticed=True)
     return dict(kept,receipt=receipt,asked=asked,stopped=own.get("stopped") or own["reason"],at=now,ask=False,governor=STOP,
-                **told,**stop_reason(own.get("stopped") or own["reason"],over,count))
+                **told,**stop_reason(own.get("stopped") or own["reason"],over,count,ruled))
 
 
-def stop_reason(stopped,defect,count):
+def ran(state,issue):
+    """How many turns of the issue's own work have settled: what tells one state of a stop from the next."""
+    return sum(1 for row in state.get("actions",{}).values()
+               if row.get("issue")==issue and row.get("stage") in STAGES and row.get("status")=="settled")
+
+
+def unmoved(state,issue,record,stop):
+    """The ruling on this stop that gave it a way on after which no turn ran, or None. The same state gets no
+    second case: a ruling the process did not carry out is the process's defect, not a new question."""
+    done=[row for row in rows(record) if str(row.get("case","")).startswith(stop) and row.get("choice") in (RESUME_TURNS,DISMISS)]
+    return done[-1] if done and done[-1].get("ran")==ran(state,issue) else None
+
+
+NO_TURNS="the Governor's own turns for this Task are used up"
+
+
+def closed_case(record,stop):
+    """The last case on this stop when it ends the matter for the Governor, or None: it held the stop for process
+    repair, or it has no turn left to rule with. Asking again in the same state would only repeat that."""
+    done=[row for row in rows(record) if str(row.get("case","")).startswith(stop)]
+    return done[-1] if done and (done[-1].get("choice")==HOLD or done[-1].get("reason")==NO_TURNS) else None
+
+
+def stop_reason(stopped,defect,count,ruled=None):
+    if ruled and ruled.get("choice")==HOLD:
+        return dict(reason=f"{stopped}, and the Governor held it for process repair",defect=True)
+    if ruled and not ruled.get("choice"):
+        return dict(reason=f"{stopped}, and {NO_TURNS}",defect=True)
+    if ruled:
+        return dict(reason=f"{stopped}, and the Governor's ruling {ruled['choice']} produced no turn",defect=True)
     if defect:
         return dict(reason=f"{stopped}, and {count} Governor cases did not move it",defect=True)
     return dict(reason=f"{stopped}, and the Governor decides how it goes on")
@@ -70,9 +100,10 @@ def entry_stop(state,issue,entry,own,now):
     """The same for an existing pull request. A new `at` makes an Alert that asked about the park stale."""
     kept={key:own[key] for key in ("pr","head","stage","rejection") if key in own}
     stopped=own.get("stopped") or own["reason"]
-    over=spent(entry,f"stop/pr/{own['pr']}-{own['head']}/")
+    ruled=unmoved(state,issue,entry,f"stop/pr/{own['pr']}-{own['head']}/") or closed_case(entry,f"stop/pr/{own['pr']}-{own['head']}/")
+    over=spent(entry,f"stop/pr/{own['pr']}-{own['head']}/") or bool(ruled)
     told={} if over else {key:own[key] for key in ("noticed","quiet") if key in own}
-    return dict(kept,stopped=stopped,at=now,governor=STOP,**told,**stop_reason(stopped,over,len(rows(entry))))
+    return dict(kept,stopped=stopped,at=now,governor=STOP,**told,**stop_reason(stopped,over,len(rows(entry)),ruled))
 
 
 def review_loop(state,issue,task):
@@ -263,7 +294,7 @@ def apply_task(cfg,store,epoch,issue,packet,result,now,*,parent=None):
         if (task.get("stage")!="owner-decision" or own.get("governor")!=STOP or own.get("defect") or own.get("productQuestion")
                 or packet["action"]!=f"stop/task/{own['asked']}/{len(rows(task))}"):
             return None
-        row=ruling_row(packet,result,now)
+        row=dict(ruling_row(packet,result,now),ran=ran(state,issue))
         if row.get("choice")==PRODUCT and parent is None:
             row=dict(stage=STOP,case=packet["action"],at=now,reason="the Task's parent could not be read to file the product Question")
         task.setdefault("governorRulings",[]).append(row)
@@ -317,7 +348,7 @@ def apply_entry(cfg,store,epoch,issue,packet,result,now,*,debt=None):
                 or (own.get("pr"),own.get("head"))!=(entry.get("pr"),entry.get("head"))
                 or packet["action"]!=f"stop/pr/{own['pr']}-{own['head']}/{len(rows(entry))}"):
             return None
-        row=ruling_row(packet,result,now)
+        row=dict(ruling_row(packet,result,now),ran=ran(state,issue))
         parent=(entry.get("row") or {}).get("parent")
         if row.get("choice")==PRODUCT and type(parent) is not int:
             row=dict(stage=STOP,case=packet["action"],at=now,reason="the Task has no recorded parent to file the product Question under")
@@ -391,7 +422,7 @@ def decide(cfg,store,state,authority,evaluate,target,packet):
     try:
         return decide_case(store,cfg["machine"],state["epoch"],packet,authority,cfg["governorEvidence"],evaluate,target=target)
     except BudgetExhausted:
-        return dict(route="owner",reason="the Governor's own turns for this Task are used up")
+        return dict(route="owner",reason=NO_TURNS)
 
 
 def said(key,row):
