@@ -17,7 +17,7 @@ from kit.runtime import metadata_owners
 
 SCRIPT = Path(list(kit.__path__)[0]) / "scripts" / "pr-metadata.py"
 # The functions that word a refusal of a Task pull request's block, and the constants two of them return.
-REFUSING = {"block_failures", "lane_failures", "blocks", "check_description", "validate"}
+REFUSING = {"block_failures", "compliance_failures", "lane_failures", "blocks", "check_description", "validate"}
 CONSTANTS = {"UNKNOWN_LANE", "LOWER_LANE"}
 # Wordings in those functions that are no refusal: a warning, and the two report headings.
 OTHER = ("warning: ", "pr-metadata: #%d's pr-metadata block is ")
@@ -128,6 +128,8 @@ def defects():
         "confidence-above-ceiling": [("C4 over C3", change("assessments.confidence.level", "C4"), {})],
         "band-differs": [("50-74%", change("attribution.contributionBand", "50-74%"), {})],
         "assessor-unnamed": [("nobody", change("assessments.risk.assessor", "nobody"), {})],
+        "confidence-unknown": [("nobody assessed it", change("assessments.confidence.level", "unknown"), {})],
+        "band-unknown": [("a block written before its notes", change("attribution.contributionBand", "unknown"), {})],
         "lane-unknown": [("no Lane line", body_of(block(), lane=""), {})],
         "lane-below-risk": [("Trivial under R1", body_of(block(), lane="Lane: Trivial\n\n"), lower)],
     }

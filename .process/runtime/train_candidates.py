@@ -107,9 +107,11 @@ OWED_SAID = {}
 
 
 def security_owed(binding,rows,*,run=None,checkout=None):
-    """{pull request: reason} for each candidate whose block cannot validate on the default branch's head because its
-    risk level needs a security review made on that base. The train and its hosted validation would refuse it. A
-    validator that cannot be read finds nothing wrong, and other invalid blocks stay the metadata sweep's to repair."""
+    """{pull request: reason} for each candidate whose block does not validate on the default branch's head: its risk
+    level needs a security review made on that base, or the block is out of compliance in any other way the
+    validator words (no block, a field that says unknown, lines nobody is named for). A train merges nothing out
+    of compliance, and its hosted validation would refuse it. The security review is named first when it is owed. A
+    validator that cannot be read finds nothing wrong."""
     import subprocess
     from pathlib import Path
     from .metadata_assessment import SECURITY_OWED
@@ -123,8 +125,8 @@ def security_owed(binding,rows,*,run=None,checkout=None):
                 reply = (run or subprocess.run)([tool,str(number),"--notes-only","--expected-head",head,"--validate"],cwd=root,
                                                 env=dict(os.environ,PROCESS_PROJECT_ROOT=root),stdin=subprocess.DEVNULL,
                                                 capture_output=True,text=True,timeout=180)
-                line = next((row[2:] for row in (reply.stdout or "").splitlines()
-                             if row.startswith("- ") and SECURITY_OWED in row),None)
+                lines = [row[2:] for row in (reply.stdout or "").splitlines() if row.startswith("- ")]
+                line = next((row for row in lines if SECURITY_OWED in row),lines[0] if lines else None)
                 if reply.returncode==1 and line:
                     found[number] = line
     except (Refused,OSError,KeyError,TypeError,ValueError,subprocess.SubprocessError):
@@ -204,12 +206,17 @@ def train_inventory(binding,ready,*,read=query,comments=open_comments,metadata=s
         row = prs.pop(number,None)
         if row is None:
             continue
-        excluded.extend(dict(issue=issue,pr=number,head=row["head"],reason="security-review-not-on-base",detail=reason)
+        from .metadata_assessment import SECURITY_OWED
+        owes = SECURITY_OWED in reason
+        excluded.extend(dict(issue=issue,pr=number,head=row["head"],detail=reason,
+                             reason="security-review-not-on-base" if owes else "metadata-out-of-compliance")
                         for issue in row["issues"])
-        if OWED_SAID.get(number)!=row["head"]:
-            OWED_SAID[number] = row["head"]
-            print(f"PR #{number} is held out of the train at {row['head'][:12]}: {reason}; its security review is made "
-                  "again on the default branch's head",file=sys.stderr,flush=True)
+        if OWED_SAID.get(number)!=(row["head"],reason):
+            OWED_SAID[number] = (row["head"],reason)
+            print(f"PR #{number} is held out of the train at {row['head'][:12]}: {reason}; "
+                  +("its security review is made again on the default branch's head" if owes else
+                    "its metadata is out of compliance. The process fills the block from the journal, and what it "
+                    "cannot compute goes back to the stage that owns the field"),file=sys.stderr,flush=True)
     # An adopted pull request whose security review the hosted validator on the default branch cannot find would
     # fail the hosted validation of every train that carries it: it stays Ready and joins none until that copy is
     # the kit's (hosted_validator).

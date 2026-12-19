@@ -224,34 +224,43 @@ def witness_area(cfg, suffix):
 NOTE_HARNESS={"claude":"claude-code"}
 
 
-def developer_rounds(cfg, state, action, head):
-    """The developer turns of this Task as the journal records them, oldest first and this one last: for each the
-    head it delivered, who made it (the registered developer target, with the harness and model the turn was given)
-    and the turn as its session. The commits of a turn carry this as their attribution when no note names them."""
+def turn_record(cfg, row, delivered, since=None):
+    """One developer turn as an attribution record: the head it delivered, who made it (the registered developer
+    target, with the harness and model the turn was given) and the turn as its session."""
     import time
     target=dict((cfg.get("targets") or {}).get("development") or {})
-    def turn(row,delivered,since=None):
-        assigned=row.get("assignedAgent") or {}
-        harness=assigned.get("harness") or target.get("harness") or "unknown"
-        model=assigned.get("model") or (target.get("model") if harness==target.get("harness") else None) or "unknown"
-        began=row.get("acknowledgedAt") or row.get("reservedAt")
-        return dict(head=delivered,since=since,
-                    agent=dict(role=row.get("coachingRole") or target.get("role") or "developer",
-                               harness=NOTE_HARNESS.get(harness,harness),harnessVersion="unknown",model=model,effort=None),
-                    session=dict(id="process-turn-"+str(row.get("id"))[:16],activeSecondsAtCommit=None,
-                                 started=time.strftime("%Y-%m-%dT%H:%M:%SZ",time.gmtime(began)) if began else None))
-    rounds=[]
-    task=(state.get("tasks") or {}).get(str(action.get("issue"))) or {}
-    before=(task.get("started") or {}).get("head")
+    assigned=row.get("assignedAgent") or {}
+    harness=assigned.get("harness") or target.get("harness") or "unknown"
+    model=assigned.get("model") or (target.get("model") if harness==target.get("harness") else None) or "unknown"
+    began=row.get("acknowledgedAt") or row.get("reservedAt")
+    return dict(head=delivered,since=since,
+                agent=dict(role=row.get("coachingRole") or target.get("role") or "developer",
+                           harness=NOTE_HARNESS.get(harness,harness),harnessVersion="unknown",model=model,effort=None),
+                session=dict(id="process-turn-"+str(row.get("id"))[:16],activeSecondsAtCommit=None,
+                             started=time.strftime("%Y-%m-%dT%H:%M:%SZ",time.gmtime(began)) if began else None))
+
+
+def task_rounds(cfg, state, issue, start, *, skip=None):
+    """The approved developer turns of a Task as the journal records them, oldest first, each from the head the one
+    before it delivered (`start` for the first). The commits of a turn carry this as their attribution when no
+    note names them."""
+    rounds,before=[],start
     earlier=sorted((row for row in state.get("actions",{}).values()
-                    if row.get("issue")==action.get("issue") and row.get("stage")=="development" and row.get("id")!=action.get("id")
+                    if row.get("issue")==issue and row.get("stage")=="development" and row.get("id")!=skip
                     and row.get("status")=="settled" and row.get("disposition")=="approved" and row.get("head")),
                    key=lambda row:row.get("settledAt") or 0)
-    for row in earlier if before and not action.get("repairPr") else ():
+    for row in earlier if before else ():
         if row["head"]!=before:
-            rounds.append(turn(row,row["head"],before))
+            rounds.append(turn_record(cfg,row,row["head"],before))
             before=row["head"]
-    return [*rounds,turn(action,head)]
+    return rounds
+
+
+def developer_rounds(cfg, state, action, head):
+    """The developer turns of this Task, oldest first and this one last (task_rounds, turn_record)."""
+    task=(state.get("tasks") or {}).get(str(action.get("issue"))) or {}
+    before=None if action.get("repairPr") else (task.get("started") or {}).get("head")
+    return [*task_rounds(cfg,state,action.get("issue"),before,skip=action.get("id")),turn_record(cfg,action,head)]
 
 
 def verify_worker_head(cfg, area, state, action, head, attribution=None):

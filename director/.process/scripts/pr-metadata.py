@@ -1710,6 +1710,24 @@ def lane_failures(risk, computed):
     return []
 
 
+def compliance_failures(get, computed, settings):
+    """The fields that say unknown where a train needs the data: an unassessed confidence, unattributed lines."""
+    # Each value is one the rubric allows, and a train merges nothing out of compliance. An unknown risk level, an
+    # unnamed assessor, a missing or unreadable block and a security review that is owed are refused by the checks
+    # beside this one. A pull request that retains no line has nothing to attribute and stays valid.
+    lines = []
+    if get("assessments.confidence.level") == "unknown":
+        lines.append("assessments.confidence.level is unknown: nobody assessed the confidence of this head")
+    attribution = computed.get("attribution") or {}
+    now, total = attribution.get("contributionBand"), (attribution.get("retained") or {}).get("totalLines") or 0
+    if now == "unknown" and total:
+        lines.append("attribution.contributionBand is unknown: none of the %d retained lines is attributed to an agent "
+                     "or a person (no agent note names their commits)" % total)
+    elif get("attribution.contributionBand") == "unknown" and now not in (None, "unknown"):
+        lines.append("attribution.contributionBand is unknown: the notes at this head give %s" % now)
+    return lines
+
+
 def block_failures(value, computed, settings):
     """(failures, warnings) of a parsed block against the rubric and the computed evidence."""
     failures, warnings = [], []
@@ -1742,6 +1760,7 @@ def block_failures(value, computed, settings):
     if settings["enforceAttribution"] and get("attribution.contributionBand") not in (MISSING, band_now):
         failures.append("attribution.contributionBand %s differs from the computed %s"
                         % (json.dumps(get("attribution.contributionBand")), band_now))
+    failures += compliance_failures(get, computed, settings)
     failures += lane_failures(risk, computed)
     review = get("assessments.risk.securityReview")
     review = computed["confidence"]["securityReview"] if review == "completed" else review

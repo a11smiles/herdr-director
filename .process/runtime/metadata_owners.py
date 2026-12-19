@@ -41,7 +41,14 @@ KINDS = (
     ("lane-unknown", r"the lane is unknown: no Lane: line ", PROCESS),
     ("lane-below-risk", r"lane \S+ is below \S+, which risk \S+ requires", PROCESS),
     ("value-not-allowed", r"\S+ is .*, not one of ", PROCESS),
+    # Out of compliance: the data a train needs is not there. The process fills it from the journal (the recorded
+    # verdicts, the developer turns' notes); what it still cannot compute goes back to the stage that owns the field.
+    ("confidence-unknown", r"assessments\.confidence\.level is unknown: ", PROCESS),
+    ("band-unknown", r"attribution\.contributionBand is unknown: ", PROCESS),
 )
+# The stage that owns a field the process could not compute after BOUND passes: the member is returned to it.
+STAGES = {"confidence-unknown": "qa", "band-unknown": "development", "value-not-allowed": "conformance",
+          "assessor-unnamed": "conformance"}
 ROLES = {"security-review-owed": "security"}
 BOUND = 3
 SAID = {}
@@ -164,6 +171,17 @@ def settle(cfg, state, binding, preparation, previous, *, fence=lambda: None, re
             except (Refused, OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
                 outcome = "not rewritten (%s)" % (str(error)[:200] or fault(error))
             if passes >= BOUND:
+                stages = sorted({STAGES.get((kind(line) or ("",))[0]) for line in lines})
+                if len(stages) == 1 and stages[0]:
+                    # The process filled what it could and the field still has no data: its stage owes it.
+                    returned[str(member["pr"])] = dict(
+                        pr=member["pr"], issue=member["issue"], head=member["head"], owner=stages[0],
+                        message="its metadata is out of compliance and the process could not compute the field in %d "
+                                "passes: %s. This is %s's to supply; the pull request rides a train once its block "
+                                "validates" % (passes, "; ".join(lines)[:600], stages[0]))
+                    print("Train member PR #%d is kept off the train: %s; returned to %s" % (member["pr"], lines[0][:300], stages[0]),
+                          file=sys.stderr, flush=True)
+                    continue
                 held[str(member["pr"])] = dict(head=member["head"], owner=PROCESS, reason="; ".join(lines)[:600])
                 raise_defect(cfg, member, lines, passes)
                 continue
