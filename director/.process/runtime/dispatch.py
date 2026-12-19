@@ -39,9 +39,11 @@ def overturned_reviews(state,issue):
 
 
 def idle_closed(action):
-    """Whether this review turn was ended undelivered because its worker sat idle."""
-    return bool(action and action.get("status")=="settled" and action.get("disposition")=="interrupted"
-                and action.get("idleClosed") and action.get("stage") in ("plan","conformance","qa"))
+    """Whether this turn was ended undelivered because its worker sat idle: a review turn, or a stage a lead held
+    itself when its idle seat was given up."""
+    closed=(action or {}).get("idleClosed")
+    return bool(closed and action.get("status")=="settled" and action.get("disposition")=="interrupted"
+                and (action.get("stage") in ("plan","conformance","qa") or (isinstance(closed,dict) and closed.get("seatYielded"))))
 
 
 def outage_turns(state,issue,stage):

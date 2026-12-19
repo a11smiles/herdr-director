@@ -151,6 +151,8 @@ def assign(channel,issue,state):
                "the broker has not asked for. A product question a worker files stops this Task until the product owner "
                "answers it: never continue on its recommended default. When waiting for a worker, finish this response and stay available "
                "for the broker's resume message. Never declare a result for a specialist.")
+        from .seat_yield import brief_note
+        brief+=brief_note(live,issue)
         from .question_hold import answers_for
         for text in answers_for(cfg,live,issue):
             brief+="\nBinding owner instruction: "+text
@@ -943,6 +945,12 @@ def service_lead(channel,state,lead):
                 return
             if send_owed_dispatch(channel,area,state,lead):
                 return
+            from .seat_yield import yield_idle_seat
+            try:
+                if yield_idle_seat(channel,area,state,lead):
+                    return
+            except (OSError,RuntimeError,ValueError,KeyError,TypeError,subprocess.SubprocessError) as error:
+                print("Idle seat check pending",lead["id"],type(error).__name__,str(error)[:80],file=sys.stderr,flush=True)
             if remind_idle_lead(channel,area,state,lead):
                 print("Idle lead",lead["id"],"reminded",file=sys.stderr,flush=True)
         except (OSError,RuntimeError,ValueError,KeyError,TypeError,subprocess.SubprocessError) as error:

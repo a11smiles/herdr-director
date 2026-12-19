@@ -4,6 +4,7 @@ from .dispatch import Refused
 from .journal import Conflict
 from .herdr import address, director_checkout
 import secrets
+import time
 import json
 import subprocess
 
@@ -282,9 +283,12 @@ def teamed_issues(state):
     return issues
 
 
-def slot_queue(state):
-    """The Tasks released from a hold or a park that wait for a free team slot, longest wait first."""
+def slot_queue(state,now=None):
+    """The Tasks released from a hold or a park that wait for a free team slot, longest wait first. A Task that
+    yielded an idle seat a moment ago is not in the queue yet: the rest of the queue and selection go first."""
     from .owner_park import parked
+    from .seat_yield import resting
+    now=time.time() if now is None else now
     rows=[(not task.get("slotResumed"),task["slotWait"],int(key)) for key,task in state.get("tasks",{}).items()
           if task.get("slotWait") and task.get("stage") not in {"complete","done","owner-decision"}
           and key not in state.get("landedTasks",{})]
@@ -292,7 +296,7 @@ def slot_queue(state):
     rows+=[(not entry.get("slotResumed"),entry["slotWait"],int(key)) for key,entry in state.get("migrationInventory",{}).items()
            if entry.get("slotWait") and not parked(entry) and key not in state.get("tasks",{})
            and key not in state.get("landedTasks",{})]
-    return [issue for _,_,issue in sorted(rows)]
+    return [issue for _,_,issue in sorted(rows) if not resting(state,issue,now)]
 
 
 def seat_held(state,issue,terminals=()):
@@ -333,6 +337,9 @@ def require_slot(state,occupied,cap,issue=None,*,behalf=None):
     Task takes a slot that a released Task is waiting for. A Task that a held Task waits on comes before both: one
     slot is kept for it, and work done to make it startable (behalf) takes that slot too."""
     from .broker import CapacityFull
+    from .seat_yield import resting
+    if issue is not None and resting(state,issue,time.time()):
+        raise CapacityFull("project issue cap reached: the Task yielded an idle seat and the queue and selection go first")
     queue=slot_queue(state)
     free=cap-len(occupied)
     kept=kept_slots(state,set(occupied))
