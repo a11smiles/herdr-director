@@ -238,9 +238,19 @@ def delegate_security(channel,state,issue):
         if (not channel.enabled() or current["owner"]!=state["owner"] or current["epoch"]!=state["epoch"]
                 or current["tasks"].get(str(issue))!=task):
             raise Refused("published security assignment changed")
+    head=task["publication"]["head"]
+    before=set(state.get("stages",{}).get(f"{issue}/security",[]))
     run_task_security(cfg,channel.store,channel.broker.capacity,channel.enabled,project_binding(cfg["worktree"]),
                       state,issue,Path(cfg["witness"]).with_suffix(".pr-evidence"),fence)
-    return dict(issue=issue,stage="security",head=task["publication"]["head"])
+    result=dict(issue=issue,stage="security",head=head)
+    # The review it reserved is named in the answer: the process that sent this dispatch for an idle lead reads the
+    # turn from it, and without one it said "answered without a turn" of a review that was out.
+    _,current=channel.store.read()
+    turns=[key for key in (current or {}).get("stages",{}).get(f"{issue}/security",[])
+           if key not in before and (current["actions"].get(key) or {}).get("head")==head]
+    if turns:
+        result.update(id=turns[-1],sentNow=True)
+    return result
 
 
 def performs_in_lead(targets,stage,lane):
@@ -1259,7 +1269,7 @@ def send_owed_dispatch(channel,area,state,lead,*,clock=time.time,observe=launch_
     from .dispatch import unstarted
     store=getattr(channel,"store",None)
     sent=(store.read()[1]["actions"].get(turn) if store else None) or result
-    if sent.get("status")=="settled" and not unstarted(sent):
+    if sent.get("status")=="settled" and not unstarted(sent) and not result.get("sentNow"):
         # The answer is a turn that ended before this request: no worker was sent for it.
         unmoved[lead["id"]]=key
         print(f"Dispatch for #{issue} ({role}) sent by the process was answered with the turn {str(turn)[:12]}, which "

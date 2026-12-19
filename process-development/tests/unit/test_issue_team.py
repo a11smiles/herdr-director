@@ -708,6 +708,19 @@ class TeamMailboxTests(unittest.TestCase):
         with patch("kit.runtime.config.project_binding",return_value={}),patch("kit.runtime.reviewer_launch.run_task_security",security):
             with self.assertRaisesRegex(Refused,"assignment changed"):
                 delegate_security(self.channel,self.state,7)
+        # 16:06Z: the process sent the security review a seated lead owed, the review ran and passed, and the log
+        # said "answered without a turn (no next step)": the answer did not name the turn it had reserved.
+        self.state["stages"]["7/security"]=["old"]
+        self.state["actions"]["old"]=dict(id="old",issue=7,stage="security",head="g",status="settled")
+        def reserved(cfg,store,capacity,enabled,binding,state,issue,storage,fence):
+            live=dict(self.state,stages=dict(self.state["stages"],**{"7/security":["old","new"]}),
+                      actions=dict(self.state["actions"],new=dict(id="new",issue=7,stage="security",head="h",status="reserved")))
+            self.channel.store.read.return_value=(1,live)
+        with patch("kit.runtime.config.project_binding",return_value={}),patch("kit.runtime.reviewer_launch.run_task_security",reserved):
+            self.assertEqual(delegate_security(self.channel,self.state,7),dict(issue=7,stage="security",head="h",id="new",sentNow=True))
+        self.channel.store.read.return_value=(1,self.state)
+        with patch("kit.runtime.config.project_binding",return_value={}),patch("kit.runtime.reviewer_launch.run_task_security",lambda *a:None):
+            self.assertNotIn("id",delegate_security(self.channel,self.state,7),"a review that is already out or done reserves nothing")
 
     def test_a_returning_pr_awaiting_gates_hands_the_architect_its_completion_check(self):
         from kit.runtime.issue_team import team_status

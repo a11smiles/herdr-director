@@ -66,6 +66,17 @@ class OwedDispatchTests(unittest.TestCase):
             self.assertEqual([p["role"] for p in self.asked], ["qa-analyst", "developer"])
             self.assertNotEqual(self.asked[0]["nonce"], self.asked[1]["nonce"])
 
+        with self.subTest("the security review of a published head that finished within the request is a sent dispatch"):
+            self.channel.__dict__.pop("owedUnmoved", None)
+            done = dict(id="sec", issue=7, stage="security", status="settled", disposition="approved", acknowledgedAt=5, head="h" * 40)
+            self.channel.store = SimpleNamespace(read=lambda: (1, dict(self.state, actions=dict(self.state["actions"], sec=done))))
+            step = "dispatch security with process-director dispatch-role 7 codex-reviewer"
+            self.lead["idleReminders"] = dict(step=hashlib.sha256(step.encode()).hexdigest()[:16], count=1, at=9_000)
+            with patch("builtins.print") as said:
+                self.assertTrue(self.send(step=step, result=dict(issue=7, stage="security", head="h" * 40, id="sec", sentNow=True)))
+            self.assertIn("Dispatch for #7 (codex-reviewer) sent by the process for its idle lead: sec", said.call_args.args[0])
+            del self.channel.store
+
     def test_a_working_lead_its_own_stage_and_a_step_that_needs_its_judgement_are_left_to_the_lead(self):
         working = dict(IDLE, status=dict(state="working"))
         self.assertFalse(self.send(info=working))
