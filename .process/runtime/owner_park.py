@@ -24,21 +24,11 @@ def parked(entry):
 
 
 def needed_stage(state,issue,entry):
-    """The stage this existing PR needs next, as the issue team reads it, or None when nothing is owed."""
-    from .issue_team import adopted_qa_recheck,rejected_criterion
-    from .migration_completion import owed_security
-    from .review_repair import owed_threads,rejection_for_assignment
-    if rejection_for_assignment(state,dict(entry,issue=issue)) or rejected_criterion(state,issue,entry):
-        return "development"
-    if owed_threads(state,issue,entry):
-        return "development"
-    recheck=adopted_qa_recheck(state,issue,entry)
-    for receipt in state.get("stages",{}).get(f"{issue}/qa",[]):
-        row=state["actions"][receipt]
-        if ((row.get("existingPr"),row.get("inputHead"))==(entry.get("pr"),entry.get("head")) and row["status"]=="settled"
-                and row.get("disposition")=="approved" and (not recheck or row.get("recheckVerdict")==recheck)):
-            return "security" if owed_security(entry) else None
-    return "qa"
+    """The stage this existing PR needs next, as the issue team reads it (issue_team.existing_stage), or None when
+    nothing is owed."""
+    from .issue_team import existing_stage
+    stage,_=existing_stage(state,issue,entry)
+    return stage if stage in WORK else None
 
 
 def closed_stage(state,issue,entry):

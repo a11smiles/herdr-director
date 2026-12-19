@@ -200,7 +200,7 @@ class OwnerTests(unittest.TestCase):
         self.storage = Path(directory.name) / "head.pr-evidence"
 
     def test_every_gate_the_completion_check_can_fail_has_a_named_owner(self):
-        packet = dict(pull=dict(checkRollup="ERROR", unresolved=["t"], mergeable="CONFLICTING", reviewedHead=False),
+        packet = dict(pull=dict(checkRollup="ERROR", unresolved=["t"], mergeable="CONFLICTING", reviewedHead=False, draft=True),
                       task=dict(criterionProblems=["x"]), metadata=dict(current=False, valid=False),
                       qaGate=dict(required=True, passed=False), trunk=dict(required=True, passed=False),
                       exemptions=dict(required=True, eligible=False), provenance=dict(exit=1))

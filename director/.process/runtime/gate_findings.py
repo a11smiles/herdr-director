@@ -38,6 +38,7 @@ OWNERS={
     "qa":"decision: the delivery-gate decision (gate_findings.stalled)",
     "trunk":"decision: the delivery-gate decision (gate_findings.stalled)",
     "exemptions":"decision: the delivery-gate decision (gate_findings.stalled)",
+    "draft":"decision: the delivery-gate decision (gate_findings.stalled)",
 }
 FINDING_GATES=("checks","threads")
 # Stages that already own a published Task's failed gates, or wait on a decision about them.

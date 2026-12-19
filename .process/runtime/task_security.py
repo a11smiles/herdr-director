@@ -42,6 +42,13 @@ def security_correction(state,issue,storage,plans):
     return dict(stage="development",gateCorrection=dict(head=head,digest=digest),correction=digest)
 
 
+def assigned(state,slot,head,base):
+    """The security turns of this head on this base, oldest first. A launch that never reached a reviewer left no
+    assessment: it is no review of the head, for the launch and for the admission of the next one alike."""
+    return [row for row in (state["actions"][key] for key in state.get("stages",{}).get(f"{slot}/security",[]))
+            if row.get("head")==head and row.get("reviewBase")==base and row.get("disposition")!="not-delivered"]
+
+
 def admit_security(state,issue,stage,cause,epoch,*,packet,evidence):
     task = state["tasks"][str(issue)]
     pr,head = packet["pr"],packet["head"]
@@ -50,10 +57,8 @@ def admit_security(state,issue,stage,cause,epoch,*,packet,evidence):
             task["publication"]["pr"]!=pr or task["publication"]["head"]!=head or packet["issue"]!=issue
             or stage!="security" or cause!="security/"+evidence):
         raise Refused("security assignment differs from the published Task")
-    for prior in state["stages"].get(f"{issue}/security",[]):
-        record = state["actions"][prior]
-        if record["head"]==head and record.get("reviewBase")==packet["base"] and record["cause"]!=cause:
-            raise Refused("the published head already has a security assignment")
+    if any(record["cause"]!=cause for record in assigned(state,issue,head,packet["base"])):
+        raise Refused("the published head already has a security assignment")
     action = reserve(state,issue,stage,cause,epoch,verified_delivery_head=True)
     if "evidence" not in action:
         action.update(pr=pr,head=head,evidence=evidence,reviewBase=packet["base"])
@@ -69,10 +74,8 @@ def admit_adopted_security(state,issue,stage,cause,epoch,*,packet,evidence):
             or (entry.get("pr"),entry.get("head"))!=(pr,head) or packet["issue"]!=issue
             or stage!="security" or cause!="security/"+evidence):
         raise Refused("security assignment differs from the registered existing PR")
-    for prior in state["stages"].get(f"{issue}/security",[]):
-        record = state["actions"][prior]
-        if record["head"]==head and record.get("reviewBase")==packet["base"] and record["cause"]!=cause:
-            raise Refused("the existing PR head already has a security assignment")
+    if any(record["cause"]!=cause for record in assigned(state,issue,head,packet["base"])):
+        raise Refused("the existing PR head already has a security assignment")
     action = reserve(state,issue,stage,cause,epoch,verified_delivery_head=True,existing_security=True)
     if "evidence" not in action:
         action.update(pr=pr,head=head,evidence=evidence,reviewBase=packet["base"])
@@ -91,12 +94,10 @@ def admit_coaching_security(state,issue,stage,cause,epoch,*,packet,evidence):
         raise Refused("coaching security requires the published coaching PR and exact head")
     require_released(state,None,stage)
     attempts = state["stages"].setdefault(slot+"/security",[])
-    for receipt in attempts:
-        prior = state["actions"][receipt]
-        if prior["head"]==packet["head"] and prior.get("reviewBase")==packet["base"]:
-            if prior["evidence"]!=evidence:
-                raise Refused("the coaching head already has a different security assignment")
-            return prior
+    for prior in assigned(state,slot,packet["head"],packet["base"]):
+        if prior["evidence"]!=evidence:
+            raise Refused("the coaching head already has a different security assignment")
+        return prior
     if len(attempts)>=5:
         raise Refused("coaching security reached its five-turn limit")
     receipt = hashlib.sha256(canonical([state["project"],slot,stage,evidence])).hexdigest()

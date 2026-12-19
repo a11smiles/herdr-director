@@ -165,10 +165,12 @@ def remeasure_approved(cfg,store,binding,snapshot,enabled,*,clock=time.time,refr
         if (entry.get("next")!="resume-existing-pr" or entry.get("verifyCompletion") or key in snapshot.get("tasks",{})
                 or key in snapshot.get("landedTasks",{}) or clock()-entry.get("observedAt",0)<300):
             continue
-        qa=next((snapshot["actions"][r] for r in reversed(snapshot.get("stages",{}).get(f"{key}/qa",[]))
-                 if (snapshot["actions"][r].get("existingPr"),snapshot["actions"][r].get("inputHead"))==(entry.get("pr"),entry.get("head"))),None)
-        if (qa and qa.get("epoch")==snapshot["epoch"] and qa.get("status")=="settled"
-                and qa.get("disposition")=="approved"):
+        from .issue_team import adopted_qa
+        qa=adopted_qa(snapshot,int(key),entry)
+        if qa and qa.get("ledger"):
+            # QA the Task's own ledger verifies on this head is measured again like an approved QA turn.
+            qa=dict(qa,issue=int(key),existingPr=entry.get("pr"),inputHead=entry.get("head"),epoch=snapshot["epoch"])
+        if qa and qa.get("epoch")==snapshot["epoch"]:
             waiting.append((entry.get("observedAt",0),key,qa))
     if not waiting:
         return None

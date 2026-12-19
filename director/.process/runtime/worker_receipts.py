@@ -230,8 +230,8 @@ def verify_worker_head(cfg, area, state, action, head, attribution=None):
             from .base_merge import adopted_source
             source = adopted_source(cfg, action["baseMerge"])
     else:
-        text = read_plan(witness_area(cfg,".plans"),action["plan"]).decode()
-        scope = extract_scope(text,state["tasks"][str(action["issue"])]["criteria"])
+        from .reviews import handoff_scope
+        scope = handoff_scope(witness_area(cfg,".plans"),state,action,read=read_plan,extract=extract_scope)
         source = source_for(cfg, state, action["issue"])
     from .base_merge import pending,unresolved
     merge = action.get("baseMerge") if action.get("repairPr") else pending(state["tasks"][str(action["issue"])])

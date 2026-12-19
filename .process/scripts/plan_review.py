@@ -273,7 +273,9 @@ SCOPE_LINE = re.compile(r"- `([^`]+)`")
 
 def scope_path_problem(path):
     """Why `path` is not a repository-relative file path of the scope, or None."""
-    if path != path.strip() or path.startswith("/") or path.endswith("/") or ".." in path.split("/"):
+    # The same rule as the process applies when it receives the plan (runtime/plans.py extract_scope) and the worker
+    # tool applies to a draft: a path it would refuse is refused here, before the plan is approved.
+    if path != path.strip() or any(part in ("", ".", "..") or part.casefold() == ".git" for part in path.split("/")):
         return "not a repository-relative file path"
     return None
 

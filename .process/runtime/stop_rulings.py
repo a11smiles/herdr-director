@@ -336,9 +336,11 @@ def case(cfg,state,issue,record,own,*,entry=False,words=worker_words,load=None,t
         facts["question"]+=(" The last development turn referred a product decision, in referredQuestion. "+PRODUCT+
                             " when the written criteria do not make that decision; otherwise rule on what the criteria say.")
     if entry:
+        # The comments read on the stopped head, as every other reader takes them: none of another head's.
+        from .review_threads import recorded
         facts["pullRequest"]=dict(number=own["pr"],head=own["head"],
                                   openComments=[{key:row.get(key) for key in ("path","line","author")}
-                                                for row in state.get("reviewThreads",{}).get(str(own["pr"]),{}).get("threads",[])])
+                                                for row in recorded(state,own["pr"],own["head"])])
     text=json.dumps(facts,sort_keys=True,ensure_ascii=False)
     asked=own.get("asked") or f"{own['pr']}-{own['head']}"
     return dict(project=cfg["project"],issue=issue,action=f"stop/{'pr' if entry else 'task'}/{asked}/{len(rows(record))}",
@@ -616,13 +618,17 @@ def rule(cfg,store,authority,*,evaluate=None,clock=time.time,parent=None,binding
     for key,task in state.get("tasks",{}).items():
         own=task.get("ownerDecision") or {}
         if (task.get("stage")!="owner-decision" or own.get("governor")!=STOP or own.get("defect") or own.get("productQuestion")
-                or key in state.get("landedTasks",{}) or waits(task,clock)):
+                or key in state.get("landedTasks",{}) or waits(task,clock) or own.get("ownerChoice")):
             continue
         issue=int(key)
         try:
             packet=build(cfg,state,issue,task,own)
             result=decide(cfg,store,state,authority,evaluate,target,packet)
             if result["route"]=="await-evidence":
+                continue
+            from .referral import ask_owner
+            if ask_owner(cfg,store,state,issue,packet,result):
+                # A scope the Governor could not decide is a real choice: the owner is asked, nothing is held in silence.
                 continue
             above=None
             if result.get("choice")==PRODUCT:

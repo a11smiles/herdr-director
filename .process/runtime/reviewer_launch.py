@@ -490,11 +490,8 @@ def run_task_security(cfg,store,capacity,enabled,binding,state,issue,storage,fen
                 raise Refused("cannot establish independent intermediate security review for this PR")
         return base
     reviewed_base = fresh()
-    history = state["stages"].get(f"{coaching_slot or issue}/security",[])
-    # A launch that never reached a reviewer left no assessment: it is no review of this head.
-    existing = next((state["actions"][key] for key in reversed(history) if state["actions"][key].get("head")==head
-                     and state["actions"][key].get("reviewBase")==reviewed_base
-                     and state["actions"][key].get("disposition")!="not-delivered"),None)
+    from .task_security import assigned
+    existing = (assigned(state,coaching_slot or issue,head,reviewed_base) or [None])[-1]
     if existing:
         if existing["status"]!="settled":
             return {}
