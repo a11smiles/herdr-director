@@ -112,6 +112,10 @@ def case_action(task,review):
     return f"convergence/{review['stage']}/{review['id']}/{len(stage_rulings(task,review['stage']))}"
 
 
+RULES=", and the Governor rules on it"
+SPENT="the Governor's own turns for this Task are used up"
+
+
 def ruling_stop(state,issue,task,last,now):
     """The stop of a Task whose loop did not converge: the Governor rules, or the bound on rulings is reached."""
     review=open_review(state,issue,task,last)
@@ -124,7 +128,7 @@ def ruling_stop(state,issue,task,last,now):
     reason=(f"development and the {review['stage']} review did not converge after {len(rows)} Governor cases" if defect
             else f"development answered the {review['stage']} finding twice without changing the head, and the Governor rules on it"
             if (task.get("spentStage") or {}).get("unchanged")
-            else f"the {spent} turns are used up with a {review['stage']} finding open, and the Governor rules on it")
+            else f"the {spent} turns are used up with a {review['stage']} finding open"+RULES)
     return dict(stage=spent,resume=review["stage"],receipt=receipt,reason=reason,ask=False,at=now,governor=review["id"],
                 **({"defect":True} if defect else {"noticed":True}))
 
@@ -488,11 +492,18 @@ def ask_product(cfg,state,issue,task,review,row,finding,parent,now):
     task["ownerDecision"].update(productQuestion=identity,reason="the Governor raised a product Question that is being filed")
 
 
-def restop(state,issue,task,now):
-    """The Governor returned no ruling: the next case opens, or the bound is reached."""
+def restop(state,issue,task,now,*,spent=False):
+    """The Governor returned no ruling: the next case opens, or the bound is reached. With the Governor's own turns
+    spent (`spent`) no next case can open and nobody in the process can move the Task: its owner is asked, once,
+    with the counts (stop_rulings.owner_end), as for any other stop the Governor has no turn left for."""
     from .owner_stop import stopping_action
     last=None if task.get("spentStage") else stopping_action(state,issue,task)
     own=ruling_stop(state,issue,task,last,now)
+    if own and spent and not own.get("defect"):
+        from .stop_rulings import owner_end
+        end=owner_end(state,issue,task,{key:own[key] for key in ("stage","resume")},own["receipt"],None,
+                      own["reason"].removesuffix(RULES),now)
+        own={key:value for key,value in end.items() if value is not None}
     if own:
         task["ownerDecision"]=own
 
@@ -536,7 +547,7 @@ def apply_ruling(cfg,store,epoch,issue,packet,result,now,*,load=None,parent=None
         elif choice==PRODUCT:
             ask_product(cfg,state,issue,task,review,row,finding,parent,now)
         else:
-            restop(state,issue,task,now)
+            restop(state,issue,task,now,spent=row.get("reason")==SPENT)
         try:
             store.append(tip,state)
             return row
@@ -610,7 +621,7 @@ def rule(cfg,store,authority,*,evaluate=None,clock=time.time,parent=None,packet=
             try:
                 result=decide_case(store,cfg["machine"],state["epoch"],case,authority,cfg["governorEvidence"],evaluate,target=target)
             except BudgetExhausted:
-                result=dict(route="owner",reason="the Governor's own turns for this Task are used up")
+                result=dict(route="owner",reason=SPENT)
             if result["route"]=="await-evidence":
                 continue
             above=None
@@ -622,7 +633,8 @@ def rule(cfg,store,authority,*,evaluate=None,clock=time.time,parent=None,packet=
             row=apply_ruling(cfg,store,state["epoch"],issue,case,result,int(clock()),load=load,parent=above)
             if row:
                 print(f"Task #{key} Governor ruling on its {row['stage']} finding: "
-                      +(row.get("choice") or "none, "+row["reason"]),file=sys.stderr,flush=True)
+                      +(row.get("choice") or "none, "+row["reason"])
+                      +(": its owner is asked" if row.get("reason")==SPENT else ""),file=sys.stderr,flush=True)
         except (OSError,KeyError,TypeError,ValueError,RuntimeError,subprocess.SubprocessError) as error:
             print(f"Task #{key} Governor ruling pending: {type(error).__name__}: {' '.join(str(error).split())[:300]}",
                   file=sys.stderr,flush=True)
