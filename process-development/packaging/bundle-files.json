@@ -245,6 +245,7 @@
   "scripts/github-gateway/github-git",
   "runtime/carried_checks.py",
   "runtime/gate_findings.py",
+  "runtime/hosted_validator.py",
   "runtime/idle_worker.py",
   "runtime/metadata_assessment.py",
   "runtime/question_hold.py",

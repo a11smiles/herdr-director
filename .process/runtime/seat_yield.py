@@ -32,7 +32,7 @@ HELD_REST = 1800
 # and that review needs no team.
 FINISHED_AFTER = 120
 # Worker stages whose idle turns idle_worker ends: an acknowledged turn of one of them has its own bound.
-ATTENDED = ("plan", "conformance", "qa", "development")
+ATTENDED = ("plan", "conformance", "qa", "development", "security")
 STAMPS = ("reservedAt", "sendClaimedAt", "acknowledgedAt", "settledAt")
 
 

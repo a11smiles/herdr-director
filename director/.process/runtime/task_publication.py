@@ -809,8 +809,13 @@ class TaskPublication:
         def rerun(slug,run_id):
             turn.fence()
             gate_findings.rerun_failed(slug,run_id)
+        def ready(slug,pr):
+            # A hosted write: only the broker that still owns the Task's publication makes it.
+            turn.fence()
+            return gate_findings.mark_ready(slug,pr)
         try:
-            changes = gate_findings.route(turn.binding,turn.state,turn.issue,storage,result,rerun=rerun,reran=self.reruns)
+            changes = gate_findings.route(turn.binding,turn.state,turn.issue,storage,result,rerun=rerun,reran=self.reruns,
+                                          ready=ready)
             if changes is None and stall:
                 changes = gate_findings.stalled(turn.state,turn.issue,storage,result,self.stalled,time.monotonic())
         except Exception as error:

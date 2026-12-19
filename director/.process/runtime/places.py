@@ -389,7 +389,7 @@ class PlaceAudit(OwnerStops):
         except Exception as error:
             print("Place audit pending",type(error).__name__," ".join(str(error).split())[:300],file=sys.stderr,flush=True)
 
-    def sweep(self,*,queue=None,pulls=open_pulls,assign=None):
+    def sweep(self,*,queue=None,pulls=open_pulls,assign=None,hosted=None):
         from .config import project_binding
         if not self.enabled():
             return
@@ -408,6 +408,12 @@ class PlaceAudit(OwnerStops):
                 cap=None
         for text in changed(places(binding,state,pulls(binding),cap=cap),self.said):
             say(text)
+        try:
+            # Once per kit release and default-branch head; a broker start and a kit refresh both begin a new memory.
+            from . import hosted_validator
+            (hosted or hosted_validator.check)(self.cfg,binding,self.__dict__.setdefault("hostedSeen",{}))
+        except Exception as error:
+            say("Hosted validator check pending "+type(error).__name__+" "+" ".join(str(error).split())[:200])
         if not binding["project"].get("tracker"):
             return
         if queue is None:

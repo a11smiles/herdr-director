@@ -392,6 +392,12 @@ def verify_plan_resolutions(action,report,prior_finding):
         expected.remove(row["reference"])
 
 
+def handoff_scope(plans, state, action, *, read=read_plan, extract=extract_scope):
+    """The files a developer's turn may change by its plan: the scope of the plan the turn was reserved under. The
+    receipt admits a head by it, and a stopped review judges the corrective diff of that head by it."""
+    return extract(read(plans, action["plan"]).decode(), state["tasks"][str(action["issue"])]["criteria"])
+
+
 def stopped_review_case(cfg, state, issue, finding_file, artifact_source,*,inspect=False):
     task = state["tasks"][str(issue)]
     stop = task.get("reviewStop")
@@ -431,8 +437,16 @@ def stopped_review_case(cfg, state, issue, finding_file, artifact_source,*,inspe
         # Git runs only in the broker-verified artifact, never a worker-writable checkout.
         alternate=artifact_source(cfg,state,stop["sourceIssue"])["repository"] if stop.get("sourceIssue") else None
         patch,size,names=measured_diff(repo,review,corrected,100000,alternate=alternate)
-        approved=read_plan(plans,task["approvedPlan"]).decode() if stop.get("sourceIssue") else facts["reviewedPlan"]
-        scope={p.encode() for p in extract_scope(approved,task["criteria"])}
+        made=state["actions"].get(task.get("artifact") or "") or {}
+        if stop.get("sourceIssue"):
+            scope=extract_scope(read_plan(plans,task["approvedPlan"]).decode(),task["criteria"])
+        elif made.get("head")==corrected and made.get("plan"):
+            # The corrected head was received under the plan of its own turn. A scope widened after the review
+            # stopped is the scope of this correction: the reviewed plan's list would refuse what the receipt admitted.
+            scope=[*handoff_scope(plans,state,made),*(made.get("outOfPlan") or [])]
+        else:
+            scope=extract_scope(facts["reviewedPlan"],task["criteria"])
+        scope={p.encode() for p in scope}
         if patch is None:
             facts["evidenceLimit"]=("Verified predecessor commit is unavailable for comparison." if alternate and not size
                                     else "Corrective diff exceeds the Governor packet limit.")

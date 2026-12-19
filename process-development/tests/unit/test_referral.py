@@ -268,5 +268,90 @@ class UndecidedTests(unittest.TestCase):
         self.assertNotIn("choice", entry["governorRulings"][-1])
 
 
+class TaskChoiceTests(unittest.TestCase):
+    """A registered Task's undecided scope case reaches its owner the same way: one pass, one Alert, three answers."""
+
+    def journal(self):
+        decision = dict(approved="old", criteria=["It works."], source="lead", reason="first",
+                        resources=dict(files=["infra/main.tf"], sql=False, heavy=False))
+        own = dict(stage="refinement", resume="plan", governor="stop", stopped="the successor plan needs infra/outputs.tf",
+                   reason="the successor plan needs infra/outputs.tf", asked="stop7", receipt="ref1", at=40, noticed=True,
+                   scope=["infra/outputs.tf"])
+        task = dict(stage="owner-decision", active=None, candidatePlan="cand", criteria=["It works."], scopeDecision="dec",
+                    scopeDecisions=dict(dec=decision), resources=decision["resources"], scopeAmendments=[], ownerDecision=own,
+                    governorRulings=[])
+        return dict(project="o/r", epoch=3, owner=dict(machine="m", terminal="t0"), actions={}, stages={}, landedTasks={},
+                    tasks={"7": task}, migrationInventory={}, questions={})
+
+    def ruled(self, result):
+        store, queued = Store(self.journal()), []
+
+        def queue(cfg, store_, epoch, packet, ruling):
+            queued.append(packet)
+            return "q1"
+        with patch("kit.runtime.stop_rulings.decide", return_value=result), patch("kit.runtime.alerts.queue_question", queue), \
+                patch("kit.runtime.stop_rulings.ruling_target", return_value={}), patch("kit.runtime.stop_rulings.reexamine", return_value=None):
+            stop_rulings.rule(dict(machine="m", project="o/r"), store, None, evaluate=lambda packet: None, clock=lambda: 50,
+                              build=lambda cfg, state, issue, task, own, **k: dict(
+                                  issue=issue, action="stop/task/stop7/0", options=[stop_rulings.GRANT_SCOPE, stop_rulings.HOLD],
+                                  evidence=json.dumps(dict(scopeRequest=dict(files=own["scope"])))))
+        return store, queued
+
+    def test_the_ruling_pass_asks_the_owner_once_and_the_task_is_no_defect_hold_while_it_waits(self):
+        store, queued = self.ruled(dict(route="owner", reason=stop_rulings.NO_TURNS))
+        own = store.state["tasks"]["7"]["ownerDecision"]
+        self.assertEqual(len(queued), 1)
+        self.assertEqual((queued[0]["action"], queued[0]["options"]),
+                         ("scope-choice/task/7/stop7/40", [referral.GRANT_FILES, referral.AS_DEBT, referral.KEEP]))
+        self.assertIn("Task #7 is stopped at refinement: its plan needs files beyond its recorded scope decision: infra/outputs.tf",
+                      queued[0]["evidence"])
+        self.assertEqual((own["ownerChoice"], own.get("defect"), store.state["tasks"]["7"]["stage"]),
+                         ("scope-choice/task/7/stop7/40", None, "owner-decision"))
+        again = []
+        with patch("kit.runtime.stop_rulings.decide", side_effect=AssertionError("no second case")), \
+                patch("kit.runtime.stop_rulings.ruling_target", return_value={}), patch("kit.runtime.stop_rulings.reexamine", return_value=None):
+            stop_rulings.rule(dict(machine="m", project="o/r"), store, None, evaluate=lambda packet: None, clock=lambda: 60,
+                              build=lambda *a, **k: again.append(1))
+        self.assertEqual(again, [], "it waits for the answer: no new case and no second Alert")
+        ruled, _ = self.ruled(dict(route="implement", choice=stop_rulings.HOLD, closure="cannot tell"))
+        self.assertIn("ownerChoice", ruled.state["tasks"]["7"]["ownerDecision"], "a hold on a scope choice goes to the owner too")
+
+    def test_each_answer_is_routed_through_the_alert_answers_as_for_an_existing_pull_request(self):
+        from kit.runtime import alerts
+
+        def answer(choice):
+            store, queued = self.ruled(dict(route="owner", reason=stop_rulings.NO_TURNS))
+            state, rec = store.state, dict(issue=7)
+            details = dict(action=queued[0]["action"], options=queued[0]["options"])
+            self.assertFalse(alerts.question_is_stale(state, rec, details))
+            with patch("kit.runtime.owner_stop.exhausted_stages", return_value=[]):
+                alerts.apply_owner_park(state, rec, details, choice)
+            return state, state["tasks"]["7"], rec, details
+        state, task, rec, details = answer(referral.GRANT_FILES)
+        self.assertEqual((rec["applied"], task["stage"], task.get("ownerDecision"), task["slotWait"] > 0), (True, "plan", None, True))
+        self.assertEqual(task["resources"]["files"], ["infra/main.tf", "infra/outputs.tf"])
+        self.assertEqual((task["scopeAmendments"][-1]["owner"], task["governorRulings"][-1]["choice"], task["governorRulings"][-1]["owner"]),
+                         (details["action"], stop_rulings.GRANT_SCOPE, True))
+        self.assertIn("The product owner granted these files to the plan's scope decision: infra/outputs.tf",
+                      task["governorBinding"]["statement"])
+        self.assertTrue(referral.stale(state, rec, details))
+        state, task, rec, _ = answer(referral.AS_DEBT)
+        self.assertEqual((task["stage"], task["resources"]["files"], task["governorRulings"][-1]["choice"]),
+                         ("plan", ["infra/main.tf"], stop_rulings.DISMISS))
+        self.assertIn("Work outside the plan scope of Task #7: infra/outputs.tf", task["ownerDebt"]["report"]["title"])
+        with tempfile.TemporaryDirectory() as scratch:
+            cfg, snapshot = dict(witness=str(Path(scratch) / "w.json")), json.loads(json.dumps(state))
+
+            def write(store_, snap, enabled, key, old, change):
+                change(state, state["tasks"][key])
+                return True
+            self.assertTrue(referral.reopen(cfg, Store(state), snapshot, lambda: True, task_write=write, read=said()))
+        self.assertEqual(([row["status"] for row in state["incidentalFindings"].values()], "ownerDebt" in task),
+                         (["awaiting-architect"], False))
+        state, task, rec, _ = answer(referral.KEEP)
+        self.assertEqual((task["stage"], task["ownerDecision"]["held"], "ownerChoice" in task["ownerDecision"], rec["applied"]),
+                         ("owner-decision", True, False, True))
+
+
 if __name__ == "__main__":
     unittest.main()

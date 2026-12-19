@@ -36,6 +36,9 @@ def open_defects(cfg):
 
 
 def line(row,*,clock=time.time):
+    if row.get("text"):
+        # A standing condition the process found, not a step that fails pass after pass: it has its own words.
+        return "Process defect: "+row["text"]
     minutes=max(0,int((clock()-row.get("since",clock()))//60))
     return "Process defect: %s has failed %d passes in a row over %d minutes: %s"%(row["step"],row["passes"],minutes,row["words"])
 

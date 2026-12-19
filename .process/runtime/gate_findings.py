@@ -38,6 +38,8 @@ OWNERS={
     "qa":"decision: the delivery-gate decision (gate_findings.stalled)",
     "trunk":"decision: the delivery-gate decision (gate_findings.stalled)",
     "exemptions":"decision: the delivery-gate decision (gate_findings.stalled)",
+    "draft":"process: the process marks the Task's pull request ready for review once every other gate is met "
+            "(gate_findings.ready_draft); the delivery-gate decision only when GitHub refuses that write",
 }
 FINDING_GATES=("checks","threads")
 # Stages that already own a published Task's failed gates, or wait on a decision about them.
@@ -299,7 +301,7 @@ def summary(packet):
 
 
 def route(binding,state,issue,storage,result,*,measure=failed_checks,rerun=rerun_failed,comments=thread_comments,
-          reran=None,files=changed_files,find=debt_tasks):
+          reran=None,files=changed_files,find=debt_tasks,ready=None):
     """The journal changes for a Task whose completion check failed on hosted checks or review threads: wait on a
     re-run, return to development with the finding, or go to the delivery-gate decision once its corrections are
     spent. None when neither gate failed or the Task already has a correction in hand."""
@@ -308,6 +310,10 @@ def route(binding,state,issue,storage,result,*,measure=failed_checks,rerun=rerun
     published=task.get("publication") or {}
     head=result.get("head")
     artifact=state["actions"].get(task.get("artifact")) or {}
+    if (not (task.get("active") or task.get("gateCorrection") or task.get("correction")) and published.get("head")==head
+            and ready_draft(binding,issue,published.get("pr"),head,result,mark=ready or mark_ready,done=reran)):
+        # Nothing to decide and nothing for a role: the next pass measures the pull request as ready for review.
+        return {}
     if (not failed or task.get("active") or task.get("gateCorrection") or task.get("correction")
             or published.get("head")!=head or artifact.get("head")!=head):
         return None
@@ -405,11 +411,42 @@ def resolve_threads(binding,state,issue,storage,fence,*,read=None,run=subprocess
     return changes
 
 
+def mark_ready(slug,pr,*,run=subprocess.run):
+    """Mark a Task's pull request ready for review, through the process's GitHub writer."""
+    reply=run(["gh","pr","ready",str(pr),"--repo",slug],text=True,capture_output=True,stdin=subprocess.DEVNULL,timeout=90)
+    if reply.returncode:
+        raise Refused("the pull request could not be marked ready for review: "+" ".join(reply.stderr.split())[:300])
+
+
+def ready_draft(binding,issue,pr,head,result,*,mark=mark_ready,done=None,out=None):
+    """A Task's own pull request that is a draft with every other gate met is marked ready for review by the process:
+    no role can do it. True when it was marked (the completion is measured again next pass), False when this is not
+    that case. A refused write leaves its reason in result["draftRefusal"] for the delivery-gate decision. A train's
+    pull request is never passed here: it stays a draft until its promotion."""
+    if result.get("failed")!=["draft"] or not pr or result.get("head")!=head:
+        return False
+    key=("ready",pr,head)
+    if done is not None and key in done:
+        return True
+    try:
+        mark(binding["slug"],pr)
+    except Refused as error:
+        result["draftRefusal"]=str(error)
+        return False
+    if done is not None:
+        done.add(key)
+    print(f"Task #{issue}: PR #{pr} was a draft with every other delivery gate met on {str(head)[:12]}: the process marked "
+          "it ready for review and measures its completion again",file=out or sys.stderr,flush=True)
+    return True
+
+
 def stalled(state,issue,storage,result,seen,now):
     """The delivery-gate decision for failed gates no step resolves, once they have stood unchanged for
     STALLED_SECONDS. `seen` remembers when each Task's failed gates were first seen."""
     task=state["tasks"][str(issue)]
-    failed=sorted(result.get("failed",[]))
+    # A draft is the process's own to mark ready: it is decided only when GitHub refused that write.
+    refusal=result.get("draftRefusal")
+    failed=sorted(name for name in result.get("failed",[]) if name!="draft" or refusal)
     key=(str(issue),result.get("head"),tuple(failed))
     if (not failed or task.get("active") or task.get("gateCorrection") or task.get("correction") or task.get("gateDecision")
             or failed==["reviewed"]):
@@ -425,14 +462,14 @@ def stalled(state,issue,storage,result,seen,now):
         return None
     packet=dict(gate="delivery-gates",issue=issue,pr=(task.get("publication") or {}).get("pr"),head=result.get("head"),
                 failed=failed,owners={name:OWNERS.get(name,"decision") for name in failed},
-                evidence=result.get("evidence"),problems=result.get("problems"),
+                evidence=result.get("evidence"),problems=result.get("problems"),**({"draftRefusal":refusal} if refusal else {}),
                 instruction="These delivery gates of the published pull request failed and stayed failed: "
                             +", ".join(failed)+". Correct what each one measures within the approved scope.")
     digest=save_bytes(storage,canonical(packet))
     seen.pop(str(issue),None)
     return dict(stage="adjudicate-delivery-gate",gateDecision=dict(
         gate="+".join(failed),head=result.get("head"),digest=digest,receipt=task.get("prReceipt"),exhausted=[],
-        reason="delivery gates stayed failed: "+", ".join(failed)))
+        reason="delivery gates stayed failed: "+", ".join(failed)+(" ("+refusal+")" if refusal else "")))
 
 
 def announce(issue,changes,storage,out=None):

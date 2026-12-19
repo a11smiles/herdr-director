@@ -282,10 +282,54 @@ def base_conflict(entry):
     return (entry.get("next")=="resume-existing-pr" and (entry.get("delivery") or {}).get("mergeable")=="CONFLICTING")
 
 
+LEDGER_QA=dict(ledger=True,status="settled",disposition="approved")
+
+
+def adopted_qa(state,issue,prior):
+    """The evidence that QA is done on this existing PR head, or None: its approved QA turn, or LEDGER_QA when the
+    Task's own ledger verifies every criterion on this exact head and no QA turn judged it (evidence from before the
+    journal). It is the rule the QA dispatch applies, read by every place that asks whether QA is still owed."""
+    recheck=adopted_qa_recheck(state,issue,prior)
+    listed=state.get("stages",{}).get(f"{issue}/qa",[])
+    judged=[row for key,row in state.get("actions",{}).items()
+            if (key in listed or (row.get("issue")==issue and row.get("stage")=="qa"))
+            and (row.get("existingPr"),row.get("inputHead"))==(prior.get("pr"),prior.get("head"))
+            and row.get("disposition")!="interrupted"]
+    for row in judged:
+        if row["status"]=="settled" and row.get("disposition")=="approved" and (not recheck or row.get("recheckVerdict")==recheck):
+            return row
+    delivery=prior.get("delivery") or {}
+    if not judged and not recheck and delivery.get("missingQa")==[] and delivery.get("qaWithoutExactHead")==[]:
+        return LEDGER_QA
+    return None
+
+
+def existing_stage(state,issue,prior):
+    """(the stage this existing PR head needs next, whether that is answering review comments). One order for the
+    lead's status and for the park of a used-up stage: a rejection, a base conflict, a head that does not conform,
+    review comments, then QA, security and the completion the process verifies."""
+    from .review_repair import merge_referred,owed_threads,rejection_for_assignment,thread_turn_due
+    qa=adopted_qa(state,issue,prior)
+    if rejection_for_assignment(state,dict(prior,issue=issue)) or rejected_criterion(state,issue,prior):
+        return "development",False
+    if base_conflict(prior) and not (merge_referred(state,issue,prior) and thread_turn_due(state,issue,prior)):
+        # Nothing is reviewed on a head that no longer merges with the default branch. A merge its developer
+        # referred to the owner waits for the owner, and the head's review comments are answered meanwhile.
+        return "development",False
+    if qa and (gate:=prior.get("planGate") or {}).get("approved") and gate.get("scope") and gate.get("conforms") is False:
+        return "conformance",False
+    if owed_threads(state,issue,prior):
+        # Review comments nobody resolved are the developer's to answer at whatever stage the head is in: QA
+        # and security then run once, on the head that answers them.
+        return "development",True
+    from .migration_completion import owed_security
+    return ("security" if qa and owed_security(prior) else "await-publication-verification" if qa else "qa"),False
+
+
 def team_status(channel,state,issue):
     from .director_channel import correction_for_head
     from .workflow import draft_cause
-    from .review_repair import merge_referred,owed_threads,rejection_for_assignment,thread_turn_due
+    from .review_repair import rejection_for_assignment
     task=state.get("tasks",{}).get(str(issue),{})
     prior=state.get("migrationInventory",{}).get(str(issue),{})
     answering=False
@@ -298,25 +342,7 @@ def team_status(channel,state,issue):
     elif task and (stage=="recover-development" or (not task.get("active") and correction_for_head(state,issue,task))):
         stage="development"
     elif not task and prior.get("pr"):
-        recheck=adopted_qa_recheck(state,issue,prior)
-        qa=next((row for row in rows if row.get("existingPr")==prior["pr"] and row.get("inputHead")==prior["head"]
-                 and (not recheck or row.get("recheckVerdict")==recheck)
-                 and row["stage"]=="qa" and row["status"]=="settled" and row.get("disposition")=="approved"),None)
-        if rejection_for_assignment(state,dict(prior,issue=issue)) or rejected_criterion(state,issue,prior):
-            stage="development"
-        elif base_conflict(prior) and not (merge_referred(state,issue,prior) and thread_turn_due(state,issue,prior)):
-            # Nothing is reviewed on a head that no longer merges with the default branch. A merge its developer
-            # referred to the owner waits for the owner, and the head's review comments are answered meanwhile.
-            stage="development"
-        elif qa and (gate:=prior.get("planGate") or {}).get("approved") and gate.get("scope") and gate.get("conforms") is False:
-            stage="conformance"
-        elif owed_threads(state,issue,prior):
-            # Review comments nobody resolved are the developer's to answer at whatever stage the head is in: QA
-            # and security then run once, on the head that answers them.
-            stage,answering="development",True
-        else:
-            from .migration_completion import owed_security
-            stage="security" if qa and owed_security(prior) else "await-publication-verification" if qa else "qa"
+        stage,answering=existing_stage(state,issue,prior)
     from .scope_intake import delivery_lane
     lane=delivery_lane(channel.cfg,task) if stage=="qa" and task else None
     local=bool(task and performs_in_lead(channel.cfg["targets"],stage,lane))
@@ -551,7 +577,7 @@ def ci_wakeup(channel,area):
         pr=inspect_pull(project_binding(channel.cfg["worktree"]),wait["pr"],wait["head"])
     except ReviewTargetChanged:
         return wait["nonce"]
-    if not pr["draft"] and pr["checkRollup"] in {"SUCCESS","FAILURE","ERROR"} and not pr["pendingChecks"]:
+    if pr["checkRollup"] in {"SUCCESS","FAILURE","ERROR"} and not pr["pendingChecks"]:
         return wait["nonce"]
 
 
