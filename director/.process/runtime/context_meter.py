@@ -104,7 +104,7 @@ def hosted_sessions(run=subprocess.run):
         terminal=re.search(r"(?:^|\s)HC_TERMINAL_ID=(\S+)",shown)
         home=re.search(r"(?:^|\s)CLAUDE_CONFIG_DIR=(\S+)",shown)
         shared=re.search(r"(?:^|\s)PROCESS_HOSTED_SESSIONS=(\S+)",shown)
-        if terminal and shared and re.search(r"/projects/-[^/]*-process-hosted-claude-slot-\d+-session$",shared.group(1)):
+        if terminal and shared and re.search(r"/projects/-[^/]*-(?:process-hosted-claude|hosted-slots)-slot-\d+-session$",shared.group(1)):
             # A worker of a selected account keeps its session log in that account's folder, under its own name.
             found.append((terminal.group(1),Path(shared.group(1))))
         # Otherwise only the private folder the worker supervisor made: an ordinary session keeps its own status line.

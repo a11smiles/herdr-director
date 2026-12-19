@@ -520,17 +520,23 @@ def sweep_snapshots(folder,*,now=None,dry=False,live=None,measure=size_kb):
     return removed,kept
 
 
-def sweep(cfg,state,*,dry=False,root=None,snapshots=None):
+def sweep(cfg,state,*,dry=False,root=None,snapshots=None,hosted=None):
     """One pass over everything the process may have left. Returns a summary."""
-    if snapshots is None and root is None:
-        # The snapshots of the installed kit's own processes: the account's, whatever HOME this process was given.
+    if snapshots is None and hosted is None and root is None:
+        # The snapshots of the installed kit's own processes and the folders of its hosted workers: the account's,
+        # whatever HOME this process was given.
         snapshots=installed_home()/"state"/"snapshots"
+        hosted=installed_home()/"state"/"hosted"
     root=temp_root() if root is None else Path(root)
     archive=Path(cfg["witness"]).parent/"recovered-conversations"
     live,docker=processes(),containers()
     removed,kept=sweep_temp(root,archive,dry=dry,live=live,docker=docker)
     if snapshots is not None:
         gone,stay=sweep_snapshots(snapshots,dry=dry,live=live)
+        removed,kept=removed+gone,kept+stay
+    if hosted is not None and Path(hosted).is_dir() and not Path(hosted).is_symlink():
+        # A hosted worker's own folder, by the rules it had in the temporary folder: its transcripts are kept first.
+        gone,stay=sweep_temp(hosted,archive,dry=dry,live=live,docker=docker)
         removed,kept=removed+gone,kept+stay
     turns=[]
     workers=cfg.get("checkoutRoot")
