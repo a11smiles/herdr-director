@@ -82,6 +82,14 @@ def entry_prefix(own):
     return f"stop/pr/{own.get('asked') or str(own['pr'])+'-'+str(own['head'])}/"
 
 
+START_REFUSED="the project's start of the approved plan has been refused"
+
+
+def refused_start(own):
+    """Whether this stop is the one a project start that stayed refused left (task_publication._stop_start)."""
+    return str(own.get("stopped") or own.get("reason") or "").startswith(START_REFUSED)
+
+
 def reexamine(state,issue,record,now,*,entry=False):
     """Open a defect hold again when the kit release or the Task's state changed since it was judged. The stop gets
     a new name, so the Governor is asked afresh within the same bounds. Returns what changed, or None."""
@@ -93,6 +101,15 @@ def reexamine(state,issue,record,now,*,entry=False):
         return None
     before=own.get("examined") or {}
     what="the kit release changed" if before.get("kit")!=seen["kit"] else "the Task's state changed"
+    if not entry and refused_start(own):
+        # The refusal was the project's start command: the answer to a changed kit or Task is to run that start
+        # again, which no ruling can do. The stop and the old refusal are gone and the Task waits for its start; only
+        # a refusal that stands for the bound again stops it, under its new log. No Governor turn is spent.
+        from .owner_stop import resume
+        resume(state,issue,record,grant=0)
+        record.pop("slotResumed",None)
+        record.update(slotWait=now,publicationError=None)
+        return what+": its refused project start is run again, and no Governor turn is spent on it"
     base=own.get("asked") or (f"{own['pr']}-{own['head']}" if entry else own["receipt"])
     again=dict({key:value for key,value in own.items() if key not in ("defect","examined","reason")},
                asked=hashlib.sha256(canonical([base,seen["kit"],seen["mark"]])).hexdigest(),reason=own.get("stopped") or own["reason"])
