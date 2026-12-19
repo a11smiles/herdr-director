@@ -1025,19 +1025,33 @@ export const activeSession = () => sessionList().find((s) => s.space.active) ?? 
 
 // ---------- what blocked agents are asking (OSC 7501 kind + msg) ----------
 
+/** Every live blocked terminal is an Alert: those in a session (`session` set) and those in none, such as a
+ *  director-ask opened from a service or a detached shell (`session` null, `repo` derived from its folder). */
 export function requests() {
-  const ts = new Map(terminals().map((t) => [t.address, t]));
-  const out = [];
+  const all = terminals(), ts = new Map(all.map((t) => [t.address, t]));
+  const out = [], placed = new Set();
   for (const s of sessionList()) {
     for (const a of [...s.agents, ...s.kids]) {
+      placed.add(a.address);
       if (a.status !== "blocked") continue;
       const rep = ts.get(a.address)?.report ?? null;
-      out.push({ id: a.address, address: a.address, session: s, agent: a.name, program: a.program,
+      out.push({ id: a.address, address: a.address, session: s, repo: s.repo ?? null, machine: s.machine ?? null, agent: a.name, program: a.program,
         kind: rep?.kind ?? null, title: rep?.title ?? "", msg: rep?.msg ?? "", app: rep?.app ?? a.program?.key ?? "" });
     }
   }
+  for (const t of all) {
+    if (placed.has(t.address) || t.state !== "live" || kidStatus(t) !== "blocked") continue;
+    placed.add(t.address);
+    const rep = t.report ?? null, machine = t.machine ?? null;
+    out.push({ id: t.address, address: t.address, session: null, machine,
+      repo: t.labels?.["process.repo"] ?? repoForFolder(machine, t.cwd), agent: processAgentName(t) || t.name || t.program?.name || t.address, program: t.program,
+      kind: rep?.kind ?? null, title: rep?.title ?? "", msg: rep?.msg ?? "", app: rep?.app ?? t.program?.key ?? "" });
+  }
   return out;
 }
+
+/** Where an Alert comes from: its session, else its project, else "No session". */
+export const requestWhere = (r) => (r.session ? sessionLabel(r.session) : r.repo ? r.repo.split("/")[1] : "No session");
 
 export function answerKeysFor(program) {
   const keys = cfg().answerKeys ?? {};
@@ -1608,7 +1622,7 @@ export function startLoops(cx) {
     if (!busyNow("repos") && spaces().some((sp) => !S.repoOf[sp.id])) cx.spawn(async () => { await resolveRepos(); bump(); });
     if (!busyNow("reqScreens")) { setBusy("reqScreens"); cx.spawn(async () => { try { await refreshRequestScreens(); } finally { clearBusy("reqScreens"); } }); }
     const s = activeSession();
-    const show = Boolean(s && requests().some((r) => r.session.id === s.id));
+    const show = Boolean(s && requests().some((r) => r.session?.id === s.id));
     if (show !== S.reqShown) { S.reqShown = show; run(show ? "layout.show" : "layout.hide", { id: "agent-request" }); }
   });
 }

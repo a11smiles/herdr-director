@@ -4,7 +4,7 @@ import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { theme, machines } from "herdr";
 import { glyph, panel, pill, bar, page, ghColor, pctColor, STATUS_LABEL, chip, shortDate, clock, resetText, ago, gpuDetail } from "../lib/ui.js";
-import { S, cfg, sessionList, requests, allItems, ctxOf, statusColor, machineName, machineRealName, workSessions, participantCount, sessionLabel } from "../lib/store.js";
+import { S, cfg, sessionList, requests, requestWhere, allItems, ctxOf, statusColor, machineName, machineRealName, workSessions, participantCount, sessionLabel } from "../lib/store.js";
 import { serversOn, statusOf } from "../lib/inference.js";
 import { go, openSession, setPick } from "../lib/nav.js";
 import { sameStatus, statusIn } from "../lib/status.js";
@@ -132,7 +132,7 @@ export const dashboard = {
         .hover((s) => s.border_color(t.input)).on_click(() => { setPick("alert", r.id); go("alerts"); })
         .child(glyph("blocked"))
         .child(v_flex().flex_1().min_w(0).gap(2).child(div().truncate().child(r.title || `${r.agent} needs you`))
-          .child(div().text_size(12).text_color(t.dim).truncate().child(`${r.kind ?? "blocked"} · ${sessionLabel(r.session)} · ${r.agent}`)))
+          .child(div().text_size(12).text_color(t.dim).truncate().child(`${r.kind ?? "blocked"} · ${requestWhere(r)} · ${r.agent}`)))
         .child(chip("Respond"))) : div().text_size(12.5).text_color(t.muted).child("No agent is waiting on you."));
 
     // Only Asked questions (the Questions page has the Answered ones too), at most 15: the oldest

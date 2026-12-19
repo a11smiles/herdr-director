@@ -3,7 +3,7 @@ import { div } from "gpui-kit";
 import { h_flex, v_flex, InputState, Input } from "gpui-base";
 import { theme, terminals, agents, machines, run, openOverlay } from "herdr";
 import { glyph, chip, pill, button, panel, page, empty, muted, bar, pctColor, ago, duration, STATUS_LABEL, gpuDetail } from "../lib/ui.js";
-import { S, cfg, sessionList, requests, answerOptions, sendKeys, sendText, sendReply, readScreen, identityArgv, historyList, loadHistory, resumeArgv, toastError, refreshMachines, bump, machineName, machineRealName, setMachineAlias, sessionLabel } from "../lib/store.js";
+import { S, cfg, sessionList, requests, requestWhere, answerOptions, sendKeys, sendText, sendReply, readScreen, identityArgv, historyList, loadHistory, resumeArgv, toastError, refreshMachines, bump, machineName, machineRealName, setMachineAlias, sessionLabel } from "../lib/store.js";
 import { pick, setPick, openSession, go } from "../lib/nav.js";
 import { failures, markSeen } from "../lib/automations.js";
 import { inferencePanel } from "./inference.js";
@@ -113,7 +113,7 @@ export const alerts = {
         .child(glyph("blocked"))
         .child(pill(r.kind === "permission" ? "Permission" : r.kind === "question" ? "Question" : r.kind === "auth" ? "Sign-in" : "Waiting", "YELLOW"))
         .child(div().text_size(18).font_semibold().child(r.title || "The agent is waiting on you")),
-      muted(`${r.agent}${r.program?.name ? ` (${r.program.name})` : ""} · ${sessionLabel(s)} · ${machineName(s.machine)}`),
+      muted(`${r.agent}${r.program?.name ? ` (${r.program.name})` : ""} · ${requestWhere(r)} · ${machineName(r.machine)}`),
       r.msg ? panel("al-msg", "What it says", div().text_size(13.5).child(r.msg)) : null,
       panel("al-screen", null,
         h_flex().items_center().child(div().flex_1().text_size(11).font_semibold().text_color(t.muted).child("ITS SCREEN"))
@@ -128,8 +128,8 @@ export const alerts = {
           .child(button("al-send", "Send", () => this.sendReply(), null)) : null,
         opts.length ? div().text_size(11.5).text_color(t.dim).child("Keys and text go straight to the agent's terminal, as if typed there.") : null),
       h_flex().gap(8)
-        .child(button("al-open", "Open the session", () => openSession(s.id), null, { icon: "sessions" }))
-        .child(button("al-focus", "Go to the agent", () => { openSession(s.id); run("pane.focus", { terminal: r.address }); }, null)),
+        .when(Boolean(s), (el) => el.child(button("al-open", "Open the session", () => openSession(s.id), null, { icon: "sessions" })))
+        .child(button("al-focus", "Go to the agent", () => { if (s) openSession(s.id); run("pane.focus", { terminal: r.address }); }, null)),
       list.length > 1 ? muted(`${list.length - 1} more waiting.`) : null);
   },
 };

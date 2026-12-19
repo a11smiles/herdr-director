@@ -514,6 +514,7 @@ s1.f.acct0.set_value("Bad line"); try { s1.collect(); console.log("FAIL bad lice
 // one answered after its follow-up; the left panel and the rail badge count the same Questions.
 {
   const { questions } = await import(new URL("../../mods/director/views/questions.js", import.meta.url).href);
+  const { status } = await import(new URL("../../mods/director/views/chrome.js", import.meta.url).href);
   const { nav } = await import(new URL("../../mods/director/views/nav.js", import.meta.url).href);
   const { rail } = await import(new URL("../../mods/director/views/chrome.js", import.meta.url).href);
   const navMod = await import(new URL("../../mods/director/lib/nav.js", import.meta.url).href);
@@ -553,6 +554,26 @@ s1.f.acct0.set_value("Bad line"); try { s1.collect(); console.log("FAIL bad lice
   console.log((okS ? "ok   " : "FAIL ") + "status bar and dashboard tile both count 2 agents");
   if (!okS) failures++;
   H.sessionData.spaces = []; H.sessionData.agents = []; H.sessionData.terminals = [];
+}
+// A blocked terminal in no session is an Alert: its page, the Alerts list, the dashboard and the status bar draw it.
+{
+  const { alerts } = await import(new URL("../../mods/director/views/more.js", import.meta.url).href);
+  const { status } = await import(new URL("../../mods/director/views/chrome.js", import.meta.url).href);
+  const { nav } = await import(new URL("../../mods/director/views/nav.js", import.meta.url).href);
+  const { dashboard } = await import(new URL("../../mods/director/views/dashboard.js", import.meta.url).href);
+  const textOf = (tree) => { const out = []; walk(tree, (st) => { for (const k of st.kids) if (typeof k === "string") out.push(k); }); return out.join(" | "); };
+  H.sessionData.spaces = []; H.sessionData.agents = [];
+  H.sessionData.terminals = [{ address: "t56q", state: "live", status: "blocked", name: "ask-validator2", program: { name: "director-ask" }, report: { kind: "question", title: "Ship it?", msg: "Validator wants a decision" }, labels: {} },
+    { address: "t57", state: "live", status: "idle", name: "ask-idle", labels: {} }];
+  store.S.reqScreen = { t56q: "Ship it?\n 1. Yes\n 2. No" };
+  H.setShared("director.view", "alerts"); H.setShared("director.alert", "t56q");
+  const page = render(alerts, "alerts page: a blocked terminal in no session");
+  const body = textOf(lastTree), list = textOf(nav.render.call(Object.create(null), cx)), sbar = textOf(status.render(cx));
+  const okA = body.includes("Ship it?") && body.includes("No session") && !body.includes("Open the session") && list.includes("1 waiting on you")
+    && list.includes("question · No session · ask-validator2") && !list.includes("ask-idle") && /BLOCKED ON YOU \| 1 \|/.test(textOf(dashboard.render.call(Object.create(null), cx))) && sbar.includes("1 blocked on you");
+  console.log((okA ? "ok   " : "FAIL ") + "a sessionless Alert is listed, counted and drawn");
+  if (!okA) { failures++; console.log(body, "\n", list); }
+  H.sessionData.terminals = []; H.setShared("director.view", undefined); H.setShared("director.alert", undefined);
 }
 await new Promise((r) => setTimeout(r, 50));
 console.log("\n" + renders + " renders, " + failures + " failures");

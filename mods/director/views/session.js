@@ -16,7 +16,7 @@ export const sessionHeader = {
     const t = theme(), s = activeSession();
     if (!s) return h_flex().size_full().px(16).items_center().text_color(t.muted).child("No session selected");
     const since = Math.min(...s.space.tabs.map((tb) => tb.working_since ?? Infinity));
-    const waiting = requests().filter((r) => r.session.id === s.id);
+    const waiting = requests().filter((r) => r.session?.id === s.id);
     const primary = s.agents[0];
     return v_flex().size_full().justify_center().px(16).bg(t.surface).border_b(1).border_color(t.border)
       .child(h_flex().gap(10).items_center().min_w(0)
@@ -327,7 +327,7 @@ export const agentRequest = {
   },
   render() {
     const t = theme(), s = activeSession();
-    const r = s ? requests().find((x) => x.session.id === s.id) : null;
+    const r = s ? requests().find((x) => x.session?.id === s.id) : null;
     if (!r) return div();
     const opts = answerOptions(r);
     const press = (k) => () => sendKeys(r.address, k).then(() => bump()).catch((e) => toastError("Couldn't answer", e));

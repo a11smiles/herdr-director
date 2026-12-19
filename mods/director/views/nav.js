@@ -3,7 +3,7 @@ import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { theme, shared, machines, terminals } from "herdr";
 import { glyph, rollUp, pill, icon, STATUS_LABEL, ago, duration, button, chip } from "../lib/ui.js";
-import { S, cfg, trackedProjects, pickedProject, sessionList, requests, allItems, projectKey, statusColor, machineName, isPlainTerminal, sessionLabel, sessionMeta, historyList } from "../lib/store.js";
+import { S, cfg, trackedProjects, pickedProject, sessionList, requests, requestWhere, allItems, projectKey, statusColor, machineName, isPlainTerminal, sessionLabel, sessionMeta, historyList } from "../lib/store.js";
 import { currentView, openSession, pick, setPick, openRepos } from "../lib/nav.js";
 import { automations, failures } from "../lib/automations.js";
 import { autoStatus, autoGlyph, nextRun } from "./automations.js";
@@ -119,7 +119,7 @@ function alertsNav() {
       .children(list.map((r) => row(`a-${r.id}`, selected?.id === r.id, () => setPick("alert", r.id),
         div().mt(4).child(glyph("blocked")),
         lines(r.title || (r.kind === "permission" ? "Permission needed" : r.kind === "question" ? "Question" : "Waiting on you"),
-          `${r.kind ?? "blocked"} · ${sessionLabel(r.session)} · ${r.agent}`))))
+          `${r.kind ?? "blocked"} · ${requestWhere(r)} · ${r.agent}`))))
       .children(fails.length ? [div().px(6).pt(10).pb(2).text_size(12).font_semibold().text_color(t.foreground).child("Failed automation runs")] : [])
       .children(fails.map(({ a, r }) => row(`a-auto-${r.id}`, sel === `auto:${r.id}`, () => setPick("alert", `auto:${r.id}`),
         div().mt(4).child(glyph("blocked")),
