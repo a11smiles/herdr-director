@@ -88,7 +88,7 @@ def describe(state,issue,task,last,now):
         reason=("you kept the delivery hold" if answered else
                 "the process holds its delivery gate and nobody is asked: "+str(gate.get("held") or gate.get("reason")))
         return dict(stage="completion",resume="completion",receipt=gate.get("digest") or receipt,reason=reason,ask=False,
-                    gate=True,at=now,**({} if answered else {"process":True}))
+                    gate=True,at=now,**({} if answered else {"process":True,"defect":True}))
     if not last:
         reason="automatic plan review used all its turns" if stage=="plan" else "no turn is left to continue it"
     elif last.get("disposition")=="referred-to-owner":

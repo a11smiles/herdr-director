@@ -87,16 +87,27 @@ GATE_HELD=("A required stage has spent its turns", "Independent remeasurement co
            "The Governor kept the delivery hold")
 
 
+GATE_FOUND_AGAIN="The delivery gate found again what a correction had answered, or a fourth finding after three corrections"
+
+
 def process_remeasures(decision):
     """Whether the process measures this published-metadata finding again by itself: nothing in it is a choice."""
     return (decision.get("gate")=="metadata" and not decision["exhausted"] and decision["reason"]!="stage limit"
             and not decision.get("ownerAnswer"))
 
 
-def gate_owed(task):
-    """A delivery gate the process acts on itself although an earlier release left it with the owner."""
+def gate_owed(task,state=None,issue=None):
+    """A delivery gate the process acts on itself: one an earlier release left with the owner, or one the process
+    holds as its defect when the kit release or the Task's state changed since the hold was judged."""
     gate=task.get("gateDecision") or {}
-    return task.get("stage")=="owner-decision" and bool(gate) and not gate.get("ownerAnswer") and not gate.get("held")
+    if task.get("stage")!="owner-decision" or not gate or gate.get("ownerAnswer"):
+        return False
+    if not gate.get("held"):
+        return True
+    if state is None:
+        return False
+    from . import stop_rulings
+    return gate.get("examined")!=stop_rulings.examined(state,issue)
 
 
 def repair_published(cfg,task):
@@ -142,9 +153,18 @@ def adjudicate_gate(cfg,store,state,issue,authority,evaluate,*,repair=repair_pub
                 evidence=evidence,measurement=hashlib.sha256(evidence.encode()).hexdigest())
     again=None
     if decision.get("held"):
-        return
+        # A hold is the process's defect: only a repair moves it, and a repair arrives as a new kit release or as a
+        # change of the Task's state. Then it is judged again; until then nothing is done.
+        from . import stop_rulings
+        seen=stop_rulings.examined(state,issue)
+        before=decision.get("examined") or {}
+        if before==seen:
+            return
+        print(f"Task #{issue} delivery gate hold is examined again: "
+              +("the kit release changed" if before.get("kit")!=seen["kit"] else "the Task's state changed"),file=sys.stderr,flush=True)
+        decision={key:value for key,value in decision.items() if key not in ("held","examined")}
     if exhausted:
-        result=dict(route="hold",reason=GATE_HELD[0])
+        result=dict(route="hold",reason=GATE_HELD[0] if decision["exhausted"] else GATE_FOUND_AGAIN)
     elif process_remeasures(decision):
         # A published-metadata finding the architect's fields cannot correct is the process's own to measure again.
         repaired=repair(cfg,task)
@@ -193,7 +213,9 @@ def adjudicate_gate(cfg,store,state,issue,authority,evaluate,*,repair=repair_pub
             current.pop("gateDecision")
         else:
             # No route is left that the process can take: the Task is held without a team and nobody is asked.
-            current["gateDecision"]=dict(decision,held=result.get("reason") or "no route is left")
+            from . import stop_rulings
+            current["gateDecision"]=dict(decision,held=result.get("reason") or "no route is left",
+                                         examined=stop_rulings.examined(fresh,issue))
             current["stage"]="owner-decision"
             # What an earlier release told about this stop asked for a decision: it is described anew.
             current.pop("ownerDecision",None)
@@ -410,7 +432,7 @@ def adjudicate_one(cfg, store, authority, evaluate):
         if task["stage"]=="adjudicate-delivery-gate":
             adjudicate_gate(cfg,store,state,int(issue_string),authority,evaluate)
             continue
-        if gate_owed(task):
+        if gate_owed(task,state,int(issue_string)):
             # Left with the owner by an earlier release: taken back, and a failure here holds up no other Task.
             try:
                 adjudicate_gate(cfg,store,state,int(issue_string),authority,evaluate)
