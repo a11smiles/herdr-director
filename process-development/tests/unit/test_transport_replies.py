@@ -32,7 +32,7 @@ class SubmitTests(unittest.TestCase):
         return path
 
     def test_oversized_incomplete_or_refused_exchanges_raise_a_refusal(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(dir=os.environ.get("PROCESS_TEST_SHORT")) as tmp:
             with self.assertRaisesRegex(Refused, "request too large"):
                 submit(Path(tmp) / "none", {"request": {"operation": "ack"}, "signature": "x" * (MAX_PACKET + 1)})
             with self.assertRaisesRegex(Refused, "reply incomplete"):
@@ -48,7 +48,7 @@ class SubmitTests(unittest.TestCase):
 
 class AgentChannelTests(unittest.TestCase):
     def test_failed_requests_report_not_accepted_and_the_poll_runs_between_requests(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(dir=os.environ.get("PROCESS_TEST_SHORT")) as tmp:
             path = Path(tmp) / "agent"
             polled = []
             failing = Mock(side_effect=OSError("disk"))

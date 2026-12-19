@@ -20,7 +20,7 @@ class DirectorStartTests(unittest.TestCase):
         helper=source.resolve().parent/"director/bin/director-start"
         if not helper.exists():
             helper=Path(__file__).resolve().parents[3]/"director/bin/director-start"
-        with tempfile.TemporaryDirectory(dir="/tmp") as temp:
+        with tempfile.TemporaryDirectory(dir=os.environ.get("PROCESS_TEST_SHORT") or "/tmp") as temp:
             home=Path(temp).resolve()
             kit=home/".process"
             kit.mkdir()

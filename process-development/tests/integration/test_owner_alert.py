@@ -21,7 +21,7 @@ from kit.runtime.plans import read_plan
 class OwnerAlertTests(unittest.TestCase):
     def test_one_real_alert_survives_restart_and_keeps_the_answer_private(self):
         source = Path(__file__).resolve().parents[2]
-        with tempfile.TemporaryDirectory(dir="/tmp",prefix="owner-alert-") as tmp:
+        with tempfile.TemporaryDirectory(dir=os.environ.get("PROCESS_TEST_SHORT") or "/tmp",prefix="owner-alert-") as tmp:
             root = Path(tmp)
             env = dict(os.environ,HOME=tmp,HC_SESSION="owner-alert",HC_SOCKET=str(root/"hc"))
             env.pop("HC_TERMINAL_ID",None)

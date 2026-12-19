@@ -2,6 +2,7 @@ import io
 import json
 import socket
 from pathlib import Path
+import os
 import tempfile
 import threading
 import unittest
@@ -23,7 +24,7 @@ class TransportTests(unittest.TestCase):
         apply.assert_not_called()
 
     def test_signed_packet_crosses_socket_and_second_listener_cannot_replace_it(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(dir=os.environ.get("PROCESS_TEST_SHORT")) as tmp:
             path = Path(tmp)/"agent"
             packet = {"request":{"operation":"ack"}, "signature":"proof"}
             apply = Mock(return_value={"receipt":"test"})
@@ -38,7 +39,7 @@ class TransportTests(unittest.TestCase):
             self.assertFalse(path.exists())
 
     def test_only_own_abandoned_socket_can_be_reclaimed(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(dir=os.environ.get("PROCESS_TEST_SHORT")) as tmp:
             path = Path(tmp)/"agent"
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as old:
                 old.bind(str(path))

@@ -1047,7 +1047,9 @@ class FixtureTests(FixtureCase):
                 watch.mkdir()
                 (watch / "descendant.py").write_text(
                     "from pathlib import Path\nimport time\np=Path(__file__).parent\n(p/'ready').touch()\n"
-                    "while not (p/'release').exists(): time.sleep(.02)\n")
+                    "end=time.time()+300\n"
+                    # It ends by itself when its test is gone: the folder was removed, or five minutes passed.
+                    "while not (p/'release').exists() and p.exists() and time.time()<end: time.sleep(.02)\n")
                 active = self.start(["review", *QUIET], self.fixture_env(FIX_WAIT_ACTION=action, FIX_WAIT_FOLDER=str(watch)))
                 try:
                     deadline = time.monotonic() + LIMIT

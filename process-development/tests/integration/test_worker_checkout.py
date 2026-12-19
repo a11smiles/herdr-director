@@ -34,7 +34,7 @@ class WorkerCheckoutTests(unittest.TestCase):
         endpoint = subprocess.check_output([docker,"context","inspect","--format",
                                             "{{.Endpoints.docker.Host}}"],text=True).strip()
         # Darwin Unix socket addresses are limited to 104 bytes even under a deep vetting root.
-        with tempfile.TemporaryDirectory(dir="/tmp", prefix="hc-test-") as channels, tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(dir=os.environ.get("PROCESS_TEST_SHORT") or "/tmp", prefix="hc-test-") as channels, tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             env = dict(HOME=tmp,HC_SESSION="checkout",HC_SOCKET=str(Path(channels)/"hc"),DOCKER_HOST=endpoint,
                        PATH=os.pathsep.join([str(Path(hc).parent),str(Path(docker).parent),"/usr/bin","/bin"]))

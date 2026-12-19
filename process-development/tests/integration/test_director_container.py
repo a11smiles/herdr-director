@@ -38,7 +38,7 @@ class DirectorContainerTests(unittest.TestCase):
         docker = shutil.which("docker")
         endpoint = subprocess.check_output([docker,"context","inspect","--format",
                                             "{{.Endpoints.docker.Host}}"],text=True).strip()
-        with tempfile.TemporaryDirectory(dir="/tmp",prefix="director-") as tmp, ExitStack() as cleanup:
+        with tempfile.TemporaryDirectory(dir=os.environ.get("PROCESS_TEST_SHORT") or "/tmp",prefix="director-") as tmp, ExitStack() as cleanup:
             root = Path(tmp)
             env = dict(HOME=tmp, HC_SESSION="vet", HC_SOCKET=str(root/"hc"), DOCKER_HOST=endpoint,
                        PATH=os.pathsep.join([str(Path(hc).parent),str(Path(docker).parent),"/usr/bin","/bin"]))

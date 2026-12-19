@@ -45,6 +45,12 @@ def backlog(today):
                 task(31, 30, "2026-12-02T12:00:00Z", "Search index"), task(32, 30, "2026-12-02T13:00:00Z", "Search ranking")])
 
 
+def short_root():
+    """A temporary folder short enough for the broker socket under its home: the run's short folder, else /tmp."""
+    import tempfile
+    return tempfile.TemporaryDirectory(dir=os.environ.get("PROCESS_TEST_SHORT") or "/tmp")
+
+
 class Rehearsal:
     """One temporary installation: HOME, installed kit, project checkout, signed journal and broker configuration."""
 
@@ -159,6 +165,54 @@ class Rehearsal:
                 self.server.wait()
         if self.server:
             self.errors.close()
+        self.end_strays()
+
+    def strays(self):
+        """Every process that still belongs to this installation: its command line or its environment names the
+        installation's folder. The start helper detaches itself and the broker's helpers outlive it for a moment."""
+        listing = subprocess.run(["ps", "-axEo", "pid=,command="], capture_output=True, text=True, errors="replace").stdout
+        found = []
+        for line in listing.splitlines():
+            pid, _, command = line.strip().partition(" ")
+            if pid.isdigit() and int(pid) != os.getpid() and str(self.root) in command and " -axEo pid=,command=" not in command:
+                found.append(int(pid))
+        return found
+
+    def stop_core(self):
+        """Stop a real Herdr core that something started under this home. Its daemon is not a child of the test and
+        carries no trace of the folder in its command line, so only its own stop command reaches it."""
+        import shutil
+        state = self.home / ".local/state/herdr-core"
+        if not state.is_dir():
+            return False
+        path = os.pathsep.join(part for part in os.environ["PATH"].split(os.pathsep) if part != str(self.tools))
+        real = shutil.which("hc", path=path)
+        if real:
+            env = {key: value for key, value in dict(os.environ, HOME=str(self.home), PATH=path).items()
+                   if not key.startswith(("HC_", "XDG_"))}
+            subprocess.run([real, "server", "stop"], env=env, capture_output=True, timeout=30)
+        return True
+
+    def end_strays(self, patience=20):
+        """Stop them before the folder is removed: a helper that runs on would write into a folder that is gone,
+        or keep a daemon alive under this home."""
+        import signal
+        self.stop_core()
+        deadline = time.monotonic() + patience
+        for sig in (signal.SIGTERM, signal.SIGKILL):
+            while True:
+                pids = self.strays()
+                for pid in pids:
+                    try:
+                        os.kill(pid, sig)
+                    except (ProcessLookupError, PermissionError):
+                        pass
+                if not pids or time.monotonic() >= deadline:
+                    break
+                time.sleep(.2)
+            if not pids:
+                return
+            deadline = time.monotonic() + 5
 
     def area(self, action):
         return self.root / "workers" / (hashlib.sha256(SLUG.encode()).hexdigest() + "-" + action)
