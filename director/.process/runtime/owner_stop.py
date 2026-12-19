@@ -174,6 +174,9 @@ def notice(own):
     if own.get("waitsOn"):
         from .question_hold import notice_lines
         return "\n".join([MARK%own["receipt"],"",*notice_lines(own)])
+    if own.get("verify"):
+        from .operational import notice_lines as verify_lines
+        return "\n".join([MARK%own["receipt"],"",*verify_lines(own)])
     lines=[MARK%own["receipt"],"",f"Product owner: work on this Task stopped at {own['stage']}: {own['reason']}.",
            "The team has been released and its slot went to other work."]
     if own.get("ask"):
@@ -196,6 +199,9 @@ def packet(state,issue,task,own):
 
 def question(cfg,store,state,issue,task,own):
     from .alerts import queue_question
+    if own.get("verify"):
+        from .operational import question as verification
+        return verification(cfg,store,state,issue,task,own)
     if own.get("waitsOn"):
         from .question_hold import alert
         return queue_question(cfg,store,state["epoch"],alert(state,issue,task,own),
@@ -367,6 +373,8 @@ class OwnerStops:
         scope_referrals(self.cfg,self.store,self.store.read()[1],self.enabled)
         from .scope_amendment import sweep as scope_drafts
         scope_drafts(self.cfg,self.store,self.store.read()[1],self.enabled)
+        from .operational import tell_verified
+        tell_verified(self.store,binding,self.store.read()[1],self.enabled)
 
 
 def advance(cfg,store,binding,snapshot,enabled,*,post=post_notice,ask=question,clock=time.time):

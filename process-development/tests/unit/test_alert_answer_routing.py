@@ -197,7 +197,7 @@ class AnswerRoutingTests(unittest.TestCase):
 
     def test_apply_answer_dispatches_each_recorded_action_to_its_own_handler(self):
         names=("apply_coaching_stop","apply_task_recovery","apply_overdue_review","apply_delivery_gate","apply_review_route",
-               "apply_owner_stop","apply_owner_park")
+               "apply_owner_stop","apply_owner_park","apply_verification")
         with patch.multiple(alerts,**{name:Mock() for name in names}):
             state=dict(tasks={"7":dict(stage="x")})
             rec=dict(issue=7)
@@ -207,5 +207,6 @@ class AnswerRoutingTests(unittest.TestCase):
             self.assertEqual(alerts.apply_review_route.call_args.args,(state,rec,"details",dict(stage="x"),"ans"))
             self.assertEqual(alerts.apply_owner_stop.call_args.args,(state,rec,"details",dict(stage="x"),"ans"))
             self.assertEqual(alerts.apply_owner_park.call_args.args,(state,rec,"details","ans"))
+            self.assertEqual(alerts.apply_verification.call_args.args,(state,rec,"q","details",dict(stage="x"),"ans"))
             apply_answer(state,dict(issue=None),"q","details","ans")
             self.assertEqual(alerts.apply_delivery_gate.call_args.args[2],{})

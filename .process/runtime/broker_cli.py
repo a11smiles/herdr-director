@@ -214,6 +214,8 @@ def destination(config,store,stage):
                       "as a backticked bullet in ## Scope. Submit settle approved <draft.json> with issue, previous, "
                       f'and text. Use issue {action["issue"]} and previous {json.dumps(action["previousPlan"])}. '
                       "The project's registered independent plan reviewer decides approval.")
+            from .operational import DRAFT_NOTE
+            brief += DRAFT_NOTE
             if task.get("resourceAssessment"):
                 brief += (" Include resources with the boolean fields sql and heavy, based on the project's "
                           "actual test and implementation requirements. The broker takes file claims from ## Scope.")
@@ -225,6 +227,8 @@ def destination(config,store,stage):
                     "{kind:plan-findings,findings:[...]} using the scoped finding fields above. "
                     "Identify the plan location, actual counterexample and smallest check that clears each blocker. "
                     "Approve when all written criteria are satisfied within scope.")
+            from .operational import review_brief
+            brief+=review_brief(config,task,action)
         review_history=[]
         if stage in {"refinement","plan"}:
             review_history=rejected_sequence(state,action["issue"],"plan",Path(config["witness"]).with_suffix(".plans"),
@@ -316,6 +320,12 @@ def destination(config,store,stage):
                           +" Change the code so the finding's expected result holds, and commit it.")
             elif "measurement" not in action and "gateEvidence" not in action:
                 brief += DISPUTE_CORRECTION
+        if action.get("planReturn"):
+            from .operational import draft_brief
+            said,returned=draft_brief(config,action)
+            brief+=said
+            if returned is not None:
+                correction=returned
         if action.get("threadEvidence"):
             from .review_threads import ANSWER_FORMS
             riding=json.loads(read_plan(Path(config["witness"]).with_suffix(".pr-evidence"),action["threadEvidence"]))

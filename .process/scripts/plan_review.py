@@ -269,6 +269,8 @@ def covers_finding(plan_text, ident, text):
 
 SCOPE_HEADING = re.compile(r"##\s+Scope\s*$")
 SCOPE_LINE = re.compile(r"- `([^`]+)`")
+# The section's only line when the plan changes no repository file (runtime/plans.py NO_CHANGE).
+NO_CHANGE_LINE = re.compile(r"No repository change: \S.*")
 
 
 def scope_path_problem(path):
@@ -283,11 +285,15 @@ def scope_path_problem(path):
 def scope_paths(plan_text):
     """The paths of the plan's `## Scope` section: every line that isn't blank is exactly `- `<path>``, one
     repository-relative path. Refused when there is no such section, a line is anything else (prose included), or no
-    path is listed."""
+    path is listed. A section whose only line is `No repository change: <reason>` has no path: the plan changes no
+    file."""
     lines = section_lines(plan_text, SCOPE_HEADING)
     if lines is None:
         raise Refused("plan-review: the plan has no ## Scope section")
     paths = []
+    written = [line.rstrip() for line in lines if line.strip()]
+    if len(written) == 1 and NO_CHANGE_LINE.fullmatch(written[0]):
+        return paths
     for line in lines:
         if not line.strip():
             continue

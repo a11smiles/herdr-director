@@ -136,14 +136,19 @@ def question_is_stale(state,rec,details):
     from .owner_stop import stale
     from .owner_park import stale as park_stale
     from .referral import stale as scope_stale
+    from .operational import stale as verify_stale
     return (details["action"].startswith(SELF_RECOVERED) or review_question_stale(state,rec,details)
             or stale(state,rec,details) or park_stale(state,rec,details) or gate_question_stale(state,rec,details)
-            or scope_stale(state,rec,details))
+            or scope_stale(state,rec,details) or verify_stale(state,rec,details))
 
 
 def question_text(rec,details,root):
     title = (f"Implementation decision for #{rec['issue']}" if rec["issue"] is not None
              else "Project coaching review requires a decision")
+    from .operational import PREFIX,alert_text
+    if str(details.get("action")).startswith(PREFIX):
+        # A Task its owner verifies by hand carries everything in the Alert itself.
+        return alert_text(details)
     question = f"{details['reason']}. Which route satisfies the written criteria? " + " ".join(details["criteria"])
     if str(details.get("action")).startswith(("owner-stop/","owner-park/")):
         # A parked Task asks one plain thing: whether to resume it.
@@ -256,6 +261,13 @@ def apply_owner_park(state,rec,details,answer):
     apply_scope(state,rec,details,answer)
 
 
+def apply_verification(state,rec,key,details,task,answer):
+    """A Task its owner verifies by hand is closed in the process, or returns to planning, by the owner's answer."""
+    from .operational import apply
+    if task:
+        apply(state,rec,key,details,task,answer)
+
+
 def apply_answer(state,rec,key,details,answer):
     """Route a correlated owner answer to the workflow state that asked for it."""
     task = state.get("tasks",{}).get(str(rec["issue"]),{})
@@ -266,6 +278,7 @@ def apply_answer(state,rec,key,details,answer):
     apply_review_route(state,rec,details,task,answer)
     apply_owner_stop(state,rec,details,task,answer)
     apply_owner_park(state,rec,details,answer)
+    apply_verification(state,rec,key,details,task,answer)
 
 
 def advance_question(cfg,store,key,run=subprocess.run):

@@ -2,7 +2,7 @@ import json
 import subprocess
 import unittest
 
-from kit.runtime.governor import invocation_failure
+from kit.runtime.governor import invocation_failure, say_failure
 
 
 class GovernorFailureEvidenceTests(unittest.TestCase):
@@ -19,3 +19,19 @@ class GovernorFailureEvidenceTests(unittest.TestCase):
             json.loads("private response")
         except json.JSONDecodeError as error:
             self.assertEqual(invocation_failure(error), {"kind": "invalid-response", "boundary": None})
+
+    def test_a_refused_answer_is_told_apart_from_a_provider_that_did_not_answer(self):
+        import contextlib
+        import io
+        from kit.runtime.dispatch import Refused
+        packet = dict(action="stop/task/abc/2", issue=434)
+        heard = io.StringIO()
+        with contextlib.redirect_stderr(heard):
+            say_failure(packet, invocation_failure(Refused("governor deciding evidence must quote the authenticated case")))
+            say_failure(packet, invocation_failure(subprocess.TimeoutExpired(["governor", "private request"], 300)))
+        refused, silent = heard.getvalue().splitlines()
+        self.assertEqual(refused, "Governor case stop/task/abc/2 of #434 got no ruling: the provider's answer was refused: "
+                         "governor deciding evidence must quote the authenticated case")
+        self.assertEqual(silent, "Governor case stop/task/abc/2 of #434 got no ruling: the provider did not answer "
+                         "(kind timeout, seconds 300)")
+        self.assertNotIn("private", heard.getvalue())

@@ -56,6 +56,12 @@ whole string (no prefix or substring match). Prose has no place in it. `check`,
 or any other line, naming the line. The approved scope is the approved
 version's `## Scope` section.
 
+A plan that changes no repository file holds one line in that section and
+nothing else: `No repository change: <reason>`. Its scope is empty. The plan
+reviewer approves that line only when no criterion can be met or checked by a
+change to the repository or by a worker without network access. Such a Task is
+never started: its owner verifies it by hand.
+
 ## Commands
 
 | Command | What it does |

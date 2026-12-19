@@ -360,7 +360,7 @@ def reopens(state, issue, stage, cause, previous, *, backlog, approved_correctio
     reopen = (
         approved_correction is True
         and ((stage == "development" and cause.startswith("correction/"))
-             or (stage=="refinement" and cause.startswith(("after/","governor/")))
+             or (stage=="refinement" and cause.startswith(("after/","governor/","return/")))
              or (stage in {"conformance", "qa", "completion"} and cause.startswith("recheck/")))
         and approved
     )

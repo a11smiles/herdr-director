@@ -130,7 +130,7 @@ def ruling_stop(state,issue,task,last,now):
 
 def owner_asked(own):
     """Whether this park asks the owner about a turn budget and the owner has not chosen to keep it."""
-    return bool(own) and not any(own.get(key) for key in ("governor","held","waitsOn","waitsOnTasks","waitsOnFiling","gate"))
+    return bool(own) and not any(own.get(key) for key in ("governor","held","waitsOn","waitsOnTasks","waitsOnFiling","gate","verify"))
 
 
 def owed_ruling(state,issue,task,now):

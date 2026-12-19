@@ -609,6 +609,11 @@ class ReviewService:
                 from .convergence import rule
                 rule(self.cfg,self.store,self.authority)
             step("convergence rulings",converge)
+            def returns():
+                # A hold a new kit release can end by a new draft gets that draft before the Governor is asked again.
+                from .operational import return_holds
+                return_holds(self.cfg,self.store)
+            step("release returns",returns)
             def stops():
                 from .stop_rulings import rule as rule_stops
                 rule_stops(self.cfg,self.store,self.authority)

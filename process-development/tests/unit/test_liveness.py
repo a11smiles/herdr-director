@@ -143,6 +143,26 @@ class FreshPath(unittest.TestCase):
         self.assertIn("yielded its seat twice at the same step with nothing changed", said)
 
 
+class OwnerVerification(unittest.TestCase):
+    def test_a_task_its_owner_verifies_by_hand_rests_with_no_seat_and_nothing_is_started_or_sent(self):
+        import tempfile
+        from liveness_world import World, place_of, rehearse, verification_wait
+        with tempfile.TemporaryDirectory() as root:
+            world = World(verification_wait(), root)
+            turns = sorted(world.store.state["actions"])
+            with world.installed():
+                result = rehearse(world, 434)
+                _, state = world.store.read()
+                place = place_of(state, 434)
+        self.assertEqual((result["verdict"], result["freed"], result["end"]), ("ends", 1, (False, "owner Question open")))
+        self.assertEqual((result["failed"], result["unowned"]), ({}, []))
+        self.assertEqual(place[:2], ("parked", "waits for the owner: verify by hand: its approved plan changes no repository file"))
+        # Ninety minutes with nobody answering: no turn was reserved, no seat was taken and nothing was sent.
+        self.assertEqual(sorted(state["actions"]), turns)
+        self.assertEqual(world.sent, [])
+        self.assertEqual((state["tasks"]["434"]["stage"], state["tasks"]["434"]["approvedPlan"]), ("owner-decision", "p" * 64))
+
+
 class FileQueue(unittest.TestCase):
     def test_two_queued_dispatches_never_wait_on_each_other(self):
         import tempfile

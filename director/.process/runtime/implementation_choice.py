@@ -39,6 +39,30 @@ def owner_readback(cfg,state,reply):
     return resolution
 
 
+OPTIONS,OPTION_LENGTH=(2,4),300
+
+
+class Malformed(Refused):
+    """A proposal the worker can correct: the reply says what is wrong with it."""
+
+
+def proposal_problem(criterion,options,criteria):
+    """Why this criterion and these options make no implementation choice, in words the worker can act on, or None.
+    `process-worker choice` applies the same limits before it signs the request."""
+    if criterion not in criteria:
+        return "the criterion is not one of this Task's written criteria, copied exactly"
+    if not isinstance(options,list) or not OPTIONS[0]<=len(options)<=OPTIONS[1]:
+        return f"a choice has {OPTIONS[0]} to {OPTIONS[1]} options"
+    for number,value in enumerate(options,1):
+        if not isinstance(value,str) or not value or value.strip()!=value:
+            return f"option {number} must be text with no space at either end"
+        if len(value)>OPTION_LENGTH:
+            return f"option {number} has {len(value)} characters and the limit is {OPTION_LENGTH}: state it more briefly"
+    if len(set(options))!=len(options):
+        return "the options must differ from one another"
+    return None
+
+
 def choice_packet(cfg,state,action,proposal):
     issue=action["issue"]
     task=worker_task(state,issue,action["id"])
@@ -48,10 +72,9 @@ def choice_packet(cfg,state,action,proposal):
         raise Refused("use only the typed implementation choice fields")
     criterion=proposal["criterion"]
     options=proposal["options"]
-    if (criterion not in task["criteria"] or not isinstance(options,list) or not 2<=len(options)<=4
-            or not all(isinstance(value,str) and value.strip()==value and 0<len(value)<=300 for value in options)
-            or len(set(options))!=len(options)):
-        raise Refused("implementation choices require one written criterion and distinct options")
+    problem=proposal_problem(criterion,options,task["criteria"])
+    if problem:
+        raise Malformed(problem)
     source=dict(revision=action["inputHead"]) if action.get("repairPr") else source_for(cfg,state,issue)
     facts=dict(criterion=criterion,revision=source["revision"],stage=action["stage"])
     directions=effective(cfg,state,issue,"implementation/"+action["id"])
@@ -165,6 +188,8 @@ def handle_choices(cfg,store,authority,evaluate):
                 if question:
                     referral=dict(result,question=question,action=packet["action"],issue=action["issue"],receipt=active)
                     result=owner_readback(cfg,current,referral) or referral
+            except Malformed as error:
+                result=dict(route="refused",reason=f"The proposal was refused: {error}.")
             except (Refused,ValueError,KeyError,TypeError):
                 result=dict(route="refused",reason="The request could not be verified against the current task and grant.")
             if direction_ids:

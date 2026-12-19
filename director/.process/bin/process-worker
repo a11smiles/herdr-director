@@ -8,7 +8,10 @@ const {createHash, randomUUID} = require("node:crypto");
 function validateDraftScope(text, grant) {
   const pattern = JSON.parse(fs.readFileSync(path.join(grant,"scope-format.json")));
   const item = new RegExp("^(?:" + pattern + ")$");
-  let scope = false, sawScope = false, paths = 0;
+  // A plan that changes no repository file says so on the section's only line (plans.NO_CHANGE).
+  const noneFile = path.join(grant,"scope-none-format.json");
+  const none = fs.existsSync(noneFile) ? new RegExp("^(?:" + JSON.parse(fs.readFileSync(noneFile)) + ")$") : null;
+  let scope = false, sawScope = false, paths = 0, declared = 0, lines = 0;
   for (const line of text.split(/\r?\n/)) {
     const heading = /^#{1,2}\s+(.*)$/.exec(line);
     if (heading) {
@@ -16,6 +19,8 @@ function validateDraftScope(text, grant) {
       if (scope && sawScope) throw Error("duplicate plan section");
       sawScope ||= scope;
     } else if (scope && line.trim()) {
+      lines++;
+      if (none && none.test(line.trimEnd())) { declared++; continue; }
       const matched = item.exec(line.trimEnd());
       if (!matched) throw Error("malformed plan scope: list one backticked path per bullet");
       const name = matched[1];
@@ -25,7 +30,8 @@ function validateDraftScope(text, grant) {
       paths++;
     }
   }
-  if (!paths) throw Error("missing plan scope");
+  if (declared && lines > 1) throw Error("malformed plan scope: a plan that changes no repository file has that one line alone");
+  if (!paths && !declared) throw Error("missing plan scope");
 }
 
 function validateDebtOutcomes(report, grant) {
@@ -162,6 +168,21 @@ try {
         report.observed.trim() === report.outcome.trim())) throw Error("report title, observed behavior and a distinct observable outcome");
     if (operation === "choice" && (!report || typeof report.criterion !== "string" || !Array.isArray(report.options))) {
       throw Error("an implementation choice needs a written criterion and proposed options");
+    }
+    if (operation === "choice") {
+      // The broker applies the same limits (implementation_choice.proposal_problem): a request it would refuse is
+      // never signed, and the worker reads why at once.
+      const options = report.options;
+      if (options.length < 2 || options.length > 4) throw Error("a choice has 2 to 4 options");
+      options.forEach((value, index) => {
+        if (typeof value !== "string" || !value || value.trim() !== value) {
+          throw Error("option " + (index + 1) + " must be text with no space at either end");
+        }
+        if ([...value].length > 300) {
+          throw Error("option " + (index + 1) + " has " + [...value].length + " characters and the limit is 300: state it more briefly");
+        }
+      });
+      if (new Set(options).size !== options.length) throw Error("the options must differ from one another");
     }
     const bytes = JSON.stringify(report, Object.keys(report).sort());
     target = createHash("sha256").update(bytes).digest("hex");

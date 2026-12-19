@@ -9,6 +9,22 @@ import tempfile
 from .dispatch import Refused
 
 SCOPE_ITEM = r"- `([^`]+)`"
+# The one line a `## Scope` section holds in place of its paths when the plan changes no repository file.
+NO_CHANGE = r"No repository change: (\S.*)"
+
+
+def no_change(text):
+    """The reason a plan gives for changing no repository file, or None when its `## Scope` lists paths. The
+    declaration is the section's only line: a plan never declares it beside a path."""
+    lines,scope=[],False
+    for line in text.splitlines():
+        heading=re.match(r"^#{1,2}\s+(.*)$",line)
+        if heading:
+            scope=heading.group(1).strip()=="Scope"
+        elif scope and line.strip():
+            lines.append(re.sub(r"^\s*>+","",line).rstrip())
+    found=re.fullmatch(NO_CHANGE,lines[0]) if len(lines)==1 else None
+    return found.group(1).strip() if found else None
 
 
 def review_contract(text,baseline):
@@ -108,6 +124,8 @@ def extract_scope(text, criteria):
         if quote not in body or not body.replace(quote,"").strip(" \"'`*_-“”"):
             raise Refused(f"Criterion {number} needs the written criterion and planned work")
     paths = set()
+    if no_change(text) is not None:
+        return []
     for line in sections.get("Scope", []):
         if not line.strip():
             continue

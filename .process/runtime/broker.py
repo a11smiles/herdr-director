@@ -108,7 +108,8 @@ def admitted_stage(state, issue, stage, cause, epoch, capacity=None, require_pla
     if require_plan and not plan and stage!="refinement":
         raise Refused("review requires a submitted plan and development requires its approval")
     if require_plan and stage == "plan":
-        if plan_reviewed(state,issue,plan):
+        from .operational import resubmitted
+        if plan_reviewed(state,issue,plan) and resubmitted(task,plan) is None:
             raise Refused("this plan already has a review receipt")
     if require_plan:
         closed=reviewed_head(state,issue,stage,task)
@@ -617,8 +618,11 @@ class Broker:
                 task["probeContracts"]=verified["probeContracts"]
             if verified["resources"] is not None:
                 task.update(resources=verified["resources"],resourceAssessment=verified["plan"],recheckClaims=True)
+            from .operational import record_draft
+            record_draft(task,verified)
         elif action["disposition"] in ("referred-to-owner","exhausted"):
             task["stage"]="owner-decision"
+            task.pop("planReturn",None)
 
     def _record_outcome(self, state, action, shape):
         """Stamp the settlement, record a stop, and assign the owner review it calls for."""
@@ -632,8 +636,14 @@ class Broker:
             stop=state["tasks"][str(action["issue"])].get("reviewStop") or {}
             if stop.get("receipt")==action["id"] or action["disposition"] in {"exhausted","referred-to-owner"}:
                 assign_review(state,action,self.review_deadline)
+        if action["stage"] == "plan" and action["disposition"] in {"approved","revision-required","exhausted"}:
+            # A plan resubmitted after its owner's answer had the one further review that answer called for.
+            state["tasks"][str(action["issue"])].pop("resubmittedPlan",None)
         if action["stage"] == "plan" and action.get("plan") and action["disposition"] == "approved":
             state["tasks"][str(action["issue"])]["approvedPlan"] = action["plan"]
+            # A plan that changes no repository file is never started: its owner verifies it by hand.
+            from .operational import park
+            park(state,action,action["settledAt"])
 
     def _correct_finding(self, request):
         if (set(request) != {"schema","operation","project","issue","epoch","receipt","expires"}
