@@ -14,6 +14,21 @@ from .task_completion import task_status
 from .train_source import git
 
 
+def parked(state):
+    """The registered Tasks that hold no team seat and will take none until somebody else moves: stopped for their
+    owner, for a Question, for another Task or as a defect of the process, with no turn out and not landed. The
+    board still shows them In Progress, which this process has no other status for (a Question has Asked; a Task
+    has none), so the In Progress cap of the project's start is told to leave them out (PROCESS_PARKED_TASKS)."""
+    return sorted(int(key) for key,task in state.get("tasks",{}).items()
+                  if task.get("stage")=="owner-decision" and not task.get("active") and key not in state.get("landedTasks",{})
+                  and not any(row.get("issue")==int(key) and row.get("status") not in (None,"settled")
+                              and row.get("stage") not in ("issue-team","backlog-filing") for row in state.get("actions",{}).values()))
+
+
+def parked_env(state):
+    return dict(PROCESS_PARKED_TASKS=",".join(str(number) for number in parked(state)))
+
+
 def start_task(binding,state,issue,source,plans,storage,fence,*,current_status=task_status):
     task = state["tasks"][str(issue)]
     history = state["stages"].get(f"{issue}/plan",[])
@@ -64,10 +79,15 @@ def start_task(binding,state,issue,source,plans,storage,fence,*,current_status=t
         branch=json.loads(prepared.stdout)["branch"]
         fence()
         result = subprocess.run([*command,str(issue)],cwd=tree,capture_output=True,stdin=subprocess.DEVNULL,
-                                env=dict(os.environ,PROCESS_PROJECT_ROOT=str(root)),timeout=300)
+                                env=dict(os.environ,PROCESS_PROJECT_ROOT=str(root),**parked_env(state)),timeout=300)
         log = save_bytes(storage,result.stdout+b"\n"+result.stderr)
         if result.returncode:
             raise Refused(f"project start command refused Task {issue} (exit {result.returncode}, log {log})")
+        left=parked(state)
+        if left:
+            # Said at every start it applied to: the cap is the project's, and what it did not count is named.
+            print(f"Task #{issue} started; the In Progress cap did not count "+", ".join(f"#{number}" for number in left)
+                  +": each is parked for its owner or held by the process and holds no team seat",file=sys.stderr,flush=True)
         status = current_status(trusted,issue)
         if status not in trusted["project"]["tracker"]["openStatuses"]:
             raise Refused("project task-start status readback does not permit development")
