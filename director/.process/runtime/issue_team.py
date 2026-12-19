@@ -1101,7 +1101,8 @@ def lifted_refusal(area,step):
 def send_owed_dispatch(channel,area,state,lead,*,clock=time.time,observe=launch_info):
     """Send the dispatch a lead owes once it was reminded of it and sat idle: the process admits it now, so a seat is
     not held waiting for a lead to type it. A stage the lead performs in its own session is left to it. True when the
-    dispatch was sent or its refusal stopped the Task."""
+    dispatch reserved a turn or its refusal stopped the Task. An answer that names no turn changed nothing: it is said
+    once and not asked for again while the step is the same, so the idle seat rule takes the seat."""
     from .idle_worker import REMIND_AFTER,idle_since
     issue=lead["issue"]
     if not channel.enabled() or lead["status"]!="acknowledged" or area is None or unanswered_request(area):
@@ -1120,6 +1121,9 @@ def send_owed_dispatch(channel,area,state,lead,*,clock=time.time,observe=launch_
     if idle_since(lead,observe(lead["id"],worker_launch_parent(state,lead["id"]),channel.cfg["worktree"])) is None:
         return False
     role=found.group(4)
+    unmoved=channel.__dict__.setdefault("owedUnmoved",{})
+    if unmoved.get(lead["id"])==record["step"]:
+        return False
     packet=dict(operation="dispatch-role",issue=issue,role=role,
                 nonce=hashlib.sha256(canonical([lead["id"],"owed-dispatch",record["step"],record["at"]])).hexdigest()[:32])
     try:
@@ -1132,8 +1136,37 @@ def send_owed_dispatch(channel,area,state,lead,*,clock=time.time,observe=launch_
         print(f"Dispatch for #{issue} ({role}) that its lead owed was refused when the process sent it: "
               f"{' '.join(str(error).split())[:300]}",file=sys.stderr,flush=True)
         return stop_refused_dispatch(channel,lead,packet,error)
+    turn=result.get("id") or result.get("receipt")
+    other=result.get("role")
+    if not turn and other and other!=role and str(result.get("next") or "").startswith("correct-"):
+        # The answer names the role whose turn the head needs first (a failed hosted check, a merge to resolve): the
+        # process sends that dispatch as well, instead of asking again for the one that cannot start.
+        first=result["next"]
+        packet=dict(packet,role=other,nonce=hashlib.sha256(canonical([packet["nonce"],"named-role",other])).hexdigest()[:32])
+        try:
+            result=member_request(channel,area,state,lead,packet)
+        except FilesHeld as held:
+            queue_file_wait(channel,lead,packet,held)
+            return False
+        except Refused as error:
+            from .refused_handoff import stop_refused_dispatch
+            print(f"Dispatch for #{issue} ({other}) that {role}'s dispatch named ({first}) was refused when the process "
+                  f"sent it: {' '.join(str(error).split())[:300]}",file=sys.stderr,flush=True)
+            unmoved[lead["id"]]=record["step"]
+            return stop_refused_dispatch(channel,lead,packet,error)
+        print(f"Dispatch for #{issue} ({role}) was answered with {first}: the process sent {other} instead",
+              file=sys.stderr,flush=True)
+        role=other
+        turn=result.get("id") or result.get("receipt")
+    if not turn:
+        unmoved[lead["id"]]=record["step"]
+        print(f"Dispatch for #{issue} ({role}) sent by the process was answered without a turn "
+              f"({' '.join(str(result.get('next') or 'no next step').split())[:120]}): nothing changed, and its seat is "
+              "judged by the idle rule",file=sys.stderr,flush=True)
+        return False
+    unmoved.pop(lead["id"],None)
     print(f"Dispatch for #{issue} ({role}) sent by the process after its lead was reminded and did not send it: "
-          f"{str(result.get('id') or result.get('receipt') or result.get('next'))[:12]}",file=sys.stderr,flush=True)
+          f"{str(turn)[:12]}",file=sys.stderr,flush=True)
     return True
 
 

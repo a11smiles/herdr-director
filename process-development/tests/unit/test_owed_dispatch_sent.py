@@ -44,6 +44,27 @@ class OwedDispatchTests(unittest.TestCase):
     def test_a_dispatch_its_reminded_idle_lead_did_not_send_is_sent_by_the_process(self):
         self.assertTrue(self.send())
         self.assertEqual([(p["operation"], p["issue"], p["role"]) for p in self.asked], [("dispatch-role", 7, "plan-reviewer")])
+        with self.subTest("an answer that names no turn is not a sent dispatch and is not asked for every minute"):
+            self.asked.clear()
+            waits = dict(next="await-existing-pr-ci", pr=81, head="h" * 40)
+            self.assertFalse(self.send(result=waits), "the idle seat rule and the reminder go on")
+            self.assertFalse(self.send(result=waits))
+            self.assertEqual(len(self.asked), 1)
+            other = "dispatch qa with process-director dispatch-role 7 qa-analyst"
+            self.lead["idleReminders"] = dict(step=hashlib.sha256(other.encode()).hexdigest()[:16], count=1, at=9_000)
+            self.assertTrue(self.send(step=other), "a new step is sent again")
+            self.assertEqual(len(self.asked), 2)
+        with self.subTest("an answer that names another role's correction has that dispatch sent as well"):
+            self.asked.clear()
+            self.channel.__dict__.pop("owedUnmoved")
+            answers = [dict(next="correct-existing-pr-ci", pr=81, head="h" * 40, role="developer"), dict(id="devturn00000000")]
+            with patch.object(issue_team, "owed_step", return_value=other), \
+                    patch.object(issue_team, "team_status", return_value=dict(selfStage=False)), \
+                    patch.object(issue_team, "member_request", side_effect=lambda c, a, s, l, packet: self.asked.append(packet) or answers.pop(0)):
+                self.assertTrue(issue_team.send_owed_dispatch(self.channel, self.area, self.state, self.lead, clock=lambda: 10_000,
+                                                              observe=lambda *a: IDLE))
+            self.assertEqual([p["role"] for p in self.asked], ["qa-analyst", "developer"])
+            self.assertNotEqual(self.asked[0]["nonce"], self.asked[1]["nonce"])
 
     def test_the_lead_keeps_the_step_until_it_was_reminded_and_sat_idle_and_keeps_its_own_stage(self):
         working = dict(IDLE, status=dict(state="working"))
