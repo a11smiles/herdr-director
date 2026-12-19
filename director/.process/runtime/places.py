@@ -163,7 +163,41 @@ def task_place(state,issue,*,cap=None,seated=None):
     return "none","in no queue: the journal has no Task, no existing-PR record and no repair route for it",None
 
 
-def places(binding,state,rows,*,cap=None):
+# Minutes a draft train may stay unpromoted after its slot before its place is a defect.
+TRAIN_OVERDUE=30
+
+
+def train_wait(binding,state,row,now):
+    """Why a draft train is not promoted yet: (what it waits for, whether that is a defect).
+
+    The one wait the rules give a verified draft train is its promotion slot: `train.promotions` in the process
+    configuration names the times of day, in `train.timeZone`, at which a train is promoted, and the train's
+    branch carries its slot. A train still a draft half an hour past its slot says what its promotion last
+    recorded, and that is a defect."""
+    from datetime import datetime,timezone
+    from .train_cleanup import promotions,slot_instant
+    config=(binding.get("project") or {}).get("train") or {}
+    if not row.get("isDraft") or not config.get("promotions") or not config.get("timeZone"):
+        return None,False
+    slot=slot_instant(config,row["headRefName"])
+    if slot is None:
+        return "its branch names no promotion slot of this project, so no promotion takes it",True
+    at=slot.astimezone(timezone.utc)
+    named="%s %s (%s UTC)"%(slot.strftime("%H:%M"),config["timeZone"],at.strftime("%Y-%m-%d %H:%M"))
+    minutes=int((datetime.fromtimestamp(now,timezone.utc)-at).total_seconds()//60)
+    if minutes<0:
+        return "it is promoted at its slot, "+named,False
+    record=promotions(binding,state).get(at)
+    if record is None:
+        said="no promotion has started for it"
+    else:
+        said="its promotion is at "+str(record.get("next") or record.get("result") or record.get("state"))
+        if record.get("state")=="complete":
+            said="its promotion ended ("+str(record.get("result") or record.get("next") or "no result")+") and left it a draft"
+    return "its slot, %s, has passed and %s"%(named,said),minutes>=TRAIN_OVERDUE
+
+
+def places(binding,state,rows,*,cap=None,now=None):
     """One row per open pull request: dict(pr, issue, place, detail, position, defect)."""
     from .director import teamed_issues
     from .train_cleanup import members
@@ -175,9 +209,12 @@ def places(binding,state,rows,*,cap=None):
     for row in sorted(rows,key=lambda item:item["number"]):
         number=row["number"]
         if number in trains:
-            found.append(dict(pr=number,issue=None,place="train",position=None,defect=False,
+            import time
+            wait,overdue=train_wait(binding,state,row,time.time() if now is None else now)
+            found.append(dict(pr=number,issue=None,place="train",position=None,defect=overdue,
                               detail="%s train %s carrying %s"%("draft" if row.get("isDraft") else "promoted",row["headRefName"],
-                                                             ", ".join("#%d"%n for n in trains[number]) or "nothing")))
+                                                             ", ".join("#%d"%n for n in trains[number]) or "nothing")
+                                     +(": "+wait if wait else "")))
             continue
         issue=task_of(state,row)
         if issue is None:
@@ -196,6 +233,8 @@ def places(binding,state,rows,*,cap=None):
 def line(row):
     """The log line for one pull request's place."""
     name="PR #%d"%row["pr"]+(" (Task #%d)"%row["issue"] if row["issue"] is not None else "")
+    if row["defect"] and row["place"]=="train":
+        return "Place defect: %s is a train not promoted: %s"%(name,row["detail"])
     if row["defect"]:
         return "Place defect: %s has no place: %s"%(name,row["detail"])
     if row["place"]=="queued":

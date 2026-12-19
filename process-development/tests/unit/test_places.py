@@ -52,6 +52,34 @@ class PlaceTests(unittest.TestCase):
         self.assertEqual(places.line(found[456]), "Existing PR #456 (Task #446) waits: its turn in the repair queue has not come, position 2")
         self.assertEqual(places.line(found[606]), "Place: PR #606 train: draft train train/2026-12-18-1330 carrying #587")
 
+    def test_a_draft_train_says_its_slot_and_is_a_defect_half_an_hour_past_it(self):
+        from datetime import datetime, timezone
+        binding = dict(BINDING, project=dict(train=dict(branchPrefix="train/", promotions=["01:30", "13:30"],
+                                                         timeZone="America/New_York")))
+        train = pull(630, "train/2026-12-19-0130", body=RECORD, isDraft=True)
+        at = lambda text: datetime.fromisoformat(text).replace(tzinfo=timezone.utc).timestamp()
+        def said(state, when, row=train):
+            found = places.places(binding, state, [row], now=at(when))[0]
+            return places.line(found), found["defect"]
+        slot = "o/r/train-promotion/2026-12-19T06:30:00+00:00"
+        self.assertEqual(said(journal(), "2026-12-19T03:25:00"),
+                         ("Place: PR #630 train: draft train train/2026-12-19-0130 carrying #587: it is promoted at its slot, "
+                          "01:30 America/New_York (2026-12-19 06:30 UTC)", False))
+        # inside the half hour its promotion is at work; past it, a train still a draft is a defect that says why
+        running = journal(jobs={slot: dict(job="train-promotion", state="reserved", next="run-promotion-matrix")})
+        self.assertEqual(said(running, "2026-12-19T06:50:00"),
+                         ("Place: PR #630 train: draft train train/2026-12-19-0130 carrying #587: its slot, 01:30 America/New_York "
+                          "(2026-12-19 06:30 UTC), has passed and its promotion is at run-promotion-matrix", False))
+        late, defect = said(running, "2026-12-19T07:00:00")
+        self.assertEqual((late.startswith("Place defect: PR #630 is a train not promoted: draft train"), defect), (True, True))
+        ended = journal(jobs={slot: dict(job="train-promotion", state="complete", result="rejected-train")})
+        self.assertIn("its promotion ended (rejected-train) and left it a draft", said(ended, "2026-12-19T08:00:00")[0])
+        self.assertIn("no promotion has started for it", said(journal(), "2026-12-19T08:00:00")[0])
+        # a branch that names no slot of this project is taken by no promotion; a promoted train waits for nothing
+        self.assertEqual(said(journal(), "2026-12-19T03:25:00", pull(631, "train/2026-12-19-0200", body=RECORD, isDraft=True))[1], True)
+        self.assertEqual(said(journal(), "2026-12-19T08:00:00", pull(630, "train/2026-12-19-0130", body=RECORD, isDraft=False)),
+                         ("Place: PR #630 train: promoted train train/2026-12-19-0130 carrying #587", False))
+
     def test_a_tracked_task_is_seated_delivered_parked_or_a_defect_when_no_team_holds_it(self):
         state = journal(tasks={"160": dict(stage="development"), "159": dict(stage="complete"),
                                "157": dict(stage="owner-decision", ownerDecision=dict(reason="a Question")),
