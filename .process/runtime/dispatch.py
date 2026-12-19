@@ -225,6 +225,17 @@ TERMINAL = frozenset(("approved", "exhausted", "referred-to-owner"))
 PROJECT_STAGES = frozenset(("coaching",))
 
 
+FORCED={}
+
+
+def forced(gate,**where):
+    """The one place a rehearsal forces a gate to answer as it chooses: FORCED maps a gate's name to a function that
+    raises what the gate is to say. The process itself never fills it; an empty table costs one lookup."""
+    hook=FORCED.get(gate)
+    if hook:
+        hook(**where)
+
+
 class Refused(ValueError):
     pass
 

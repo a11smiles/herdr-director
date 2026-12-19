@@ -5,7 +5,7 @@ import copy
 import json
 import re
 import time
-from .dispatch import Refused, acknowledge, check_epoch, review_receipts, settle, turns_used
+from .dispatch import Refused, acknowledge, check_epoch, forced, review_receipts, settle, turns_used
 from .effects import deliver
 from .journal import Conflict
 from .director import archive_stopped_jobs, occupied_issues, claim, finished_local_director, needs_local_worker_recovery, retire
@@ -91,6 +91,7 @@ def plan_reviewed(state,issue,plan):
 def admitted_stage(state, issue, stage, cause, epoch, capacity=None, require_plan=False, project_admission=None, targets=None,
                    check_iteration=None,check_interrupted=None,premise_config=None):
     check_epoch(state, epoch)
+    forced("dispatch",issue=issue,stage=stage)
     if not isinstance(cause, str) or not 0 < len(cause) <= 256:
         raise Refused("invalid request identity")
     key = hashlib.sha256(json.dumps([issue, stage, cause]).encode()).hexdigest()
@@ -435,6 +436,7 @@ class Broker:
 
     def _settle(self, request, tip, state, shape):
         op = request["operation"]
+        forced("settle",issue=request.get("issue"),operation=op)
         for _ in range(8):
             action = state["actions"].get(request["cause"])
             if (

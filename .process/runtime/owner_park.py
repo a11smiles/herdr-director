@@ -5,7 +5,7 @@ import subprocess
 import sys
 import time
 
-from .dispatch import Refused,check_epoch,exhausted_stages,turns_used
+from .dispatch import Refused,check_epoch,exhausted_stages,refunded_turns,turns_used
 from .journal import Conflict
 
 
@@ -106,7 +106,8 @@ def resume_turns(state,issue,entry,*,grant=5):
     turns=dict(entry.get("ownerTurns",{}))
     for stage in WORK:
         if exhausted_stages(state,entry.get("registration",{}),issue,[stage]):
-            used=turns_used(state,f"{issue}/{stage}")+state.get("nativeReviewCharges",{}).get(f"{issue}/{stage}",0)
+            used=(turns_used(state,f"{issue}/{stage}")+state.get("nativeReviewCharges",{}).get(f"{issue}/{stage}",0)
+                  -refunded_turns(state,issue,stage))
             frozen=entry.get("registration",{}).get("historyBaseline")
             base=frozen["remaining"].get(stage,0) if frozen else 5
             turns[stage]=max(turns.get(stage,0),used+grant-base)
