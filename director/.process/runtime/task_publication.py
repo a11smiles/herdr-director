@@ -405,7 +405,7 @@ class TaskPublication:
         self.check_start = check_start
         self.pool = ThreadPoolExecutor(max_workers=1)
         self.future,self.next_at = None,0
-        self.held,self.merges,self.drops = {},{},{}
+        self.held,self.merges,self.drops,self.paced = {},{},{},{}
         self.reruns,self.stalled = set(),{}
         self.threads_at = {}
 
@@ -558,23 +558,44 @@ class TaskPublication:
             self.drops[key] = (seen,found)
         return self.drops[key][1]
 
+    def _paced(self,kind,key,error=None,step=None):
+        """One measurement that is made every pass, counted when it fails. With no error: True when it is due, None
+        while a failure is being paced. With False: it worked, and an open defect ends. With an error: the failure
+        is said once, tried less often as it repeats, and raised as a process defect when it lasts."""
+        from .defects import Repeated
+        name = kind+"/"+key
+        if error is None:
+            return True if time.monotonic()>=self.paced.get(name,(None,0))[1] else None
+        counter = self.paced.get(name,(None,0))[0]
+        if error is False:
+            if counter:
+                counter.passed()
+                self.paced.pop(name)
+            return True
+        counter = counter or Repeated(self.cfg,kind+"-"+key,step)
+        text = type(error).__name__+" "+" ".join(str(error).split())[:300]
+        fresh,pace = counter.failed(text)
+        self.paced[name] = (counter,time.monotonic()+pace)
+        if fresh:
+            print(step,"pending",text,file=sys.stderr,flush=True)
+        return None
+
     def _member_conflict(self,turn):
         """The changes that send a Task a train dropped for a conflict with another member back to development."""
         from .base_merge import member_conflict
         from .review_repair import published_conflicts
         published = turn.task["publication"]
+        if self._paced("drop",turn.key) is None:
+            return None
         try:
             found = published_conflicts(self.cfg,turn.state,[dict(pr=published["pr"],head=published["head"])])
             rejection = found.get((published["pr"],published["head"]))
             changes = rejection and member_conflict(self.cfg,turn.state,turn.issue,turn.witness.with_suffix(".pr-evidence"),
                                                     rejection)
         except Exception as error:
-            text = type(error).__name__+" "+" ".join(str(error).split())[:300]
-            said = self.held.get("drop/"+turn.key)
-            if not said or said[0]!=text or time.monotonic()-said[1]>=300:
-                self.held["drop/"+turn.key] = (text,time.monotonic())
-                print(f"Task #{turn.key} train conflict repair pending",text,file=sys.stderr,flush=True)
+            self._paced("drop",turn.key,error,f"Task #{turn.key} train conflict repair")
             return None
+        self._paced("drop",turn.key,False)
         if changes:
             drop = rejection["drop"]
             print(f"Task #{turn.key} returns to development: the train left PR #{drop['pr']} out for a conflict with "
@@ -596,16 +617,15 @@ class TaskPublication:
             if not made:
                 self.merges[turn.key] = (head,base)
             return made
+        if self._paced("merge",turn.key) is None:
+            return None
         try:
             changes = route(self.cfg,turn.binding,turn.state,turn.issue,turn.witness.with_suffix(".pr-evidence"),
                             head_of=head_of,make=make)
         except Exception as error:
-            text = type(error).__name__+" "+" ".join(str(error).split())[:300]
-            said = self.held.get("merge/"+turn.key)
-            if not said or said[0]!=text or time.monotonic()-said[1]>=300:
-                self.held["merge/"+turn.key] = (text,time.monotonic())
-                print(f"Task #{turn.key} base merge pending",text,file=sys.stderr,flush=True)
+            self._paced("merge",turn.key,error,f"Task #{turn.key} base merge")
             return None
+        self._paced("merge",turn.key,False)
         if changes:
             print(f"Task #{turn.key} returns to development: {turn.binding['branch']} moved to "
                   f"{changes['baseMerge']['base'][:12]} and conflicts in {', '.join(changes['baseMerge']['files'])[:300]}",

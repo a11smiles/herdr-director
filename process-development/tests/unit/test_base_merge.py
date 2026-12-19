@@ -238,6 +238,24 @@ class PublicationTests(unittest.TestCase):
             with redirect_stderr(out):
                 self.assertIsNone(service._base_moved(turn))
             self.assertIn("Task #7 base merge pending", out.getvalue())
+            # The same failure is said once, tried less often as it repeats, and raised as a defect when it lasts.
+            from unittest.mock import patch
+            from kit.runtime import task_publication as tp
+            clock = [tp.time.monotonic() + 100]
+            failing = patch("kit.runtime.base_merge.route", side_effect=Refused(
+                "unable to verify promotion Git source: git fetch failed (exit 128): fatal: bad object"))
+            with redirect_stderr(out), patch.object(tp.time, "monotonic", lambda: clock[0]), failing as route:
+                for _ in range(40):
+                    clock[0] += 60
+                    self.assertIsNone(service._base_moved(turn))
+                self.assertLess(route.call_count, 20)
+            self.assertEqual(out.getvalue().count("Task #7 base merge pending"), 2)
+            self.assertIn("git fetch failed (exit 128): fatal: bad object", out.getvalue())
+            self.assertIn("Process defect: Task #7 base merge has failed 10 passes in a row", out.getvalue())
+            with redirect_stderr(out), patch.object(tp.time, "monotonic", lambda: clock[0] + 600), \
+                    patch("kit.runtime.base_merge.route", return_value=None):
+                self.assertIsNone(service._base_moved(turn))
+            self.assertIn("Process defect ended: Task #7 base merge works again", out.getvalue())
             service.close()
 
     def test_a_refused_publication_or_an_unmergeable_pr_sends_the_task_back_and_a_clean_head_is_measured_once(self):

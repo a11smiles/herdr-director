@@ -116,7 +116,7 @@ class TrainSourceTests(unittest.TestCase):
         with self.assertRaisesRegex(Refused, "private storage"):
             train_source(self.cache, self.binding, self.train)
         self.cache.chmod(0o700)
-        with self.assertRaisesRegex(Refused, "unable to verify promotion Git source"):
+        with self.assertRaisesRegex(Refused, r"unable to verify promotion Git source: git \S+ failed \(exit \d+\): \S"):
             train_source(self.cache, dict(self.binding, branch="bad..branch"), self.train)
 
     def test_offline_matrix_reads_its_base_and_head_from_the_pinned_repository(self):

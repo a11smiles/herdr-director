@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import stat
 import subprocess
 import tempfile
@@ -23,7 +24,12 @@ def git(repository, *args):
     if result.returncode:
         if remote_retry.unreachable(result.stderr):
             raise Unreachable("the project's remote could not be reached; nothing was decided and the step runs again")
-        raise Refused("unable to verify promotion Git source")
+        # Git's own last line names what failed (a missing commit, a ref that is not there); a credential a remote
+        # address may carry is never repeated.
+        lines = [" ".join(line.split()) for line in (result.stderr or "").splitlines() if line.strip()]
+        why = re.sub(r"://[^/@\s]+@","://",lines[-1])[:240] if lines else "git said nothing"
+        raise Refused(f"unable to verify promotion Git source: git {args[0] if args else ''} failed "
+                      f"(exit {result.returncode}): {why}")
     return result.stdout.strip()
 
 
