@@ -324,6 +324,7 @@
   "runtime/review_repair.py",
   "runtime/scope_amendment.py",
   "runtime/review_wait.py",
+  "runtime/refused_handoff.py",
   "runtime/worker_tools.py",
   "runtime/coaching.py",
   "runtime/coaching_changes.py",

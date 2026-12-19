@@ -756,6 +756,9 @@ def record_refusal(action,reason,count,remeasure):
     kept = action.get("scopeRefusal")
     if kept and SCOPE_MARK not in reason:
         action["receiptRefusal"] = dict(reason=kept["reason"],count=count,also=reason)
+    elif reason=="expired request" and (action.get("receiptRefusal") or {}).get("reason") not in (None,reason):
+        # The request of a refused handoff ran out while it waited: what the process refused it for stays the reason.
+        action["receiptRefusal"] = dict(action["receiptRefusal"],count=count,also=reason)
     else:
         action["receiptRefusal"] = dict(reason=reason,count=count)
 

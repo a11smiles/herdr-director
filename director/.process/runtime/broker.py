@@ -145,8 +145,9 @@ def admitted_stage(state, issue, stage, cause, epoch, capacity=None, require_pla
             # The process granted this permit by its own forward default; no owner or Governor chose it.
             action["reviewAuthorization"]["forward"]=True
     if stage=="plan":
-        reviews=[key for key in state["stages"][f"{issue}/plan"]
-                 if state["actions"][key].get("disposition")=="revision-required" and state["actions"][key].get("finding")]
+        from .reviews import open_rejections
+        # Only the findings no approval has answered are owed: the same list the reviewer's grant carries.
+        reviews=open_rejections(state,issue,"plan",current=action["id"])
         if review_stop and review_stop.get("references") and review_stop["stage"]=="plan":
             action["inheritedPlanReferences"]=review_stop["references"]
         if reviews or action.get("inheritedPlanReferences"):

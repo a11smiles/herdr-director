@@ -241,15 +241,26 @@ def measured_diff(repository,base,head,limit,*,alternate=None):
         return diff.read().decode(errors="replace"),size,paths
 
 
-def rejected_sequence(state,issue,stage,plans,load_finding,*,approved_plan=None,current=None):
-    sequence=[]
+def open_rejections(state,issue,stage,*,approved_plan=None,current=None):
+    """The receipts of this stage's rejections that no later approval has answered, oldest first. The history a
+    revised plan's reviewer is given and the resolutions its approval owes are both this list, so the gate never
+    asks for a reference the grant did not carry. A turn that ended without a verdict hides nothing."""
+    found=[]
     for key in reversed(state["stages"].get(f"{issue}/{stage}",[])):
         prior=state["actions"][key]
-        if key==current or prior.get("disposition")=="not-delivered":
+        if key==current or prior.get("disposition") in ("not-delivered","interrupted"):
             continue
         if (prior.get("disposition") not in {"revision-required","exhausted"} or not prior.get("finding")
                 or (stage=="conformance" and prior.get("plan")!=approved_plan)):
             break
+        found.append(key)
+    return found[::-1]
+
+
+def rejected_sequence(state,issue,stage,plans,load_finding,*,approved_plan=None,current=None):
+    sequence=[]
+    for key in open_rejections(state,issue,stage,approved_plan=approved_plan,current=current):
+        prior=state["actions"][key]
         entry=dict(receipt=key,finding=load_finding(prior))
         if stage=="plan":
             entry.update(plan=prior["plan"],reviewedPlan=read_plan(plans,prior["plan"]).decode())
@@ -257,7 +268,7 @@ def rejected_sequence(state,issue,stage,plans,load_finding,*,approved_plan=None,
         else:
             entry["head"]=prior["inputHead"]
         sequence.append(entry)
-    return list(reversed(sequence))
+    return sequence
 
 
 def finding_references(receipt,finding):

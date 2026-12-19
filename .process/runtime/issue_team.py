@@ -566,8 +566,8 @@ def refused_receipt_step(action):
                 f"does not need them, run process-director amend-plan-scope {issue} --revert --reason \"<why>\": the "
                 "developer is told to revert those changes and settle again. This is your decision, not the owner's")
     return (f"resolve-refused-handoff: the process refused the handoff of {worker} {action['receiptRefusal']['count']} "
-            f"times: {reason}. Read it, have the worker correct what it names and settle again, or report it to the "
-            "Director as a blocker")
+            f"times: {reason}. Read it, have the worker correct what it names and settle again. If it "
+            "cannot be corrected, do nothing more: the process stops this turn for a ruling and frees the seat")
 
 
 def owed_step(channel,state,lead):

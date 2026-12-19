@@ -354,6 +354,8 @@ class OwnerStops:
         advance(self.cfg,self.store,binding,state,self.enabled)
         from .review_wait import sweep as review_wait
         review_wait(self.store,self.store.read()[1],self.enabled)
+        from .refused_handoff import sweep as refused_handoffs
+        refused_handoffs(self.cfg,self.store,self.store.read()[1],self.enabled)
 
 
 def advance(cfg,store,binding,snapshot,enabled,*,post=post_notice,ask=question,clock=time.time):
