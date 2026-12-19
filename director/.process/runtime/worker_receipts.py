@@ -1086,7 +1086,8 @@ class ReceiptCollector:
                     return_settlement(self.cfg, self.store, area, action_id, str(refusal),
                                       example=getattr(refusal,"example",None))
                 except (OSError, RuntimeError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
-                    print("Worker refusal pending", action_id, type(error).__name__, file=sys.stderr, flush=True)
+                    from .seat_yield import fault
+                    print("Worker refusal pending", action_id, fault(error), file=sys.stderr, flush=True)
             except (OSError, RuntimeError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
                 # Diagnostics contain no worker-supplied text, signatures or credentials.
                 try:
@@ -1100,8 +1101,11 @@ class ReceiptCollector:
                 # A refusal is worded by the process itself and names the cause.
                 # One write, so nothing else printed at the same moment lands inside the line.
                 # A plan scope refusal is read back for its files: it is not cut inside a path.
-                text = " ".join([type(error).__name__, *([str(error)[:4000 if SCOPE_MARK in str(error) else 400]]
-                                                         if isinstance(error, Refused) else [])])
+                # Any other error is a fault of the process: it is named with what it missed and where, so the
+                # line is never an exception's bare name.
+                from .seat_yield import fault
+                text = (" ".join([type(error).__name__, str(error)[:4000 if SCOPE_MARK in str(error) else 400]])
+                        if isinstance(error, Refused) else fault(error))
                 for line in note_receipt_refusal(self.cfg, self.store, self.__dict__.setdefault("refused", {}), action_id, text):
                     print(line, file=sys.stderr, flush=True)
             if self.store is not None and not settled.exists() and now >= self.idle_check.get(action_id, 0):

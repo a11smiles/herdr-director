@@ -248,6 +248,15 @@ class DeliveryGitTests(DeliveryCheckCase):
                          ["the body names deadbee, which isn't a commit in this repository"])
         self.assertEqual(d["sha_problems"](self.g1[:10], self.r1, self.m1),
                          ["the body names %s, which isn't an ancestor of the head %s" % (self.g1[:10], self.r1)])
+
+    def test_the_tree_of_the_head_or_of_a_commit_before_it_may_be_cited_and_another_tree_may_not(self):
+        d = self.delivery
+        tree = lambda commit: self.git("rev-parse", commit + "^{tree}").strip()
+        own, earlier, foreign = tree(self.head), tree(self.r1), tree(self.g1)
+        self.assertNotIn(foreign, (own, earlier))
+        self.assertEqual(d["sha_problems"]("Both trees are %s; before it %s." % (own, earlier[:12]), self.head, self.m1), [])
+        self.assertEqual(d["sha_problems"]("tree %s" % foreign, self.r1, self.m1),
+                         ["the body names %s, which isn't a commit in this repository" % foreign])
         own = d["own_commits"](self.head, self.m1)
         self.assertEqual([c["oid"] for c in own], [self.r1, self.g1, self.x, self.merge])
         self.assertTrue(own[0]["message"].startswith("red\n\nLane: Standard"))

@@ -1,4 +1,5 @@
 """A report that the owner's answer needs work outside the Task is kept once, and stops the Task at once."""
+import runtime_loaded  # noqa: F401  (before anything here replaces a runtime name)
 import hashlib
 import json
 import tempfile

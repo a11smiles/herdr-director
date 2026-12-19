@@ -1,6 +1,7 @@
 """Liveness cases for strands the gate audit named: each runs the process's own code pass after pass with nobody
 acting and fails while the Task (or what it waits on) can never move."""
 import contextlib
+import io
 from contextlib import nullcontext
 from copy import deepcopy
 import hashlib
@@ -1066,6 +1067,89 @@ class ScopeDecisionItsLeadLeftUnmade(unittest.TestCase):
         self.assertEqual(sorted(path.name for path in fresh.iterdir() if path.name != ".git"), ["gate.test.ts", "gate.ts"])
 
 
+class CommitsOfATurnThatAlreadyEnded(ScopeDecisionItsLeadLeftUnmade):
+    """Task #341 after its lead kept the plan: the developer could not be told to revert, its referral went through,
+    the turn settled as referred and its tree was removed half an hour later with two commits in it."""
+
+    test_the_lead_has_its_own_fifteen_minutes_and_then_the_governor_decides_the_scope = None
+    test_a_lead_that_already_gave_up_its_seat_leaves_the_decision_to_the_governor_and_a_ruling_without_the_files_ends_it = None
+    test_what_the_refused_turn_had_committed_is_kept_and_given_to_the_next_developer = None
+
+    def test_they_are_kept_in_the_pass_after_it_ended_and_a_turn_with_nothing_is_looked_at_once(self):
+        from kit.runtime import scope_amendment
+        from kit.runtime.worker_receipts import action_area
+        checkout = action_area(self.cfg, self.DEV) / "checkout"
+        git = lambda *args: subprocess.run(["git", "-C", str(checkout), "-c", "user.name=D", "-c", "user.email=d@example.invalid", *args],
+                                           check=True, capture_output=True, text=True).stdout.strip()
+        subprocess.run(["git", "init", "-q", str(checkout)], check=True)
+        git("commit", "--allow-empty", "-qm", "the head the turn was given")
+        base = git("rev-parse", "HEAD")
+        (checkout / "gate.ts").write_text("fixed\n")
+        git("add", "gate.ts")
+        git("commit", "-qm", "fix: threads 1-4 corrected")
+        state = self.store.state
+        turn = state["actions"][self.DEV]
+        for field in ("receiptRefusal", "scopeRefusal", "head"):
+            turn.pop(field)     # a turn that referred its correction delivered no head
+        turn.update(status="settled", disposition="referred-to-owner", settledAt=self.refused + 300, scopeReverts=1, inputHead=base)
+        state["tasks"]["341"].update(stage="owner-decision", active=None)
+        write = lambda store, snapshot, enabled, key, task, change: change(store.state, store.state["tasks"][key]) or True
+        keep = lambda: scope_amendment.keep_ended(self.cfg, self.store, self.store.read()[1], lambda: True, write=write,
+                                                  out=self.said.append)
+        self.assertTrue(keep())
+        kept = self.store.state["tasks"]["341"]["carriedWork"]
+        self.assertEqual((kept["turn"], kept["base"], [line.split(" ", 1)[1] for line in kept["commits"]]),
+                         (self.DEV, base, ["fix: threads 1-4 corrected"]))
+        self.assertIn("they are kept and given to the next developer", self.said[0])
+        self.assertFalse(keep(), "kept once")
+        # A turn that committed nothing, or whose tree is already gone, is looked at once and costs nothing after.
+        other = dict(turn, id="5" * 64, workChecked=False)
+        other.pop("workChecked")
+        state["actions"][other["id"]] = other
+        state["stages"]["341/development"].append(other["id"])
+        self.assertTrue(keep())
+        self.assertEqual((state["actions"][other["id"]]["workChecked"], self.store.state["tasks"]["341"]["carriedWork"]["turn"]),
+                         (True, self.DEV), "nothing was there to keep and what was kept before stays")
+        self.assertFalse(keep())
+
+    def test_a_lead_that_keeps_the_plan_keeps_the_commits_and_the_next_developer_is_told_what_was_refused(self):
+        from kit.runtime import scope_amendment
+        from kit.runtime.worker_receipts import action_area
+        checkout = action_area(self.cfg, self.DEV) / "checkout"
+        git = lambda *args: subprocess.run(["git", "-C", str(checkout), "-c", "user.name=D", "-c", "user.email=d@example.invalid", *args],
+                                           check=True, capture_output=True, text=True).stdout.strip()
+        subprocess.run(["git", "init", "-q", str(checkout)], check=True)
+        git("commit", "--allow-empty", "-qm", "the head the turn was given")
+        base = git("rev-parse", "HEAD")
+        (checkout / "gate.ts").write_text("fixed\n")
+        git("add", "gate.ts")
+        git("commit", "-qm", "fix: threads 1-4 corrected")
+        state = self.store.state
+        state["actions"][self.DEV]["inputHead"] = base
+        state["actions"][self.DEV].pop("terminal", None)
+        heard = __import__("io").StringIO()
+        asked = dict(revert=True, reason="the queue is another Task's work")
+        with contextlib.redirect_stderr(heard), unittest.mock.patch.object(scope_amendment, "read_decision", return_value=asked):
+            result = scope_amendment.decide(self.channel, None, state, state["actions"][self.LEAD], dict(id="p" * 64))
+        self.assertEqual((result["next"], result["told"]), ("await-developer-handoff", False))
+        task, turn = self.store.state["tasks"]["341"], self.store.state["actions"][self.DEV]
+        self.assertEqual((task["carriedWork"]["turn"], task["carriedWork"]["base"]), (self.DEV, base),
+                         "what it had committed is kept although it could not be told")
+        self.assertEqual(turn["scopeKept"]["reason"], "the queue is another Task's work")
+        # The developer that follows is told the files, the decision and the Question, and how to go on.
+        self.store.state.setdefault("productQuestions", {})["q"] = dict(issue=341, status="filed", number=700)
+        after = dict(id="6" * 64, issue=341, stage="development", carriedWork=task["carriedWork"])
+        said = scope_amendment.scope_history(self.cfg, self.store.state, after)
+        for words in (", ".join(turn["scopeKept"]["files"]), "The Task's lead kept the plan as approved: the queue is another Task's work",
+                      "Product Question #700", "take those changes out again", "write referral.json naming them"):
+            self.assertIn(words, said)
+        self.assertTrue(turn["scopeKept"]["files"])
+        # A Task nobody was refused on says nothing, and files a later decision granted are no longer named.
+        self.assertEqual(scope_amendment.scope_history(self.cfg, dict(self.store.state, stages={}), after), "")
+        task["scopeAmendments"] = [dict(files=list(turn["scopeKept"]["files"]))]
+        self.assertEqual(scope_amendment.scope_history(self.cfg, self.store.state, after), "")
+
+
 class StepItsLeadWasToldAndLeftUndone(unittest.TestCase):
     """A seated lead that owes a step only it can take, checked minute by minute as the process does: the seat is
     judged first, then the reminder. The seat is never given to the queue with the step owed and nobody sent."""
@@ -1308,6 +1392,91 @@ class ProductQuestionTheGovernorRaisedOnAStop(unittest.TestCase):
         row = self.store.state["productQuestions"][self.identity]
         self.assertEqual((row["status"], row["number"], row["parent"]), ("filed", 55, 9))
 
+    def test_it_is_reserved_and_created_once_while_other_writers_keep_moving_the_journal(self):
+        """As it stood after the body was completed: the placement check ran between each journal read and its write,
+        the journal moved every few seconds, and eight reservations in a row were refused as out of date. Nothing was
+        created and the pass ended on "Question filing needs journal reconciliation"."""
+        from kit.runtime import product_questions
+        from kit.runtime.dispatch import Refused
+        hosted, visible, created, checked = [], [], [], []
+
+        def moved(*_args, **_kw):
+            # Another writer of this host lands while the slow measurement runs.
+            self.store.tip += 1
+
+        def prepare(*_args, **_kw):
+            moved()
+            return 7, {}
+
+        def create(binding, parent, fields, body, *, kind):
+            created.append(parent)
+            hosted.append(dict(number=31, body=body, type=dict(name=kind), user=dict(id=7)))
+
+        def read(args):
+            return [list(visible)] if "--paginate" in args else self.parent
+
+        def write(binding, identity, spec, kind, parent, row):
+            self.writer(checked)(binding, identity, spec, kind, parent, row)   # the real writer, creating nothing
+            self.store.state["filedProductQuestions"].clear()
+            return product_questions.open_question(self.cfg, self.store, binding, identity, spec, lambda: True, read=read,
+                                                   prepare=prepare, send=create, placement=moved)["number"]
+
+        def advance():
+            product_questions.advance_question_filing(self.cfg, self.store, self.binding, self.identity, lambda: True, write, read=read)
+        # The create lands; the host does not list it yet. The pass ends there and nothing is created again.
+        with self.assertRaisesRegex(Refused, "awaits a unique hosted receipt"):
+            advance()
+        self.assertEqual(created, [9])
+        reserved = dict(self.store.state["filedProductQuestions"])
+        write = lambda binding, identity, spec, kind, parent, row: product_questions.open_question(
+            self.cfg, self.store, binding, identity, spec, lambda: True, read=read, prepare=prepare, send=create, placement=moved)["number"]
+        visible.extend(hosted)
+        advance()
+        self.assertEqual(created, [9])
+        self.assertEqual(list(self.store.state["filedProductQuestions"]), list(reserved))
+        row = self.store.state["productQuestions"][self.identity]
+        self.assertEqual((row["status"], row["number"], row["parent"]), ("filed", 31, 9))
+
+    def test_a_reserved_question_whose_create_never_landed_is_sent_again_under_the_same_token(self):
+        """A reservation is in the journal and the create failed outright: no issue carries its token. Every later
+        pass used to refuse with "awaits a unique hosted receipt" and never send again."""
+        from kit.runtime import product_questions
+        from kit.runtime.dispatch import Refused
+        visible, bodies, said = [], [], io.StringIO()
+
+        def create(binding, parent, fields, body, *, kind):
+            bodies.append(body)
+            if len(bodies) == 1:
+                raise Refused("Task creation needs hosted readback")
+
+        def read(args):
+            return [list(visible)] if "--paginate" in args else self.parent
+
+        def write(binding, identity, spec, kind, parent, row):
+            return product_questions.open_question(self.cfg, self.store, binding, identity, spec, lambda: True, read=read,
+                                                   prepare=lambda *a, **k: (7, {}), send=create, placement=lambda *a: None)["number"]
+
+        def advance():
+            with contextlib.redirect_stderr(said):
+                product_questions.advance_question_filing(self.cfg, self.store, self.binding, self.identity, lambda: True, write, read=read)
+        with self.assertRaisesRegex(Refused, "needs hosted readback"):
+            advance()
+        for _ in range(product_questions.RESEND_AFTER - 1):
+            with self.assertRaisesRegex(Refused, "awaits a unique hosted receipt"):
+                advance()
+            self.assertEqual(len(bodies), 1)
+        # The third look-up finds none: the create goes again, with the token it was reserved under.
+        with self.assertRaisesRegex(Refused, "awaits a unique hosted receipt"):
+            advance()
+        self.assertEqual((len(bodies), bodies[0]), (2, bodies[1]))
+        # Both creates turn out to have landed. The first is the Question; the second is said once and left alone.
+        visible.extend(dict(number=n, body=bodies[0], type=dict(name="Question"), user=dict(id=7)) for n in (32, 31))
+        advance()
+        advance()
+        row = self.store.state["productQuestions"][self.identity]
+        self.assertEqual((len(bodies), row["status"], row["number"]), (2, "filed", 31))
+        self.assertEqual(said.getvalue().count("#32 carry the same filing and are left for the owner to close"), 1)
+
     def test_a_refusal_for_its_arguments_is_said_once_with_the_writers_reason_and_not_sent_again_each_pass(self):
         from kit.runtime import debt_filing, product_questions
         said, calls = [], []
@@ -1336,3 +1505,55 @@ class ProductQuestionTheGovernorRaisedOnAStop(unittest.TestCase):
             with unittest.mock.patch.object(debt_filing.time, "time", return_value=__import__("time").time() + debt_filing.QUESTION_RETRY + 1):
                 service.advance()
             self.assertEqual((len(calls), len(said)), (2, 1), "tried again later, and the same reason is not said twice")
+
+
+class ReceiptOfAFinishedRepair(unittest.TestCase):
+    """Task #447 as it stood: its developer finished the merge of PR #454 with main, and the log said
+    "Worker receipt pending 928fe175… KeyError" and then "repair requires readback of the corrected PR head". The
+    first names no cause; the second was the host still reporting the old head a moment after it took the push."""
+
+    def test_an_error_that_is_no_refusal_is_said_with_the_key_it_missed_and_its_place(self):
+        from kit.runtime import worker_receipts
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        cfg = dict(project="o/r", checkoutRoot=temp.name)
+        action = "a" * 64
+        area = Path(temp.name) / (hashlib.sha256(b"o/r").hexdigest() + "-" + action)
+        (area / "outbox").mkdir(parents=True)
+        (area / "outbox/settle.json").write_text("{}")
+
+        # The real receipt path on a journal that lacks what it reads: the fault is the process's own.
+        store = __import__("types").SimpleNamespace(read=lambda: (1, dict(project="o/r")))
+        said = []
+        with unittest.mock.patch("builtins.print", side_effect=lambda *a, **k: said.append(" ".join(map(str, a)))):
+            collector = worker_receipts.ReceiptCollector(cfg, store, clock=lambda: 100)
+            collector.poll()
+        self.assertRegex(said[0], rf"^Worker receipt pending {action} KeyError 'actions' at worker_receipts\.py:\d+ in receive$")
+        self.assertFalse([line for line in said if re.search(r"(KeyError|TypeError|ValueError|RuntimeError|OSError)$", line)], said)
+
+    def test_the_pushed_head_is_read_again_until_the_host_reports_it(self):
+        from kit.runtime import review_repair
+        from kit.runtime.dispatch import Refused
+        binding = dict(slug="o/r", branch="main", project={})
+        action = dict(issue=447, repairPr=454, inputHead="a" * 40, head="b" * 40)
+        row = lambda head: dict(pr=454, state="OPEN", head=head, branch="task-447", base="main", headRepository="o/r", baseRepository="o/r")
+        for stale, outcome in ((2, "published"), (review_repair.READBACKS, "refused")):
+            with self.subTest(outcome):
+                reads, pushed, waited = [], [], []
+
+                def observe(binding, issue):
+                    reads.append(1)
+                    # The first read is before the push; the host then reports the old head `stale` more times.
+                    return dict(pulls=[row("a" * 40 if len(reads) <= 1 + stale else "b" * 40)])
+                run = lambda: review_repair.publish_repair(binding, action, observe, lambda *a: pushed.append(a), wait=waited.append)
+                if outcome == "published":
+                    run()
+                    self.assertEqual((len(pushed), len(reads), waited), (1, 4, [review_repair.READBACK_WAIT] * 2))
+                else:
+                    with self.assertRaisesRegex(Refused, "repair requires readback of the corrected PR head"):
+                        run()
+                    self.assertEqual((len(pushed), len(reads)), (1, 1 + review_repair.READBACKS))
+        with self.subTest("another head after the push is refused at once"):
+            heads = iter(["a" * 40, "c" * 40])
+            with self.assertRaisesRegex(Refused, "readback"):
+                review_repair.publish_repair(binding, action, lambda b, i: dict(pulls=[row(next(heads))]), lambda *a: None, wait=lambda s: None)

@@ -183,6 +183,17 @@ class StateTests(Case):
         self.assertEqual(tc.sweep_turns(self.root, "p-", state, now=NOW, measure=lambda path: 3), [(ids["used"], 9)])
         self.assertEqual(tc.sweep_turns(self.root / "absent", "p-", state), [])
 
+    def test_a_turn_that_delivered_no_head_keeps_its_tree_until_its_commits_were_looked_at(self):
+        ident = "7" * 64
+        area = self.area(ident)
+        turn = dict(id=ident, issue=5, stage="development", status="settled", disposition="referred-to-owner", settledAt=NOW - 3600)
+        state = dict(tasks={"5": dict(active=None)}, actions={ident: turn}, stages={"5/development": [ident]})
+        self.assertEqual(tc.sweep_turns(self.root, "p-", state, now=NOW, measure=lambda path: 3), [])
+        self.assertTrue((area / "checkout/src").is_dir(), "its commits are neither delivered nor kept yet")
+        turn["workChecked"] = True
+        self.assertEqual(tc.sweep_turns(self.root, "p-", state, now=NOW, measure=lambda path: 3), [(ident, 3)])
+        self.assertFalse((area / "checkout").exists())
+
     def test_only_exited_containers_and_volumes_of_this_kit_are_removed(self):
         workers = self.root.parent / "state/workers"
         listing = "@@process-row@@".join("\t".join(row) for row in (

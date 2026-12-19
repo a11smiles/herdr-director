@@ -83,10 +83,10 @@ class OpenQuestionTests(unittest.TestCase):
             self.open(dict(self.spec, title="Changed"))
         marker = "<!-- process-question:tok -->\n\n"
         self.store.state["filedProductQuestions"] = {self.id: dict(token="tok", author=7)}
-        for rows in ([], [dict(number=1, body=marker, type={"name": "Question"}, user={"id": 7})] * 2):
-            self.rows[:] = rows
-            with self.subTest(rows=len(rows)), self.assertRaisesRegex(Refused, "unique hosted receipt"):
-                self.open()
+        # No issue carries the token yet. (Two that do are settled on the first: see the liveness strand case.)
+        self.rows[:] = []
+        with self.assertRaisesRegex(Refused, "unique hosted receipt"):
+            self.open()
         self.store.state["filedProductQuestions"][self.id]["number"] = 99
         self.rows[:] = [dict(number=31, body=marker + "x", type={"name": "Question"}, user={"id": 7})]
         with self.assertRaisesRegex(Refused, "unique hosted receipt"):
@@ -124,6 +124,20 @@ class OpenQuestionTests(unittest.TestCase):
         with self.assertRaises(Conflict):
             self.open(prepare=prepare)
         self.assertEqual(self.store.append.call_count, 8)
+
+    def test_a_journal_that_moves_on_during_the_placement_check_still_takes_the_reservation(self):
+        # Another writer appends whenever the slow check runs: a reservation read before the check would never land.
+        real = self.store.append
+
+        def busy(*_):
+            self.store.state["busy"] = self.store.state.get("busy", 0) + 1
+            self.store.tip += 1
+        placement = Mock(side_effect=busy)
+
+        def create(binding, parent, fields, body, kind):
+            self.rows.append(dict(number=31, type=dict(name="Question"), user=dict(id=7), body=body))
+        self.assertEqual(self.open(placement=placement, send=create)["number"], 31)
+        self.assertEqual((placement.call_count, self.store.state["busy"]), (1, 1))
 
 
 class AdvanceFilingTests(unittest.TestCase):
