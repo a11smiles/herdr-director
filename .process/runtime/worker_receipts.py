@@ -375,7 +375,9 @@ def assess_refinement(env):
     contract=review_contract(data["text"],task.get("reviewContract"))
     sha,paths=save_plan(plans,data["text"],task["criteria"])
     prior=[state["actions"][key].get("plan") for key in state["stages"].get(f'{action["issue"]}/plan',[])]
-    if sha in prior or sha==action["previousPlan"]:
+    from .operational import resubmits
+    again=resubmits(action,sha,data["text"])
+    if (sha in prior or sha==action["previousPlan"]) and not again:
         raise Refused("draft repeats a previously reviewed candidate")
     resources=resource_scope(dict(files=paths,**data["resources"])) if "resources" in data else None
     if task.get("scopeDecision"):
@@ -388,6 +390,8 @@ def assess_refinement(env):
     from .operational import require_probe
     from .plans import no_change
     result["noChange"]=no_change(data["text"])
+    if again:
+        result["resubmitted"]=action["planReturn"]["answer"]
     require_probe(result["noChange"],probes)
     if probes or "probeContracts" in task:
         result["probeContracts"]=probes

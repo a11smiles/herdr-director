@@ -226,9 +226,8 @@ def destination(config,store,stage):
                     "{kind:plan-findings,findings:[...]} using the scoped finding fields above. "
                     "Identify the plan location, actual counterexample and smallest check that clears each blocker. "
                     "Approve when all written criteria are satisfied within scope.")
-            from .operational import REVIEW_NOTE,declared
-            if declared(task,action.get("plan")) is not None:
-                brief+=REVIEW_NOTE
+            from .operational import review_brief
+            brief+=review_brief(config,task,action)
         review_history=[]
         if stage in {"refinement","plan"}:
             review_history=rejected_sequence(state,action["issue"],"plan",Path(config["witness"]).with_suffix(".plans"),

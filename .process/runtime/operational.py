@@ -7,6 +7,7 @@ it gives its seat up and one Alert tells its owner exactly what to check by hand
 answer as the Task's verification evidence and closes it in the process with no pull request. Any other answer
 returns it to planning with the owner's words. The process never sets Done."""
 import hashlib
+import json
 import sys
 import time
 from pathlib import Path
@@ -39,12 +40,33 @@ def declared(task,plan):
 
 
 def record_draft(task,verified):
-    """Keep, for the candidate plan a refinement turn delivered, whether it declares no repository change."""
+    """Keep, for the candidate plan a refinement turn delivered, whether it declares no repository change and
+    whether it is the plan its owner checked, sent again unchanged."""
     if verified.get("noChange"):
         task["noRepositoryChange"]=dict(plan=verified["plan"],reason=verified["noChange"])
     else:
         task.pop("noRepositoryChange",None)
+    if verified.get("resubmitted"):
+        task["resubmittedPlan"]=dict(plan=verified["plan"],answer=verified["resubmitted"])
+    else:
+        task.pop("resubmittedPlan",None)
     task.pop("planReturn",None)
+
+
+def resubmits(action,sha,text):
+    """Whether this draft may repeat the candidate it follows. A plan that changes no repository file, returned by
+    its owner's answer, can be right as it stands: what the answer reports (a live setting put right, say) is the
+    change, and no word of the plan needs to differ for the owner to check again."""
+    from .plans import no_change
+    back=action.get("planReturn") or {}
+    return back.get("kind")=="owner" and sha==action.get("previousPlan") and no_change(text) is not None
+
+
+def resubmitted(task,plan):
+    """The owner's answer (its archive digest) after which this candidate was sent again unchanged, or None. Such a
+    plan is reviewed once more although it has a review receipt."""
+    row=task.get("resubmittedPlan") or {}
+    return row.get("answer") if plan and row.get("plan")==plan else None
 
 
 def require_probe(reason,probes):
@@ -210,6 +232,22 @@ def tell_verified(store,binding,snapshot,enabled,*,post=None):
     return told
 
 
+def review_brief(cfg,task,action,*,read=None):
+    """What the plan reviewer is told about a plan that declares no repository change."""
+    from .plans import read_plan
+    if declared(task,action.get("plan")) is None:
+        return ""
+    text=REVIEW_NOTE
+    answer=resubmitted(task,action.get("plan"))
+    if answer:
+        words=(read or read_plan)(Path(cfg["witness"]).with_suffix(".alerts"),answer).decode("utf-8","replace")
+        text+=("\nThis plan was approved before. Its owner then checked it by hand and answered: "+json.dumps(" ".join(words.split())[:600])
+               +". The drafter sent the plan again unchanged, because that answer is the change. Judge whether the plan "
+               "still stands given the answer: approve it for the owner to verify again, or reject it with what the "
+               "answer shows the plan lacks.")
+    return text
+
+
 def kit_release():
     from .kit_refresh import manifest
     release=manifest(Path(__file__).resolve().parents[1])
@@ -227,6 +265,7 @@ def returnable(state,key,task,kit):
                 and own.get("resume")=="plan" and not task.get("approvedPlan") and not task.get("active")
                 and key not in state.get("landedTasks",{})
                 and last.get("stage")=="refinement" and last.get("disposition")=="referred-to-owner"
+                and not own.get("ownerChoice")
                 and (own.get("examined") or {}).get("kit")!=kit and task.get("releaseReturn")!=kit)
 
 
@@ -277,5 +316,7 @@ def draft_brief(cfg,action,*,read=None):
         words=(read or read_plan)(Path(cfg["witness"]).with_suffix(".alerts"),back["answer"]).decode("utf-8","replace")
         return ("\nThe product owner checked this Task by hand against the plan at /run/process-grant/plan.md and answered "
                 "that its criteria are not met. The owner's words are in /run/process-grant/correction.json. Draft a "
-                "plan that answers them.",dict(kind="owner-verification",answer=words))
+                "plan that answers them. When the words say only that something outside the repository was put right "
+                "and the plan still holds, submit the same plan text again with previous set as assigned: it is "
+                "reviewed and its owner is asked to verify once more.",dict(kind="owner-verification",answer=words))
     return "",None

@@ -271,6 +271,33 @@ class AnswerTests(unittest.TestCase):
                 again = review_turn(state)
                 self.assertEqual((again["status"], again["id"] != review["id"]), ("reserved", True))
 
+    def test_the_plan_the_owner_checked_may_be_sent_again_unchanged_and_is_reviewed_and_parked_once_more(self):
+        from kit.runtime.broker import admitted_stage
+        answered(self.state, "k" * 64, self.details, "the staging reviewer is now set")
+        draft = draft_turn(self.state)
+        self.assertTrue(operational.resubmits(draft, "p" * 64, PLAN))
+        for name, action, sha, text in (("another plan", draft, "q" * 64, PLAN), ("a plan with paths", draft, "p" * 64, PLAN.replace(
+                "No repository change: " + WHY, "- `a.txt`")), ("no owner answer", dict(draft, planReturn=dict(kind="release")), "p" * 64, PLAN)):
+            with self.subTest(name):
+                self.assertFalse(operational.resubmits(action, sha, text))
+        settle(self.state, draft["id"], 1, "approved")
+        self.task.update(active=None)
+        operational.record_draft(self.task, dict(plan="p" * 64, noChange=WHY, resubmitted="w" * 64))
+        self.assertEqual((operational.resubmitted(self.task, "p" * 64), operational.resubmitted(self.task, "q" * 64)), ("w" * 64, None))
+        # The same plan has a review receipt, and is reviewed once more: the owner's answer is the change.
+        again = self.state["actions"][admitted_stage(self.state, 7, "plan", "again", 1, require_plan=True)["id"]]
+        acknowledge(self.state, again["id"], 1, "t3")
+        self.assertEqual((again["plan"], again["id"] != self.review["id"]), ("p" * 64, True))
+        text = operational.review_brief(dict(witness="/w/head"), self.task, again, read=lambda root, digest: b"the staging reviewer\nis now set")
+        self.assertIn('answered: "the staging reviewer is now set"', text)
+        self.assertIn("sent the plan again unchanged", text)
+        finish_stage(self.state, 7, again["id"], 1, "approved")
+        self.task["approvedPlan"] = "p" * 64
+        self.assertTrue(operational.park(self.state, again, 90))
+        self.assertEqual((self.task["stage"], self.task["ownerDecision"]["receipt"]), ("owner-decision", again["id"]))
+        second = operational.packet(self.state, 7, self.task, self.task["ownerDecision"], "Protect the environments")
+        self.assertNotEqual(second["action"], self.details["action"])
+
     def test_an_answer_for_an_approval_that_is_gone_changes_nothing(self):
         stale = dict(self.details, action="owner-verify/" + "0" * 64)
         rec = answered(self.state, "k" * 64, stale, VERIFIED)
