@@ -700,9 +700,9 @@ class ScopeDecisionItsLeadLeftUnmade(unittest.TestCase):
         return seen
 
     def test_the_lead_has_its_own_fifteen_minutes_and_then_the_governor_decides_the_scope(self):
-        from kit.runtime import container_watch, issue_team
+        from kit.runtime import container_watch, seat_yield
         state = self.store.read()[1]
-        step = issue_team.owed_step(self.channel, state, state["actions"][self.LEAD])
+        step = seat_yield.idle_step(self.channel, state, state["actions"][self.LEAD])
         self.assertIn("process-director amend-plan-scope 341 --add app/offline/queue.ts", step, "the step names the command and files")
         self.assertIsNone(container_watch.end(state, state["actions"][self.DEV], self.refused + 60),
                           "the stage is not given again while the decision is open")
