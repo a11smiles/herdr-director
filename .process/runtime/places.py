@@ -181,6 +181,24 @@ def task_place(state,issue,*,cap=None,seated=None):
     return "none","in no queue: the journal has no Task, no existing-PR record and no repair route for it",None
 
 
+def owes(state,issue):
+    """What a pull request listed on a train still owes before it can ride, or None. A member whose completion is
+    being measured again, or fails a gate, is held off the train: promotion assembles the train without it."""
+    task=state.get("tasks",{}).get(str(issue))
+    entry=state.get("migrationInventory",{}).get(str(issue)) or {}
+    done=(task or entry).get("completionCheck") or {}
+    failed=", ".join(done.get("failed") or [])
+    if task:
+        if task.get("stage") in {"complete","done"}:
+            return None
+        return "its Task is at %s"%task.get("stage")+(", and its completion fails "+failed if failed else "")
+    if done.get("next") not in (None,"complete"):
+        return "its completion "+("fails "+failed if failed else "is at "+str(done["next"]))
+    if entry.get("verifyCompletion") and not done:
+        return "its completion is measured again"
+    return None
+
+
 # Minutes a draft train may stay unpromoted after its slot before its place is a defect.
 TRAIN_OVERDUE=30
 
@@ -241,7 +259,10 @@ def places(binding,state,rows,*,cap=None,now=None):
             continue
         place,detail,position=task_place(state,issue,cap=cap,seated=seated)
         if number in riding:
-            place,detail,position="train member","rides train #%d"%riding[number],None
+            owed=owes(state,issue)
+            place,detail,position="train member",("held off train #%d, which lists it: %s; the train is assembled "
+                                                  "without it until that is settled"%(riding[number],owed) if owed
+                                                  else "rides train #%d"%riding[number]),None
         if row.get("mergeable")=="CONFLICTING" and place!="train member":
             detail+="; conflicts with "+str(row.get("baseRefName"))
         found.append(dict(pr=number,issue=issue,place=place,detail=detail,position=position,

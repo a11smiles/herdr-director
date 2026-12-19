@@ -34,6 +34,22 @@ class PlaceTests(unittest.TestCase):
         self.assertEqual(places.task_of(state, pull(5, "issue-447-terraform", closes=[1, 2])), 447)
         self.assertIsNone(places.task_of(state, pull(6, "dependabot/x")))
 
+    def test_a_listed_train_member_that_owes_a_gate_is_held_off_the_train_with_the_reason(self):
+        # As it stood for #440 on train #671: its security review was of an earlier base, so it owed one again.
+        said = lambda state: places.line(next(row for row in places.places(
+            BINDING, state, [pull(587, closes=[159]), pull(606, "train/2026-12-18-1330", body=RECORD, isDraft=True)], cap=3)
+            if row["pr"] == 587))
+        entry = dict(pr=587, head="h", next="resume-existing-pr", verifyCompletion=True)
+        held = "Place: PR #587 (Task #159) train member: held off train #606, which lists it: %s; the train is assembled without it until that is settled"
+        self.assertEqual(said(journal(tasks={}, migrationInventory={"159": entry})), held % "its completion is measured again")
+        entry["completionCheck"] = dict(next="resolve-existing-pr-gates", failed=["security"], pr=587, head="h")
+        self.assertEqual(said(journal(tasks={}, migrationInventory={"159": entry})), held % "its completion fails security")
+        entry["completionCheck"] = dict(next="complete", status="Complete", pr=587, head="h")
+        self.assertEqual(said(journal(tasks={}, migrationInventory={"159": entry})), "Place: PR #587 (Task #159) train member: rides train #606")
+        self.assertEqual(said(journal(tasks={"159": dict(stage="verify-task-completion", completionCheck=dict(next="review-task-security"))})),
+                         held % "its Task is at verify-task-completion")
+        self.assertEqual(said(journal()), "Place: PR #587 (Task #159) train member: rides train #606")
+
     def test_each_open_pull_request_has_a_place_and_one_without_is_a_defect(self):
         state = journal(migrationInventory={"413": dict(pr=440, head="h", ownerDecision=dict(pr=440, head="h", reason="no change")),
                                             "421": dict(pr=438, head="h", slotWait=5)},

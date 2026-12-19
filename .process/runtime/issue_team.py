@@ -831,7 +831,8 @@ def reminder_due(count,last,now):
 
 def remind_idle_lead(channel,area,state,lead,*,clock=time.time,observe=launch_info,send=None):
     """Tell a lead that sits idle what its Task waits on: twice for each step, then once every half hour while the
-    step is still owed. A lead is never closed here."""
+    step is still owed. A step that appears while the lead had none is told as soon as the lead is idle. A lead is
+    never closed here."""
     from .idle_worker import REMIND_AFTER,idle_since
     if not channel.enabled() or lead["status"]!="acknowledged" or unanswered_request(area):
         return False
@@ -840,8 +841,13 @@ def remind_idle_lead(channel,area,state,lead,*,clock=time.time,observe=launch_in
     try:
         step=owed_step(channel,state,lead)
     except (KeyError,TypeError,ValueError):
-        step=None
+        return False
+    # The seated leads last seen with nothing owed. A step that appears for one of them is new to it: its last resume
+    # named none, so it is told as soon as it is idle and not after the idle interval. A restart forgets them, and
+    # the interval applies.
+    stepless=channel.__dict__.setdefault("stepless",set())
     if not step:
+        stepless.add(lead["id"])
         return False
     key=hashlib.sha256(step.encode()).hexdigest()[:16]
     record=lead.get("idleReminders") or {}
@@ -850,7 +856,8 @@ def remind_idle_lead(channel,area,state,lead,*,clock=time.time,observe=launch_in
     if not reminder_due(count,record.get("at",0),now):
         return False
     since=idle_since(lead,observe(lead["id"],worker_launch_parent(state,lead["id"]),channel.cfg["worktree"]))
-    if since is None or now-since<REMIND_AFTER:
+    appeared=lead["id"] in stepless and not count
+    if since is None or (now-since<REMIND_AFTER and not appeared):
         return False
     tip,live=channel.store.read()
     current=live["actions"].get(lead["id"],{})
@@ -858,6 +865,7 @@ def remind_idle_lead(channel,area,state,lead,*,clock=time.time,observe=launch_in
             or live.get("issueTeams",{}).get(str(lead["issue"]))!=lead["id"]
             or (current.get("idleReminders") or {})!=record):
         return False
+    stepless.discard(lead["id"])
     # The reminder is claimed in the journal first, so a restart never repeats it.
     current["idleReminders"]=dict(step=key,count=count+1,at=now)
     try:

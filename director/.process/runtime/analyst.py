@@ -271,7 +271,8 @@ def assess(cfg,store,binding,number,enabled,capacity,*,observe=requirement_conte
     stage="requirement-review"
     history=state["stages"].get(f"{number}/{stage}",[])
     last=state["actions"][history[-1]] if history else None
-    reviewed=None
+    reviewed=unverified=None
+    present=context
     if last and last.get("evidence") and last.get("contextDigest")!=context["digest"]:
         # What the process itself wrote since (its marked comments) and what follows from delivering a Task are no
         # new writing: the Requirement stands as its last review found it, under that review's digest.
@@ -281,7 +282,7 @@ def assess(cfg,store,binding,number,enabled,capacity,*,observe=requirement_conte
         except (OSError,ValueError,KeyError,Refused):
             before=None
         if before and same_writing(before,context):
-            context,reviewed=dict(context,digest=last["contextDigest"]),before
+            present,context,reviewed=context,dict(context,digest=last["contextDigest"]),before
     def pending(action,reason):
         return dict(requirement=number,ready=False,next=reason,receipt=action["id"],digest=context["digest"],
                     waits=WAITS[reason]%dict(requirement=number,review=action["id"][:12]))
@@ -326,9 +327,18 @@ def assess(cfg,store,binding,number,enabled,capacity,*,observe=requirement_conte
                                     reviewed=reviewed)
                 except SourceChanged:
                     changed_source=True
+                except Refused as error:
+                    unverified=error
         else:
-            result=evaluate(context,report,lambda ref:None,split_sources=sources,reviewed=reviewed)
-        if not changed_source:
+            try:
+                result=evaluate(context,report,lambda ref:None,split_sources=sources,reviewed=reviewed)
+            except Refused as error:
+                unverified=error
+        if unverified:
+            # A stored review that no longer verifies is nobody's to restore: the present state is reviewed afresh,
+            # within the five turns of that state.
+            context=present
+        elif not changed_source:
             from .planning_questions import record_routes
             record_routes(cfg,store,binding,enabled,number,last["id"],result.get("questionRoutes",[]))
             if result.get("splitDeliveries"):
@@ -376,6 +386,11 @@ def assess(cfg,store,binding,number,enabled,capacity,*,observe=requirement_conte
             if last:
                 return spent(last)
             raise
+    if unverified:
+        import sys
+        print(f"Requirement #{number}: its review {last['id'][:12]} no longer verifies against the Requirement as it "
+              f"stands ({' '.join(str(unverified).split())[:300]}); a fresh review of its present state is sent, "
+              f"{row['id'][:12]}",file=sys.stderr,flush=True)
     return pending(row,"await-requirement-review")
 
 
