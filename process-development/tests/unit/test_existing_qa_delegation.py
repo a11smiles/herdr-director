@@ -93,14 +93,14 @@ class DelegateExistingQaTests(unittest.TestCase):
         self.assertEqual(self.delegate(checks=dict(checkRollup="FAILURE", pendingChecks=[]))["next"], "correct-existing-pr-ci")
         self.assertEqual(self.delegate(checks=dict(checkRollup="SUCCESS", pendingChecks=["QA"]))["next"],
                          "await-existing-pr-ci")
-        draft = self.delegate(pulls=[pull(draft=True)])
-        self.assertEqual((draft["next"], draft["draft"]), ("await-existing-pr-ci", True))
         def exhausted(*a, **k):
             raise BudgetExhausted("QA turns used")
         routed = self.delegate(deliver=exhausted)
         self.assertEqual((routed["next"], routed["stage"], routed["reason"]), ("route-owner-decision", "qa", "QA turns used"))
         self.assertEqual(self.delivered, [])
-        self.delegate()
+        # A draft is verified like any head: no role can take it out of draft, the process does at completion.
+        self.assertEqual(self.delegate(pulls=[pull(draft=True)])["next"], "existing-pr-qa")
+        self.assertEqual(len(self.delivered), 1)
         cause = self.delivered[0][1]
         self.store.state["actions"]["old"] = dict(cause=cause, transport="sent", id="old", status="launched",
                                                   terminal="t9", disposition=None)
