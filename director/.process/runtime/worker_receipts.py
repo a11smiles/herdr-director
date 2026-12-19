@@ -368,8 +368,13 @@ def assess_refinement(env):
     fields={"issue","previous","text"}
     if task.get("resourceAssessment"):
         fields.add("resources")
-    if (not isinstance(data,dict) or set(data)!=fields or data["issue"]!=action["issue"]
-            or data["previous"]!=action["previousPlan"]):
+    if not isinstance(data,dict) or set(data)!=fields:
+        # The fields are named, so a draft that names the Task and the candidate rightly is not told that it did not.
+        given=set(data) if isinstance(data,dict) else set()
+        raise Refused("draft must hold exactly the fields "+", ".join(sorted(fields))
+                      +("; it lacks "+", ".join(sorted(fields-given)) if fields-given else "")
+                      +("; it adds "+", ".join(sorted(str(name) for name in given-fields)) if given-fields else ""))
+    if data["issue"]!=action["issue"] or data["previous"]!=action["previousPlan"]:
         raise Refused("draft must identify the assigned Task and previous candidate")
     plans=witness_area(cfg,".plans")
     contract=review_contract(data["text"],task.get("reviewContract"))

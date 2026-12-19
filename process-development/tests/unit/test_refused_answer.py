@@ -154,7 +154,7 @@ class AskedAgainTests(unittest.TestCase):
                     dict(type="result", subtype="success", is_error=False, num_turns=1, usage=dict(output_tokens=4))])))
             return run
         lacking = "governor ruling lacks an assigned criterion, next actor or closure condition: "
-        for name, first, check in (("no criterion", dict(good, criterion=None), lacking + "criterion"),
+        for name, first, check in (("a criterion that is not the case's", dict(good, criterion="AC9"), lacking + "criterion"),
                                    ("no actor and no closure", dict(good, nextActor="governor", closure=" "), lacking + "nextActor, closure"),
                                    ("words not in the case", dict(good, decidingEvidence="A paraphrase."),
                                     "governor deciding evidence must quote the authenticated case"),
@@ -169,14 +169,26 @@ class AskedAgainTests(unittest.TestCase):
                 self.assertNotIn("was refused by the process", prompts[0])
                 self.assertIn(json.dumps(case), prompts[1], "the same case is put again")
                 self.assertIn("Your answer to this case was refused by the process: " + check + ".", prompts[1])
-                self.assertIn('criterion is copied exactly from ["AC1"]', prompts[1])
+                self.assertIn('criterion is copied exactly from ["AC1"] or is null when the stop is about no criterion', prompts[1])
+                self.assertEqual(made["answers"], texts, "both answers are handed on for the case record")
                 self.assertIn('nextActor is exactly one of ["developer"]', prompts[1])
+        with tempfile.TemporaryDirectory() as scratch:
+            # A stop may be ruled under no criterion (a held gate is about none); every other case names one.
+            prompts, unnamed = [], json.dumps(dict(good, criterion=None))
+            made = governor.invoke(case, scratch, Mock(), "key", target=target, run=provider([unnamed], prompts))
+            self.assertEqual((made["ruling"]["criterion"], made["result"]["criterion"], len(prompts)), (None, None, 1))
+            prompts, other = [], dict(case, action="implementation/abc")
+            made = governor.invoke(other, scratch, Mock(), "key", target=target, run=provider([unnamed, json.dumps(good)], prompts))
+            self.assertEqual((made["ruling"]["criterion"], len(prompts)), ("AC1", 2))
+            self.assertIn(lacking + "criterion.", prompts[1])
+            self.assertIn('criterion is copied exactly from ["AC1"] and never null', prompts[1])
         with tempfile.TemporaryDirectory() as scratch:
             prompts = []
             with self.assertRaises(Refused) as twice:
                 governor.invoke(case, scratch, Mock(), "key", target=target,
-                                run=provider([json.dumps(dict(good, criterion=None))], prompts))
+                                run=provider([json.dumps(dict(good, criterion="AC9"))], prompts))
             self.assertEqual((len(prompts), str(twice.exception)), (2, lacking + "criterion"))
+            self.assertEqual(twice.exception.answers, [json.dumps(dict(good, criterion="AC9"))] * 2)
             result = governor.no_ruling(case["action"], governor.invocation_failure(twice.exception))
             self.assertEqual((result["refused"], result["reasked"]), (lacking + "criterion", True))
             final = refused_answer.bound(dict(governorRulings=[]), case, result)
@@ -193,3 +205,49 @@ class AskedAgainTests(unittest.TestCase):
             with self.assertRaises(Refused) as once:
                 governor.invoke(case, scratch, Mock(), "key", target=target, run=tooled)
             self.assertEqual((len(prompts), getattr(once.exception, "reasked", False)), (1, False))
+
+
+class KeptAnswerTests(unittest.TestCase):
+    def test_what_the_provider_answered_is_kept_with_the_case_accepted_or_refused_and_the_line_names_the_file(self):
+        import tempfile
+        from pathlib import Path
+        from kit.runtime.authority import canonical
+        import hashlib
+        cfg, store = harness(self, stopped_task())
+        seen = {}
+
+        def build(cfg, state, issue, record, own, **_):
+            made = stop_rulings.case(cfg, state, issue, record, own)
+            seen["digest"] = hashlib.sha256(canonical(made)).hexdigest()
+            return made
+        raw = '{"choice": "hold-for-process-repair", "criterion": "AC9"}'
+
+        def refusing(case):
+            error = Refused("governor ruling lacks an assigned criterion, next actor or closure condition: criterion")
+            error.reasked, error.answers = True, [raw, "x" * 40000]
+            raise error
+        heard = io.StringIO()
+        with contextlib.redirect_stderr(heard):
+            stop_rulings.rule(cfg, store, Mock(), evaluate=refusing, clock=lambda: 20 + stop_rulings.RETRY, build=build)
+        kept = Path(cfg["governorEvidence"]) / (seen["digest"] + ".answers.json")
+        record = json.loads(kept.read_text())
+        self.assertEqual((record["answers"][0], len(record["answers"][1]), record["issue"]), (raw, governor.ANSWER_LIMIT, 7))
+        self.assertEqual(record["refused"], "governor ruling lacks an assigned criterion, next actor or closure condition: criterion")
+        self.assertEqual(kept.stat().st_mode & 0o077, 0)
+        self.assertIn("closure condition: criterion (the answer is kept in " + kept.name + ")", heard.getvalue())
+        action = next(row for row in store.state["actions"].values() if row.get("stage") == "governor")
+        self.assertEqual(action["diagnostic"]["answers"], kept.name)
+        # An accepted answer is kept the same way, and the signed record does not carry it.
+        with tempfile.TemporaryDirectory() as tmp:
+            artifact = Path(tmp) / "abc"
+            self.assertEqual(governor.keep_answers(artifact, packet(), ["the answer"]), "abc.answers.json")
+            self.assertEqual(json.loads((Path(tmp) / "abc.answers.json").read_text())["refused"], None)
+            self.assertIsNone(governor.keep_answers(artifact, packet(), []))
+        events = [dict(type="assistant", message=dict(model="opus", content=[dict(type="thinking"), dict(type="text", text="one")])),
+                  dict(type="result")]
+        self.assertEqual(governor.answer_text("\n".join(map(json.dumps, events)), "claude"), "one")
+        self.assertEqual(governor.answer_text("no JSON at all", "claude"), "no JSON at all")
+
+
+if __name__ == "__main__":
+    unittest.main()

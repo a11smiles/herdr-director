@@ -288,7 +288,12 @@ def apply(state,rec,details,task,answer):
         # The Alert only points at the Question: the recorded answer to the Question is what resumes the Task.
         pass
     elif answer==RESUME:
+        spent=task["ownerDecision"].get("governorSpent")
         resume(state,rec["issue"],task)
+        if spent:
+            # The Governor's turns were spent as well: the owner's answer gives it five more, as it does each stage.
+            turns=dict(task.get("ownerTurns") or {})
+            task["ownerTurns"]=dict(turns,governor=turns.get("governor",0)+5)
     else:
         task["ownerDecision"]["held"]=True
     rec["applied"]=True

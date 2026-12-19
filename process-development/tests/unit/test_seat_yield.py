@@ -10,6 +10,9 @@ from unittest.mock import patch
 # issue_team is loaded here, not first under a patch of herdr: it would keep the patched function for every later test.
 from kit.runtime import director, issue_team, places, seat_yield
 from kit.runtime.broker import CapacityFull
+from runtime_loaded import load_runtime
+
+load_runtime()  # these tests replace time.time: no runtime module may be loaded for the first time under that
 
 STEP = "dispatch plan with process-director dispatch-role 7 plan-reviewer"
 NOW = 10_000
