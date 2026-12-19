@@ -166,7 +166,7 @@ def send_reserved(store,action_id,epoch,send):
         raise
     finally:
         SENDING.discard(action_id)
-    for _ in range(8):
+    for _ in turns(store, 8):
         revision, state = store.read()
         record_launch(state, action["id"], epoch, terminal)
         try:

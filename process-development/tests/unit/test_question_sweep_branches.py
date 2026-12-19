@@ -258,3 +258,71 @@ class SweepRecoveryTests(unittest.TestCase):
         with self.assertRaisesRegex(Refused, "needs reconciliation for 2"):
             self.tick(lambda *a: next(observed), answered, publish=publish)
         self.assertEqual(self.store.state["jobs"]["first"]["decisions"], {})
+
+
+class SweepConvergenceTests(SweepRecoveryTests):
+    """The three states a sweep was left in by a busy journal, a loose analyst and a restart."""
+
+    def settled(self):
+        return save_bytes(self.archive, canonical(self.packet))
+
+    def test_a_refused_assessment_names_the_one_thing_to_correct(self):
+        self.packet = dict(issue=2, parent=1, answer=dict(id=9, body="Choose option A."))
+        action = dict(issue=2)
+        good = dict(issue=2, answer=9, route="follow-up", text="Which?", evidence="option A")
+        sweep.verify_answer(self.packet, action, good, "approved")
+        for label, change, words in (
+                ("framed quote", dict(evidence='Owner said, verbatim: "Choose option A."'), "verbatim excerpt"),
+                ("blank quote", dict(evidence=" "), "quote the owner's exact answer"),
+                ("comment", dict(answer=8), "latest comment ID 9"),
+                ("route", dict(route="skip"), "resolve or follow-up"),
+                ("text", dict(text=""), "1 to 4000"),
+                ("issue", dict(issue=3), "issue must be 2")):
+            with self.subTest(label), self.assertRaisesRegex(Refused, words):
+                sweep.verify_answer(self.packet, action, dict(good, **change), "approved")
+        with self.assertRaisesRegex(Refused, "exactly issue, answer"):
+            sweep.verify_answer(self.packet, action, dict(good, extra=1), "approved")
+        with self.assertRaisesRegex(Refused, "settled approved"):
+            sweep.verify_answer(self.packet, action, good, "rejected")
+
+    def test_a_launch_whose_receipt_was_lost_is_recorded_from_the_worker_terminal(self):
+        """The live case: the send succeeded, eight receipt writes lost to a busy journal, the analyst acknowledged
+        and was refused for lacking a launch receipt, and nothing ever recorded its terminal."""
+        self.prepare()
+        self.cfg["worktree"] = "w"
+        self.store.state["owner"] = dict(machine="m", terminal="d1")
+        cause = "question/" + self.settled()
+        self.store.state["actions"] = {"lost": dict(id="lost", cause=cause, status="reserved", transport="send-claimed",
+                                                    issue=2, epoch=1, stage="question-sweep")}
+        self.store.state["stages"]["2/question-sweep"] = ["lost"]
+        answered = lambda *a, **k: dict(items=[dict(issue=2)])
+        absent = Mock(return_value=None)
+        advance_sweep(self.cfg, self.store, self.binding, "first", lambda: True, None, observe=lambda *a: self.packet,
+                      queue=answered, publish=Mock(), locate=absent)
+        self.assertEqual(self.store.state["actions"]["lost"]["status"], "reserved")
+        found = Mock(return_value="t7")
+        advance_sweep(self.cfg, self.store, self.binding, "first", lambda: True, None, observe=lambda *a: self.packet,
+                      queue=answered, publish=Mock(), locate=found)
+        self.assertEqual((self.store.state["actions"]["lost"]["status"], self.store.state["actions"]["lost"]["terminal"]),
+                         ("launched", "t7"))
+        self.assertEqual(found.call_args.args, ("lost", "d1", "w"))
+
+    def test_older_slots_holding_an_undecided_question_close_behind_the_newest(self):
+        self.prepare()
+        jobs = self.store.state["jobs"]
+        jobs["third"] = dict(job="question-sweep", issues=[2], decisions={}, state="reserved")
+        jobs["second"] = dict(job="question-sweep", issues=[2], decisions={}, state="reserved")
+        jobs["first"]["job"] = "question-sweep"
+        answered = lambda *a, **k: dict(items=[dict(issue=2)])
+        observe = Mock(return_value=None)
+        for slot in ("first", "second"):
+            advance_sweep(self.cfg, self.store, self.binding, slot, lambda: True, None, observe=observe, queue=answered,
+                          publish=Mock())
+        jobs = self.store.state["jobs"]
+        self.assertEqual([(jobs[s]["state"], jobs[s]["decisions"]) for s in ("first", "second")],
+                         [("complete", {"2": "superseded"})] * 2)
+        observe.assert_not_called()
+        self.assertEqual((jobs["third"]["state"], jobs["third"]["decisions"]), ("reserved", {}))
+        advance_sweep(self.cfg, self.store, self.binding, "third", lambda: True, None, observe=observe, queue=answered,
+                      publish=Mock())
+        observe.assert_called_once()

@@ -8,9 +8,10 @@ import subprocess
 
 from .authority import canonical
 from .dispatch import BudgetExhausted,Refused,reserve
-from .effects import deliver
+from .effects import SENDING,deliver,reconcile_launch
 from .harness import launch_argv
-from .journal import Conflict
+from .herdr import find_launch,terminal_identity
+from .journal import Conflict,turns
 from .plans import read_plan,save_bytes
 from .pull_review import review_checkout
 from .task_links import owned_state
@@ -49,12 +50,25 @@ def question_evidence(binding,number,*,read=query):
 
 
 def verify_answer(packet,action,report,outcome):
-    if (outcome!="approved" or not isinstance(report,dict) or set(report)!={"issue","answer","route","text","evidence"}
-            or report["issue"]!=packet["issue"] or report["issue"]!=action["issue"] or report["answer"]!=packet["answer"]["id"]
-            or report["route"] not in {"resolve","follow-up"} or not isinstance(report["text"],str)
-            or not 0<len(report["text"].strip())<=4000 or not isinstance(report["evidence"],str)
-            or not report["evidence"].strip() or report["evidence"] not in packet["answer"]["body"]):
-        raise Refused("Question assessment needs the owner's exact answer and one resolution or follow-up")
+    """Refuse an assessment for the one thing wrong with it, worded so the analyst can correct exactly that."""
+    answer=packet["answer"]
+    if outcome!="approved":
+        raise Refused("Question assessment must be settled approved")
+    if not isinstance(report,dict) or set(report)!={"issue","answer","route","text","evidence"}:
+        raise Refused("Question assessment must be a JSON object with exactly issue, answer, route, text and evidence")
+    if report["issue"]!=packet["issue"] or report["issue"]!=action["issue"]:
+        raise Refused(f"Question assessment issue must be {packet['issue']}")
+    if report["answer"]!=answer["id"]:
+        raise Refused(f"Question assessment answer must be the owner's latest comment ID {answer['id']}")
+    if report["route"] not in {"resolve","follow-up"}:
+        raise Refused("Question assessment route must be resolve or follow-up")
+    if not isinstance(report["text"],str) or not 0<len(report["text"].strip())<=4000:
+        raise Refused("Question assessment text must be 1 to 4000 characters")
+    if not isinstance(report["evidence"],str) or not report["evidence"].strip():
+        raise Refused("Question assessment evidence must quote the owner's exact answer")
+    if report["evidence"] not in answer["body"]:
+        raise Refused("Question assessment evidence must be a verbatim excerpt of the owner's latest answer, "
+                      "copied character for character with no added words or labels around it")
 
 
 def claim_comment(cfg,store,binding,enabled,action,issue,body,*,epoch=None):
@@ -124,7 +138,8 @@ def publish_answer(binding,packet,report,action,fence,claim,*,read=query,write_s
     return destination
 
 
-def advance_sweep(cfg,store,binding,slot,enabled,capacity,*,observe=question_evidence,queue=status_queue,publish=publish_answer):
+def advance_sweep(cfg,store,binding,slot,enabled,capacity,*,observe=question_evidence,queue=status_queue,publish=publish_answer,
+                  locate=find_launch):
     from .reviewer_launch import send_reviewer
     _,state=owned_state(cfg,store,binding,enabled)
     job=state["jobs"][slot]
@@ -142,9 +157,12 @@ def advance_sweep(cfg,store,binding,slot,enabled,capacity,*,observe=question_evi
         live=current()
         history=live["stages"].get(f"{number}/question-sweep",[])
         previous=live["actions"][history[-1]] if history else None
-        answered=still_answered(number)
+        # A newer live slot holds this Question undecided: it proceeds, this older one is closed behind it.
+        superseded=any(job.get("job")=="question-sweep" and other>slot and job["state"]!="complete" and number in job.get("issues",[])
+                       and str(number) not in job.get("decisions",{}) for other,job in live["jobs"].items())
+        answered=not superseded and still_answered(number)
         packet=observe(binding,number) if answered else None
-        if not answered and previous and previous.get("slot")==slot and previous.get("commentIntents"):
+        if not superseded and not answered and previous and previous.get("commentIntents"):
             # A successful final status write may have lost its response. Only read back that result.
             report=json.loads(read_plan(archive,previous["assessment"]))
             destination="Resolved" if report["route"]=="resolve" else "Asked"
@@ -152,7 +170,11 @@ def advance_sweep(cfg,store,binding,slot,enabled,capacity,*,observe=question_evi
                 original=json.loads(read_plan(archive,previous["evidence"]))
                 if observe(binding,number)==original:
                     packet=original
-        result="no-current-owner-answer"
+        result="superseded" if superseded else "no-current-owner-answer"
+        def recover(row):
+            """A launch whose receipt was lost to a busy journal is recorded from the worker's own terminal."""
+            if row["status"]=="reserved" and row.get("transport")=="send-claimed" and not row.get("terminal") and row["id"] not in SENDING:
+                reconcile_launch(store,row["id"],cfg["machine"],lambda *_:locate(*terminal_identity(live,row["id"]),cfg["worktree"]))
         if packet:
             evidence=save_bytes(archive,canonical(packet))
             cause="question/"+evidence
@@ -166,6 +188,7 @@ def advance_sweep(cfg,store,binding,slot,enabled,capacity,*,observe=question_evi
             if processed.get("answer")==answer_digest and processed.get("parent")==packet["parent"]:
                 result="already-published"
             elif action is None and previous and previous["status"]!="settled":
+                recover(previous)
                 return
             elif action is None:
                 spec=cfg["targets"]["question-sweep"]
@@ -197,13 +220,14 @@ def advance_sweep(cfg,store,binding,slot,enabled,capacity,*,observe=question_evi
                 except BudgetExhausted:
                     result="analyst-stage-limit"
             elif action["status"]!="settled":
+                recover(action)
                 return
             else:
                 report=json.loads(read_plan(archive,action["assessment"]))
                 verify_answer(packet,action,report,action["disposition"])
                 result=publish(binding,packet,report,action,fence,
                                lambda target,body:claim_comment(cfg,store,binding,enabled,action,target,body,epoch=state["epoch"]))
-        for _ in range(8):
+        for _ in turns(store,8):
             tip,live=owned_state(cfg,store,binding,enabled)
             if live["epoch"]!=state["epoch"]:
                 raise Refused("Question sweep ownership changed")
