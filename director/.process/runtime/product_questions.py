@@ -2,6 +2,7 @@
 import hashlib
 import json
 from pathlib import Path
+import re
 import secrets
 import subprocess
 import tempfile
@@ -17,8 +18,33 @@ from .tracker import query
 from .pull_review import review_checkout
 
 
-def question_spec(binding,report,read=query):
+# The sections the project's Question template requires, in its order (templates/question-issue.md), each with what
+# the process writes when the report that raised the Question has none: a body without one is refused by the writer.
+SECTIONS=(("Question",None),("Why it matters",None),("Options",None),
+          ("Synthetic example","None was given: this Question was raised from the Task's stop, and no made-up case came with it."),
+          ("What it blocks","{blocks}"),("Earlier product-owner words","none"),
+          ("Context","- Parent: #{parent}\n- Status: Asked"))
+
+
+def complete_body(body,parent,issue=None):
+    """The Question body with every section its template requires, in the template's order. A report that carries
+    only the question, why it matters and the options (the Governor's, from a stop or a review that did not
+    converge) is completed here; a complete body is returned as it is."""
+    parts=re.split(r"(?m)^### +(.+?)[ \t]*\n",body or "")
+    found=dict(zip((name.strip() for name in parts[1::2]),(text.strip() for text in parts[2::2])))
+    names=[name for name,_ in SECTIONS]
+    if all(found.get(name) for name in names) or not all(found.get(name) for name in names[:3]):
+        # Complete already, or not a body this can complete: the writer judges it as written.
+        return body
+    fill=dict(parent=parent,blocks=f"#{issue}" if issue else "nothing")
+    rows=[(name,found.get(name) or default.format(**fill)) for name,default in SECTIONS]
+    rows+=[(name,text) for name,text in found.items() if name not in names]
+    return "\n\n".join(f"### {name}\n\n{text}" for name,text in rows)+"\n"
+
+
+def question_spec(binding,report,read=query,*,issue=None):
     parent=report["parent"]
+    report=dict(report,body=complete_body(report["body"],parent,issue))
     source=read(["api",f'repos/{binding["slug"]}/issues/{parent}'])
     kind=(source.get("type") or {}).get("name")
     if source.get("number")!=parent or source.get("state")!="open" or kind not in {"Requirement","Feature","Bug"}:
@@ -57,7 +83,7 @@ def open_question(cfg,store,binding,identity,proposal,enabled,*,read=query,prepa
     pending=state.get("productQuestions",{}).get(identity)
     if not pending:
         raise Refused("product Question needs an authenticated report")
-    kind,spec=question_spec(binding,report_for(cfg,pending),read)
+    kind,spec=question_spec(binding,report_for(cfg,pending),read,issue=pending.get("issue"))
     if set(proposal)!=set(spec) or dict(proposal,labels=sorted(proposal["labels"]))!=spec:
         raise Refused("Question fields differ from the submitted question or its parent's placement")
     parent=spec["parent"]
@@ -103,7 +129,7 @@ def advance_question_filing(cfg,store,binding,identity,enabled,write,*,read=quer
     pending=state["productQuestions"][identity]
     if pending["status"]=="filed":
         return
-    _,spec=question_spec(binding,report_for(cfg,pending),read)
+    _,spec=question_spec(binding,report_for(cfg,pending),read,issue=pending.get("issue"))
     number=write(binding,identity,spec,"Question",spec["parent"],spec)
     for _ in range(8):
         tip,state=owned_state(cfg,store,binding,enabled)
