@@ -82,7 +82,7 @@ for (let i = 1; i <= 420; i++) {
 for (let k = 0; k < 40; k++) { const ps = prs.filter((p) => p.number % 40 === k && !p.mergedAt).slice(0, 5); trains.push({ repo: "o/app", number: 9000 + k, createdAt: now - k * 8 * D, mergedAt: k % 6 ? now - k * 8 * D + D : null, state: k % 6 ? "MERGED" : "CLOSED", checks: [{ name: "CodeQL", ok: true }], body: { included: ps.slice(1).map((p) => p.number), leftOut: ps.slice(0, 1).map((p) => ({ pr: p.number, reason: "gate failure", failure: true })) }, meta: null }); }
 for (let d = 0; d < 360; d++) for (let s = 0; s < 6; s++) { const h = harnesses[s % 3]; ledger.push({ day: M.isoDay(now - d * D), harness: h[2], session: d + "-" + s, role: ["developer", "reviewer", "qa-analyst", "train-operator"][s % 4], repo: "o/app", branch: "b" + (d + s), models: [{ model: h[1], calls: 10 }, { model: "claude-haiku-5-5", calls: s }], activeSeconds: 900 + rnd() * 3000, tokens: { input: 2e5 * rnd(), cachedInput: 1e6 * rnd(), cacheWrite: 1e4, output: 2e4 * rnd(), reasoning: 0 }, cost: { premiumRequests: s === 2 ? 3 : null, credits: null } }); }
 for (let d = 0; d < 180; d++) for (let k = 0; k < 288; k += 6) for (const [m, srv] of [["mini", "qwen3-4b"], ["studio", "qwen3-coder-30b-a3b"]]) inference.push({ at: new Date(now - d * D - k * 300000).toISOString(), machine: m, server: srv, model: srv, promptTokens: Math.round(rnd() * 20000), outputTokens: Math.round(rnd() * 3000), up: rnd() > 0.05 });
-const full = { licenses: [{ name: "Claude Max", monthly: 200 }, { name: "Copilot", monthly: 39, from: "2026-11" }], overages: [{ month: M.isoDay(now).slice(0, 7), provider: "Claude", amount: 25 }], computeMonthly: 40, loadedRate: 120,
+const full = { licenses: [{ name: "Claude Max", monthly: 200, months: { "2025-01": 180, "2026-11": 200, "2026-12": 250 } }, { name: "Copilot", monthly: 39, from: "2026-11" }], overages: [{ month: M.isoDay(now).slice(0, 7), provider: "Claude", amount: 25 }], computeMonthly: 40, loadedRate: 120,
   oversightHoursWeekly: 3.5, humanMinutes: { question: 10, merge: 5, train: 0, alert: 2 },
   localDefaultDisplaces: "claude-haiku-5-5", localDisplaces: { "qwen3-coder-30b-a3b": "claude-sonnet-5-5" }, localCost: { studio: { watts: 120, kwhPrice: 0.15, hardware: 4000, lifeMonths: 36 } }, enablement: [{ name: "eval suite", cost: 3000, date: M.isoDay(now - 20 * D) }] };
 
@@ -201,6 +201,25 @@ const expected = { ...full, licenses: M.withAccounts(full).licenses, overages: M
 const same = ["licenses", "overages", "computeMonthly", "loadedRate", "oversightHoursWeekly", "humanMinutes"].filter((k) => JSON.stringify(back[k]) !== JSON.stringify(expected[k]));
 console.log(same.length ? "FAIL settings round trip differs: " + same.map((k) => k + " " + JSON.stringify(back[k]) + " vs " + JSON.stringify(expected[k])).join("; ") : "ok   settings round trip (every edited key survives)");
 if (same.length) failures++;
+{
+  // A month cell edited, cleared, or filled with 0 is saved as such; a month outside the grid survives; a new row is a subscription.
+  const cur = s1.months[s1.months.length - 1];
+  const row = s1.subs.claude[0];
+  row.cells[cur].set_value("0");
+  const out = s1.collect().licenses.find((l) => l.name === "Claude Max");
+  const ok = out.months[cur] === 0 && out.months["2025-01"] === 180 && out.monthly === 200;
+  row.cells[cur].set_value("");
+  const cleared = s1.collect().licenses.find((l) => l.name === "Claude Max");
+  const ok2 = !(cur in cleared.months) && Object.keys(cleared.months).every((k) => k in (full.licenses[0].months));
+  const fresh = s1.newSub(); fresh.name.set_value("Seat"); fresh.monthly.set_value("20"); fresh.from.set_value("2026-10"); fresh.cells[cur].set_value("25"); s1.subs.claude.push(fresh);
+  const seat = s1.collect().licenses.find((l) => l.name === "Seat");
+  const ok3 = JSON.stringify(seat) === JSON.stringify({ name: "Seat", monthly: 20, from: "2026-10", months: { [cur]: 25 }, account: "claude" });
+  console.log(ok && ok2 && ok3 ? "ok   subscription month grid: edit, 0, clear, out-of-grid month kept, new row" : "FAIL subscription month grid " + JSON.stringify([ok, ok2, ok3, out, cleared, seat]));
+  if (!(ok && ok2 && ok3)) failures++;
+  s1.subs.claude.pop(); fresh.from.set_value("2026-13"); s1.subs.claude.push(fresh);
+  try { s1.collect(); console.log("FAIL bad since accepted"); failures++; } catch { console.log("ok   bad since refused"); }
+  s1.subs.claude.pop();
+}
 s1.f.acct0.set_value("Bad line"); try { s1.collect(); console.log("FAIL bad license accepted"); failures++; } catch (e) { console.log("ok   bad license refused: " + e.message); }
 // The Machines page's local-inference panel: every button is clicked with its own cx, and Set up helpers and
 // Check machine must then reach the machine (a call to the helper through exec).

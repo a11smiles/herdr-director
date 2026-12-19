@@ -6,7 +6,7 @@ import { theme, props, closeOverlay, run } from "herdr";
 import { button, muted } from "../lib/ui.js";
 import { cfg, toastError } from "../lib/store.js";
 import { roiConf, saveRoiConf, configPath, roiModel } from "../lib/roi.js";
-import { NOT_TIED, accountName } from "../lib/roi-math.js";
+import { NOT_TIED, accountName, planMonths } from "../lib/roi-math.js";
 import { label, field, choice } from "./dialogs.js";
 import { money } from "./roi.js";
 
@@ -24,21 +24,18 @@ const nums = (rhs, what, n) => {
   return parts.slice(0, n).map((p, i) => (p === "" ? null : numOrNull(p, `${what} (${i + 1})`)));
 };
 
-// "name = value" lines <-> config shapes.
-const fmtLicenses = (ls) => (ls ?? []).map((l) => `${l.name} = ${l.monthly}${l.from ? ` since ${l.from}` : ""}`).join("\n");
-const parseLicenses = (s) => lines(s).map((l) => {
-  const i = l.lastIndexOf("=");
-  if (i < 0) throw new Error(`Licenses: "${l}" needs "name = monthly"`);
-  const m = /^(.*?)\s+since\s+(\S*)\s*$/i.exec(l.slice(i + 1));
-  if (m && !/^\d{4}-(0[1-9]|1[0-2])$/.test(m[2])) throw new Error(`Licenses: "${l}" needs "since YYYY-MM"`);
-  const rhs = m ? m[1] : l.slice(i + 1);
-  return { name: l.slice(0, i).trim(), monthly: numOrNull(rhs, `Licenses: ${l}`) ?? 0, ...(m ? { from: m[2] } : {}) };
-});
-// One box per account holds its plans ("name = monthly") and its overages ("YYYY-MM provider = amount"); moving a
+// Subscriptions are rows of fields (name, monthly, since, and one cell per recent month); everything else is lines.
+const MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
+/** The last 6 calendar months and the current one, as "YYYY-MM" (UTC, like the cost maths). */
+export const recentMonths = (now = Date.now()) => {
+  const d = new Date(now), out = [];
+  for (let i = 6; i >= 0; i--) { const x = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() - i, 1)); out.push(`${x.getUTCFullYear()}-${String(x.getUTCMonth() + 1).padStart(2, "0")}`); }
+  return out;
+};
+// One box per account holds its subscriptions (a month grid) and its overages ("YYYY-MM provider = amount"); moving a
 // line to another box moves it to that account.
 const isOverage = (l) => /^\d{4}-\d{2}\s/.test(l);
-const fmtAccount = (c, key) => [fmtLicenses((c.licenses ?? []).filter((l) => l.account === key)),
-  fmtOverages((Array.isArray(c.overages) ? c.overages : []).filter((o) => o.account === key))].filter(Boolean).join("\n");
+const fmtAccount = (c, key) => fmtOverages((Array.isArray(c.overages) ? c.overages : []).filter((o) => o.account === key));
 const percent = (x) => `${Math.round(x * 1000) / 10}%`;
 const fmtPrices = (p) => Object.entries(p ?? {}).map(([m, v]) => `${m} = ${v.input ?? ""} / ${v.cachedInput ?? ""} / ${v.output ?? ""}`).join("\n");
 const parsePrices = (s) => Object.fromEntries(lines(s).map((l) => {
@@ -84,9 +81,18 @@ export const roiSettings = {
     const area = (placeholder, value, rows = 3) => { const a = TextareaState.new({ placeholder, rows }); a.set_value(value ?? ""); return a; };
     const keys = [...c.accounts.map((a) => a.key), ...[...(c.licenses ?? []), ...(Array.isArray(c.overages) ? c.overages : [])].map((x) => x.account).filter((k) => k && !c.accounts.some((a) => a.key === k))];
     this.accountKeys = [...new Set(keys)];
+    this.months = recentMonths();
+    this.subs = {}; // account -> rows { name, monthly, from, cells: { month: InputState }, extra: months outside the grid }
+    this.newSub = (l = {}) => {
+      const own = planMonths(l.months), extra = {}, cells = {};
+      for (const m of this.months) cells[m] = InputState.new({ placeholder: l.monthly != null ? String(l.monthly) : "", value: m in own ? String(own[m]) : "" });
+      for (const [k, v] of Object.entries(own)) if (!this.months.includes(k)) extra[k] = v;
+      return { name: inp("Claude Max", l.name), monthly: inp("200", l.monthly), from: inp("YYYY-MM", l.from), cells, extra };
+    };
+    for (const k of this.accountKeys) this.subs[k] = (c.licenses ?? []).filter((l) => l.account === k).map((l) => this.newSub(l));
     this.rs = { compute: c.computeAccount ?? "claude", busy: false, error: null, advanced: false, attribution: c.costAttribution === "tokens" ? "tokens" : "active", overageText: typeof c.overages === "number" ? String(c.overages || "") : "" };
     this.f = {
-      ...Object.fromEntries(this.accountKeys.map((k, i) => [`acct${i}`, area("Claude Max = 200\n2026-11 Claude = 45", fmtAccount(c, k) + (k === "claude" && !Array.isArray(c.overages) && c.overages ? `${fmtAccount(c, k) ? "\n" : ""}${new Date().toISOString().slice(0, 7)} other = ${c.overages}` : ""), 3)])),
+      ...Object.fromEntries(this.accountKeys.map((k, i) => [`acct${i}`, area("2026-11 Claude = 45", fmtAccount(c, k) + (k === "claude" && !Array.isArray(c.overages) && c.overages ? `${fmtAccount(c, k) ? "\n" : ""}${new Date().toISOString().slice(0, 7)} other = ${c.overages}` : ""), 3)])),
       computeMonthly: inp("0", c.computeMonthly),
       loadedRate: inp("100", c.loadedRate),
       humanMinutes: area("question = 10\nmerge = 5\ntrain = 0\nalert = 2", fmtMinutes(c.humanMinutes), 4),
@@ -100,9 +106,18 @@ export const roiSettings = {
   collectAccounts() {
     const licenses = [], overages = [];
     this.accountKeys.forEach((account, i) => {
-      const text = this.f[`acct${i}`].value();
-      licenses.push(...parseLicenses(lines(text).filter((l) => !isOverage(l)).join("\n")).map((l) => ({ ...l, account })));
-      overages.push(...parseOverages(lines(text).filter(isOverage).join("\n")).map((o) => ({ ...o, account })));
+      for (const r of this.subs[account]) {
+        const name = r.name.value().trim(), mv = r.monthly.value().trim(), from = r.from.value().trim();
+        const cells = Object.entries(r.cells).map(([m, st]) => [m, st.value().trim()]).filter(([, v]) => v !== "");
+        if (!name && !mv && !from && !cells.length && !Object.keys(r.extra).length) continue; // an empty row is not a subscription
+        if (!name) throw new Error("Subscriptions: a row needs a name");
+        if (from && !MONTH_RE.test(from)) throw new Error(`Subscriptions: ${name}: "since" needs YYYY-MM`);
+        const months = { ...r.extra };
+        for (const [m, v] of cells) months[m] = numOrNull(v, `Subscriptions: ${name} ${m}`);
+        const sorted = Object.fromEntries(Object.entries(months).sort(([a], [b]) => (a < b ? -1 : 1)));
+        licenses.push({ name, monthly: numOrNull(mv, `Subscriptions: ${name}`) ?? 0, ...(from ? { from } : {}), ...(Object.keys(sorted).length ? { months: sorted } : {}), account });
+      }
+      overages.push(...parseOverages(lines(this.f[`acct${i}`].value()).join("\n")).map((o) => ({ ...o, account })));
     });
     return { licenses, overages };
   },
@@ -140,6 +155,13 @@ export const roiSettings = {
     const many = (lbl, key, hint, help) => v_flex().gap(6).child(head(lbl, help))
       .child(div().p(8).rounded(7).bg(t.canvas).border(1).border_color(t.input).text_size(12.5).font_family("JetBrains Mono").child(Textarea.new(f[key])))
       .when(Boolean(hint), (el) => el.child(div().text_size(11.5).text_color(t.dim).child(hint)));
+    const small = (state, w) => div().w(w).flex_none().child(field(state, 28));
+    const subscription = (r, id) => v_flex().id(`rs-sub-${id}`).gap(4).p(8).rounded(7).border(1).border_color(t.border)
+      .child(h_flex().gap(8).items_end()
+        .child(v_flex().gap(2).flex_1().min_w(120).child(div().text_size(10.5).text_color(t.dim).child("Subscription")).child(field(r.name, 28)))
+        .child(v_flex().gap(2).child(div().text_size(10.5).text_color(t.dim).child("Default $ / month")).child(small(r.monthly, 110)))
+        .child(v_flex().gap(2).child(div().text_size(10.5).text_color(t.dim).child("Since")).child(small(r.from, 90))))
+      .child(h_flex().gap(6).flex_wrap().children(this.months.map((m) => v_flex().gap(2).child(div().text_size(10.5).text_color(t.dim).child(m)).child(small(r.cells[m], 76)))));
     const save = (_e, hcx) => {
       if (rs.busy) return;
       let patch;
@@ -160,9 +182,12 @@ export const roiSettings = {
         .child(sect("What you pay", null))
         .children(this.accountKeys.map((key, i) => {
           const row = roiModel()?.scope?.accounts?.find((a) => a.account === key);
-          return many(`${accountName(key, roiConf().accounts)}: plans (name = $ a month [since YYYY-MM]) and overages (YYYY-MM provider = $)`, `acct${i}`,
-            row ? `This period ${money(row.cost)} · this project uses ${percent(row.share)} · charged ${money(row.charged)}${row.note ? ` · ${row.note}` : ""}` : null,
-            "C_lic and C_tok cash. What you pay for this account: each plan or seat with its monthly price, and any month billed beyond it (e.g. \"2026-11 Claude = 45\"), one per line. Every project pays the share of this account's tokens its sessions used in the period.");
+          return v_flex().gap(8).child(label(accountName(key, roiConf().accounts)))
+            .children(this.subs[key].map((r, j) => subscription(r, `${i}-${j}`)))
+            .child(h_flex().child(button(`rs-addsub-${i}`, "+ Subscription", (_e, cx) => { this.subs[key].push(this.newSub()); cx.notify(); })))
+            .child(many(`${accountName(key, roiConf().accounts)}: overages (YYYY-MM provider = $)`, `acct${i}`,
+              row ? `This period ${money(row.cost)} · this project uses ${percent(row.share)} · charged ${money(row.charged)}${row.note ? ` · ${row.note}` : ""}` : null,
+              "C_lic and C_tok cash. Each subscription has a default monthly price; type what you actually paid in a month to override it (clear the cell to go back to the default). Any month billed beyond a subscription goes under overages (e.g. \"2026-11 Claude = 45\"), one per line. Every project pays the share of this account's tokens its sessions used in the period."));
         }))
         .child(one("Compute, $ a month", "computeMonthly", "GitHub Actions minutes, runners, re-runs.", null, "C_cmp. What CI and other build compute costs you each month. Leave 0 if it's free or covered elsewhere. Local model hardware and power go under Local models below, not here."))
         .child(v_flex().gap(6).child(head("Compute belongs to", "The account whose usage splits the compute cost between projects, or none to charge it whole to every project."))

@@ -569,6 +569,57 @@ test("the comparison can be split by risk level, each split costed on the same b
   });
 }
 
+
+// A plan's per-month amounts: `months` {"YYYY-MM": paid} replaces `monthly` for that calendar month, and a period is
+// charged each month's cost × its days inside the month ÷ the month's days. A line without `months` is unchanged.
+{
+  const pEnd = Date.UTC(2026, 11, 19), pStart = Date.UTC(2026, 8, 20); // 20 Sep to 19 Dec
+  const figs = (l, extra = {}) => M.periodFigures({ prs: [], allPrs: [], trains: [], evidence: {} , ledger: []}, M.withAccounts({ stabilizationDays: 28, enablementLabels: [], licenses: [l], computeMonthly: 0, overages: [], ...extra }), pStart, pEnd, 90 * 86400000);
+  const lic = (l) => figs(l).direct.lic;
+  const part = (cost, days, inMonth) => cost * days / inMonth;
+  // Sep 20-30 = 11 of 30 days, Oct 31 of 31, Nov 30 of 30, Dec 1-18 = 18 of 31 (pEnd is exclusive of the 19th)
+  const fallbackSep = part(100, 11, 30), oct = 100, dec = part(250, 18, 31);
+  test("plan months: 20 Sep to 19 Dec with {2026-11: 200, 2026-12: 250} charges each calendar month's cost for its days", () => {
+    near(lic({ name: "P", monthly: 100, months: { "2026-11": 200, "2026-12": 250 } }), fallbackSep + oct + 200 + dec, 1e-6);
+  });
+  test("plan months: a month with no entry falls back to monthly", () => {
+    near(lic({ name: "P", monthly: 100, months: { "2026-12": 250 } }), fallbackSep + oct + 100 + dec, 1e-6);
+  });
+  test("plan months: from is respected, unless that month has an explicit entry", () => {
+    near(lic({ name: "P", monthly: 100, from: "2026-11", months: { "2026-12": 250 } }), 100 + dec, 1e-6);
+    near(lic({ name: "P", monthly: 100, from: "2026-11", months: { "2026-10": 40 } }), part(40, 31, 31) + 100 + part(100, 18, 31), 1e-6);
+  });
+  test("plan months: an entry of 0 means nothing was paid that month", () => {
+    near(lic({ name: "P", monthly: 100, months: { "2026-11": 0 } }), fallbackSep + oct + dec * 100 / 250, 1e-6);
+  });
+  test("plan months: invalid keys and amounts are ignored, and no valid entry keeps the old computation", () => {
+    const bad = { "2026-13": 900, nov: 900, "2026-1": 900, "2026-11-01": 900, "2026-10": -5, "2026-09": "x", "2026-12": null };
+    near(lic({ name: "P", monthly: 100, months: bad }), M.apportion(100, 90), 1e-6);
+    near(lic({ name: "P", monthly: 100, months: { ...bad, "2026-11": 200 } }), fallbackSep + oct + 200 + part(100, 18, 31), 1e-6);
+    for (const months of [null, [], "x", 5, {}]) near(lic({ name: "P", monthly: 100, months }), M.apportion(100, 90), 1e-6);
+  });
+  test("plan months: a line without months computes exactly as before", () => {
+    near(lic({ name: "P", monthly: 200 }), M.apportion(200, 90), 1e-9);
+    near(lic({ name: "P", monthly: 200, from: "2026-11" }), M.apportion(200, 48), 1e-9);
+  });
+  test("plan months: a whole month, and a period inside one month, cost that month's amount by days", () => {
+    near(M.planCost({ monthly: 100, months: { "2026-11": 300 } }, Date.UTC(2026, 10, 1), Date.UTC(2026, 11, 1)), 300, 1e-9);
+    near(M.planCost({ monthly: 100, months: { "2026-11": 300 } }, Date.UTC(2026, 10, 1), Date.UTC(2026, 10, 11)), 100, 1e-9);
+    near(M.planCost({ monthly: 100, months: { "2026-11": 300 } }, Date.UTC(2026, 10, 5), Date.UTC(2026, 10, 5)), 0, 1e-9);
+  });
+  test("plan months: the per-account split charges this project its share of the per-month total", () => {
+    const accountOf = M.accountResolver({ identities: [], home: "/h", repoIdentity: () => null }); // every Claude row is the default account's
+    const rows = [{ harness: "claude-code", repo: "a/multi", day: "2026-12-10", tokens: { input: 60 } }, { harness: "claude-code", repo: "a/other", day: "2026-12-10", tokens: { input: 40 } }];
+    const mine = rows.slice(0, 1);
+    const f = M.periodFigures({ prs: [], allPrs: [], trains: [], evidence: {}, ledger: mine, allLedger: rows, accountOf },
+      M.withAccounts({ stabilizationDays: 28, enablementLabels: [], licenses: [{ name: "Claude Max", monthly: 100, months: { "2026-11": 200, "2026-12": 250 } }], computeMonthly: 0, overages: [] }), pStart, pEnd, 90 * 86400000);
+    near(f.direct.lic, (fallbackSep + oct + 200 + dec) * 0.6, 1e-6);
+  });
+}
+
+console.log(`\n${passed} passed, ${failed} failed`);
+process.exit(failed ? 1 : 0);
+
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);
 

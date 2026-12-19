@@ -653,6 +653,45 @@ export function planDays(from, pStart, pEnd) {
   return Math.max(0, Math.min(days, (pEnd - Date.UTC(+m[1], +m[2] - 1, 1)) / DAY));
 }
 
+const MONTH_KEY = /^(\d{4})-(0[1-9]|1[0-2])$/;
+
+/** The valid entries of a plan's `months` ({ "YYYY-MM": amount paid }): bad keys and amounts (negative, not a number) are dropped, never thrown on. */
+export function planMonths(months) {
+  const out = {};
+  if (!months || typeof months !== "object" || Array.isArray(months)) return out;
+  for (const [k, v] of Object.entries(months)) {
+    if (!MONTH_KEY.test(k) || v == null || v === "" || typeof v === "boolean" || typeof v === "object") continue;
+    const n = Number(v);
+    if (Number.isFinite(n) && n >= 0) out[k] = n;
+  }
+  return out;
+}
+
+/**
+ * What one plan line costs in [pStart, pEnd). Without valid `months` that is the flat monthly figure apportioned by
+ * days (apportion × planDays), exactly as before. With them each calendar month the period touches (UTC) costs
+ * months[m] when present, else `monthly` (0 for a month before `from`), and the period is charged that cost × the
+ * days of the period inside the month ÷ the days of the month, the way overages are.
+ */
+export function planCost(l, pStart, pEnd) {
+  const months = planMonths(l?.months);
+  if (!Object.keys(months).length) return apportion(l?.monthly, planDays(l?.from, pStart, pEnd));
+  if (!(pEnd > pStart) || !Number.isFinite(pStart) || !Number.isFinite(pEnd)) return 0;
+  const f = typeof l.from === "string" ? MONTH_KEY.exec(l.from.trim()) : null;
+  const fromKey = f ? `${f[1]}-${f[2]}` : null;
+  const monthly = Number(l.monthly) || 0;
+  let total = 0;
+  const first = new Date(pStart), last = new Date(pEnd - 1);
+  for (let y = first.getUTCFullYear(), mo = first.getUTCMonth(); y < last.getUTCFullYear() || (y === last.getUTCFullYear() && mo <= last.getUTCMonth()); mo++) {
+    if (mo > 11) { mo = 0; y++; }
+    const key = `${y}-${String(mo + 1).padStart(2, "0")}`;
+    const cost = key in months ? months[key] : fromKey && key < fromKey ? 0 : monthly;
+    const start = Date.UTC(y, mo, 1), end = Date.UTC(y, mo + 1, 1);
+    total += cost * Math.max(0, Math.min(end, pEnd) - Math.max(start, pStart)) / (end - start);
+  }
+  return total;
+}
+
 /** The period's cost components before enablement is moved out (accrual), from config. */
 function directCosts(conf, pStart, pEnd, O, ledgerLines, events, github, activityFrom, usage) {
   const days = (pEnd - pStart) / DAY;
@@ -661,7 +700,7 @@ function directCosts(conf, pStart, pEnd, O, ledgerLines, events, github, activit
   if (typeof conf.overages === "number" && conf.overagesAccount && over.total) over.byAccount = { [conf.overagesAccount]: over.total };
   // Plans, overages and compute that belong to an account are charged by usage (splitByAccount); the rest stays whole.
   const plansBy = {};
-  for (const l of conf.licenses ?? []) { const a = typeof l.account === "string" ? l.account : ""; plansBy[a] = (plansBy[a] ?? 0) + apportion(l.monthly, planDays(l.from, pStart, pEnd)); }
+  for (const l of conf.licenses ?? []) { const a = typeof l.account === "string" ? l.account : ""; plansBy[a] = (plansBy[a] ?? 0) + planCost(l, pStart, pEnd); }
   const computeAccount = typeof conf.computeAccount === "string" && conf.computeAccount !== NOT_TIED ? conf.computeAccount : "";
   const computeAll = apportion(conf.computeMonthly, days);
   const sharing = typeof usage?.accountOf === "function"; // without a way to tell a row's account nothing can be split: every line stays whole
