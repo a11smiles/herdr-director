@@ -33,6 +33,7 @@ from .worker_receipts import verify_pr_handoff,source_for
 
 # How long the project may refuse the start of an approved plan for one reason before the Task is stopped.
 START_BOUND=600
+SEAT=("seatYields","slotWait","slotYielded","slotResumed","dispatchWait")
 
 
 class _Turn:
@@ -492,10 +493,14 @@ class TaskPublication:
             self._follow_up(binding,state)
 
     def _fence(self,state,key,task):
+        # Whether the Task holds a seat is no part of what a publication or a start reads: a seat given up or a
+        # wait noted while the step runs does not undo it.
+        def work(record):
+            return {name:value for name,value in (record or {}).items() if name not in SEAT}
         def fence():
             tip,live = self.store.read()
             check_epoch(live,state["epoch"])
-            if (not self.enabled() or live["owner"]!=state["owner"] or live["tasks"].get(key)!=task
+            if (not self.enabled() or live["owner"]!=state["owner"] or work(live["tasks"].get(key))!=work(task)
                     or key in live.get("landedTasks",{})):
                 raise Refused("PR publication lost its current task or owner")
             return tip,live

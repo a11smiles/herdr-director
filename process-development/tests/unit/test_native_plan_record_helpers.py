@@ -6,7 +6,7 @@ from pathlib import Path
 from unittest.mock import Mock
 
 from kit.runtime.native_plan_record import (adopted_scope_digest, check_adopted_history, check_existing_approval,
-                                            check_record_blob, import_approval, measure_gates)
+                                            check_record_blob, import_approval, measure_gates, record_carried)
 
 
 class Refusal(Exception):
@@ -30,6 +30,23 @@ class NativePlanRecordHelperTests(unittest.TestCase):
                                         ("no approval", dict(adoptedHistory=digest, digest="old"), dict(record, approved=None))):
             with self.subTest(label), self.assertRaisesRegex(ValueError, "history differs"):
                 check_adopted_history(record_, request)
+
+    def test_files_changed_beyond_an_earlier_plan_are_recorded_for_the_start_gate(self):
+        record = self.record()
+        self.assertFalse(record_carried(record, dict(receipt="rc")))
+        self.assertNotIn("carriedScope", record)
+        self.assertTrue(record_carried(record, dict(receipt="rc", carried=["tools/b.mjs", ".github/workflows/ci.yml", "tools/b.mjs"])))
+        self.assertEqual(record["carriedScope"]["files"], [".github/workflows/ci.yml", "tools/b.mjs"])
+        self.assertEqual(record["carriedScope"]["receipt"], "rc")
+        forged = self.record(carriedScope=dict(files=["anything/else.ts"], receipt="rc"))
+        self.assertTrue(record_carried(forged, dict(receipt="rc")), "the record is written again without the list")
+        self.assertNotIn("carriedScope", forged, "a list that came with the branch is never kept")
+        forged = self.record(carriedScope=dict(files=["anything/else.ts", "tools/b.mjs"], receipt="rc"))
+        record_carried(forged, dict(receipt="rc", carried=["tools/b.mjs"]))
+        self.assertEqual(forged["carriedScope"]["files"], ["tools/b.mjs"], "only the journal's files are listed")
+        for bad in ("ci.yml", [1], [""]):
+            with self.subTest(bad), self.assertRaisesRegex(ValueError, "carried scope must list file paths"):
+                record_carried(self.record(), dict(receipt="rc", carried=bad))
 
     def test_existing_approval_requires_a_recorded_decision_for_every_successor(self):
         criteria = [(1, "Return the result.")]

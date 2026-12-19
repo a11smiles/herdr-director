@@ -62,7 +62,11 @@ def mark(state, issue):
     turns = sorted((row.get("id"), row.get("disposition")) for row in state.get("actions", {}).values()
                    if row.get("issue") == issue and row.get("stage") not in ("issue-team", "backlog-filing")
                    and row.get("status") == "settled" and not (isinstance(row.get("idleClosed"), dict) and row["idleClosed"].get("seatYielded")))
+    # The plan the project's start was recorded for is part of where it stands: a Task that gave up its seat to
+    # wait for its start is seated again when the start is recorded.
     where = [record.get(key) for key in ("stage", "correction", "head", "next")]
+    if (record.get("started") or {}).get("plan"):
+        where.append(record["started"]["plan"])
     return hashlib.sha256(repr((where, turns)).encode()).hexdigest()[:16]
 
 
