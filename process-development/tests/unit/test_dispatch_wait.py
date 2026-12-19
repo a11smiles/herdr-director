@@ -68,6 +68,12 @@ class HeldDispatchTests(unittest.TestCase):
             director.require_slot(state, set(), 5, 432)
         self.assertIn(MOVED, dispatch_wait.place_note(task))
         self.assertEqual(swept(state, 900, LaunchHeld(MOVED), said), [])
+        # A hold that has stood an hour is a defect line of the places command, pull request or not.
+        rows = places.places(dict(project={}), state, [], now=100 + dispatch_wait.OVERDUE - 1)
+        self.assertEqual([(row["pr"], row["issue"], row["place"], row["defect"]) for row in rows], [(None, 432, "held", False)])
+        late = places.places(dict(project={}), state, [], now=100 + dispatch_wait.OVERDUE)
+        self.assertEqual(places.changed(rows, {}), ["Place: Task #432 held: " + dispatch_wait.place_note(task)])
+        self.assertEqual(places.changed(late, {}), ["Place defect: Task #432 has been held for over an hour: " + dispatch_wait.place_note(task)])
         # The same admission admits: the wait is dropped and the Task is in the slot queue.
         self.assertEqual(swept(state, 1000, None, said), [(432, "lift")])
         self.assertNotIn("dispatchWait", task)
@@ -75,6 +81,31 @@ class HeldDispatchTests(unittest.TestCase):
         self.assertEqual([text.split(":")[0] for text in said],
                          ["Task #432 dispatch is held by the process (task belongs to Sprint 1; selected iteration is Sprint 2)",
                           "Task #432 freed its seat", "Task #432 no longer waits on a held dispatch"])
+
+    def test_the_bound_counts_from_the_last_move_and_a_review_that_is_out_keeps_the_seat(self):
+        held = "Task #432 under Requirement #32 requires await-requirement-review"
+        state, said = idle_team(), []
+        state["actions"]["review"] = dict(id="review", issue=32, stage="requirement-review", status="acknowledged", epoch=3,
+                                          acknowledgedAt=90)
+        self.assertEqual(swept(state, 100, LaunchHeld(held), said), [(432, "note")])
+        wait = state["tasks"]["432"]["dispatchWait"]
+        self.assertTrue(dispatch_wait.moving(state, wait))
+        # The review of the Requirement the hold names is out: the seat is kept however long that takes.
+        self.assertEqual(swept(state, 100 + 8 * dispatch_wait.GRACE, LaunchHeld(held), said), [])
+        state["actions"]["review"].update(status="settled", disposition="approved", settledAt=5000)
+        self.assertEqual((dispatch_wait.moving(state, wait), dispatch_wait.stood_since(state, 432, wait)), (False, 5000))
+        self.assertEqual(swept(state, 5000 + dispatch_wait.GRACE - 1, LaunchHeld(held), said), [])
+        self.assertEqual(swept(state, 5000 + dispatch_wait.GRACE, LaunchHeld(held), said), [(432, "free")])
+        # A seated Task whose stage has no turn left goes to the Governor in the pass that sees it.
+        spent = idle_team()
+        self.assertEqual(swept(spent, 100, BudgetExhausted("stage limit reached"), said), [(432, "stop")])
+        self.assertEqual((spent["tasks"]["432"]["ownerDecision"]["governor"], spent["actions"]["lead"]["disposition"]),
+                         (STOP, "owner-decision"))
+        # A turn of the Task reserved after the hold was seen means a dispatch got through: the wait is dropped.
+        state = idle_team()
+        swept(state, 100, LaunchHeld(MOVED), said)
+        state["actions"]["next"] = dict(id="next", issue=432, stage="plan", status="reserved", epoch=3, reservedAt=150)
+        self.assertEqual(swept(state, 160, LaunchHeld(MOVED), said), [(432, "lift")])
 
     def test_a_gate_that_refuses_the_lead_itself_is_the_same_wait_and_a_repeated_hold_frees_the_seat(self):
         self.assertEqual([dispatch_wait.kind(error) for error in (LaunchHeld("x"), FilesHeld("x", []), CapacityFull("x"), Refused("x"))],
@@ -93,7 +124,7 @@ class HeldDispatchTests(unittest.TestCase):
             dispatch_wait.note_refusal(desk, 432, LaunchHeld(MOVED), clock=lambda: 10, out=said.append)
             dispatch_wait.note_refusal(desk, 432, LaunchHeld(MOVED), clock=lambda: 20, out=said.append)
             self.assertEqual(state["actions"]["lead"]["status"], "acknowledged")
-            dispatch_wait.note_refusal(desk, 432, LaunchHeld(MOVED), clock=lambda: 10 + dispatch_wait.GRACE, out=said.append)
+            dispatch_wait.note_refusal(desk, 432, LaunchHeld(MOVED), clock=lambda: 40 + dispatch_wait.GRACE, out=said.append)
         self.assertEqual((state["actions"]["lead"]["status"], close.call_count), ("settled", 1))
 
 

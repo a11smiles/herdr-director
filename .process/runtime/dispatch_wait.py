@@ -3,12 +3,16 @@
 A hold is a refusal the team cannot lift: a gate outside the Task (the selected iteration, the Requirement review,
 files or resources, the project's start gate), a recorded review stop, or a full team cap. When the dispatch of a
 seated Task is held, or its replacement lead is refused admission by such a gate, the wait is written on the Task with
-its reason. A hold that still stands five minutes later frees the seat: the lead is stood down and the Task takes no
-seat while the hold stands. The process asks the same admission again every pass and, when it admits, drops the wait:
+its reason. A hold that has stood five minutes with nothing moving frees the seat: the lead is stood down and the Task
+takes no seat while the hold stands. The five minutes count from the last time the hold's reason changed, a turn of
+the Task moved, or the review of the Requirement the hold names moved; while that review is out the seat is kept.
+A hold that has stood an hour is a defect line of `process-broker places`. The process asks the same admission again every pass and, when it admits, drops the wait:
 the Task is then seated again through the slot queue. An existing pull request with no registered Task has no
 admission to ask again, so its held dispatch is tried again by a new lead after thirty minutes.
 
-A refusal that is no hold has no wait: refused_handoff stops the Task in the same pass."""
+A refusal that is no hold has no wait: refused_handoff stops the Task in the same pass. A seated Task whose stage has
+no turn left, and whose lead has no other step, is stopped for the Governor here without waiting for a refusal."""
+import re
 import subprocess
 import sys
 import time
@@ -22,7 +26,43 @@ from .journal import Conflict
 GRACE = 300
 # How long an existing pull request's held dispatch waits before a new lead tries it again.
 RETRY = 1800
+# How long a hold may stand before `process-broker places` says it as a defect.
+OVERDUE = 3600
 OPEN = ("reserved", "launched", "acknowledged")
+STAMPS = ("reservedAt", "sendClaimedAt", "acknowledgedAt", "settledAt")
+REQUIREMENT = re.compile(r"Requirement #(\d+)")
+
+
+def gate_rows(state, wait):
+    """The turns of the work that lifts this hold: the review and correction of the Requirement its reason names."""
+    named = REQUIREMENT.search(str(wait.get("reason") or ""))
+    if not named:
+        return []
+    return [row for row in state.get("actions", {}).values()
+            if row.get("issue") == int(named.group(1)) and str(row.get("stage") or "").startswith("requirement")]
+
+
+def moving(state, wait):
+    """Whether the work that lifts this hold is out now: its seat is kept, the hold is about to be answered."""
+    return any(row.get("status") in OPEN and row.get("epoch") == state.get("epoch") for row in gate_rows(state, wait))
+
+
+def stood_since(state, issue, wait):
+    """Since when this hold has stood with nothing moving: its reason last changed, a turn of the Task last moved, or
+    the work that lifts it last moved, whichever is latest."""
+    rows = [row for row in state.get("actions", {}).values() if row.get("issue") == issue] + gate_rows(state, wait)
+    return max([int(wait.get("since") or 0), *(int(row.get(stamp) or 0) for row in rows for stamp in STAMPS)])
+
+
+def due(state, issue, wait, now):
+    """Whether this hold has outlasted its grace under a seated lead."""
+    return not moving(state, wait) and now - stood_since(state, issue, wait) >= GRACE
+
+
+def overdue(record, now):
+    """Whether this hold has stood so long that it is said as a defect."""
+    wait = (record or {}).get("dispatchWait")
+    return bool(wait) and now - int(wait.get("since") or now) >= OVERDUE
 
 
 def kind(error):
@@ -78,7 +118,7 @@ def place_note(record):
     wait = (record or {}).get("dispatchWait")
     if not wait:
         return ""
-    since = time.strftime("%H:%M:%SZ", time.gmtime(wait.get("since", 0)))
+    since = time.strftime("%Y-%m-%d %H:%M:%SZ", time.gmtime(wait.get("since", 0)))
     return (f"its {wait.get('stage') or 'next'} dispatch is held by the process since {since}: {wait.get('reason')}; "
             "it is seated again by itself when the hold lifts")
 
@@ -129,7 +169,8 @@ def idle(channel, state, lead):
 
 def changes(channel, state, now):
     """What this pass does to each wait, as (issue, what, text): "note" a hold first seen under a seated lead, "lift"
-    a wait whose admission admits now, "free" the seat of a hold that outlasted its grace."""
+    a wait whose admission admits now, "free" the seat of a hold that outlasted its grace, "stop" a seated Task whose
+    stage has no turn left."""
     found = []
     for key in {*state.get("tasks", {}), *state.get("migrationInventory", {})}:
         issue = int(key)
@@ -141,6 +182,11 @@ def changes(channel, state, now):
             continue
         wait = record.get("dispatchWait")
         lead = seated_lead(state, issue)
+        if wait and any(row.get("issue") == issue and row.get("stage") != "issue-team" and row.get("epoch") == state.get("epoch")
+                        and int(row.get("reservedAt") or 0) > int(wait.get("since") or 0) for row in state["actions"].values()):
+            # A turn of its work was reserved after the hold was seen: a dispatch was admitted since.
+            found.append((issue, "lift", "a dispatch was admitted since"))
+            continue
         if not wait:
             if lead and task and not task.get("active") and idle(channel, state, lead):
                 from .director_channel import bound_stage, dispatch_error
@@ -148,21 +194,26 @@ def changes(channel, state, now):
                     error = dispatch_error(channel, state, issue, bound_stage(state, issue, task))
                 except (KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError):
                     continue
+                from .dispatch import BudgetExhausted
+                from .refused_handoff import WORK
                 if kind(error):
                     found.append((issue, "note", (kind(error), str(error))))
+                elif isinstance(error, BudgetExhausted) and task.get("stage") in WORK:
+                    # No turn is left for the stage and the lead has no other step: only a ruling gives one.
+                    found.append((issue, "stop", (bound_stage(state, issue, task), " ".join(str(error).split())[:300])))
             continue
         if not task and wait.get("at") == "dispatch":
             # No admission can be asked again for it: a new lead tries the dispatch after the wait.
             if not lead and now - wait.get("since", 0) >= RETRY:
                 found.append((issue, "lift", "a new lead tries its dispatch again"))
-            elif lead and now - wait.get("since", 0) >= GRACE and idle(channel, state, lead):
+            elif lead and due(state, issue, wait, now) and idle(channel, state, lead):
                 found.append((issue, "free", wait["reason"]))
             continue
         error = verdict(channel, state, issue, wait)
         if error is None or (isinstance(error, Refused) and not kind(error)):
             # It admits, or what refuses it now is no hold: the lead, or the same-pass stop, has it from here.
             found.append((issue, "lift", "the hold lifted"))
-        elif lead and now - wait.get("since", 0) >= GRACE and idle(channel, state, lead):
+        elif lead and due(state, issue, wait, now) and idle(channel, state, lead):
             found.append((issue, "free", wait["reason"]))
     return sorted(found)
 
@@ -184,6 +235,11 @@ def sweep(channel, *, clock=time.time, out=None, close=None):
             if note(state, issue, text[0], text[1], now):
                 done.append((issue, what, f"Task #{issue} dispatch is held by the process ({text[1][:200]}): the wait is "
                              f"recorded, and its seat is freed if the hold still stands in {GRACE // 60} minutes"))
+        elif what == "stop":
+            from .refused_handoff import park_dispatch
+            park_dispatch(state, seated_lead(state, issue), text[0], text[1], now, spent=True)
+            done.append((issue, what, f"Task #{issue} stopped for a Governor ruling: its {text[0]} stage has no turn left "
+                         f"({text[1][:200]}) and its lead has no other step; its seat is free"))
         elif what == "lift":
             record.pop("dispatchWait", None)
             done.append((issue, what, f"Task #{issue} no longer waits on a held dispatch: {text}"))
@@ -221,7 +277,7 @@ def note_refusal(channel, issue, error, *, at="dispatch", clock=time.time, out=N
         if not note(state, issue, held, error, now, at=at):
             # The same hold refused the dispatch again. Once it has stood its grace the seat is freed in this pass.
             lead = seated_lead(state, issue)
-            if at != "dispatch" or not lead or now - standing(state, issue).get("since", now) < GRACE:
+            if at != "dispatch" or not lead or not due(state, issue, standing(state, issue), now):
                 return True
             stand_down(state, lead, now)
             try:

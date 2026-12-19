@@ -236,19 +236,40 @@ def places(binding,state,rows,*,cap=None,now=None):
             place,detail,position="train member","rides train #%d"%riding[number],None
         if row.get("mergeable")=="CONFLICTING" and place!="train member":
             detail+="; conflicts with "+str(row.get("baseRefName"))
-        found.append(dict(pr=number,issue=issue,place=place,detail=detail,position=position,defect=place=="none"))
+        found.append(dict(pr=number,issue=issue,place=place,detail=detail,position=position,
+                          defect=place=="none" or (place=="held" and held_long(state,issue,now))))
+    shown={row["issue"] for row in found}
+    from .dispatch_wait import unseated
+    for key in sorted({*state.get("tasks",{}),*state.get("migrationInventory",{})},key=int):
+        # A Task whose dispatch is held before it has a pull request is said as well: a hold is never silent.
+        if int(key) not in shown and unseated(state,int(key)):
+            place,detail,position=task_place(state,int(key),cap=cap,seated=seated)
+            if place=="held":
+                found.append(dict(pr=None,issue=int(key),place=place,detail=detail,position=position,
+                                  defect=held_long(state,int(key),now)))
     return found
+
+
+def held_long(state,issue,now=None):
+    """Whether this issue's dispatch has been held for an hour: that is said as a defect."""
+    import time
+    from .dispatch_wait import overdue,record_of
+    return overdue(record_of(state,issue),time.time() if now is None else now)
 
 
 def line(row):
     """The log line for one pull request's place."""
-    name="PR #%d"%row["pr"]+(" (Task #%d)"%row["issue"] if row["issue"] is not None else "")
+    name=("PR #%d"%row["pr"]+(" (Task #%d)"%row["issue"] if row["issue"] is not None else "")
+          if row["pr"] is not None else "Task #%d"%row["issue"])
+    if row["defect"] and row["place"]=="held":
+        return "Place defect: %s has been held for over an hour: %s"%(name,row["detail"])
     if row["defect"] and row["place"]=="train":
         return "Place defect: %s is a train not promoted: %s"%(name,row["detail"])
     if row["defect"]:
         return "Place defect: %s has no place: %s"%(name,row["detail"])
     if row["place"]=="queued":
-        return "Existing %s waits: %s, position %d"%(name,row["detail"],row["position"])
+        # A Task that rests after yielding its seat is not in the queue yet: it has no position.
+        return "Existing %s waits: %s"%(name,row["detail"])+(", position %d"%row["position"] if row["position"] is not None else "")
     return "Place: %s %s: %s"%(name,row["place"],row["detail"])
 
 
@@ -256,14 +277,17 @@ def changed(rows,said):
     """The lines to say now: one for each pull request whose place or reason changed, and one for each that left.
     A queue position that moves alone is not said again. `said` is updated."""
     lines=[]
+    def key(row):
+        # A held Task with no pull request is kept under its own number, apart from every pull request.
+        return row["pr"] if row["pr"] is not None else -row["issue"]
     for row in rows:
-        mark=(row["place"],row["detail"])
-        if said.get(row["pr"])!=mark:
-            said[row["pr"]]=mark
+        mark=(row["place"],row["detail"],bool(row["defect"]))
+        if said.get(key(row))!=mark:
+            said[key(row)]=mark
             lines.append(line(row))
-    for number in sorted(set(said)-{row["pr"] for row in rows}):
+    for number in sorted(set(said)-{key(row) for row in rows}):
         del said[number]
-        lines.append("Place: PR #%d is no longer open"%number)
+        lines.append("Place: PR #%d is no longer open"%number if number>0 else "Place: Task #%d is no longer held"%-number)
     return lines
 
 
@@ -313,7 +337,7 @@ def report(cfg,store,capacity=None,*,read=None):
     lasting=defects.open_defects(cfg)
     return dict(project=binding["slug"],epoch=state.get("epoch"),cap=cap,places=rows,
                 lines=[*(line(row) for row in rows),*(defects.line(row) for row in lasting)],
-                defects=[row["pr"] for row in rows if row["defect"]],processDefects=lasting)
+                defects=[row["pr"] if row["pr"] is not None else "task #%d"%row["issue"] for row in rows if row["defect"]],processDefects=lasting)
 
 
 class PlaceAudit(OwnerStops):
