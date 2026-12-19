@@ -38,6 +38,12 @@ class NativePlanRecordHelperTests(unittest.TestCase):
         self.assertTrue(record_carried(record, dict(receipt="rc", carried=["tools/b.mjs", ".github/workflows/ci.yml", "tools/b.mjs"])))
         self.assertEqual(record["carriedScope"]["files"], [".github/workflows/ci.yml", "tools/b.mjs"])
         self.assertEqual(record["carriedScope"]["receipt"], "rc")
+        forged = self.record(carriedScope=dict(files=["anything/else.ts"], receipt="rc"))
+        self.assertTrue(record_carried(forged, dict(receipt="rc")), "the record is written again without the list")
+        self.assertNotIn("carriedScope", forged, "a list that came with the branch is never kept")
+        forged = self.record(carriedScope=dict(files=["anything/else.ts", "tools/b.mjs"], receipt="rc"))
+        record_carried(forged, dict(receipt="rc", carried=["tools/b.mjs"]))
+        self.assertEqual(forged["carriedScope"]["files"], ["tools/b.mjs"], "only the journal's files are listed")
         for bad in ("ci.yml", [1], [""]):
             with self.subTest(bad), self.assertRaisesRegex(ValueError, "carried scope must list file paths"):
                 record_carried(self.record(), dict(receipt="rc", carried=bad))

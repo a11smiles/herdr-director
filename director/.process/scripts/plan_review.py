@@ -1252,15 +1252,17 @@ def relocated_scope(root, allowed):
     return (allowed-moved.keys())|set(moved.values())
 
 
-def require_scope(record, diff, root=None):
-    """Every changed path is a scope path of the approved version, compared as a whole string."""
+def require_scope(record, diff, root=None, carried=False):
+    """Every changed path is a scope path of the approved version, compared as a whole string. `carried` is given
+    only by the start gate, whose record the process has just written."""
     version = record["approved"]["version"]
     allowed = set(scope_paths(record["versions"][version - 1]["text"]))
-    # Files that approved turns of this Task changed beyond an earlier plan are on the branch: the process records
-    # them with the approval it imports, and they are no new work of this version.
-    carried = (record.get("carriedScope") or {}).get("files")
-    if isinstance(carried, list):
-        allowed |= {name for name in carried if isinstance(name, str)}
+    # Files that approved turns of this Task changed beyond an earlier plan are on the branch, and they are no new work
+    # of this version. The process writes that list from its journal each time it prepares a start and removes any
+    # other, so a list a worker put in the record on its branch is never read: no other gate looks at it.
+    listed = (record.get("carriedScope") or {}).get("files") if carried else None
+    if isinstance(listed, list):
+        allowed |= {name for name in listed if isinstance(name, str)}
     if root is not None:
         allowed=relocated_scope(root,allowed)
     outside = sorted(diff.paths - allowed)
@@ -1313,7 +1315,7 @@ def command_gate(arguments):
     path, record = approved_record(root, number, title, body)
     diff = task_diff(root, record_relative(root, path))
     if not diff.empty():
-        require_scope(record, diff, root)
+        require_scope(record, diff, root, carried=for_start)
         if not for_start:
             # Work that is already on the branch when a later plan starts was judged under the plan it was written
             # to. Its conformance to this plan is the review of the head this start leads to, not a condition of it.

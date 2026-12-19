@@ -102,8 +102,14 @@ class PlanReviewGateTests(PlanReviewHarness):
         self.edit_record(lambda record: record.update(carriedScope=dict(files=["other.py"], receipt="rc", reason="earlier")))
         code, out, err = self.main("gate", "3", "--for-start")
         self.assertEqual((code, json.loads(out)["result"]), (0, "approved"), err)
+        self.assertIn("other.py (not in scope)", self.main("gate", "3")[2],
+                      "only the start gate, whose record the process wrote, reads the carried list")
+        self.edit_record(lambda record: record.pop("carriedScope"))
+        (self.root / "other.py").unlink()
         self.assertIn("missing step: Codex conformance review of the diff", self.main("gate", "3")[2],
                       "outside a start the diff still needs its conformance answer")
+        (self.root / "other.py").write_text("x\n")
+        self.edit_record(lambda record: record.update(carriedScope=dict(files=["other.py"], receipt="rc", reason="earlier")))
         (self.root / "third.py").write_text("x\n")
         self.assertIn("third.py (not in scope)", self.main("gate", "3", "--for-start")[2])
 

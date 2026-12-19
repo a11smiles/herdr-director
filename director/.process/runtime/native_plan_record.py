@@ -49,10 +49,12 @@ def import_approval(native,path,record,request):
 
 def record_carried(record,request):
     """Record the files approved turns of this Task changed beyond an earlier plan: the start gate counts them as
-    planned. True when the request names any."""
+    planned. True when the record changed and must be written."""
     carried = request.get("carried")
+    # The list is the journal's and nobody else's: one that came with the branch's record is dropped, always.
+    forged = record.pop("carriedScope",None) is not None
     if not carried:
-        return False
+        return forged
     if not isinstance(carried,list) or not all(isinstance(name,str) and name for name in carried):
         raise ValueError("carried scope must list file paths")
     record["carriedScope"] = dict(files=sorted(set(carried)),receipt=request["receipt"],
