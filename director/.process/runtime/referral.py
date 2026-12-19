@@ -9,12 +9,13 @@ inside the current scope, and does not offer more turns. Nothing is widened on t
 A registered Task has a lead who owns its plan scope. Its developer's scope referral is therefore refused as the plan
 scope refusal the lead already decides with amend-plan-scope, and reaches the Governor only when the lead kept the
 plan. A product referral gives the Governor case the developer's question in its own words."""
+import hashlib
 import json
 import re
 import sys
 import time
 
-from .dispatch import Refused
+from .dispatch import Refused, check_epoch
 
 FILE = "referral.json"
 CLASSES = ("scope", "product", "other")
@@ -183,12 +184,128 @@ def question(found):
             "must still deliver inside its scope.")
 
 
+ASK = "scope-choice/"
+GRANT_FILES, AS_DEBT, KEEP = "grant-the-files", "file-as-backlog-debt", "keep-it-held"
+
+
+def owner_action(own):
+    return f"{ASK}{own.get('pr')}/{own.get('head')}/{own.get('at')}"
+
+
+def owner_packet(state, issue, own, scope, why):
+    """The Alert that puts a scope decision to the owner when the Governor could not make it."""
+    files = ", ".join(scope["files"])
+    evidence = (f"PR #{own['pr']} of Task #{issue} is stopped on head {str(own['head'])[:12]}: its developer says the correction "
+                f"is right and needs files outside the repair's scope: {files}. Finding: {scope.get('finding') or 'not written'}. "
+                f"Reason: {scope.get('reason') or 'not written'}. The Governor did not decide it ({why}). {GRANT_FILES} adds "
+                f"those files to this pull request's repair scope and development resumes. {AS_DEBT} keeps the scope, files "
+                f"the named work as backlog debt and development resumes on what the scope can deliver. {KEEP} leaves it "
+                "parked with no team.")
+    return dict(project=state["project"], issue=issue, action=owner_action(own), category="implementation", criteria=[],
+                risk="unknown", options=[GRANT_FILES, AS_DEBT, KEEP], evidence=evidence,
+                measurement=hashlib.sha256(evidence.encode()).hexdigest())
+
+
+def ask_owner(cfg, store, state, issue, packet, result, *, queue=None):
+    """Put a scope case the Governor did not decide to the owner as an Alert, and mark the stop as waiting on it.
+    True when the owner is asked: the stop is then no defect hold."""
+    from .journal import Conflict
+    from .stop_rulings import HOLD, STOP
+    scope = json.loads(packet["evidence"]).get("scopeRequest")
+    undecided = result.get("route") == "owner" or (result.get("route") == "implement" and result.get("choice") == HOLD)
+    if not scope or not scope.get("files") or not undecided:
+        return False
+    entry = state.get("migrationInventory", {}).get(str(issue)) or {}
+    own = entry.get("ownerDecision") or {}
+    why = " ".join(str(result.get("reason") or result.get("closure") or "it held the stop for process repair").split())[:300]
+    if queue is None:
+        from .alerts import queue_question as queue
+    if queue(cfg, store, state["epoch"], owner_packet(state, issue, own, scope, why),
+             dict(route="owner", reason=f"PR #{own['pr']} of Task #{issue} needs a scope decision the Governor did not make")) is None:
+        return False
+    for _ in range(8):
+        tip, live = store.read()
+        check_epoch(live, state["epoch"])
+        now = live.get("migrationInventory", {}).get(str(issue)) or {}
+        if now.get("ownerDecision") != own:
+            return False
+        now["ownerDecision"] = dict(own, ownerChoice=owner_action(own), scopeAsked=dict(files=list(scope["files"]),
+                                    finding=scope.get("finding"), reason=scope.get("reason")), noticed=True,
+                                    reason=f"waits for the owner's scope decision: {', '.join(scope['files'])}")
+        try:
+            store.append(tip, live)
+        except Conflict:
+            continue
+        print(f"Existing PR #{own['pr']} (Task #{issue}): the Governor did not decide its scope ({why}); the owner is asked "
+              f"in an Alert whether to grant {', '.join(scope['files'])}", file=sys.stderr, flush=True)
+        return True
+    return False
+
+
+def stale(state, rec, details):
+    """A scope Alert is current only while the pull request waits on it at the head it names."""
+    if not details["action"].startswith(ASK):
+        return False
+    own = (state.get("migrationInventory", {}).get(str(rec["issue"])) or {}).get("ownerDecision") or {}
+    return own.get("ownerChoice") != details["action"] or str(rec["issue"]) in state.get("tasks", {})
+
+
+def apply(state, rec, details, answer, *, clock=time.time):
+    """Carry out the owner's answer to a scope Alert: grant the files, file the work as debt, or keep it held."""
+    from .stop_rulings import DISMISS, GRANT_SCOPE, STOP, release_entry
+    if not details["action"].startswith(ASK) or stale(state, rec, details) or answer not in details["options"]:
+        return
+    issue, now = rec["issue"], int(clock())
+    entry = state["migrationInventory"][str(issue)]
+    own = entry["ownerDecision"]
+    asked = own["scopeAsked"]
+    files = ", ".join(asked["files"])
+    row = dict(stage=STOP, case=details["action"], at=now, owner=True, scopeCase=own["head"])
+    if answer == GRANT_FILES:
+        try:
+            grant(entry, asked["files"], details["action"], now)
+            row.update(choice=GRANT_SCOPE, statement=f"The product owner granted these files to this pull request's repair scope: {files}.")
+        except Refused as error:
+            row.update(reason=f"the scope could not be granted: {error}")
+    elif answer == AS_DEBT:
+        statement = (f"The product owner decided that the work in {files} is backlog debt. Deliver what the current file scope "
+                     "can deliver and do not refer this again.")
+        row.update(choice=DISMISS, statement=statement)
+        entry["ownerDebt"] = dict(case=details["action"], report=debt_report(issue, own["pr"], asked, statement))
+    entry.setdefault("governorRulings", []).append(row)
+    if row.get("choice"):
+        release_entry(state, issue, entry, row, now)
+    else:
+        own.update(held=True, reason=f"the owner keeps it held: it needs {files} outside its file scope")
+        own.pop("ownerChoice", None)
+    rec["applied"] = True
+
+
+def file_owner_debt(cfg, state, entry, issue):
+    """File the debt an owner's answer named: the answer is applied without the evidence store, so it is saved here."""
+    from pathlib import Path
+    from .authority import canonical
+    from .plans import save_bytes
+    from .stop_rulings import SOURCE
+    owed = entry.pop("ownerDebt")
+    digest = save_bytes(Path(cfg["witness"]).with_suffix(".incidental-evidence"), canonical(owed["report"]))
+    key = hashlib.sha256(canonical([issue, digest])).hexdigest()
+    state.setdefault("incidentalFindings", {}).setdefault(
+        key, dict(issue=issue, source=SOURCE + owed["case"], status="awaiting-architect", digest=digest))
+    return key
+
+
 def reopen(cfg, store, snapshot, enabled, *, write=None, clock=time.time, read=None, out=None):
     """Give a pull request held as a process defect its scope case when its last referral names files outside the
     scope and no case has yet offered to grant them: the Governor decides the scope, no new turn is spent."""
     from .owner_park import _write as _write_entry
     changed = False
     for key, entry in snapshot.get("migrationInventory", {}).items():
+        if entry.get("ownerDebt"):
+            def filed(state, live, key=key):
+                file_owner_debt(cfg, state, live, int(key))
+            changed = bool((write or _write_entry)(store, snapshot, enabled, key, entry, filed)) or changed
+            continue
         own = entry.get("ownerDecision") or {}
         if (not own.get("defect") or own.get("governor") != "stop" or key in snapshot.get("tasks", {})
                 or key in snapshot.get("landedTasks", {}) or (own.get("pr"), own.get("head")) != (entry.get("pr"), entry.get("head"))

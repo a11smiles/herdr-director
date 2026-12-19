@@ -182,5 +182,91 @@ class TaskTests(unittest.TestCase):
                 dict(project="o/r"), state, 7, state["tasks"]["7"], own, words=lambda *a: None, load=lambda *a: None)["evidence"]))
 
 
+class UndecidedTests(unittest.TestCase):
+    """A scope decision is a real choice: it gets a Governor turn of its own, and failing that the owner is asked."""
+
+    def packet(self, **facts):
+        return dict(issue=451, action="stop/pr/x/9", evidence=json.dumps(dict(dict(question="q"), **facts)),
+                    options=[stop_rulings.GRANT_SCOPE, stop_rulings.HOLD])
+
+    def test_each_kind_of_decision_gets_one_turn_beyond_the_spent_budget_and_a_plain_stop_gets_none(self):
+        from kit.runtime.dispatch import BudgetExhausted
+        self.assertEqual([stop_rulings.kind(self.packet(**{key: dict(files=["a"])})) for key in
+                          ("scopeRequest", "referredQuestion", "referredComment", "other")], ["scope", "product", "comment", None])
+        self.assertIsNone(stop_rulings.kind(dict(evidence="not json")))
+        state = journal()
+        state["migrationInventory"]["451"]["ownerTurns"] = dict(development=3)
+        store, tries = Store(state), []
+
+        def spent(*a, **k):
+            tries.append(1)
+            if not store.state["migrationInventory"]["451"].get("ownerTurns", {}).get("governor"):
+                raise BudgetExhausted("stage limit reached")
+            return dict(route="implement", choice=stop_rulings.GRANT_SCOPE)
+        cfg = dict(machine="m", governorEvidence="/e")
+        with patch("kit.runtime.governor.decide_case", spent):
+            ruled = stop_rulings.decide(cfg, store, state, None, None, None, self.packet(scopeRequest=dict(files=API)))
+            self.assertEqual((ruled["choice"], len(tries)), (stop_rulings.GRANT_SCOPE, 2))
+            entry = store.state["migrationInventory"]["451"]
+            self.assertEqual((entry["kindTurns"], entry["ownerTurns"]), (["scope"], dict(development=3, governor=1)))
+            self.assertEqual(stop_rulings.decide(cfg, store, state, None, None, None, self.packet())["route"], "implement")
+        self.assertFalse(stop_rulings.grant_kind(store, 3, 451, "scope"), "one turn for each kind, no more")
+        self.assertFalse(stop_rulings.grant_kind(store, 3, 451, None))
+        with patch("kit.runtime.governor.decide_case", side_effect=BudgetExhausted("stage limit reached")):
+            self.assertEqual(stop_rulings.decide(cfg, Store(journal()), journal(), None, None, None, self.packet()),
+                             dict(route="owner", reason=stop_rulings.NO_TURNS), "a plain stop keeps its bound")
+            again = stop_rulings.decide(cfg, store, state, None, None, None, self.packet(scopeRequest=dict(files=API)))
+        self.assertEqual(again["reason"], stop_rulings.NO_TURNS)
+
+    def asked(self, result):
+        state = journal(defect=False)
+        state["migrationInventory"]["451"]["ownerDecision"].pop("defect")
+        store, queued = Store(state), []
+        scope = dict(files=API, finding="The server writes late.", reason="Needs a guard.")
+        done = referral.ask_owner(dict(project="o/r"), store, state, 451, self.packet(scopeRequest=scope), result,
+                                  queue=lambda cfg, store_, epoch, packet, ruling: queued.append((packet, ruling)) or "q1")
+        return done, store, queued
+
+    def test_a_scope_the_governor_did_not_decide_is_put_to_the_owner_and_is_no_defect_hold(self):
+        done, store, queued = self.asked(dict(route="owner", reason=stop_rulings.NO_TURNS))
+        own = store.state["migrationInventory"]["451"]["ownerDecision"]
+        self.assertTrue(done)
+        packet, ruling = queued[0]
+        self.assertEqual(packet["options"], [referral.GRANT_FILES, referral.AS_DEBT, referral.KEEP])
+        self.assertEqual((packet["action"], own["ownerChoice"]), (referral.owner_action(own),) * 2)
+        self.assertIn("needs files outside the repair's scope: " + ", ".join(API), packet["evidence"])
+        self.assertIn("the Governor's own turns for this Task are used up", packet["evidence"])
+        self.assertEqual((ruling["route"], own.get("defect"), own["scopeAsked"]["files"]), ("owner", None, API))
+        self.assertIn("waits for the owner's scope decision", own["reason"])
+        self.assertTrue(self.asked(dict(route="implement", choice=stop_rulings.HOLD, closure="cannot tell"))[0])
+        self.assertFalse(self.asked(dict(route="implement", choice=stop_rulings.GRANT_SCOPE))[0], "a ruling is carried out")
+        state = journal()
+        self.assertFalse(referral.ask_owner({}, Store(state), state, 451, self.packet(), dict(route="owner"), queue=self.fail),
+                         "a stop that names no files is not a scope choice")
+
+    def test_the_owners_answer_grants_the_files_files_the_debt_or_keeps_the_hold(self):
+        def answer(choice):
+            _, store, queued = self.asked(dict(route="owner", reason=stop_rulings.NO_TURNS))
+            state, rec = store.state, dict(issue=451)
+            details = dict(action=queued[0][0]["action"], options=queued[0][0]["options"])
+            self.assertFalse(referral.stale(state, rec, details))
+            referral.apply(state, rec, details, choice, clock=lambda: 90)
+            return state, state["migrationInventory"]["451"], rec, details
+        state, entry, rec, details = answer(referral.GRANT_FILES)
+        self.assertEqual((rec["applied"], referral.granted(entry), entry.get("ownerDecision")), (True, API, None))
+        self.assertEqual((entry["governorRulings"][-1]["choice"], entry["governorRulings"][-1]["owner"], entry["slotWait"]),
+                         (stop_rulings.GRANT_SCOPE, True, 90))
+        self.assertTrue(referral.stale(state, rec, details), "answered: the Alert is no longer current")
+        state, entry, rec, _ = answer(referral.AS_DEBT)
+        self.assertEqual((entry["governorRulings"][-1]["choice"], entry.get("ownerDecision")), (stop_rulings.DISMISS, None))
+        self.assertIn("backlog debt", entry["governorBinding"]["statement"])
+        with tempfile.TemporaryDirectory() as scratch:
+            key = referral.file_owner_debt(dict(witness=str(Path(scratch) / "w.json")), state, entry, 451)
+        self.assertEqual((state["incidentalFindings"][key]["status"], "ownerDebt" in entry), ("awaiting-architect", False))
+        state, entry, rec, _ = answer(referral.KEEP)
+        self.assertEqual((entry["ownerDecision"]["held"], "ownerChoice" in entry["ownerDecision"], rec["applied"]), (True, False, True))
+        self.assertNotIn("choice", entry["governorRulings"][-1])
+
+
 if __name__ == "__main__":
     unittest.main()

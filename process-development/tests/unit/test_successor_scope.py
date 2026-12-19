@@ -96,6 +96,40 @@ class WidenTests(unittest.TestCase):
         self.assertEqual(widen.call_count, 1)
 
 
+class CarriedTests(unittest.TestCase):
+    """What approved turns changed beyond an earlier plan is on the branch: every later scope of the Task carries it."""
+
+    def state(self):
+        state = journal()
+        gate = dict(issue=432, stage="development", status="settled", epoch=11)
+        state["actions"].update(
+            d1=dict(gate, id="d1", disposition="approved", outOfPlan=["tools/check.mjs", ".github/workflows/ci.yml"]),
+            d2=dict(gate, id="d2", disposition="approved", outOfPlan=["infra/tests/a.tftest.hcl", "tools/check.mjs"]),
+            d3=dict(gate, id="d3", disposition="interrupted", outOfPlan=["never/delivered.ts"]),
+            d4=dict(gate, id="d4", issue=9, disposition="approved", outOfPlan=["other/task.ts"]))
+        return state
+
+    def test_the_files_of_approved_turns_beyond_their_plan_are_carried_and_no_others(self):
+        self.assertEqual(scope_amendment.carried(self.state(), 432),
+                         [".github/workflows/ci.yml", "infra/tests/a.tftest.hcl", "tools/check.mjs"])
+        self.assertEqual(scope_amendment.carried(journal(), 432), [])
+
+    def test_a_widened_successor_and_a_new_successor_decision_both_list_them(self):
+        state = self.state()
+        identity = scope_amendment.widen_successor(state, 432, ["infra/outputs.tf"], "needs the output", "lead", 9)
+        self.assertEqual(state["tasks"]["432"]["scopeDecisions"][identity]["resources"]["files"],
+                         [".github/workflows/ci.yml", "infra/main.tf", "infra/outputs.tf", "infra/tests/a.tftest.hcl", "tools/check.mjs"])
+        state = self.state()
+        task = state["tasks"]["432"]
+        task.update(approvedPlan="p1", active="dev", scopeAmendments=[])
+        handoff = dict(id="dev", issue=432, stage="development", plan="p1", scopeRefusal=dict(files=["infra/outputs.tf"]))
+        with patch("kit.runtime.plans.extract_scope", return_value=["infra/main.tf"]):
+            request = scope_amendment.successor_request(state, dict(project="o/r"), 432, handoff, dict(add=["infra/outputs.tf"], reason="why"),
+                                                        state["actions"][LEAD], lambda plan: "plan", clock=lambda: 9)
+        self.assertEqual(request["resources"]["files"],
+                         [".github/workflows/ci.yml", "infra/main.tf", "infra/outputs.tf", "infra/tests/a.tftest.hcl", "tools/check.mjs"])
+
+
 class ToldTests(Area):
     def test_the_refusal_and_the_reminder_name_the_command_with_the_differing_files(self):
         wanted = 'process-director amend-plan-scope 432 --add infra/outputs.tf --reason "<why the criteria need them>"'

@@ -135,8 +135,10 @@ def gate_question_stale(state,rec,details):
 def question_is_stale(state,rec,details):
     from .owner_stop import stale
     from .owner_park import stale as park_stale
+    from .referral import stale as scope_stale
     return (details["action"].startswith(SELF_RECOVERED) or review_question_stale(state,rec,details)
-            or stale(state,rec,details) or park_stale(state,rec,details) or gate_question_stale(state,rec,details))
+            or stale(state,rec,details) or park_stale(state,rec,details) or gate_question_stale(state,rec,details)
+            or scope_stale(state,rec,details))
 
 
 def question_text(rec,details,root):
@@ -250,6 +252,8 @@ def apply_owner_park(state,rec,details,answer):
     """A parked existing PR resumes, or stays parked, by its owner's answer."""
     from .owner_park import apply
     apply(state,rec,details,answer)
+    from .referral import apply as apply_scope
+    apply_scope(state,rec,details,answer)
 
 
 def apply_answer(state,rec,key,details,answer):
