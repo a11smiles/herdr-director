@@ -132,10 +132,13 @@ class RequirementReviewTests(unittest.TestCase):
         groups=[dict(outcome="Return the recorded value",criteria=[1],tasks=list(range(3,13))),
                 dict(outcome="Read format 13",criteria=[],tasks=[13],supports=[dict(original=1,task=13,criterion=1)])]
         self.report["requirementSplit"]=groups
+        # A report written before the brief asked for notes names the count as a gap: it is advice all the same.
+        self.report["gaps"]=[dict(issue=2,reason="The size result reports overLimit:true with 11 direct Tasks.")]
         result=evaluate(self.ctx,self.report,Mock())
         # Eleven existing Tasks hold nothing back: their number is said to the program manager.
         self.assertTrue(result["ready"])
-        self.assertEqual([note["owner"] for note in result["notes"]],["program-manager"])
+        self.assertEqual([note["owner"] for note in result["notes"]],["program-manager"]*2)
+        self.assertNotIn("findings",result)
         retained,support=result["requirementSplit"]["siblings"]
         self.assertEqual(retained["originalCriteria"],[1])
         self.assertEqual(len(retained["tasks"]),10)

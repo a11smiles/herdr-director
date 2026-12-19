@@ -271,6 +271,16 @@ def assess(cfg,store,binding,number,enabled,capacity,*,observe=requirement_conte
     stage="requirement-review"
     history=state["stages"].get(f"{number}/{stage}",[])
     last=state["actions"][history[-1]] if history else None
+    if last and last.get("evidence") and last.get("contextDigest")!=context["digest"]:
+        # What the process itself wrote since (its marked comments) and what follows from delivering a Task are no
+        # new writing: the Requirement stands as its last review found it, under that review's digest.
+        from .requirement_context import same_writing
+        try:
+            before=json.loads(read_plan(archive,last["evidence"]))["context"]
+        except (OSError,ValueError,KeyError,Refused):
+            before=None
+        if before and same_writing(before,context):
+            context=dict(context,digest=last["contextDigest"])
     def pending(action,reason):
         return dict(requirement=number,ready=False,next=reason,receipt=action["id"],digest=context["digest"],
                     waits=WAITS[reason]%dict(requirement=number,review=action["id"][:12]))

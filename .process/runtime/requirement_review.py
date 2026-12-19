@@ -159,6 +159,10 @@ INDEPENDENT="holds independent outcomes; an existing Requirement or Task is neve
 # manager and holds nothing: an existing Requirement is never split and an existing Task never moved to make it fit.
 ADVISORY=("Iteration has ","Requirement sizing failed (")
 ADVISED="program-manager"
+# A reviewer's own finding about the number of existing Tasks or their fit in the iteration is the same advice,
+# whatever report it stands in: the brief asks for it in notes, and a report written before that cannot hold.
+SIZE_FINDING=re.compile(r"overLimit|more than ten (?:direct )?Tasks|fit the (?:measured |working )?iteration|availableSlots|"
+                        r"available Task slots|iteration(?:'s)? (?:Task )?(?:cap|capacity|limit)",re.I)
 
 
 def advisory(gap):
@@ -238,7 +242,11 @@ def evaluate(context,report,verify_existing,*,split_sources=()):
         if (not isinstance(gap,dict) or set(gap)!={"issue","reason"} or type(gap["issue"])!=int
                 or gap["issue"] not in items.keys()|question_ids or not description(gap["reason"])):
             raise Refused("analyst gaps must name an affected issue and its missing result or decision")
-        failures.append(gap)
+        if SIZE_FINDING.search(gap["reason"]):
+            advice.append(gap)
+        else:
+            failures.append(gap)
+    gaps=[gap for gap in gaps if gap not in advice]
     for note in report.get("notes",[]) if isinstance(report.get("notes",[]),list) else [None]:
         if (not isinstance(note,dict) or set(note)!={"issue","reason"} or type(note["issue"])!=int
                 or note["issue"] not in items.keys()|question_ids or not description(note["reason"])):

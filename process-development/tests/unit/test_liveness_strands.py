@@ -31,14 +31,17 @@ class RequirementReviewOfANewWrittenState(unittest.TestCase):
                         targets={"requirement-review": dict(harness="codex", role="business-analyst", model="fixture-model")})
         self.context = dict(
             repository="r", requirement=dict(number=32, criteria=["Return the result."]), feature=dict(number=1), questions=[],
-            tasks=[dict(number=n, state="open", criteria=["Implement."], dependencies=[]) for n in (601, 619)],
+            tasks=[dict(number=n, state="open", criteria=["Implement."], dependencies=[], ownerComments=[]) for n in (601, 619)],
             size=dict(ready=False, proposedCount=2, otherIteration=[619], iteration="i"),
             capacity=dict(fits=False, availableSlots=0, additionalTasks=[619], durationDays=14))
         self.archive = self.root / "head.requirement-evidence"
         for turn in range(1, 6):
             key, digest = "a%d" % turn, "%064x" % turn
+            # Each earlier review was of other written criteria on #601.
+            earlier = deepcopy(self.context)
+            earlier["tasks"][0]["criteria"] = ["Implement, draft %d." % turn]
             self.seed(key, digest, turn, cause="requirement/" + digest + ("/after/a%d" % (turn - 1) if turn > 1 else ""),
-                      assessment=self.report(digest))
+                      assessment=self.report(digest), context=dict(earlier, digest=digest))
         self.said = []
 
     def report(self, digest):
@@ -51,7 +54,7 @@ class RequirementReviewOfANewWrittenState(unittest.TestCase):
         self.store.state["actions"][key] = dict(
             dict(id=key, issue=32, stage="requirement-review", status="settled", disposition="approved", epoch=1, ordinal=ordinal,
                  contextDigest=digest, transport="send-claimed", terminal="t" + key, cause="requirement/" + digest + "/after/" + key,
-                 evidence=save_bytes(self.archive, canonical(dict(context=dict(self.context, digest=digest), head="h")))), **row)
+                 evidence=save_bytes(self.archive, canonical(dict(context=row.pop("context", self.observe()), head="h")))), **row)
         self.store.state["stages"].setdefault("32/requirement-review", []).append(key)
 
     def observe(self, *_):
@@ -85,6 +88,19 @@ class RequirementReviewOfANewWrittenState(unittest.TestCase):
                       "<!-- process-requirement-advisory:"):
             self.assertIn(words, text)
         self.assertEqual(len(self.store.state["requirementAdvisories"]["32"]["lines"]), 2)
+        # Since then the process comments on a Task, a Task is delivered and the edge on it closes with it: that is
+        # no new writing, so the Requirement stands as reviewed and no review is sent.
+        self.context["tasks"][0].update(dependencies=[], ownerComments=[dict(id=1, body="Ready at abc. <!-- review-verdict head=abc -->"),
+                                                       dict(id=2, body="The process set `Lane: Standard` on this Task because it had no Lane line, so")])
+        self.context["tasks"][1]["state"] = "closed"
+        self.context["delivered"] = [619]
+        self.context["workload"] = dict(longestKnownChain=[601])
+        results, again = self.passes()
+        self.assertEqual(([found["next"] for found in results], again), (["ready"] * 3, []))
+        # A comment the owner writes under the same login is writing: it is reviewed.
+        self.context["tasks"][0]["ownerComments"].append(dict(id=3, body="Use the recorded value instead."))
+        results, again = self.passes(1)
+        self.assertEqual(([found["next"] for found in results], len(again)), (["await-requirement-review"], 1))
 
     def test_five_reviews_of_the_present_text_without_a_verdict_end_them_and_ask_the_owner_once(self):
         digest = self.observe()["digest"]

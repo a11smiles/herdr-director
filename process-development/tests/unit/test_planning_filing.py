@@ -76,7 +76,9 @@ class PlanningFilingTests(unittest.TestCase):
         self.store.state["actions"]["proof"].update(evidence=save_bytes(archive,canonical(dict(context=self.ctx))),
                                                     assessment=save_bytes(archive,canonical(self.report)))
         self.live=deepcopy(self.ctx)
-        with self.assertRaisesRegex(Refused,"unresolved scope outside the proposed Tasks"):
+        # The reviewer's capacity finding is advice, so the batch is not refused for it; filing into the full
+        # iteration is refused for its slots, and the placed filing below puts the Tasks in the backlog.
+        with self.assertRaisesRegex(Refused,"proposed Tasks exceed the measured family or iteration capacity"):
             self.run_batch()
         moved,notes,out=[],[],io.StringIO()
         from kit.runtime import planning_filing

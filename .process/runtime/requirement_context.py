@@ -19,6 +19,47 @@ def native(name):
 
 
 ADVISORY_MARK="<!-- process-requirement-advisory:"
+# What marks a comment as the process's own writing. The process comments under the owner's login, so the login
+# never tells them apart: only these markers and the fixed sentence of the default-lane note do.
+MARKS=("<!-- process-","<!-- review-verdict","<!-- security-review","<!-- plan-review-escalation","<!-- train-record",
+       "<!-- train-drop","<!-- train-metadata","<!-- verify-train","<!-- pr-metadata")
+LANE_NOTE=re.compile(r"The process set `Lane: [^`\n]+` on this Task because it had no Lane line")
+FIT=("iteration","durationDays","limit","additionalTasks","fits")
+
+
+def own_comment(body):
+    """Whether the process wrote this comment."""
+    return any(mark in body for mark in MARKS) or bool(LANE_NOTE.match(body))
+
+
+def written(context):
+    """The digest of what people wrote in a Requirement's reviewed context: the context without the process's own
+    comments, without what follows from delivering a Task (its closing, the dependency edges on it that close with
+    it) and without what is derived from those. Two contexts with one digest need one review."""
+    delivered=set(context.get("delivered",[]))
+    def said(row):
+        return dict(row,ownerComments=[c for c in row["ownerComments"] if not own_comment(c["body"])]) if "ownerComments" in row else row
+    def task(row):
+        row=said(row)
+        edges=[edge for edge in row.get("dependencies",[]) if not (edge["number"] in delivered
+               and edge["repository"].casefold()==context["repository"].casefold())]
+        return dict(row,dependencies=edges,**(dict(state="open") if row["number"] in delivered else {}))
+    kept={key:value for key,value in context.items() if key not in {"digest","delivered","workload","capacity"}}
+    kept.update(requirement=said(context["requirement"]),feature=said(context["feature"]),
+                tasks=[task(row) for row in context["tasks"]],questions=[said(row) for row in context["questions"]])
+    if "capacity" in context:
+        kept["capacity"]={key:context["capacity"].get(key) for key in FIT}
+    return hashlib.sha256(canonical(kept)).hexdigest()
+
+
+def same_writing(before,now):
+    """Whether everything that differs between a reviewed context and the present one is the process's own writing
+    or follows from Tasks delivered since."""
+    delivered=sorted(set(now.get("delivered",[])))
+    try:
+        return written(dict(before,delivered=delivered))==written(dict(now,delivered=delivered))
+    except (KeyError,TypeError,AttributeError):
+        return False
 
 
 def written_scope(row):
@@ -124,5 +165,7 @@ def requirement_context(binding,number,*,read=query,size=requirement_size):
         capacity=iteration_capacity(binding,sizing["iteration"],sizing["tasks"],read)
         result["capacity"]=capacity
         # Traffic elsewhere on the board warrants a fresh assessment only when it changes this scope's fit.
-        semantic["capacity"]={key:capacity[key] for key in ("iteration","durationDays","limit","additionalTasks","fits")}
+        semantic["capacity"]={key:capacity[key] for key in FIT}
+    # Tasks closed as completed: their delivery is no new writing (same_writing). Not part of the digest.
+    result["delivered"]=[row["number"] for row in tasks if row["state"]=="closed" and row.get("state_reason")=="completed"]
     return dict(result,digest=hashlib.sha256(canonical(semantic)).hexdigest())

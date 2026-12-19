@@ -149,11 +149,13 @@ class AssessRecoveryTests(unittest.TestCase):
 
     def test_an_undelivered_review_of_changed_scope_is_superseded_and_asked_to_refresh(self):
         self.seed(status="reserved", transport="not-sent", contextDigest="stale")
+        self.context["tasks"][0]["criteria"] = ["Implement it otherwise."]      # written since that review was reserved
         result = self.assess()
         self.assertEqual((result["next"], result["receipt"]), ("refresh-requirement-review", "a1"))
         saved = self.store.state["actions"]["a1"]
         self.assertEqual((saved["status"], saved["disposition"]), ("settled", "superseded-before-delivery"))
         self.seed(status="reserved", transport="not-sent", contextDigest="stale")
+        self.context["tasks"][0]["criteria"] = ["Implement it a third way."]
         self.store.state["epoch"] = 1
         original = self.store.read
         reads = []
