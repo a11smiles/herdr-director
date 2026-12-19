@@ -54,6 +54,7 @@ class World:
                         cache=str(self.root / "w" / "cache"))
         self.sent, self.closed, self.unknown, self.log, self.seq = [], set(), [], [], 0
         self.asked, self.refusals, self.heard = {}, {}, io.StringIO()
+        self.docker_down, self.containers_lost = None, None     # (from, until) with no answer; when every container died
         self.channel = None
 
     # ---- everything outside the journal
@@ -65,10 +66,21 @@ class World:
         argv = [str(part) for part in argv]
         if argv[0] == "hc":
             return self.herdr(argv[1:], kwargs)
+        if argv[0] == "docker":
+            return self.docker(argv, kwargs)
         self.unknown.append(" ".join(argv[:3]))
         if kwargs.get("check"):
             raise subprocess.CalledProcessError(1, argv, "", "unreachable in the rehearsal")
         return subprocess.CompletedProcess(argv, 1, "" if kwargs.get("text") else b"", "unreachable" if kwargs.get("text") else b"unreachable")
+
+    def docker(self, argv, kwargs):
+        """`docker ps` by worker label: every turn that is out has its container, except those that were running
+        when the containers were lost. While Docker is down it does not answer."""
+        if self.docker_down and self.docker_down[0] <= self.now < self.docker_down[1]:
+            raise subprocess.TimeoutExpired(argv, kwargs.get("timeout"))
+        alive = [key for key, row in self.store.state["actions"].items() if row.get("status") != "settled"
+                 and (self.containers_lost is None or int(row.get("sendClaimedAt") or row.get("reservedAt") or 0) >= self.containers_lost)]
+        return subprocess.CompletedProcess(argv, 0, "\n".join(alive) + "\n", "")
 
     def herdr(self, argv, kwargs):
         state = self.store.state
@@ -228,7 +240,10 @@ class World:
             from kit.runtime import convergence, stop_rulings
             convergence.rule(self.cfg, self.store, channel.authority)
             stop_rulings.rule(self.cfg, self.store, channel.authority)
-        return (("lead service", leads), ("dispatch holds", lambda: dispatch_wait.sweep(channel)),
+        def containers():
+            from kit.runtime import container_watch
+            container_watch.sweep(self.cfg, self.store, self.__dict__.setdefault("containerMemory", {}))
+        return (("dead containers", containers), ("lead service", leads), ("dispatch holds", lambda: dispatch_wait.sweep(channel)),
                 ("owner stops", owner_stops), ("idle workers", workers), ("Governor rulings", rulings))
 
     def step(self, seconds=60):
@@ -339,6 +354,7 @@ def matrix(minutes=90):
                         _, state = world.store.read()
                         from kit.runtime import places
                         result["place"] = places.task_place(state, issue)[0]
+                        result["heard"] = [line for line in world.heard.getvalue().splitlines() if line.strip()]
                         result["said"] = sorted({line.split(" ", 2)[-1][:110] for line in world.log if "pending" in line})
             rows.append((fixture, name, result))
     return rows
@@ -376,6 +392,7 @@ def gates():
         table["dispatch " + name] = ("dispatch", make)
     table["lead request crashes (KeyError)"] = ("lead-request", lambda: KeyError("forced by the rehearsal"))
     table["every settle refused"] = ("settle", lambda: Refused(said))
+    table["Docker down 10 minutes, back with no containers"] = ("docker", None)
     table["worker receipt refused 3 times"] = ("receipt", None)
     return table
 
@@ -387,6 +404,9 @@ def force(world, issue, seam, make):
     if seam is None:
         return True
     state = world.store.state
+    if seam == "docker":
+        world.docker_down, world.containers_lost = (world.now, world.now + 600), world.now + 600
+        return True
     if seam == "receipt":
         turns = [row for row in state["actions"].values() if row.get("issue") == issue and row.get("stage") != "issue-team"
                  and row.get("status") == "acknowledged"]

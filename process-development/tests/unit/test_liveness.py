@@ -12,11 +12,13 @@ from liveness_world import ISSUES, gates, matrix
 
 CRASH = "lead request crashes (KeyError)"
 BASE = "no gate forced (GitHub and Governor unreachable)"
+DOCKER = "Docker down 10 minutes, back with no containers"
 # An error other than a refusal in the minute check of a lead (issue_team.service_lead) skips the seat yield of
 # that pass; while it repeats, the seat is never given up.
 STUCK = {("adopted-failed-check.json", CRASH), ("adopted-scope-referral.json", CRASH),
          # The stored review report its repair reads is absent here: the same unguarded error, from the process's own files.
-         ("adopted-scope-referral.json", BASE), ("adopted-scope-referral.json", "every settle refused")}
+         ("adopted-scope-referral.json", BASE), ("adopted-scope-referral.json", "every settle refused"),
+         ("adopted-scope-referral.json", DOCKER)}
 # A hold on an existing pull request's dispatch is lifted after its retry interval without the gate being asked
 # again (only the iteration gate is asked for a Task the process did not plan): its lead is seated for another
 # fifteen idle minutes each round.
@@ -24,6 +26,7 @@ CYCLES = {(fixture, "dispatch " + name) for fixture in ("adopted-failed-check.js
           for name in ("LaunchHeld", "ReviewStopped", "CapacityFull")}
 KNOWN = {**{row: "stuck" for row in STUCK}, **{row: "cycles" for row in CYCLES}}
 FREE_WITHIN = 30
+DOCKER_BACK = 12    # the ten minutes without Docker and the two passes that confirm a container is gone
 
 
 class ForcedRefusals(unittest.TestCase):
@@ -49,9 +52,18 @@ class ForcedRefusals(unittest.TestCase):
         for row, result in self.rows.items():
             with self.subTest(row=row):
                 if result["freed"] is not None:
-                    self.assertLessEqual(result["freed"], FREE_WITHIN)
+                    self.assertLessEqual(result["freed"], FREE_WITHIN + (DOCKER_BACK if row[1] == DOCKER else 0))
                 if result["verdict"] == "ends" and result["end"][1].startswith("named hold"):
                     self.assertEqual(result["place"], "held")
+
+    def test_a_lead_whose_container_died_is_replaced_when_docker_answers_again(self):
+        for fixture in ISSUES:
+            with self.subTest(fixture=fixture):
+                result = self.rows[(fixture, DOCKER)]
+                if result["freed"] is not None and result["freed"] <= 10:
+                    continue    # its seat was already free when Docker came back: no lead was left to replace
+                ended = [line for line in result["heard"] if "container no longer exists" in line]
+                self.assertTrue(ended and ended[0].startswith("Lead "), ended)
 
 
 if __name__ == "__main__":
