@@ -18,7 +18,7 @@ ACTION = "4d" * 32
 class ScopeTests(unittest.TestCase):
     def verify(self, tmp, action, changed):
         seen = {}
-        def import_head(area, source, head, *, scope, attribution=None, protected=(), beyond=None):
+        def import_head(area, source, head, *, scope, attribution=None, protected=(), beyond=None, rounds=()):
             seen.update(scope=list(scope), beyond=beyond)
             outside = [name for name in changed if name not in scope]
             if outside and beyond is None:

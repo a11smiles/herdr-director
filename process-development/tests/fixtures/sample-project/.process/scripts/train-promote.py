@@ -101,6 +101,9 @@ A refusal (exit 2) prints, instead of the lines from `merged` on:
   refused: matrix row <id>: <result>                  a row that is not PASS, EXEMPT or BASELINE
   refused: matrix row <id>: BASELINE with no open Bug (<why>)   <why>: its note names no issue, or `#<n> isn't open`,
                                                       `#<n> isn't a Bug` or `#<n> not found`
+  refused: PR #<n> is out of compliance at <sha12>: <field line>; rebuild the train without it
+                                                      an included PR whose `pr-metadata --validate` refuses its block
+  refused: PR #<n>'s metadata could not be checked at <sha12> (pr-metadata --validate exit <code>); ...
   <defaultBranch> moved: rebuild the train on <new sha> and rerun the rows the new commits affect
   commit <hash> <subject>                             each new commit of the moved branch (at most 10)
   and <k> more (<file>)                               the commits past 10, saved to <file>
@@ -562,6 +565,34 @@ def fetch_tip(run):
     return tip
 
 
+def member_metadata(number, head):
+    """`pr-metadata <pr> --notes-only --expected-head <head> --validate`: its exit code and output. The validator is
+    the one definition of a compliant pull request; exit 1 lists each refused field on a `- ` line."""
+    try:
+        done = subprocess.run([os.path.join(HERE, "pr-metadata"), str(number), "--notes-only", "--expected-head", head,
+                               "--validate"], capture_output=True, text=True, errors="replace", timeout=300)
+    except (OSError, subprocess.SubprocessError) as error:
+        return 3, str(error)
+    return done.returncode, (done.stdout or "") + (done.stderr or "")
+
+
+def member_problems(record):
+    """One refusal line per included pull request whose metadata is out of compliance, naming the first field."""
+    found = []
+    for row in record.get("included") or []:
+        code, text = member_metadata(row["pr"], row["head"])
+        if code == 0:
+            continue
+        fields = [line[2:] for line in text.splitlines() if line.startswith("- ")]
+        if code == 1 and fields:
+            found.append("refused: PR #%d is out of compliance at %s: %s%s; rebuild the train without it" % (
+                row["pr"], row["head"][:12], shown(fields[0]), " (and %d more)" % (len(fields) - 1) if len(fields) > 1 else ""))
+        else:
+            found.append("refused: PR #%d's metadata could not be checked at %s (pr-metadata --validate exit %d); a train "
+                         "merges nothing whose compliance is unknown" % (row["pr"], row["head"][:12], code))
+    return found
+
+
 def preconditions(run, pr, record, facts):
     """Every refusal line (empty when the train may be promoted)."""
     found = []
@@ -574,6 +605,7 @@ def preconditions(run, pr, record, facts):
     if not record["matrix"]:
         found.append("refused: the record has no matrix")
     found += [line for line in (row_problem(row, facts, run.config.bug) for row in record["matrix"] or []) if line]
+    found += member_problems(record)
     count = len(found)
     tip = fetch_tip(run)
     if tip != record["base"]:

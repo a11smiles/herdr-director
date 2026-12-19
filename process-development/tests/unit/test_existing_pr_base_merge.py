@@ -50,7 +50,7 @@ class AdoptedMergeTests(unittest.TestCase):
             action = dict(id="turn", issue=421, stage="development", repairPr=438, inputHead=project.head, approvedRepairFiles=["src", "app.txt"],
                           baseMerge=dict(base=merge["base"], merge=merge["merge"], files=merge["files"], head=project.head))
             seen, left = {}, []
-            def import_head(area, source, head, *, scope, attribution=None, protected=()):
+            def import_head(area, source, head, *, scope, attribution=None, protected=(), rounds=()):
                 seen.update(source=source, scope=list(scope))
             def settle():
                 with patch.object(worker_receipts, "import_head", import_head), patch("kit.runtime.instruction_sources.protected_files", return_value=()), \
