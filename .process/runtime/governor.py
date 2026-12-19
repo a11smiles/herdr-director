@@ -64,8 +64,7 @@ def read_case(state,digest,directory,authority):
     if action["status"]!="settled":
         return dict(issue=action["issue"],route="await-evidence",receipt=receipt)
     if action.get("failure")=="governor-invocation" and not action.get("evidence"):
-        return dict(issue=action["issue"],route="owner",reason="governor invocation failed",
-                    **({"diagnostic":action["diagnostic"]} if "diagnostic" in action else {}))
+        return dict(no_ruling(None,action.get("diagnostic")),issue=action["issue"])
     try:
         raw=(Path(directory)/digest).read_bytes()
     except OSError as error:
@@ -106,6 +105,56 @@ def disposition(packet, ruling, signature, authority, principal, target=DEFAULT_
                 subject=spec["subject"])
 
 
+def quotable(evidence,depth=3):
+    """Every text of the authenticated case a quote may come from: the evidence as it was written and, when that is
+    JSON, each string in it as it reads decoded, with the same for a string that itself holds JSON. A reader of the
+    case reads the decoded words; the written form carries a backslash before each quotation mark and line break."""
+    texts=[evidence]
+    def walk(value,left):
+        if isinstance(value,str):
+            texts.append(value)
+            if left and value[:1] in "{[":
+                try:
+                    walk(json.loads(value),left-1)
+                except ValueError:
+                    pass
+        elif isinstance(value,dict):
+            for item in value.values():
+                walk(item,left)
+        elif isinstance(value,list):
+            for item in value:
+                walk(item,left)
+    try:
+        walk(json.loads(evidence),depth)
+    except ValueError:
+        pass
+    return texts
+
+
+def quoted(citation,evidence):
+    """Whether the citation is a passage of the authenticated case: its words, in their order, in one text of the
+    case, with any run of white space read as one space on both sides."""
+    if not isinstance(citation,str) or not isinstance(evidence,str):
+        return False
+    wanted=" ".join(citation.split())
+    return bool(wanted) and any(wanted in " ".join(text.split()) for text in quotable(evidence))
+
+
+REFUSED_ANSWER="governor answer refused"
+FAILED="governor invocation failed"
+
+
+def no_ruling(action,diagnostic):
+    """The result of a case that got no ruling. A provider that did not answer and an answer the process refused are
+    two reasons: the first is asked again when the provider is back, the second names the check that refused it."""
+    result=dict(route="owner",action=action,reason=FAILED)
+    if diagnostic:
+        result["diagnostic"]=diagnostic
+        if diagnostic.get("refused"):
+            result.update(reason=REFUSED_ANSWER+": "+diagnostic["refused"],refused=diagnostic["refused"])
+    return result
+
+
 def proposed_route(packet,ruling,target=DEFAULT_TARGET):
     validate_packet(packet)
     for field in packet:
@@ -122,7 +171,7 @@ def proposed_route(packet,ruling,target=DEFAULT_TARGET):
     if risk=="unknown":
         citation = ruling.get("impactEvidence")
         risk = ruling.get("impact")
-        if not isinstance(citation,str) or not citation.strip() or citation not in packet["evidence"]:
+        if not quoted(citation,packet["evidence"]):
             risk = "unknown"
     if risk not in ("low","medium") or ruling.get("indeterminate") is not False:
         if packet["risk"]=="unknown":
@@ -139,7 +188,7 @@ def proposed_route(packet,ruling,target=DEFAULT_TARGET):
             not isinstance(closure, str) or not closure.strip()):
         raise Refused("governor ruling lacks an assigned criterion, next actor or closure condition")
     citation = ruling.get("decidingEvidence",packet["evidence"])
-    if not isinstance(citation,str) or not citation.strip() or citation not in packet["evidence"]:
+    if not quoted(citation,packet["evidence"]):
         raise Refused("governor deciding evidence must quote the authenticated case")
     route="implement"
     if packet.get("conditional"):
@@ -397,8 +446,7 @@ def settle_case(store,machine,epoch,packet,authority,artifact,evaluate,target,*,
                 if rec.get("evidence"):
                     raise Refused("missing settled governor evidence")
                 if rec.get("disposition") == "referred-to-owner":
-                    return dict(route="owner",action=packet["action"],reason="governor invocation failed",
-                                **({"diagnostic":rec["diagnostic"]} if "diagnostic" in rec else {}))
+                    return no_ruling(packet["action"],rec.get("diagnostic"))
                 # The prior executor released its lock without leaving a signed ruling.
             break
         if packet["action"].startswith("implementation/") and packet["action"]!="implementation/"+str(task.get("active")):
@@ -444,9 +492,7 @@ def settle_case(store,machine,epoch,packet,authority,artifact,evaluate,target,*,
         record = json.loads(artifact.read_text())
         result = disposition(packet,record["ruling"],record["signature"],authority,"verified-executor",target)
     else:
-        result = {"route":"owner", "action":packet["action"], "reason":"governor invocation failed"}
-        if diagnostic:
-            result["diagnostic"]=diagnostic
+        result = no_ruling(packet["action"],diagnostic)
     for _ in range(8):
         base,state = store.read()
         check_epoch(state,epoch)

@@ -1,0 +1,111 @@
+"""A Governor answer is checked against the case as it reads, and an answer the process refuses is no outage."""
+import contextlib
+import io
+import json
+import unittest
+from unittest.mock import Mock
+
+from kit.runtime import governor, refused_answer, stop_rulings
+from kit.runtime.dispatch import Refused
+from test_stop_rulings import harness, stopped_task
+
+# The shape of a stop case's evidence: facts written as one JSON text, with a plan step that names a heading in
+# quotation marks and the worker's own words, which are JSON with line breaks, held as a string.
+FACTS = dict(question="Work on this Task stopped. Choose how it goes on.",
+             stop=dict(stage="refinement", step='Change to `infra/README.md`: under "GitHub environment protections", add a '
+                       'short "Current state" note stating that the live environments match the table.'),
+             turns=[dict(turn=3, verdict="referred-to-owner", workerWrote=json.dumps(dict(
+                 kind="criterion-gap", criterion="The checked-in `pnpm check:environments` command exits successfully.",
+                 explanation='The validator answers "missing plan scope"\nfor a plan with no path.'), indent=0))],
+             writtenCriteria=["AC1"])
+EVIDENCE = json.dumps(FACTS, sort_keys=True, ensure_ascii=False)
+
+
+def packet(evidence=EVIDENCE):
+    import hashlib
+    return dict(project="r", issue=7, action="stop/task/c1/0", risk="medium", category="implementation",
+                options=["resume-with-turns", "hold-for-process-repair"], nextActors=["developer"], criteria=["AC1"],
+                evidence=evidence, measurement=hashlib.sha256(evidence.encode()).hexdigest())
+
+
+def ruling(case, quote):
+    return dict(case, actor="claude-governor", model="opus", indeterminate=False, choice="hold-for-process-repair",
+                criterion="AC1", nextActor="developer", closure="Repair the validator.", decidingEvidence=quote)
+
+
+class QuoteTests(unittest.TestCase):
+    def test_a_passage_with_a_quotation_mark_or_a_line_break_is_a_quote_of_the_case_as_it_reads(self):
+        self.assertIn('\\"GitHub environment protections\\"', EVIDENCE, "the written form escapes the marks")
+        for name, quote in (
+                ("a sentence with quotation marks", 'under "GitHub environment protections", add a short "Current state" note'),
+                ("the worker's words across a line break", 'The validator answers "missing plan scope"\nfor a plan with no path.'),
+                ("the same with the break read as a space", 'The validator answers "missing plan scope" for a plan with no path.'),
+                ("the written form, as before", 'under \\"GitHub environment protections\\", add'),
+                ("a plain sentence, as before", "Work on this Task stopped."),
+                ("fields of the written form", '"stage": "refinement"')):
+            with self.subTest(name):
+                self.assertTrue(governor.quoted(quote, EVIDENCE))
+                self.assertEqual(governor.proposed_route(packet(), ruling(packet(), quote), dict(harness="claude", model="opus"))["route"],
+                                 "implement")
+
+    def test_words_that_are_not_in_the_case_are_still_refused(self):
+        for name, quote in (("a paraphrase", "The validator rejects a plan with no path."),
+                            ("two passages joined", 'Work on this Task stopped. The validator answers "missing plan scope"'),
+                            ("words in another order", "stopped Task this on Work."), ("nothing", "  "), ("no text", None)):
+            with self.subTest(name):
+                self.assertFalse(governor.quoted(quote, EVIDENCE))
+        self.assertTrue(governor.quoted("plain words", "evidence of plain  words\nthat is no JSON"))
+        self.assertFalse(governor.quoted("plain words", None))
+
+
+class RefusedAnswerTests(unittest.TestCase):
+    def test_a_refused_answer_is_told_from_an_outage_in_the_result(self):
+        check = "governor deciding evidence must quote the authenticated case"
+        refused = governor.no_ruling("stop/task/c1/0", governor.invocation_failure(Refused(check)))
+        out = governor.no_ruling("stop/task/c1/0", dict(kind="timeout", seconds=300))
+        self.assertEqual((refused["reason"], refused["refused"]), ("governor answer refused: " + check, check))
+        self.assertEqual((out["reason"], "refused" in out, governor.no_ruling("a", None)["reason"]),
+                         (stop_rulings.OUTAGE, False, stop_rulings.OUTAGE))
+
+    def test_the_second_answer_refused_by_the_same_check_on_a_stop_is_final_and_a_closed_stop_is_asked_afresh(self):
+        case, other = dict(action="stop/task/c1/2"), dict(action="stop/task/c2/0")
+        result = dict(route="owner", reason="governor answer refused: check A", refused="check A")
+        first = refused_answer.mark(dict(case="stop/task/c1/0"), result)
+        self.assertEqual((first["refusedAnswer"], first.get("retry"), "closed" in first), ("check A", True, False))
+        record = dict(governorRulings=[dict(first, stage="stop"), dict(stage="stop", case="stop/task/c1/1", outage=True)])
+        plain = dict(route="owner", reason="x")
+        self.assertIs(refused_answer.bound(record, case, plain), plain)
+        self.assertNotIn("final", refused_answer.bound(record, other, result), "another stop")
+        self.assertNotIn("final", refused_answer.bound(record, case, dict(result, refused="check B")), "another check")
+        final = refused_answer.bound(record, case, result)
+        self.assertEqual((final["final"], final["reason"]), (True, refused_answer.closing("check A")))
+        last = refused_answer.mark(dict(stage="stop", case="stop/task/c1/2"), final)
+        self.assertEqual((last.get("closed"), "retry" in last), (True, False))
+        record["governorRulings"].append(last)
+        self.assertNotIn("final", refused_answer.bound(record, dict(action="stop/task/c1/3"), result))
+
+    def test_a_stop_whose_answer_is_refused_is_asked_once_more_and_then_held_and_said_once(self):
+        cfg, store = harness(self, stopped_task())
+        asked = []
+
+        def paraphrasing(case):
+            asked.append(case["action"])
+            return dict(ruling=dict(ruling(case, "words that are not in the case"), model="opus"), signature="signed")
+        heard, now = io.StringIO(), 20
+        for _ in range(4):
+            now += stop_rulings.RETRY
+            with contextlib.redirect_stderr(heard):
+                stop_rulings.rule(cfg, store, Mock(), evaluate=paraphrasing, clock=lambda: now)
+        task = store.state["tasks"]["7"]
+        check = "governor deciding evidence must quote the authenticated case"
+        rows = task["governorRulings"]
+        self.assertEqual(len(asked), 2, "the stop is asked once more and never again")
+        self.assertEqual([(row.get("refusedAnswer"), row.get("retry"), row.get("closed"), row.get("outage")) for row in rows],
+                         [(check, True, None, None), (check, None, True, None)])
+        self.assertEqual(rows[0]["reason"], "governor answer refused: " + check)
+        own = task["ownerDecision"]
+        self.assertTrue(own["defect"])
+        self.assertIn(refused_answer.closing(check), own["reason"])
+        said = [line for line in heard.getvalue().splitlines() if "Governor ruling on its stop" in line]
+        self.assertEqual(said, ["Task #7 Governor ruling on its stop: none, governor answer refused: " + check,
+                                "Task #7 Governor ruling on its stop: none, " + refused_answer.closing(check)])

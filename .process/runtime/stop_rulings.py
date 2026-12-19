@@ -40,7 +40,7 @@ def rows(record):
 
 def spent(record,stop):
     """Whether the bound on rulings for this stop (`stop/task/<receipt>/` or `stop/pr/<pr>-<head>/`) is reached."""
-    done=[row for row in rows(record) if str(row.get("case","")).startswith(stop) and not row.get("outage")]
+    done=[row for row in rows(record) if str(row.get("case","")).startswith(stop) and not row.get("outage") and not row.get("retry")]
     return len([row for row in done if row.get("choice") in (RESUME_TURNS,GRANT_SCOPE,DISMISS,PRODUCT)])>=RULINGS or len(done)>=CASES
 
 
@@ -168,7 +168,7 @@ def closed_case(record,stop):
     """The last case on this stop when it ends the matter for the Governor, or None: it held the stop for process
     repair, or it has no turn left to rule with. Asking again in the same state would only repeat that."""
     done=[row for row in rows(record) if str(row.get("case","")).startswith(stop)]
-    return done[-1] if done and (done[-1].get("choice")==HOLD or done[-1].get("reason")==NO_TURNS) else None
+    return done[-1] if done and (done[-1].get("choice")==HOLD or done[-1].get("reason")==NO_TURNS or done[-1].get("closed")) else None
 
 
 def held(found,state,issue):
@@ -180,7 +180,7 @@ def stop_reason(stopped,defect,count,ruled=None):
     if ruled and ruled.get("choice")==HOLD:
         return dict(reason=f"{stopped}, and the Governor held it for process repair",defect=True)
     if ruled and not ruled.get("choice"):
-        return dict(reason=f"{stopped}, and {NO_TURNS}",defect=True)
+        return dict(reason=f"{stopped}, and {ruled['reason'] if ruled.get('closed') else NO_TURNS}",defect=True)
     if ruled:
         return dict(reason=f"{stopped}, and the Governor's ruling {ruled['choice']} produced no turn",defect=True)
     if defect:
@@ -387,6 +387,9 @@ def ruling_row(packet,result,now):
         if result.get("reason")==OUTAGE:
             # The provider did not answer: that is no case, and the stop is asked again when it does.
             row["outage"]=True
+        # The provider answered and the process refused the answer: asked once more, then closed.
+        from .refused_answer import mark
+        mark(row,result)
     return row
 
 
@@ -635,6 +638,7 @@ def rule(cfg,store,authority,*,evaluate=None,clock=time.time,parent=None,binding
          closed=question_closed,thread=referred_thread):
     """Open and carry out the Governor case of every stop that has no open review finding."""
     from .convergence import default_parent
+    from .refused_answer import bound as bounded
     _,state=store.read()
     if not state or (state.get("owner") or {}).get("machine")!=cfg["machine"]:
         return
@@ -655,7 +659,7 @@ def rule(cfg,store,authority,*,evaluate=None,clock=time.time,parent=None,binding
         issue=int(key)
         try:
             packet=build(cfg,state,issue,task,own)
-            result=decide(cfg,store,state,authority,evaluate,target,packet)
+            result=bounded(task,packet,decide(cfg,store,state,authority,evaluate,target,packet))
             if result["route"]=="await-evidence":
                 continue
             from .referral import ask_owner
@@ -691,7 +695,7 @@ def rule(cfg,store,authority,*,evaluate=None,clock=time.time,parent=None,binding
             if waits(entry,clock) or own.get("ownerChoice"):
                 continue
             packet=build(cfg,state,issue,entry,own,entry=True,thread=thread)
-            result=decide(cfg,store,state,authority,evaluate,target,packet)
+            result=bounded(entry,packet,decide(cfg,store,state,authority,evaluate,target,packet))
             if result["route"]=="await-evidence":
                 continue
             from .referral import ask_owner
