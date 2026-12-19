@@ -216,7 +216,9 @@ def release_repairs(cfg, store, snapshot, enabled, *, write=None, clock=time.tim
     amendment that names none, a gate correction bound to no head of the Task. None of it is a decision of anybody,
     so it runs before a held Task is examined again and before the Governor is asked about its stop: a stop whose
     cause the release removes is never ruled on."""
-    changed = lift_no_file_stops(cfg, store, snapshot, enabled, write=write, out=out)
+    from .operational import park_stopped
+    changed = park_stopped(cfg, store, snapshot, enabled, write=write, clock=clock, out=out)
+    changed = lift_no_file_stops(cfg, store, snapshot if not changed else store.read()[1], enabled, write=write, out=out) or changed
     changed = withdraw_void(cfg, store, snapshot if not changed else store.read()[1], enabled, write=write, clock=clock, out=out) or changed
     return settle_gates(cfg, store, snapshot if not changed else store.read()[1], enabled, write=write, out=out) or changed
 

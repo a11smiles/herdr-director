@@ -143,7 +143,10 @@ def empty_delivery(state,issue,task):
     stands, and the host opens no pull request for it."""
     began=(task.get("started") or {}).get("head")
     handed=(state.get("actions",{}).get(task.get("prReceipt")) or {})
-    if (task.get("stage")!="publish-task-pr" or task.get("active") or task.get("publication") or not began
+    own=task.get("ownerDecision") or {}
+    # A Task stopped or held at this step stands for the same delivery: its stop has the same cause.
+    stopped=task.get("stage")=="owner-decision" and own.get("resume")=="publish-task-pr" and not own.get("verify")
+    if ((task.get("stage")!="publish-task-pr" and not stopped) or task.get("active") or task.get("publication") or not began
             or handed.get("stage")!="completion" or handed.get("disposition")!="approved"):
         return None
     return began if handed.get("inputHead")==began else None
@@ -159,6 +162,8 @@ def park_delivered(state,issue,now):
     approvals=[key for key in state.get("stages",{}).get(f"{issue}/plan",[])
                if state["actions"][key].get("disposition")=="approved" and state["actions"][key].get("plan")==task.get("approvedPlan")]
     task.update(stage="owner-decision",active=None,publicationError=None)
+    for name in ("slotWait","slotResumed"):
+        task.pop(name,None)
     task["ownerDecision"]=dict(stage="publish-task-pr",resume="plan",receipt=(approvals or [task["prReceipt"]])[-1],
                                reason=DELIVERED,ask=True,at=now,
                                verify=dict(issue=issue,plan=task.get("approvedPlan"),delivered=head,
@@ -167,6 +172,28 @@ def park_delivered(state,issue,now):
     if lead and lead["epoch"]==state["epoch"] and lead["status"]!="settled":
         lead.update(status="settled",disposition="owner-decision",settledAt=now)
     return True
+
+
+def park_stopped(cfg,store,snapshot,enabled,*,write=None,clock=time.time,out=None):
+    """Park for owner verification every Task that an earlier pass stopped or held at publication for a delivery
+    that holds no commit. The stop is no decision of anybody: it is replaced before it is examined again or ruled
+    on, the seat stays free and the owner's Alert follows from the park. One journal write for each Task."""
+    from .owner_stop import _write
+    say=out or (lambda text:print(text,file=sys.stderr,flush=True))
+    changed=False
+    for key,task in snapshot.get("tasks",{}).items():
+        head=None if key in snapshot.get("landedTasks",{}) else empty_delivery(snapshot,int(key),task)
+        if not head or task.get("stage")!="owner-decision":
+            continue
+        done,now=[],int(clock())
+        def change(state,live,done=done,now=now,key=key):
+            done[:]=[park_delivered(state,int(key),now)]
+        if (write or _write)(store,snapshot,enabled,key,task,change) and done and done[0]:
+            changed=True
+            say(f"Task #{key} delivered no change: the head it handed off, {head[:12]}, is the commit its branch started "
+                "from, so there is no pull request to open. Its stop at publish-task-pr is lifted, nothing is published "
+                "and its owner is asked to verify it")
+    return changed
 
 
 def waits(task):
