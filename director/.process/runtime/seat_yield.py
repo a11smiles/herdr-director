@@ -28,6 +28,9 @@ REST = 300
 # then stays out of the queue while its state is still the same.
 HELD_AFTER = 1800
 HELD_REST = 1800
+# How long an existing pull request that is verified complete keeps its seat: only the hourly delivery review is left,
+# and that review needs no team.
+FINISHED_AFTER = 120
 # Worker stages whose idle turns idle_worker ends: an acknowledged turn of one of them has its own bound.
 ATTENDED = ("plan", "conformance", "qa", "development")
 STAMPS = ("reservedAt", "sendClaimedAt", "acknowledgedAt", "settledAt")
@@ -86,6 +89,17 @@ def turns_out(state, lead):
             and row.get("stage") not in BESIDE_TEAMS and not row.get("receiptRefusal")]
 
 
+def finished(state, issue):
+    """The existing pull request of this issue when its completion is measured complete on its registered head: the
+    tracker says so and only the delivery review is left. None for a registered Task and for any other state."""
+    entry = state.get("migrationInventory", {}).get(str(issue)) or {}
+    check = entry.get("completionCheck") or {}
+    if (str(issue) in state.get("tasks", {}) or not entry.get("pr") or not entry.get("verifyCompletion")
+            or entry.get("ownerDecision") or (check.get("next"), check.get("head")) != ("complete", entry.get("head"))):
+        return None
+    return entry
+
+
 def attended(row):
     """Whether a worker has this turn and idle_worker ends it if the worker stops."""
     return row.get("status") == "acknowledged" and row.get("stage") in ATTENDED
@@ -131,6 +145,11 @@ def process_wait(channel, state, lead):
             from .director_channel import dispatch_refusal
             refused = dispatch_refusal(channel, state, issue, stage)
             return refused and dict(kind="owed", bound=IDLE_AFTER, ends=[], step=f"dispatching {stage} is refused: {refused}")
+        done = finished(state, issue)
+        if done and stage == "await-publication-verification":
+            return dict(kind="process", bound=FINISHED_AFTER, ends=[],
+                        step=f"PR #{done['pr']} is verified complete on {str(done['head'])[:12]} and waits for the hourly "
+                             "delivery review, which needs no team")
         error = " ".join(str(record_of(state, issue).get("publicationError") or "").split())[:200]
         return dict(kind="process", bound=HELD_AFTER, ends=[],
                     step=f"the process is at {stage} and has not moved it{': ' + error if error else ''}")
