@@ -220,13 +220,46 @@ def delivery_fields(cutoff,receipt,pull,task,issue):
                                **({"mergeable":delivery["mergeable"]} if delivery.get("mergeable") else {}))
 
 
+NO_ITERATION="9999-12-31"
+
+
+def stamp_iterations(store,epoch,enabled,queue):
+    """Give every record of the journal that names no iteration the start of the one its Task is in on the board, so
+    the Tasks that wait for a seat stand in iteration order from the first board read after a release that knows
+    the order. True when something was written. Records the board does not list are left as they are: they come
+    last. The day the earliest open iteration starts is noted for the seat admission (director.WORKING)."""
+    starts=queue.get("starts")
+    if not starts:
+        return False
+    placed={row["issue"]:row.get("iteration") for field in ("others","existing","issues") for row in queue.get(field,[])}
+    for _ in range(4):
+        tip,state=store.read()
+        if not state or state.get("epoch")!=epoch or not enabled():
+            return False
+        from . import director
+        director.WORKING[state.get("project")]=starts.get(queue.get("iteration"))
+        director.BOARD[state.get("project")]={issue:starts.get(found) or NO_ITERATION for issue,found in placed.items()}
+        found=[(int(key),record) for field in ("tasks","migrationInventory") for key,record in state.get(field,{}).items()
+               if "iterationStart" not in record and key.isdigit() and int(key) in placed]
+        if not found:
+            return False
+        for issue,record in found:
+            record["iterationStart"]=starts.get(placed[issue]) or NO_ITERATION
+        try:
+            store.append(tip,state)
+            return True
+        except Conflict:
+            continue
+    return False
+
+
 def iteration_start(queue,row):
     """What a record keeps of its iteration: the day it starts, which orders the Tasks that wait for a seat
     (director.wait_order). Nothing when the board's iterations were not read; a Task in no iteration comes last."""
     starts=(queue or {}).get("starts")
     if not starts:
         return {}
-    return dict(iterationStart=starts.get((row or {}).get("iteration")) or "9999-12-31")
+    return dict(iterationStart=starts.get((row or {}).get("iteration")) or NO_ITERATION)
 
 
 def inventory_receipt(ctx,row,task,criteria,inventory,report):
@@ -649,6 +682,9 @@ def selection_log(ctx,result,*,emit=None):
         lines.append(f"Passed over {len(ctx.passed)-20} more Tasks")
     key=ctx.binding.get("slug")
     PASSED[key]=dict(ctx.passed)
+    # The project's own selection ran to its end: the earliest open iteration was offered the free seat.
+    from . import director
+    director.OFFERED[key]=ctx.clock()
     if SELECTION_LOG.get(key)!=lines:
         SELECTION_LOG[key]=lines
         for line in lines:
@@ -749,28 +785,46 @@ def register_selected(cfg,store,binding,queue,claimed,epoch,enabled,*,observe=ob
                 lend_slot(ctx,number,"its launch is held: "+held[:160])
             elif not held and str(number) in initial.get("slotLent",{}):
                 lend_slot(ctx,number,None)
-    if blockers is not None and not queue.get("filtered") and refresh_pr is None and repair_issue is None:
+    own=blockers is not None and not queue.get("filtered") and refresh_pr is None and repair_issue is None
+    working=(queue.get("starts") or {}).get(queue.get("iteration"))
+    def later(start):
+        # Whether work that starts on this day belongs to an iteration after the earliest one that is still open.
+        return working is not None and (start or NO_ITERATION)>working
+    def queued(after):
         # An existing pull request that waits for a free team slot is next in its turn. Its measurement has not
         # changed, so nothing below would hand it out: it is taken from the slot queue itself.
         from .director import slot_queue
-        for number in slot_queue(initial):
+        for number in slot_queue(initial) if own else ():
             entry=ctx.receipts.get(str(number),{})
-            if (number not in claimed and str(number) not in initial.get("tasks",{})
+            if (number not in claimed and str(number) not in initial.get("tasks",{}) and later(entry.get("iterationStart"))==after
                     and entry.get("next")=="resume-existing-pr" and not parked(entry)):
-                return selection_log(ctx,dict(issue=number,**{k:v for k,v in entry.items() if k!="row"}))
+                return dict(issue=number,**{k:v for k,v in entry.items() if k!="row"})
+    def rows(after):
+        for row in queue["issues"]:
+            if row["issue"] in claimed or row["issue"] in seen or later((queue.get("starts") or {}).get(row.get("iteration")))!=after:
+                continue
+            seen.add(row["issue"])
+            result=consider_row(ctx,row) or work_blockers(ctx,row,seen)
+            if result and not waiting(result):
+                return result
+    if own and stamp_iterations(store,epoch,enabled,queue):
+        _,initial=store.read()
+        ctx.initial,ctx.receipts=initial,initial.get("migrationInventory",{})
+    # The earliest open iteration has the free seat first, whether its Task is queued or was never started. A pull
+    # request of a later iteration that is under work is taken only when nothing of the earlier one can start now,
+    # and then before the unstarted Tasks of its own iteration.
+    result=queued(False)
+    if result:
+        return selection_log(ctx,result)
     for row in queue.get("existing",[]):
         issue=row["issue"]
         if issue not in claimed and ctx.receipts.get(str(issue),{}).get("row")!=row:
             result=reconcile_scope(ctx,row,*observe(binding,row))
             if not waiting(result):
                 return selection_log(ctx,result)
-    for row in queue["issues"]:
-        if row["issue"] in claimed or row["issue"] in seen:
-            continue
-        seen.add(row["issue"])
-        result=consider_row(ctx,row) or work_blockers(ctx,row,seen)
-        if result and not waiting(result):
-            return selection_log(ctx,result)
+    result=rows(False) or queued(True) or rows(True)
+    if result:
+        return selection_log(ctx,result)
     result=settle_scan(ctx)
     return selection_log(ctx,dict(next="no-eligible-task",iteration=queue["iteration"]) if waiting(result) else result)
 

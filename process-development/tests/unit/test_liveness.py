@@ -188,6 +188,26 @@ class LeftBehindTurn(unittest.TestCase):
         self.assertEqual(state["issueTeams"]["341"], "e" * 64)
 
 
+class EarliestIterationFirst(unittest.TestCase):
+    def setUp(self):
+        from kit.runtime import director
+        self.addCleanup(lambda: [memory.clear() for memory in (director.WORKING, director.BOARD, director.OFFERED, director.ASKED)])
+
+    def test_a_free_seat_goes_to_a_ready_task_of_the_earlier_iteration_and_else_to_the_queued_later_pull_request(self):
+        import tempfile
+        from liveness_world import FRESH, seated, two_iterations
+        for ready, taken in ((True, FRESH), (False, 451)):
+            with self.subTest(ready=ready), tempfile.TemporaryDirectory() as root:
+                world = two_iterations(root, ready=ready)
+                with world.installed():
+                    failed = world.step(60)
+                    _, state = world.store.read()
+                    self.assertEqual((failed, seated(world)), ([], (1, {taken})))
+                    self.assertEqual(list(state["issueTeams"]), [str(taken)])
+                    # the pull request of the later iteration keeps its place while the earlier Task has the seat
+                    self.assertEqual("slotWait" in state["migrationInventory"]["451"], ready)
+
+
 class FileQueue(unittest.TestCase):
     def test_two_queued_dispatches_never_wait_on_each_other(self):
         import tempfile

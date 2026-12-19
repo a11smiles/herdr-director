@@ -302,7 +302,11 @@ def land_finished(channel,epoch,*,binding=None,queue=None,inspect=None,land=None
     if land is None:
         from .manual_merge import import_landed_task as land
     done=[]
-    for issue in queue(binding,tracked).get("finished",[]):
+    found=queue(binding,tracked)
+    # The board was read: records that name no iteration are given theirs, also while no selection runs.
+    from .scope_intake import stamp_iterations
+    stamp_iterations(channel.store,epoch,channel.enabled,found)
+    for issue in found.get("finished",[]):
         inventory=inspect(binding,issue)
         merged=next((pull for pull in inventory["pulls"] if pull["state"]=="MERGED"),None)
         if inventory["next"]!="verify-landed-task" or not merged:

@@ -283,11 +283,40 @@ def teamed_issues(state):
     return issues
 
 
+NO_ITERATION="9999-12-31"
+WORKING={}      # project -> the day its earliest open iteration starts, from the last board read
+BOARD={}        # project -> {issue: the day its iteration starts}, from the last board read
+OFFERED={}      # project -> when its own selection last ran to its end
+ASKED={}        # (project, issue) -> since when a free seat has been there for this queued Task of a later iteration
+OFFER_WAIT=180
+
+
 def wait_order(record,since,issue):
     """Where a Task without a seat stands among the others: the earliest iteration first, in it what its owner or a
-    ruling resumed, then whoever has been without a seat longest. A record that names no iteration (one registered
-    by an earlier release) is not put behind the rest for that."""
-    return (str(record.get("iterationStart") or ""),not record.get("slotResumed"),since,issue)
+    ruling resumed, then whoever has been without a seat longest. A record that names no iteration comes last: the
+    first selection after a release stamps every record the board lists (scope_intake.stamp_iterations)."""
+    return (str(record.get("iterationStart") or NO_ITERATION),not record.get("slotResumed"),since,issue)
+
+
+def earlier_first(state,issue,now=None):
+    """Why a queued Task of a later iteration does not take the free seat yet, or None. The earliest open iteration
+    is offered the seat first, and only the project's own selection knows whether one of its Tasks can start now:
+    the Task waits for one selection to run to its end after the seat came free. A seat is never kept empty for
+    that: after OFFER_WAIT seconds without a selection the Task takes it. An existing pull request is seated by
+    selection itself and waits for nothing here."""
+    record=state.get("tasks",{}).get(str(issue))
+    if not record:
+        return None
+    now=time.time() if now is None else now
+    working=WORKING.get(state.get("project"))
+    if working is None or str(record.get("iterationStart") or NO_ITERATION)<=working:
+        # The board's iterations are not known here, or the Task is of the earliest open one.
+        return None
+    at=OFFERED.get(state.get("project"),0)
+    asked=ASKED.setdefault((state.get("project"),issue),now)
+    if at>asked or now-asked>=OFFER_WAIT:
+        return None
+    return "the earliest open iteration is offered the free team slot first"
 
 
 def slot_rows(state):
@@ -348,13 +377,16 @@ def seat_line(state,now=None):
 
 def waits_ahead(state,issue,queue):
     """The Tasks of the slot queue that a Task outside it waits behind. A queued existing pull request waits behind
-    those that stand before it in the line, not behind every Task that gave up a seat after it began to wait; any
-    other new Task waits behind the whole queue."""
-    if not any(route["issue"]==issue for route in waiting_routes(state)):
-        return list(queue)
-    mine=route_order(state,issue)
+    those that stand before it in the line, not behind every Task that gave up a seat after it began to wait. A new
+    Task waits behind the queued Tasks of its own iteration and of earlier ones, never behind a later iteration."""
     order=dict((number,key) for key,number in slot_rows(state))
-    return [number for number in queue if order[number]<mine]
+    if any(route["issue"]==issue for route in waiting_routes(state)):
+        mine=route_order(state,issue)
+        return [number for number in queue if order[number]<mine]
+    record=state.get("tasks",{}).get(str(issue)) or state.get("migrationInventory",{}).get(str(issue)) or {}
+    # A Task selection is about to register has no record yet: the board read that selected it placed it.
+    start=record.get("iterationStart") or BOARD.get(state.get("project"),{}).get(issue)
+    return [number for number in queue if not start or order[number][0]<=start]
 
 
 def seat_held(state,issue,terminals=()):
@@ -423,8 +455,12 @@ def require_slot(state,occupied,cap,issue=None,*,behalf=None):
         # A Task never stands in the way of its own lead's return: what it is counted for is the seat it asks for.
         free=cap-len(set(occupied)-{issue})
         if queue.index(issue)>=free-len(kept):
+            ASKED.pop((state.get("project"),issue),None)
             raise CapacityFull("project issue cap reached: the Task waits for the next free team slot"+
                                (f", after {keeps()}" if kept and queue.index(issue)<free else ""))
+        first=earlier_first(state,issue)
+        if first:
+            raise CapacityFull("project issue cap reached: "+first)
     elif issue is None:
         # A selection with no Task named yet goes ahead while it could seat something: it considers the Tasks a
         # held Task waits on first, and it is what seats a resumed existing PR.

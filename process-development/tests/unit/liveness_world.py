@@ -303,6 +303,7 @@ class FreshWorld(World):
         super().__init__(state, root)
         self.start = self.now = 1797600000
         self.stop_at, self.checks_after, self.checks, self.acts, self.publisher = stop_at, checks_after, [], [], None
+        self.ready, self.board, self.placed, self.seats = True, {}, {}, None
 
     def binding(self, cwd=None):
         found = super().binding(cwd)
@@ -321,10 +322,11 @@ class FreshWorld(World):
         register = scope_intake.register_selected
         def registered(cfg, store, binding, queue, claimed, epoch, enabled, **options):
             return register(cfg, store, binding, queue, claimed, epoch, enabled,
-                            observe=lambda binding, row: (dict(task), ["It works."]), ready=lambda root, issue: True, **options)
+                            observe=lambda binding, row: (dict(task), ["It works."]), ready=lambda root, issue: self.ready, **options)
         kept = {name: getattr(director_channel, name) for name in ("selection_queue", "selected_iteration", "register_selected")}
         with super().installed():
-            director_channel.selection_queue = lambda *a, **k: dict(iteration="MVP1", issues=[row], existing=[], finished=[], others=[])
+            director_channel.selection_queue = lambda *a, **k: dict(iteration="MVP1", issues=[dict(row, **self.placed)], existing=[],
+                                                                    finished=[], others=[], **self.board)
             director_channel.selected_iteration = lambda binding: "MVP1"
             director_channel.register_selected = registered
             plan = save_bytes(Path(self.cfg["witness"]).with_suffix(".plans"),
@@ -350,6 +352,10 @@ class FreshWorld(World):
                 for name, value in kept.items():
                     setattr(director_channel, name, value)
                 self.publisher.close()
+
+    def capacity(self):
+        cap, live = super().capacity()
+        return self.seats or cap, live
 
     def sweeps(self):
         return (*super().sweeps(), ("publication", self.publication))
@@ -600,6 +606,20 @@ def two_waiters():
                 fileWaits={"361": dict(lead="a", role="developer", files=["infra/README.md"], since=10, reason="write scope overlaps task #433"),
                            "433": dict(lead="b", role="developer", files=["infra/main.tf", "infra/README.md"], since=20,
                                        reason="write scope is next for task #361, which has waited for it longer")})
+
+
+def two_iterations(root, *, ready):
+    """A project with one team seat, free: existing PR #461 of Task #451 in iteration S2 was resumed and waits for a
+    seat, and the board holds an unstarted Task of the earlier iteration MVP1 that is ready to start, or is not."""
+    world = FreshWorld(root)
+    world.ready, world.seats = ready, 1
+    world.board = dict(starts={"MVP1": "2026-12-01", "S2": "2026-12-15"}, titles={"MVP1": "MVP1", "S2": "S2"})
+    world.placed = dict(iteration="MVP1")
+    world.store.state["migrationInventory"] = {"451": dict(
+        pr=461, head="4" * 40, next="resume-existing-pr", evidence="e" * 64, criteriaDigest="c" * 64, observedAt=world.now - 60,
+        row=dict(issue=451, status="Not Ready", iteration="S2"), slotWait=world.now - 3600, slotResumed=True,
+        iterationStart="2026-12-15", minimumSpent=dict(plan=0, conformance=0))}
+    return world
 
 
 def stranded_turn():
