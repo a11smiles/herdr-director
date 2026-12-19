@@ -100,9 +100,11 @@ def unverifiable(binding, rows, *, journal=None, capable=reads_adopted, out=None
     return found
 
 
-def text(slug, branch, names):
+def text(slug, branch, names, pr=None):
+    how = (f"(pull request #{pr} opened by the process, merged by the project's own review)" if pr else
+           "(process-broker init-project in a checkout, delivered as a pull request)")
     return (f"Hosted validator on {slug} {branch} is older than the kit: {', '.join(names)}; trains may need re-runs "
-            "until it is updated (process-broker init-project in a checkout, delivered as a pull request)")
+            f"until it is updated {how}")
 
 
 def default_head(binding, *, run=subprocess.run):
@@ -131,13 +133,13 @@ def check(cfg, binding, seen, *, release=None, find=older, tip=default_head, clo
     if not names:
         record.unlink(missing_ok=True)
         return names
-    words = text(binding["slug"], binding["branch"], names)
+    words = text(binding["slug"], binding["branch"], names, (seen.get("pr") or {}).get(release))
     try:
         before = json.loads(record.read_text())
     except (OSError, ValueError):
         before = {}
     record.parent.mkdir(parents=True, exist_ok=True)
-    record.write_text(json.dumps(dict(key=KEY, step="hosted validator", text=words, release=release,
+    record.write_text(json.dumps(dict(key=KEY, step="hosted validator", text=words, release=release, names=names,
                                       since=before.get("since") or int(clock()))))
     if before.get("release") != release or before.get("text") != words:
         (out or (lambda line: print(line, file=sys.stderr, flush=True)))(words)
