@@ -1,7 +1,7 @@
 """Project ownership and worker capacity decisions. Commit mutations with the shared journal CAS."""
 
 from .dispatch import Refused
-from .journal import Conflict
+from .journal import Conflict, turns
 from .herdr import address, director_checkout
 import secrets
 import time
@@ -124,7 +124,7 @@ def finished_local_launch(cfg, launch, run=subprocess.run):
 
 def open_session(store, machine, launch, observe, *, finished=None):
     """Reserve first. After an uncertain launch, read Herdr and never send the command again."""
-    for _ in range(8):
+    for _ in turns(store, 8):
         revision, state = store.read()
         if not state:
             raise Refused("commission project before opening Director")

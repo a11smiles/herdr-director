@@ -9,7 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from .dispatch import Refused
 from .effects import reconcile_launch,send_reserved
-from .journal import Conflict,settle
+from .journal import Conflict,settle, turns
 from .herdr import find_launch,terminal_identity
 from .seat_yield import fault
 
@@ -326,7 +326,7 @@ def release_lost_send(cfg,store,receipt,*,find=find_launch,clock=time.time,grace
     if receipt in SENDING:
         return False
     from .worker_receipts import action_area
-    for _ in range(8):
+    for _ in turns(store, 8):
         tip,state=store.read()
         action=state["actions"].get(receipt,{})
         if (action.get("status")!="reserved" or action.get("transport")!="send-claimed" or action.get("terminal")

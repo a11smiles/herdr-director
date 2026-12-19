@@ -5,7 +5,7 @@ import time
 import subprocess
 from contextvars import ContextVar
 from .dispatch import Refused, check_epoch,last_turn,record_launch, reserve
-from .journal import Conflict
+from .journal import Conflict, turns
 from .herdr import launched,name_desktop_worker,worker_launch_parent
 
 team_request=ContextVar("team_request",default=None)
@@ -179,7 +179,7 @@ def send_reserved(store,action_id,epoch,send):
 
 def reconcile_launch(store, action_id, machine, observe):
     """An observation may recover a lost launch receipt. It can never initiate a send or worker ack."""
-    for _ in range(8):
+    for _ in turns(store, 8):
         revision, state = store.read()
         owner = (state or {}).get("owner")
         if not owner or owner["machine"] != machine:

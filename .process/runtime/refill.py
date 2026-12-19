@@ -12,7 +12,7 @@ from .admission import LaunchHeld
 from .broker import CapacityFull,require_capacity
 from .dispatch import Refused,check_epoch,refunded_turns
 from .herdr import launch_info,worker_launch_parent
-from .journal import Conflict
+from .journal import Conflict, turns
 from .worker_receipts import action_area
 from .interrupted_work import capture
 from .blockers import dependency_graph
@@ -180,7 +180,7 @@ def release_repair(store, receipt, owner, observed, area, enabled):
 
 
 def recover_evidence(cfg,store,receipt,terminal,enabled):
-    for _ in range(8):
+    for _ in turns(store, 8):
         tip,state=store.read()
         if (not enabled() or state["owner"]!=dict(machine=cfg["machine"],terminal=terminal)
                 or not state.get("workerRefills",{}).get(receipt,{}).get("finished")):

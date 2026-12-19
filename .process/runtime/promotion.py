@@ -19,7 +19,7 @@ from .admission import claimed_files,release_claims
 from .config import project_binding
 from .delivery import SHA
 from .dispatch import BudgetExhausted,Refused,check_epoch
-from .journal import Conflict
+from .journal import Conflict, turns
 from .pull_review import review_checkout,review_metadata
 from .train_candidates import train_inventory
 from .exemptions import screen_train
@@ -351,7 +351,7 @@ def reopen_rejected(store,machine,binding,observe,*,clock=time.time):
     until the next slot. The train is prepared afresh: it is screened, measured and checked again, and evidence for an
     unchanged head is reused. A slot is reopened at most REJECTION_RETRIES times, each after a cool-off; a rejection
     recorded without its time is due at once. A slot that a later one has followed stays rejected."""
-    for _ in range(8):
+    for _ in turns(store, 8):
         revision,state = store.read()
         if not state or (state.get("owner") or {}).get("machine") != machine:
             return None

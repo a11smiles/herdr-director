@@ -6,7 +6,7 @@ import subprocess
 from urllib.parse import quote
 
 from .dispatch import Refused
-from .journal import Conflict
+from .journal import Conflict, turns
 from .planning_filing import verify_current_task
 from .requirement_size import requirement_size
 from .task_links import owned_state, require_parent_room, requirement_lock
@@ -155,7 +155,7 @@ def send_again(cfg, store, binding, parent, spec, digest, enabled, prepare, send
 
 def complete_create(cfg, store, binding, parent, enabled, observe=observed):
     key = str(parent)
-    for _ in range(12):
+    for _ in turns(store, 12):
         tip, state = owned_state(cfg, store, binding, enabled)
         record = state.get("pendingTaskCreates", {}).get(key)
         if not record:
@@ -193,7 +193,7 @@ def create_task(cfg, store, binding, parent, spec, enabled, *, measure=requireme
     raw = json.dumps([binding["slug"], parent, identity], sort_keys=True, separators=(",", ":")).encode()
     digest = hashlib.sha256(raw).hexdigest()
     with requirement_lock(cfg, parent):
-        for _ in range(12):
+        for _ in turns(store, 12):
             tip, state = owned_state(cfg, store, binding, enabled)
             released = state.get("createdTasks", {}).get(digest)
             if not released or "expectedIteration" in spec:

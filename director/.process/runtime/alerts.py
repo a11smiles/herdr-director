@@ -8,7 +8,7 @@ import subprocess
 from .authority import canonical
 from .dispatch import Refused, check_epoch
 from .herdr import ask, find_launch, launched
-from .journal import Conflict
+from .journal import Conflict, turns
 from .plans import save_bytes, read_plan
 from .reviews import candidate, current_assignment
 
@@ -286,7 +286,7 @@ def apply_answer(state,rec,key,details,answer):
 def advance_question(cfg,store,key,run=subprocess.run):
     """One reservation precedes launch. An ambiguous send is recovered only from its Herdr label."""
     root = Path(cfg["witness"]).with_suffix(".alerts")
-    for _ in range(8):
+    for _ in turns(store, 8):
         tip,state = store.read()
         owner = (state or {}).get("owner") or {}
         if owner.get("machine") != cfg["machine"] or state["project"] != cfg["project"]:

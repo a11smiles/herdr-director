@@ -45,6 +45,50 @@ def settle(store, change, *, tries=8):
     raise Conflict("journal busy: a write lost every turn")
 
 
+# Turns a slow loop takes before its next one runs under the writer hold, and the seconds such a hold lasts
+# at most. The hold makes every other writer of this host wait, so it is the last resort and it is short: a call to
+# the tracker, Herdr or a container that hangs under it gives the journal back when the time is up.
+HOLD_AFTER = 3
+HELD_MAX = 20
+
+
+def turns(store, tries=8, *, after=HOLD_AFTER, held=HELD_MAX, out=None):
+    """The turns of a loop that reads the journal, measures something slow (the tracker, Herdr, a container) and
+    writes what it found: `for _ in turns(store, 8): tip, state = store.read() ... store.append(tip, state)`.
+
+    The first `after` turns run as any reader does: a loop comes to a later one by losing its writes, or by the
+    steps of its own it took on the way. The later turns run under the journal's writer hold, as `settle` does: this host's other writers wait for the read, the measurement and the append, so
+    a journal the broker keeps writing cannot use every turn up and end the pass in a Conflict with the outside
+    effect already made. The hold is given back after `held` seconds whatever the slow call is doing, and the turn
+    goes on unheld. Each hold taken is said in one line with its loop, its turn and how long it lasted, so a wait
+    of the other writers is never without a known cause. The hold ends when the turn does, however the loop is left."""
+    import sys
+    hold = getattr(store, "hold", None)
+    caller = sys._getframe(1)
+    site = caller.f_globals.get("__name__", "?").rsplit(".", 1)[-1]+"."+caller.f_code.co_name
+    del caller
+    for turn in range(tries):
+        if turn < after or not hold:
+            yield turn
+            continue
+        try:
+            context = hold(limit=held)
+        except TypeError:
+            # A hold that cannot be limited is not taken: the turn runs as the others did.
+            yield turn
+            continue
+        started = time.monotonic()
+        try:
+            with context:
+                yield turn
+        finally:
+            spent = time.monotonic()-started
+            (out or (lambda line: print(line, file=sys.stderr, flush=True)))(
+                f"Journal held for a retry: {site}, try {turn+1} of {tries}, held {min(spent, held):.1f} s"
+                + (f"; the hold was given back at its limit of {held} s with the turn still running, which went on unheld"
+                   if spent >= held else ""))
+
+
 class RemoteUnavailable(RuntimeError):
     """The journal's remote gave no answer after every retry."""
 
@@ -268,9 +312,11 @@ class SignedJournal:
             yield
 
     @contextmanager
-    def hold(self):
+    def hold(self, limit=None):
         """Keep every other writer of this host out while one slow read, measurement and append runs. Each append
-        waits here, so a writer that measures for longer than the others take between writes still lands."""
+        waits here, so a writer that measures for longer than the others take between writes still lands. With
+        `limit` the hold is given back after that many seconds though its holder is still at work: the others
+        write again and the holder goes on unheld."""
         if self.witness is None or getattr(_HOLD, "held", False):
             yield
             return
@@ -287,11 +333,22 @@ class SignedJournal:
                     if time.monotonic() >= deadline:
                         break
                     time.sleep(0.05)
+            def give_back():
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_UN)
+                except (OSError, ValueError):
+                    pass
+            timer = threading.Timer(limit, give_back) if limit else None
+            if timer:
+                timer.daemon = True
+                timer.start()
             _HOLD.held = True
             try:
                 yield
             finally:
                 _HOLD.held = False
+                if timer:
+                    timer.cancel()
 
     # Seconds a verified read is shared with this process's other readers. Every read asks the remote under one
     # host-wide lock, so a serving broker whose services each read every second queues them for minutes and
