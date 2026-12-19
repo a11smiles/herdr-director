@@ -243,7 +243,8 @@ def places(binding,state,rows,*,cap=None,now=None):
         if row.get("mergeable")=="CONFLICTING" and place!="train member":
             detail+="; conflicts with "+str(row.get("baseRefName"))
         found.append(dict(pr=number,issue=issue,place=place,detail=detail,position=position,
-                          defect=place=="none" or (place=="held" and held_long(state,issue,now))))
+                          defect=place=="none" or (place=="held" and held_long(state,issue,now))
+                                 or (place=="parked" and governor_out(state,issue,now))))
     shown={row["issue"] for row in found}
     from .dispatch_wait import unseated
     for key in sorted({*state.get("tasks",{}),*state.get("migrationInventory",{})},key=int):
@@ -253,7 +254,22 @@ def places(binding,state,rows,*,cap=None,now=None):
             if place=="held":
                 found.append(dict(pr=None,issue=int(key),place=place,detail=detail,position=position,
                                   defect=held_long(state,int(key),now)))
+    for key in sorted({*state.get("tasks",{}),*state.get("migrationInventory",{})},key=int):
+        # An open case the Governor has not answered for an hour is said for a Task without a pull request as well.
+        if int(key) not in shown and governor_out(state,int(key),now):
+            place,detail,position=task_place(state,int(key),cap=cap,seated=seated)
+            if place=="parked":
+                found.append(dict(pr=None,issue=int(key),place=place,detail=detail,position=position,defect=True))
     return found
+
+
+def governor_out(state,issue,now=None):
+    """Whether this issue's open Governor case has gone an hour without the Governor's provider answering: nobody
+    else is asked, so it is said as a defect."""
+    import time
+    from .dispatch_wait import record_of
+    from .stop_rulings import out_long
+    return out_long(record_of(state,issue),time.time() if now is None else now)
 
 
 def held_long(state,issue,now=None):
@@ -269,6 +285,9 @@ def line(row):
           if row["pr"] is not None else "Task #%d"%row["issue"])
     if row["defect"] and row["place"]=="held":
         return "Place defect: %s has been held for over an hour: %s"%(name,row["detail"])
+    if row["defect"] and row["place"]=="parked":
+        return ("Place defect: %s has an open Governor case and the Governor's provider has not answered for over an hour; "
+                "it is asked again every ten minutes and nobody else is asked: %s"%(name,row["detail"]))
     if row["defect"] and row["place"]=="train":
         return "Place defect: %s is a train not promoted: %s"%(name,row["detail"])
     if row["defect"]:

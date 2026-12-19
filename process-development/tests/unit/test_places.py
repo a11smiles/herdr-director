@@ -97,6 +97,24 @@ class PlaceTests(unittest.TestCase):
             self.assertEqual(places.task_place(journal(tasks={"160": gate}), 160)[1],
                              "waits for the process, not the owner: the process holds its delivery gate")
 
+    def test_an_open_governor_case_nobody_answers_for_an_hour_is_a_defect_line(self):
+        from kit.runtime import stop_rulings
+        out = lambda at: dict(stage="stop", case="stop/task/r/0", at=at, reason=stop_rulings.OUTAGE, outage=True)
+        own = dict(governor="stop", reason="it stopped, and the Governor decides how it goes on")
+        task = dict(stage="owner-decision", ownerDecision=own, governorRulings=[out(1000), out(1600), out(2200)])
+        state = journal(tasks={"160": task})
+        self.assertEqual(stop_rulings.out_since(task), 1000)
+        self.assertEqual([places.governor_out(state, 160, now) for now in (1000 + 3599, 1000 + 3600)], [False, True])
+        row = dict(pr=None, issue=160, place="parked", detail=places.task_place(state, 160)[1], position=None, defect=True)
+        self.assertEqual(places.line(row), "Place defect: Task #160 has an open Governor case and the Governor's provider has not "
+                         "answered for over an hour; it is asked again every ten minutes and nobody else is asked: waits for the "
+                         "process, not the owner: it stopped, and the Governor decides how it goes on")
+        # An answer of any kind ends the outage, and a hold for repair is no open case.
+        task["governorRulings"].append(dict(stage="stop", case="stop/task/r/0", at=2800, reason="the Governor returned no ruling"))
+        self.assertIsNone(stop_rulings.out_since(task))
+        self.assertIsNone(stop_rulings.out_since(dict(task, governorRulings=[out(1000)], ownerDecision=dict(own, defect=True))))
+        self.assertFalse(places.governor_out(state, 160, 99999))
+
     def test_a_queued_pull_request_says_why_it_has_no_team(self):
         full = places.queue_reason(journal(), route(446, 456), 2, {160, 412})
         self.assertEqual(full, "every team slot is taken (2 of 2: #160, #412)")
