@@ -46,6 +46,15 @@ def idle_closed(action):
                 and (action.get("stage") in ("plan","conformance","qa") or (isinstance(closed,dict) and closed.get("seatYielded"))))
 
 
+def resumed_past(state,issue,action):
+    """Whether the owner or the Governor resumed the Task past this turn, which had stopped it: the turn stays as it
+    settled, and the same cause takes a new one. Without this the dispatch of a resumed correction is answered with
+    the turn that stopped, nothing is sent, and the step stays owed."""
+    task=state.get("tasks",{}).get(str(issue)) or {}
+    return bool(action and action.get("status")=="settled" and action.get("disposition") in ("referred-to-owner","exhausted")
+                and action.get("id") in task.get("ownerReopened",()))
+
+
 def outage_turns(state,issue,stage):
     """Turns of this stage that ended undelivered while the worker's workspace tool was failing, or that the process
     ended because the Task had to wait on a Question."""
@@ -459,11 +468,15 @@ def reserve(state, issue, stage, cause, epoch, *, approved_correction=False, new
     identity_fields += extra
     identity=json.dumps(identity_fields,separators=(",",":"))
     action_id = hashlib.sha256(identity.encode()).hexdigest()
-    while idle_closed(state["actions"].get(action_id)):
-        # A turn ended because its worker sat idle is followed by a new turn for the same cause.
+    while True:
+        # A turn ended because its worker sat idle, or one the Task was resumed past, is followed by a new turn for
+        # the same cause. A turn that was followed once stays followed, whatever the Task records later.
+        follower=hashlib.sha256(json.dumps([*identity_fields,action_id],separators=(",",":")).encode()).hexdigest()
+        held=state["actions"].get(action_id)
+        if not (idle_closed(held) or resumed_past(state,issue,held) or (held and follower in state["actions"])):
+            break
         identity_fields.append(action_id)
-        identity=json.dumps(identity_fields,separators=(",",":"))
-        action_id = hashlib.sha256(identity.encode()).hexdigest()
+        action_id=follower
     if action_id in state["actions"]:
         return state["actions"][action_id]
     from .directions import require_released

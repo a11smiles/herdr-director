@@ -1147,11 +1147,13 @@ def lifted_refusal(area,step):
 
 
 def send_owed_dispatch(channel,area,state,lead,*,clock=time.time,observe=launch_info):
-    """Send the dispatch a lead owes once it was reminded of it and sat idle: the process admits it now, so a seat is
-    not held waiting for a lead to type it. A stage the lead performs in its own session is left to it. True when the
-    dispatch reserved a turn or its refusal stopped the Task. An answer that names no turn changed nothing: it is said
-    once and not asked for again while the step is the same, so the idle seat rule takes the seat."""
-    from .idle_worker import REMIND_AFTER,idle_since
+    """Send the dispatch a lead owes as soon as the lead is idle: a dispatch with its role named needs no judgement,
+    so the process admits it in the check where it appears and no seat is held waiting for a lead to type it. The
+    step is either the stage's own dispatch or a dispatch-role step that names its role (a gate correction, a base
+    merge, a risk verdict). A stage the lead performs in its own session is left to it. True when the dispatch
+    reserved a turn or its refusal stopped the Task. An answer that names no turn, or a turn that has already
+    settled, changed nothing: it is said once and not asked for again while the step is the same."""
+    from .idle_worker import idle_since
     issue=lead["issue"]
     if not channel.enabled() or lead["status"]!="acknowledged" or area is None or unanswered_request(area):
         return False
@@ -1159,21 +1161,25 @@ def send_owed_dispatch(channel,area,state,lead,*,clock=time.time,observe=launch_
         step=owed_step(channel,state,lead)
     except (KeyError,TypeError,ValueError):
         step=None
-    found=OWED_DISPATCH.match(step or "")
-    record=lead.get("idleReminders") or {}
-    now=int(clock())
-    if (not found or int(found.group(3))!=issue or record.get("count",0)<1
-            or record.get("step")!=hashlib.sha256(step.encode()).hexdigest()[:16] or now-record.get("at",0)<REMIND_AFTER
-            or team_status(channel,state,issue).get("selfStage")):
+    if not step:
+        return False
+    found=OWED_DISPATCH.match(step)
+    status=team_status(channel,state,issue)
+    named=status.get("nextAction") or {}
+    role=(found.group(4) if found and int(found.group(3))==issue else
+          named.get("role") if step.startswith("dispatch-role") and named.get("next")=="dispatch-role" else None)
+    if not role or status.get("selfStage"):
         return False
     if idle_since(lead,observe(lead["id"],worker_launch_parent(state,lead["id"]),channel.cfg["worktree"])) is None:
         return False
-    role=found.group(4)
+    key=hashlib.sha256(step.encode()).hexdigest()[:16]
+    record=lead.get("idleReminders") or {}
     unmoved=channel.__dict__.setdefault("owedUnmoved",{})
-    if unmoved.get(lead["id"])==record["step"]:
+    if unmoved.get(lead["id"])==key:
         return False
     packet=dict(operation="dispatch-role",issue=issue,role=role,
-                nonce=hashlib.sha256(canonical([lead["id"],"owed-dispatch",record["step"],record["at"]])).hexdigest()[:32])
+                nonce=hashlib.sha256(canonical([lead["id"],"owed-dispatch",key,
+                                                record.get("at",0) if record.get("step")==key else 0])).hexdigest()[:32])
     try:
         result=member_request(channel,area,state,lead,packet)
     except FilesHeld as held:
@@ -1200,14 +1206,14 @@ def send_owed_dispatch(channel,area,state,lead,*,clock=time.time,observe=launch_
             from .refused_handoff import stop_refused_dispatch
             print(f"Dispatch for #{issue} ({other}) that {role}'s dispatch named ({first}) was refused when the process "
                   f"sent it: {' '.join(str(error).split())[:300]}",file=sys.stderr,flush=True)
-            unmoved[lead["id"]]=record["step"]
+            unmoved[lead["id"]]=key
             return stop_refused_dispatch(channel,lead,packet,error)
         print(f"Dispatch for #{issue} ({role}) was answered with {first}: the process sent {other} instead",
               file=sys.stderr,flush=True)
         role=other
         turn=result.get("id") or result.get("receipt")
     if not turn:
-        unmoved[lead["id"]]=record["step"]
+        unmoved[lead["id"]]=key
         print(f"Dispatch for #{issue} ({role}) sent by the process was answered without a turn "
               f"({' '.join(str(result.get('next') or 'no next step').split())[:120]}): nothing changed, and its seat is "
               "judged by the idle rule",file=sys.stderr,flush=True)
@@ -1215,17 +1221,23 @@ def send_owed_dispatch(channel,area,state,lead,*,clock=time.time,observe=launch_
     from .dispatch import unstarted
     store=getattr(channel,"store",None)
     sent=(store.read()[1]["actions"].get(turn) if store else None) or result
+    if sent.get("status")=="settled" and not unstarted(sent):
+        # The answer is a turn that ended before this request: no worker was sent for it.
+        unmoved[lead["id"]]=key
+        print(f"Dispatch for #{issue} ({role}) sent by the process was answered with the turn {str(turn)[:12]}, which "
+              f"settled {sent.get('disposition')} earlier: no worker was sent and nothing changed. This is a defect in "
+              "the process, and its seat is judged by the idle rule",file=sys.stderr,flush=True)
+        return False
     if unstarted(sent):
         # The launch failed before any worker started: no turn is out, and the same request would only be answered
         # with that failed launch again. Nothing changed, so the seat is judged by the idle rule.
-        unmoved[lead["id"]]=record["step"]
+        unmoved[lead["id"]]=key
         print(f"Dispatch for #{issue} ({role}) that the process sent for its idle lead was not launched "
               f"({' '.join(str(sent.get('launchError') or 'the launch failed before the worker started').split())[:200]}): "
               "no turn is out, and its seat is judged by the idle rule",file=sys.stderr,flush=True)
         return False
     unmoved.pop(lead["id"],None)
-    print(f"Dispatch for #{issue} ({role}) sent by the process after its lead was reminded and did not send it: "
-          f"{str(turn)[:12]}",file=sys.stderr,flush=True)
+    print(f"Dispatch for #{issue} ({role}) sent by the process for its idle lead: {str(turn)[:12]}",file=sys.stderr,flush=True)
     return True
 
 

@@ -802,3 +802,46 @@ class SessionThatWouldNotClose(unittest.TestCase):
         self.assertEqual((len(kills), kills[0]), (3, ["hc", "kill", "t9"]))
         self.assertTrue(store.state["actions"][key]["idleClosed"])
 
+
+
+def dispatch_development(state, issue=31):
+    """The development dispatch as the broker authorizes it, for a lead or for the process."""
+    from kit.runtime.workflow import authorize_stage
+    return authorize_stage(state, issue, "development", 1)
+
+
+class CorrectionResumedAfterItsDeveloperReferredIt(unittest.TestCase):
+    """Task #339 as it stood: a gate correction its developer referred, the Governor's ruling to resume it, and the
+    same correction owed again. Its lead dispatched development twice and was answered with the turn that had
+    stopped; nobody was sent and the seat went after fifteen idle minutes."""
+
+    def test_the_dispatch_of_the_resumed_correction_sends_a_developer_and_is_one_turn_however_often_it_is_asked(self):
+        from kit.runtime import owner_stop
+        from kit.runtime.dispatch import acknowledge, new_state
+        from kit.runtime.workflow import finish_stage
+        from test_owner_stop import HEAD, delivered
+        state = new_state("project")
+        state["epoch"] = 1
+        task = delivered(state)
+        digest = "d" * 64
+        task.update(stage="development", correction=digest, gateCorrection=dict(digest=digest, head=HEAD), active=None)
+        stopped = dispatch_development(state)
+        acknowledge(state, stopped["id"], 1, "t2")
+        finish_stage(state, 31, stopped["id"], 1, "referred-to-owner")
+        owner_stop.forward_or_park(state, 31, task, 100)
+        owner_stop.resume(state, 31, task, grant=1)
+        self.assertEqual((task["stage"], task["correction"], task["ownerReopened"]), ("development", digest, [stopped["id"]]))
+        # Passes with nobody acting but the dispatch the step names: the lead's, or the process's for an idle lead.
+        sent = [dispatch_development(state) for _ in range(3)]
+        self.assertEqual(len({turn["id"] for turn in sent}), 1)
+        self.assertNotEqual(sent[0]["id"], stopped["id"])
+        self.assertEqual((sent[0]["status"], sent[0]["cause"], sent[0]["ordinal"], task["active"]),
+                         ("reserved", "correction/" + digest, stopped["ordinal"] + 1, sent[0]["id"]))
+        self.assertEqual((stopped["status"], stopped["disposition"]), ("settled", "referred-to-owner"))
+        # Referred again and resumed again, it takes one more turn: each resume is followed by exactly one.
+        acknowledge(state, sent[0]["id"], 1, "t3")
+        finish_stage(state, 31, sent[0]["id"], 1, "referred-to-owner")
+        owner_stop.forward_or_park(state, 31, task, 200)
+        owner_stop.resume(state, 31, task, grant=1)
+        third = dispatch_development(state)
+        self.assertEqual((third["status"], third["id"] in (stopped["id"], sent[0]["id"])), ("reserved", False))

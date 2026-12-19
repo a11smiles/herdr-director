@@ -41,7 +41,7 @@ class OwedDispatchTests(unittest.TestCase):
             return issue_team.send_owed_dispatch(self.channel, self.area, self.state, self.lead, clock=lambda: now,
                                                  observe=lambda *a: info)
 
-    def test_a_dispatch_its_reminded_idle_lead_did_not_send_is_sent_by_the_process(self):
+    def test_a_dispatch_its_idle_lead_did_not_send_is_sent_by_the_process(self):
         self.assertTrue(self.send())
         self.assertEqual([(p["operation"], p["issue"], p["role"]) for p in self.asked], [("dispatch-role", 7, "plan-reviewer")])
         with self.subTest("an answer that names no turn is not a sent dispatch and is not asked for every minute"):
@@ -66,18 +66,36 @@ class OwedDispatchTests(unittest.TestCase):
             self.assertEqual([p["role"] for p in self.asked], ["qa-analyst", "developer"])
             self.assertNotEqual(self.asked[0]["nonce"], self.asked[1]["nonce"])
 
-    def test_the_lead_keeps_the_step_until_it_was_reminded_and_sat_idle_and_keeps_its_own_stage(self):
+    def test_a_working_lead_its_own_stage_and_a_step_that_needs_its_judgement_are_left_to_the_lead(self):
         working = dict(IDLE, status=dict(state="working"))
-        self.assertFalse(self.send(now=9_100))
         self.assertFalse(self.send(info=working))
         self.assertFalse(self.send(status=dict(selfStage=True)))
         self.assertFalse(self.send(step="resolve-refused-handoff: the process refused the handoff"))
-        self.lead["idleReminders"] = dict(step=KEY, count=0, at=0)
-        self.assertFalse(self.send())
+        self.assertFalse(self.send(step="dispatch-role: decide it", status=dict(selfStage=False, nextAction=dict(next="dispatch-role"))),
+                         "a dispatch-role step that names no role is not the process's to send")
         (self.area / "outbox/request-n1").write_text("{}")
-        self.lead["idleReminders"] = dict(step=KEY, count=1, at=9_000)
         self.assertFalse(self.send())
         self.assertEqual(self.asked, [])
+        (self.area / "outbox/request-n1").unlink()
+        with self.subTest("a dispatch with its role named is sent when it appears: no reminder comes first"):
+            self.lead.pop("idleReminders")
+            self.assertTrue(self.send(now=9_001))
+            self.assertEqual([p["role"] for p in self.asked], ["plan-reviewer"])
+        with self.subTest("the step a gate correction, a base merge or a risk verdict gives its lead names its role too"):
+            self.asked.clear()
+            gate = dict(next="dispatch-role", issue=7, role="developer", reason="the pull request's delivery gates failed")
+            step = "dispatch-role: the pull request's delivery gates failed on the published head: 3 unresolved review comments"
+            self.assertTrue(self.send(step=step, status=dict(selfStage=False, nextAction=gate)))
+            self.assertEqual([(p["operation"], p["issue"], p["role"]) for p in self.asked], [("dispatch-role", 7, "developer")])
+        with self.subTest("an answer that is a turn settled earlier sent nobody: it is no sent dispatch and is said once"):
+            self.asked.clear()
+            old = dict(id="oldturn00000000", status="settled", disposition="referred-to-owner", settledAt=5)
+            with patch("sys.stderr") as said:
+                self.assertFalse(self.send(result=old))
+                self.assertFalse(self.send(result=old))
+            self.assertEqual(len(self.asked), 1)
+            self.assertEqual(sum("settled referred-to-owner earlier: no worker was sent" in call.args[0]
+                                 for call in said.write.call_args_list), 1)
 
     def test_a_refusal_of_the_dispatch_the_process_sent_goes_to_the_stop(self):
         stopped = []
