@@ -358,6 +358,36 @@ def lines_of(rows):
 
 
 
+def file_deadlocks(state, binding):
+    """The pairs (older, newer) of queued dispatches that wait on each other: the older is refused for the claim of
+    the newer, and the newer for the older's place in the queue. Neither wait can end, so there must be none."""
+    from kit.runtime.admission import FilesHeld, check_files, file_waits
+    held = {}
+    for issue, wait in file_waits(state):
+        try:
+            check_files(binding, state, issue, wait["files"])
+        except FilesHeld as error:
+            named = [int(part.split()[0].rstrip(",")) for part in str(error).split("task #")[1:]]
+            held[issue] = named[0] if named else None
+    order = [issue for issue, _ in file_waits(state)]
+    return [(first, second) for first, second in held.items()
+            if held.get(second) == first and order.index(first) < order.index(second)]
+
+
+def two_waiters():
+    """Two Tasks at development with approved plans and no turn out. The newer one's claim covers a file the older
+    one asked for first: the state recorded for #361 and #433."""
+    lead = lambda key, issue: dict(id=key, issue=issue, stage="issue-team", epoch=1, status="acknowledged", terminal="t" + key)
+    claim = lambda files: dict(policy="launch-rules", hotFiles=[], writeFiles=files)
+    return dict(project="o/r", epoch=1, owner=dict(machine="m", terminal="t0"), stages={}, landedTasks={},
+                actions=dict(a=lead("a", 361), b=lead("b", 433)), issueTeams={"361": "a", "433": "b"},
+                tasks={"361": dict(stage="development", launchAdmission=claim([])),
+                       "433": dict(stage="development", launchAdmission=claim(["infra/main.tf", "infra/README.md"]))},
+                fileWaits={"361": dict(lead="a", role="developer", files=["infra/README.md"], since=10, reason="write scope overlaps task #433"),
+                           "433": dict(lead="b", role="developer", files=["infra/main.tf", "infra/README.md"], since=20,
+                                       reason="write scope is next for task #361, which has waited for it longer")})
+
+
 ISSUES = {"task-refinement-scope-refused.json": 432, "task-resting-after-yield.json": 432, "adopted-failed-check.json": 413,
           "adopted-qa-spent.json": 446, "adopted-scope-referral.json": 451}
 

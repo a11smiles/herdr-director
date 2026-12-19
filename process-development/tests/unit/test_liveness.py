@@ -51,5 +51,19 @@ class ForcedRefusals(unittest.TestCase):
                     self.assertEqual(result["place"], "held")
 
 
+class FileQueue(unittest.TestCase):
+    def test_two_queued_dispatches_never_wait_on_each_other(self):
+        import tempfile
+        from unittest.mock import patch
+        from kit.runtime import admission
+        from liveness_world import file_deadlocks, two_waiters
+        with tempfile.TemporaryDirectory() as root:
+            binding, state = dict(root=root, project={}), two_waiters()
+            self.assertEqual(file_deadlocks(state, binding), [])
+            # Without the rule that an idle claim behind an older waiter does not block it, this state is the deadlock.
+            with patch.object(admission, "behind", return_value=False):
+                self.assertEqual(file_deadlocks(state, binding), [(361, 433)])
+
+
 if __name__ == "__main__":
     unittest.main()
