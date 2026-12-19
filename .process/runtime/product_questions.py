@@ -88,7 +88,14 @@ def open_question(cfg,store,binding,identity,proposal,enabled,*,read=query,prepa
         raise Refused("Question fields differ from the submitted question or its parent's placement")
     parent=spec["parent"]
     identity_key=hashlib.sha256(canonical([parent,spec["title"],spec["body"]])).hexdigest()
+    def checked():
+        placement(binding,spec)
+        return prepare(binding,parent,spec,kind="Question",parent_kind=kind)
     with requirement_lock(cfg,parent):
+        # The placement check and the tracker read take seconds and depend on nothing in the journal. They are done
+        # once, before the journal is read for the reservation: done between that read and the write, a busy
+        # journal moved on during every one of them and the filing never got its reservation in.
+        inputs=None if identity_key in state.get("filedProductQuestions",{}) else checked()
         for _ in range(8):
             tip,state=owned_state(cfg,store,binding,enabled)
             receipts=state.setdefault("filedProductQuestions",{})
@@ -109,8 +116,7 @@ def open_question(cfg,store,binding,identity,proposal,enabled,*,read=query,prepa
                     return record
                 except Conflict:
                     continue
-            placement(binding,spec)
-            author,fields=prepare(binding,parent,spec,kind="Question",parent_kind=kind)
+            author,fields=inputs=inputs or checked()
             record=dict(token=secrets.token_hex(24),author=author)
             receipts[identity_key]=record
             try:
