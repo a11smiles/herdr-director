@@ -99,8 +99,12 @@ class RouteTests(unittest.TestCase):
         for report in (dict(reason="the check is flaky"), {}):
             self.assertFalse(self.reopened(report)[0])
         ruled = journal()
-        ruled["migrationInventory"]["451"]["governorRulings"] = [dict(stage="stop", case="c", scopeCase=HEAD)]
+        # The same files had their decision: no second case. Other files than those decided are a new one.
+        ruled["migrationInventory"]["451"]["governorRulings"] = [dict(stage="stop", case="c", scopeCase=HEAD, choice="dismiss-as-debt",
+                                                                      scopeFiles=sorted(API))]
         self.assertFalse(referral.reopen({}, Store(ruled), ruled, lambda: True, read=said(**SCOPE), out=log.append))
+        other = dict(SCOPE, requestedScope=[*API, "apps/api/src/services/ports.ts"])
+        self.assertTrue(referral.reopen({}, Store(ruled), ruled, lambda: True, read=said(**other), out=log.append))
 
     def test_the_case_offers_the_scope_first_says_no_turn_can_obey_and_offers_no_more_turns(self):
         _, store, _ = self.reopened()
@@ -120,7 +124,8 @@ class RouteTests(unittest.TestCase):
         self.assertEqual(review_repair.granted_files(store.state, 451), API)
         self.assertEqual(entry["governorBinding"]["statement"], "Needed.")
         referral.grant(entry, ["x/y.ts"], "c2", 70)
-        with self.assertRaisesRegex(Refused, "already widened 2 times"):
+        referral.grant(entry, ["x/w.ts"], "c2b", 75)
+        with self.assertRaisesRegex(Refused, "already widened 3 times"):
             referral.grant(entry, ["x/z.ts"], "c3", 80)
         self.assertIsNone(referral.scope_referral({}, store.state, 451, entry, read=said(**SCOPE)))
         debt = referral.debt_report(451, 461, dict(files=API, finding="The server writes late.", reason="Needs a guard."), "Deliver the client part.")

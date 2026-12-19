@@ -1557,3 +1557,139 @@ class ReceiptOfAFinishedRepair(unittest.TestCase):
             heads = iter(["a" * 40, "c" * 40])
             with self.assertRaisesRegex(Refused, "readback"):
                 review_repair.publish_repair(binding, action, lambda b, i: dict(pulls=[row(next(heads))]), lambda *a: None, wait=lambda s: None)
+
+
+class ScopeAGovernorGrantedAnExistingPullRequest(unittest.TestCase):
+    """Task #451 (existing PR #461) as it stood: the Governor granted its repair five files of the API and the
+    contracts. The pull request was measured again, its record was written afresh without the grant, and the next two
+    developers were held to apps/mobile, referred the same files and met a stop no ruling was left for."""
+
+    GRANTED = ["apps/api/src/services/push.ts", "packages/contracts/src/bodies.ts"]
+    CFG = dict(project="o/r")
+
+    def setUp(self):
+        import json
+        import test_referral
+        from kit.runtime import referral, stop_rulings
+        self.state = test_referral.journal()
+        self.store = test_referral.Store(self.state)
+        self.asked = {"dev8": dict(test_referral.SCOPE)}
+        self.read = lambda cfg, action: self.asked.get(action)
+        patcher = unittest.mock.patch.object(referral, "written", self.read)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        write = lambda store, snapshot, enabled, key, entry, change: change(self.store.state, self.store.state["migrationInventory"][key]) or True
+        referral.reopen({}, self.store, self.state, lambda: True, write=write, clock=lambda: 50, read=self.read, out=lambda text: None)
+        entry = self.store.state["migrationInventory"]["451"]
+        packet = stop_rulings.case(dict(project="o/r"), self.store.state, 451, entry, entry["ownerDecision"], entry=True,
+                                   words=lambda *a: None, load=lambda *a: None, thread=lambda *a, **k: None)
+        self.row = stop_rulings.apply_entry(dict(project="o/r"), self.store, 3, 451, packet,
+                                            dict(route="implement", choice="grant-plan-scope", criterion="c", closure="Needed."), 60)
+
+    def later_turn(self, ident, at, files):
+        state = self.store.state
+        state["actions"][ident] = dict(id=ident, issue=451, stage="development", status="settled", disposition="referred-to-owner",
+                                       repairPr=461, inputHead="4e9ed416", epoch=3, approvedRepairFiles=["apps/mobile"], reservedAt=at)
+        state["stages"]["451/development"].append(ident)
+        self.asked[ident] = {"class": "scope", "files": files, "reason": "Needs the server."}
+
+    def test_the_grant_stays_with_the_pull_request_when_it_is_measured_again(self):
+        from kit.runtime import review_repair
+        from kit.runtime.scope_intake import carry_history
+        entry = self.store.state["migrationInventory"]["451"]
+        self.assertEqual((self.row["files"], review_repair.granted_files(self.store.state, 451)), (self.GRANTED, self.GRANTED))
+        afresh = dict(pr=461, head="4e9ed416")
+        carry_history(afresh, entry, dict(next="plan-only"), None, self.store.state, 451)
+        self.store.state["migrationInventory"]["451"] = afresh
+        self.assertEqual(review_repair.granted_files(self.store.state, 451), self.GRANTED)
+
+    def test_a_grant_the_record_lost_is_put_back_and_turns_issued_without_it_are_corrected_in_the_pass(self):
+        from kit.runtime import dispatch, owner_park, referral, review_repair
+        state = self.store.state
+        entry = state["migrationInventory"]["451"]
+        # As it stood: the record written afresh had the ruling and not its files.
+        entry.pop("scopeGrants")
+        entry["governorRulings"][-1].pop("files")
+        entry["next"] = "resume-existing-pr"
+        self.later_turn("dev9", 100, [self.GRANTED[0], "apps/api/src/services/ports.ts"])
+        self.later_turn("dev10", 200, [*self.GRANTED, "apps/api/src/adapters/local.ts"])
+        entry["ownerDecision"] = dict(pr=461, head="4e9ed416", stage="development", governor="stop", defect=True,
+                                      stopped=owner_park.REFERRED, reason=owner_park.REFERRED + ", and the Governor's own turns are used up")
+        heard = __import__("io").StringIO()
+        with contextlib.redirect_stderr(heard):
+            self.assertTrue(owner_park.park_exhausted(self.CFG, self.store, dict(slug="o/r", root="."), self.store.read()[1], lambda: True,
+                                                      post=unittest.mock.Mock(), head=unittest.mock.Mock(), clock=lambda: 300))
+        entry = self.store.state["migrationInventory"]["451"]
+        self.assertEqual(review_repair.granted_files(self.store.state, 451), sorted(self.GRANTED))
+        self.assertEqual(("ownerDecision" in entry, entry["ruledReferral"], entry["slotWait"]), (False, "dev10", 300),
+                         "the stop ends and the referral no longer closes the head")
+        self.assertEqual([self.store.state["actions"][key].get("scopeWithheld") for key in ("dev9", "dev10")], [True, True],
+                         "neither turn is counted (dispatch.outage_turns leaves such a turn out)")
+        self.assertFalse(owner_park.referred(self.store.state, 451, entry, "development"))
+        self.assertEqual(len(entry["governorRulings"]), 1, "no Governor turn is spent")
+        for words in ("put back after its record was written without them", "2 development turn(s) were issued without them",
+                      "No Governor turn is spent"):
+            self.assertIn(words, heard.getvalue())
+        # The turn the ruling itself decided, issued before the grant, is not one of them; and it is done once.
+        self.assertNotIn("scopeWithheld", self.store.state["actions"]["dev8"])
+        self.assertEqual(referral.correct_withheld(self.CFG, self.store.state, 451, entry, 400), ([], []))
+
+    def test_a_turn_that_had_the_granted_files_and_asks_for_others_is_a_decision_and_not_a_fault(self):
+        from kit.runtime import referral
+        entry = self.store.state["migrationInventory"]["451"]
+        self.later_turn("dev9", 100, ["apps/api/src/services/ports.ts"])
+        self.store.state["actions"]["dev9"]["approvedRepairFiles"] = ["apps/mobile", *self.GRANTED]
+        self.assertEqual(referral.withheld(self.CFG, self.store.state, 451, entry), [])
+        self.assertEqual(referral.correct_withheld(self.CFG, self.store.state, 451, entry, 400), ([], []))
+
+    def test_other_files_get_their_own_case_the_same_files_are_refused_and_the_fourth_decision_is_the_owners(self):
+        from kit.runtime import referral, stop_rulings
+        from kit.runtime.dispatch import Refused
+        state = self.store.state
+        entry = state["migrationInventory"]["451"]
+        self.assertEqual(entry["governorRulings"][-1]["scopeFiles"], sorted(self.GRANTED))
+        # A developer that had the granted files asks for others on the same head: a new scope decision.
+        more = ["apps/api/src/services/ports.ts", "packages/contracts/src/routeSchemas.ts"]
+        self.later_turn("dev9", 100, more)
+        state["actions"]["dev9"]["approvedRepairFiles"] = ["apps/mobile", *self.GRANTED]
+        self.assertEqual(referral.scope_referral(self.CFG, state, 451, entry)["files"], more)
+        entry["ownerDecision"] = dict(pr=461, head="4e9ed416", stage="development", governor="stop", stopped="it referred", reason="r")
+        packet = stop_rulings.case(self.CFG, state, 451, entry, entry["ownerDecision"], entry=True,
+                                   words=lambda *a: None, load=lambda *a: None, thread=lambda *a, **k: None)
+        self.assertEqual((packet["options"][0], json_of(packet)["scopeRequest"]["files"]), ("grant-plan-scope", more))
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        row = stop_rulings.apply_entry(dict(self.CFG, witness=folder.name + "/head"), self.store, 3, 451, packet,
+                                       dict(route="implement", choice="dismiss-as-debt", criterion="c", closure="The port stays as it is."),
+                                       120, debt=dict(title="t", observed="o"))
+        self.assertEqual((row["choice"], row["scopeFiles"]), ("dismiss-as-debt", sorted(more)))
+        state = self.store.state
+        entry = state["migrationInventory"]["451"]
+        # The same set again: no second case, and the developer's referral is refused with the decision.
+        self.later_turn("dev10", 200, list(reversed(more)))
+        turn = state["actions"]["dev10"]
+        turn.update(approvedRepairFiles=["apps/mobile", *self.GRANTED], status="acknowledged", disposition=None)
+        self.assertIsNone(referral.scope_referral(self.CFG, state, 451, entry))
+        with self.assertRaisesRegex(Refused, "already decided for this pull request.*The port stays as it is"):
+            referral.already_decided(self.CFG, state, turn, dict(target="referred-to-owner"))
+        referral.already_decided(self.CFG, state, turn, dict(target="approved"))
+        # Three decisions were made: a further set is put to the owner and the Governor is not asked.
+        entry["governorRulings"].append(dict(stage="stop", case="c3", scopeCase="4e9ed416", choice="dismiss-as-debt", scopeFiles=["x/y.ts"]))
+        self.assertTrue(referral.bound_reached(entry))
+        turn.update(status="settled", disposition="referred-to-owner")
+        self.asked["dev10"] = {"class": "scope", "files": ["apps/api/src/adapters/local.ts"], "reason": "The local hub."}
+        entry["ownerDecision"] = dict(pr=461, head="4e9ed416", stage="development", governor="stop", stopped="it referred", reason="r", at=300)
+        asked, evaluate = [], unittest.mock.Mock()
+        with unittest.mock.patch.object(referral, "ask_owner", lambda cfg, store, state, issue, packet, result: asked.append(result) or True), \
+                unittest.mock.patch.object(stop_rulings, "ruling_target", lambda cfg: None), \
+                unittest.mock.patch.object(stop_rulings, "decide") as decide:
+            stop_rulings.rule(dict(self.CFG, machine="m"), self.store, None, evaluate=evaluate, clock=lambda: 400, binding=dict(slug="o/r"),
+                              thread=lambda *a, **k: None)
+        decide.assert_not_called()
+        self.assertEqual(asked, [dict(route="owner", reason="3 scope decisions were already made for this pull request")])
+
+
+def json_of(packet):
+    import json
+    return json.loads(packet["evidence"])
+
