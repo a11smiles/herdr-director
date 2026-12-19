@@ -64,6 +64,25 @@ class LeadReminderTests(unittest.TestCase):
             state["tasks"] = {}
             self.assertIsNone(owed())
 
+    def test_a_step_that_appears_for_an_idle_lead_that_had_none_is_told_at_once(self):
+        # As it stood for #413: seated before its completion was measured, its lead stopped with no step named.
+        owed, self.status = self.status, dict(stage="verify-task-completion", role=None, nextAction=None)
+        self.now = 9_000 + 30
+        self.assertFalse(self.remind())
+        self.status = owed
+        self.now += 60
+        self.assertTrue(self.remind())
+        self.assertIn("waits on you: dispatch completion with process-director dispatch-role 7 architect", self.sent[0][1])
+        # It is one of the two reminders of that step: the next comes at the idle interval, as before.
+        self.assertFalse(self.remind())
+        self.assertEqual(self.store.state["actions"]["lead"]["idleReminders"]["count"], 1)
+        # A lead that is working is not interrupted with it.
+        self.setUp()
+        self.status = dict(stage="verify-task-completion", role=None, nextAction=None)
+        self.assertFalse(self.remind())
+        self.status, self.idle = owed, dict(self.idle, status=dict(state="working"))
+        self.assertFalse(self.remind())
+
     def test_an_idle_lead_is_reminded_twice_for_a_step_and_again_for_the_next_step(self):
         self.now = 9_000 + REMIND_AFTER - 1
         self.assertFalse(self.remind())

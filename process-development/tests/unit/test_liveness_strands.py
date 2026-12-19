@@ -130,6 +130,27 @@ class RequirementReviewOfANewWrittenState(unittest.TestCase):
         results, sent = self.passes(1)
         self.assertEqual(([found["next"] for found in results], len(sent)), (["await-requirement-review"], 1))
 
+    def test_a_stored_review_that_no_longer_verifies_is_followed_by_one_fresh_review_of_the_present_state(self):
+        # The last review names a prerequisite the Requirement never held: the ready-check has no step for anyone.
+        proof = dict(consumer=601, producer=619, needs="Implement.", delivers="Implement.", input="paths.json",
+                     source=dict(path="read.py", blob="b" * 40, quote='load("paths.json")'))
+        digest = self.observe()["digest"]
+        self.seed("a6", digest, 6, assessment=self.report(digest, prerequisites=[proof]))
+        with unittest.mock.patch("sys.stderr") as said:
+            results, sent = self.passes()
+        self.assertEqual(([found["next"] for found in results], len(sent)), (["await-requirement-review"] * 3, 1))
+        lines = [call.args[0] for call in said.write.call_args_list if "no longer verifies" in call.args[0]]
+        self.assertEqual(len(lines), 1)
+        self.assertIn("#601 has no native dependency on #619", lines[0])
+        self.assertIn("a fresh review of its present state is sent, " + sent[0][:12], lines[0])
+        # Its answer is taken as any review's; five of one state, the stored one among them, end them for the owner.
+        for turn in range(5):
+            self.store.state["actions"][sent[-1]].update(status="settled", disposition="approved",
+                                                         assessment=self.report(digest, prerequisites=[proof]))
+            results, again = self.passes(1)
+            sent += again
+        self.assertEqual((results[0]["next"], len(sent)), ("resolve-requirement-review", 4))
+
     def test_five_reviews_of_the_present_text_without_a_verdict_end_them_and_ask_the_owner_once(self):
         digest = self.observe()["digest"]
         for turn in range(1, 6):
