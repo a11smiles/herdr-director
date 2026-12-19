@@ -8,6 +8,7 @@ import { S, cfg, sessionList, requests, allItems, ctxOf, statusColor, machineNam
 import { serversOn, statusOf } from "../lib/inference.js";
 import { go, openSession, setPick } from "../lib/nav.js";
 import { sameStatus, statusIn } from "../lib/status.js";
+import { awaitingQuestions } from "../lib/questions.js";
 
 const GiB = 1024 ** 3;
 
@@ -100,8 +101,8 @@ export const dashboard = {
     const ss = workSessions(), ag = agents(), reqs = requests();
     const count = (st) => ss.filter((s) => s.status === st).length;
     const ms = machines();
-    const qt = cfg().types.question, qs = cfg().statuses.question;
-    const openQ = allItems().filter((it) => it.type === qt && it.state === "OPEN" && !sameStatus(it.status, qs.resolved));
+    const qs = cfg().statuses.question;
+    const askedQ = awaitingQuestions(allItems(), cfg());
 
     const tiles = h_flex().gap(12).flex_wrap()
       .child(tile("t-sessions", "Sessions", ss.length, h_flex().gap(10).flex_wrap().text_size(12).text_color(t.muted)
@@ -138,7 +139,6 @@ export const dashboard = {
     // iteration first, oldest question first within it, then those in no iteration. Filling
     // the 15 in that order means an iteration with more than 15 shows only its first 15.
     const QCAP = 15;
-    const askedQ = openQ.filter((q) => sameStatus(q.status, qs.asked));
     const iterStart = (q) => (q.iteration ? dateOnly(q.iteration.startDate) || 0 : Infinity);
     const shownQ = [...askedQ].sort((a, b) => iterStart(a) - iterStart(b) || (a.iteration?.title ?? "").localeCompare(b.iteration?.title ?? "")
       || a.createdAt - b.createdAt || a.number - b.number).slice(0, QCAP);

@@ -19,12 +19,13 @@ import { refreshInference } from "./inference.js";
 import { roiTick } from "./roi.js";
 import { complianceTick } from "./compliance-state.js";
 import { createSync, mergedSince, dependencyEdges } from "./ghsync.js";
-import { optionNamed } from "./status.js";
+import { optionNamed, sameStatus } from "./status.js";
+import { isAwaiting, compactComments, threadsQuery } from "./questions.js";
 
 export const S = {
   config: null, configText: null, configError: null,
   projects: {}, projectErrors: {}, deps: {}, depErrors: {}, repoIssues: {}, mergedPRs: {},
-  repoOf: {}, prs: {}, typeColors: {}, specs: {}, ctx: {}, usage: [], machineStats: {}, snapshots: {},
+  repoOf: {}, prs: {}, typeColors: {}, specs: {}, threads: {}, ctx: {}, usage: [], machineStats: {}, snapshots: {},
   last: {}, busy: {}, rev: 0,
 };
 
@@ -726,6 +727,7 @@ async function githubWork() {
       const key = projectKey(p);
       try { S.projects[key] = await fetchProject(p, S.projects[key]); S.projectErrors[key] = null; await snapshot(key); await saveProjectCache(key); }
       catch (e) { S.projectErrors[key] = String(e?.message ?? e); }
+      await syncThreads(S.projects[key]).catch(() => {}); // the conversations are best effort: a failure keeps the last
       deriveRepoViews(p.repo, synced[p.repo]?.error);
       bump();
     }
@@ -816,6 +818,36 @@ export async function setStatus(item, name) {
 export async function answerQuestion(item, text) {
   await gh(["issue", "comment", String(item.number), "-R", item.repo, "--body", text]);
   await setStatus(item, cfg().statuses.question.answered);
+}
+
+// ---------- question conversations: the last comments of each Question waiting on someone ----------
+// Only Questions that are open and Asked or Answered are read; one aliased GraphQL request per THREAD_BATCH of
+// them, and only those whose issue changed (its updatedAt moved) since the last read, so a quiet project costs no
+// request. Kept in memory only (a few KB: id, author, time and text of at most 12 comments each); a restart reads
+// them again with the first sync. refreshSeconds.github (120 s) paces it, as it does the project items.
+const THREAD_BATCH = 10;
+export const threadOf = (repo, number) => S.threads[`${repo}#${number}`] ?? null;
+
+/** Reads the conversations of `only` (default: every open Asked or Answered Question of the project) that are
+ *  missing or older than their issue. */
+export async function syncThreads(proj, only = null) {
+  const c = cfg(), q = c.statuses.question;
+  const wanted = (proj?.items ?? []).filter((it) => it.type === c.types.question && it.state === "OPEN" && (isAwaiting(it, c) || sameStatus(it.status, q.answered)));
+  const keys = new Set(wanted.map((it) => `${it.repo}#${it.number}`));
+  for (const k of Object.keys(S.threads)) if (k.split("#")[0] === proj?.repoName && !keys.has(k)) delete S.threads[k];
+  const due = (only ?? wanted).filter((it) => only || S.threads[`${it.repo}#${it.number}`]?.updatedAt !== it.updatedAt);
+  let changed = false;
+  for (let i = 0; i < due.length; i += THREAD_BATCH) {
+    const batch = due.slice(i, i + THREAD_BATCH);
+    const data = await graphql(threadsQuery(batch));
+    batch.forEach((it, j) => {
+      const issue = data?.[`t${j}`]?.issue;
+      if (!issue) return;
+      S.threads[`${it.repo}#${it.number}`] = { updatedAt: Date.parse(issue.updatedAt) || it.updatedAt, comments: compactComments(issue.comments?.nodes) };
+      changed = true;
+    });
+  }
+  if (changed) bump();
 }
 
 export async function commentIssue(repo, number, text) {

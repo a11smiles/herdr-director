@@ -484,6 +484,31 @@ s1.f.acct0.set_value("Bad line"); try { s1.collect(); console.log("FAIL bad lice
   delete globalThis.__machines;
   delete globalThis.__exec;
 }
+// Questions page: a Question with a follow-up after the owner's answer (selected, so its conversation draws) beside
+// one answered after its follow-up; the left panel and the rail badge count the same Questions.
+{
+  const { questions } = await import(new URL("../../mods/director/views/questions.js", import.meta.url).href);
+  const { nav } = await import(new URL("../../mods/director/views/nav.js", import.meta.url).href);
+  const { rail } = await import(new URL("../../mods/director/views/chrome.js", import.meta.url).href);
+  const navMod = await import(new URL("../../mods/director/lib/nav.js", import.meta.url).href);
+  setCfg({ repos: [], projects: [{ repo: "o/app", project: { owner: "o", number: 1 } }], types: { question: "Question", bug: "Bug" },
+    statuses: { question: { asked: "Asked", answered: "Answered", resolved: "Resolved" }, work: ["Complete"] } });
+  const q = (number, status) => ({ repo: "o/app", number, itemId: `i${number}`, type: "Question", status, state: "OPEN", title: `Q${number}`, createdAt: now, updatedAt: 5 });
+  store.S.projects = { "o/1": { repoName: "o/app", items: [q(1, "Asked"), q(2, "Asked"), q(3, "Answered")], status: { id: "s", options: [] } } };
+  const mark = "<!-- process-question-review:x -->\n";
+  store.S.threads = {
+    "o/app#1": { updatedAt: 5, comments: [{ id: "a", author: "me", at: now - 3e5, body: "Option A" }, { id: "b", author: "me", at: now - 1e5, body: mark + "Follow-up: which identity?" }] },
+    "o/app#2": { updatedAt: 5, comments: [{ id: "c", author: "me", at: now - 3e5, body: mark + "Follow-up" }, { id: "d", author: "me", at: now - 1e5, body: "Answered it" }] },
+  };
+  store.S.specs = { "o/app#1": { body: "Original", at: Date.now() }, "o/app#2": { body: "Original", at: Date.now() } };
+  navMod.setPick("q.filter", "open"); navMod.setPick("q.project", "all"); navMod.setPick("q.sel", "o/app#1");
+  render(questions, "questions: a follow-up is the current question");
+  navMod.setPick("q.sel", "o/app#2");
+  render(questions, "questions: answered after its follow-up");
+  navMod.go("questions");
+  render(nav, "questions left panel");
+  render(rail, "rail with the awaiting count");
+}
 await new Promise((r) => setTimeout(r, 50));
 console.log("\n" + renders + " renders, " + failures + " failures");
 process.exit(failures ? 1 : 0);

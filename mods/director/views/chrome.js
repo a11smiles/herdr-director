@@ -7,9 +7,9 @@ import { S, requests, allItems, cfg, workSessions, forceGithubSync } from "../li
 import { VIEWS, currentView, go } from "../lib/nav.js";
 import { jumpResults, JUMP_MIN } from "../lib/jump.js";
 import { failures } from "../lib/automations.js";
-import { sameStatus } from "../lib/status.js";
+import { awaitingCount } from "../lib/questions.js";
 
-const askedCount = () => allItems().filter((it) => it.type === cfg().types.question && sameStatus(it.status, cfg().statuses.question.asked)).length;
+const askedCount = () => awaitingCount(allItems(), cfg());
 
 export const rail = {
   render() {

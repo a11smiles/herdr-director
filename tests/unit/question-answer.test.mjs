@@ -26,6 +26,7 @@ test("external question selection preserves separate drafts without allocating t
   async function select(repo) {
     const key = repo + "#7";
     setPick("q.sel", key);
+    setPick("q.filter", S.projects[repo].items[0].status === "Answered" ? "Answered" : "open"); // an answered Question leaves "Awaiting you"
     S.specs[key] = { loading: true };
     let field;
     const tasks = [];
