@@ -20,6 +20,7 @@ VERIFIED,NOT_MET="Verified: criteria met","Not met"
 PREFIX="owner-verify/"
 MARK="<!-- process-owner-verify receipt=%s -->"
 REASON="verify by hand: its approved plan changes no repository file"
+DELIVERED="verify by hand: its team delivered no change, so there is no pull request to open"
 DRAFT_NOTE=(" When no criterion can be met or checked by a change to a repository file or by a worker without network "
             "access, write `No repository change: <reason>` as the only line of ## Scope instead of paths. Such a plan "
             "carries a process-probes block (worker.md) whose entry and actions are the exact commands the product owner "
@@ -135,6 +136,38 @@ def park(state,action,now):
     return True
 
 
+def empty_delivery(state,issue,task):
+    """The head a Task's team handed off for publication when it is the commit the Task's branch started from, or
+    None. Such a delivery holds no commit: the work was already on the default branch, the team approved it as it
+    stands, and the host opens no pull request for it."""
+    began=(task.get("started") or {}).get("head")
+    handed=(state.get("actions",{}).get(task.get("prReceipt")) or {})
+    if (task.get("stage")!="publish-task-pr" or task.get("active") or task.get("publication") or not began
+            or handed.get("stage")!="completion" or handed.get("disposition")!="approved"):
+        return None
+    return began if handed.get("inputHead")==began else None
+
+
+def park_delivered(state,issue,now):
+    """Park a Task whose team delivered no change for its owner's verification, in the pass that finds it: nothing
+    can be published, so the Task gives up its seat and its owner is asked once. True when parked."""
+    task=state["tasks"][str(issue)]
+    head=empty_delivery(state,issue,task)
+    if not head:
+        return False
+    approvals=[key for key in state.get("stages",{}).get(f"{issue}/plan",[])
+               if state["actions"][key].get("disposition")=="approved" and state["actions"][key].get("plan")==task.get("approvedPlan")]
+    task.update(stage="owner-decision",active=None,publicationError=None)
+    task["ownerDecision"]=dict(stage="publish-task-pr",resume="plan",receipt=(approvals or [task["prReceipt"]])[-1],
+                               reason=DELIVERED,ask=True,at=now,
+                               verify=dict(issue=issue,plan=task.get("approvedPlan"),delivered=head,
+                                           why="its team delivered no change"))
+    lead=state["actions"].get(state.get("issueTeams",{}).get(str(issue)))
+    if lead and lead["epoch"]==state["epoch"] and lead["status"]!="settled":
+        lead.update(status="settled",disposition="owner-decision",settledAt=now)
+    return True
+
+
 def waits(task):
     """Whether this Task is parked for its owner to verify by hand."""
     own=(task or {}).get("ownerDecision") or {}
@@ -150,6 +183,11 @@ def consequence(issue):
 def notice_lines(own):
     """What the Task's issue is told when it is parked for verification."""
     issue=own["verify"]["issue"]
+    if own["verify"].get("delivered"):
+        return [f"Product owner: the team of this Task delivered no change. The head it handed off, "
+                f"{own['verify']['delivered'][:12]}, is the commit its branch started from, and conformance and QA approved "
+                "it as it stands, so there is no pull request to open. The Task holds no team and no file.",
+                "Check its criteria and answer the Alert for this Task in Herdr. "+consequence(issue)]
     return [f"Product owner: the approved plan of this Task changes no repository file ({own['verify']['why'].rstrip('.')}), "
             "and no worker can run its checks. Nothing is developed or published, and the Task holds no team and no file.",
             "Check its criteria by hand and answer the Alert for this Task in Herdr. "+consequence(issue)]
@@ -175,6 +213,16 @@ def packet(state,issue,task,own,title):
     commands and where to run them, the result to expect, and what each answer does."""
     commands,places,expected=checks(task)
     criteria="; ".join(f"({number}) {' '.join(text.split()).rstrip('.')}" for number,text in enumerate(task["criteria"],1))
+    if own["verify"].get("delivered"):
+        files=", ".join((task.get("launchAdmission") or {}).get("writeFiles") or []) or "none named"
+        evidence=(f"Task #{issue} \"{title}\" was developed and its team delivered no change: the head it handed off, "
+                  f"{own['verify']['delivered'][:12]}, is the commit its branch started from. Conformance and QA approved "
+                  f"that head as it stands, which means the default branch already met the criteria. A pull request with "
+                  f"no commit cannot be opened, so nothing is published. Criteria: {criteria}. Files its plan named: "
+                  f"{files}. "+consequence(issue))
+        return dict(project=state["project"],issue=issue,action=PREFIX+own["receipt"],category="implementation",
+                    criteria=list(task["criteria"]),risk="unknown",options=[VERIFIED,NOT_MET],evidence=" ".join(evidence.split()),
+                    measurement=hashlib.sha256(evidence.encode()).hexdigest())
     evidence=(f"Task #{issue} \"{title}\" has an approved plan that changes no repository file: "
               f"{own['verify']['why'].rstrip('.')}. No worker can run its checks, so you verify it by hand. "
               f"Criteria: {criteria}. Run: "+"; then ".join(f"`{command}`" for command in commands)

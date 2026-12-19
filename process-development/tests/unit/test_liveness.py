@@ -109,6 +109,24 @@ class FreshPath(unittest.TestCase):
         self.assertIn("dispatch development-role", by_lead + ["dispatch development-role"] * ("(developer) sent by the process" in log))
         self.assertIn("Selected #%d from MVP1" % FRESH, "\n".join(world.log))
 
+    def test_a_task_whose_team_delivers_no_change_reaches_its_owner_in_the_pass_that_finds_it(self):
+        import tempfile
+        from liveness_world import FRESH, HEAD, PATH, FreshWorld, seated
+        with tempfile.TemporaryDirectory() as root:
+            world = FreshWorld(root)
+            world.began = HEAD  # the head the developer hands off is the commit the branch started from
+            with world.installed():
+                trail, failed = world.walk(40)
+                _, state = world.store.read()
+                held = seated(world)[1]
+        task = state["tasks"][str(FRESH)]
+        # publication is tried by nobody: the Task stands at it for the one pass that finds the empty delivery
+        self.assertEqual((failed, trail), ([], [*PATH[1:PATH.index("publish-task-pr") + 1], "owner-decision"]))
+        self.assertEqual((task["ownerDecision"]["verify"]["delivered"], task["ownerDecision"]["ask"], task.get("publicationError"), held),
+                         (HEAD, True, None, set()))
+        lead = next(row for row in state["actions"].values() if row["stage"] == "issue-team")
+        self.assertEqual((lead["status"], lead["disposition"]), ("settled", "owner-decision"))
+
     def test_a_new_task_whose_team_stops_at_any_stage_gives_up_its_seat_and_reaches_an_owner(self):
         from liveness_world import PATH, fresh_path
         rows = fresh_path(150)

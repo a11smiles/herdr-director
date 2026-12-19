@@ -140,6 +140,43 @@ class ScopeTests(unittest.TestCase):
             self.assertTrue((out / "settle.json").is_file())
 
 
+class EmptyDeliveryTests(unittest.TestCase):
+    def state(self, handed):
+        key = lambda letter: letter * 64
+        actions = {key("p"): dict(id=key("p"), issue=123, stage="plan", epoch=1, status="settled", disposition="approved", plan="plan"),
+                   key("c"): dict(id=key("c"), issue=123, stage="completion", epoch=1, status="settled", disposition="approved",
+                                  inputHead=handed),
+                   key("l"): dict(id=key("l"), issue=123, stage="issue-team", epoch=1, status="acknowledged")}
+        task = dict(stage="publish-task-pr", active=None, approvedPlan="plan", prReceipt=key("c"), criteria=["It builds."],
+                    started=dict(head="a" * 40, branch="issue-123", plan="plan"), launchAdmission=dict(writeFiles=["site/build.ts"]),
+                    publicationError=dict(stage="publish-task-pr", error="Refused"))
+        return dict(project="o/r", epoch=1, actions=actions, stages={"123/plan": [key("p")]}, issueTeams={"123": key("l")},
+                    tasks={"123": task})
+
+    def test_a_handed_off_head_that_is_the_branch_start_parks_the_task_for_its_owner_and_frees_its_seat(self):
+        state = self.state("a" * 40)
+        self.assertEqual(operational.empty_delivery(state, 123, state["tasks"]["123"]), "a" * 40)
+        self.assertTrue(operational.park_delivered(state, 123, 50))
+        task, lead = state["tasks"]["123"], state["actions"]["l" * 64]
+        own = task["ownerDecision"]
+        self.assertEqual((task["stage"], task["publicationError"], lead["status"], lead["disposition"], operational.waits(task)),
+                         ("owner-decision", None, "settled", "owner-decision", True))
+        self.assertEqual((own["receipt"], own["resume"], own["verify"]["delivered"], own["ask"]), ("p" * 64, "plan", "a" * 40, True))
+        packet = operational.packet(state, 123, task, own, "Site build")
+        self.assertEqual((packet["options"], packet["action"]), ([VERIFIED, NOT_MET], operational.PREFIX + "p" * 64))
+        for words in ("delivered no change", "aaaaaaaaaaaa", "(1) It builds", "site/build.ts", "closes #123 in the process with no PR"):
+            self.assertIn(words, packet["evidence"])
+        self.assertIn("delivered no change", owner_stop.notice(own))
+
+    def test_a_delivery_with_a_commit_or_a_published_task_is_left_to_publication(self):
+        state = self.state("b" * 40)
+        self.assertFalse(operational.park_delivered(state, 123, 50))
+        state = self.state("a" * 40)
+        state["tasks"]["123"]["publication"] = dict(pr=5, head="a" * 40)
+        self.assertFalse(operational.park_delivered(state, 123, 50))
+        self.assertEqual(state["tasks"]["123"]["stage"], "publish-task-pr")
+
+
 class ParkTests(unittest.TestCase):
     def setUp(self):
         self.store, self.state, self.task = world()

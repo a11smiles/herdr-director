@@ -304,6 +304,7 @@ class FreshWorld(World):
         self.start = self.now = 1797600000
         self.stop_at, self.checks_after, self.checks, self.acts, self.publisher = stop_at, checks_after, [], [], None
         self.ready, self.board, self.placed, self.seats, self.more = True, {}, {}, None, []
+        self.began = None  # the commit the project's start command says the Task's branch began from
 
     def binding(self, cwd=None):
         found = super().binding(cwd)
@@ -370,11 +371,17 @@ class FreshWorld(World):
             return dict(next="complete", pr=901, head=HEAD, status="Ready")
         if self.stage() in ("start", "publish-task-pr", "verify-task-completion") and self.stopped():
             return
-        self.publisher.advance(publish=lambda *a: dict(merged=False, pr=901, head=HEAD, branch="issue-%d" % FRESH),
-                               materialize=lambda cfg, state, issue: dict(repository="x", revision=HEAD),
-                               complete=complete,
-                               start=lambda binding, state, issue, *rest: dict(plan=state["tasks"][str(issue)]["approvedPlan"],
-                                                                               status="In progress"))
+        def publish(*a):
+            if self.began == HEAD:
+                # the branch holds no commit of its own: the host opens no pull request for it
+                from kit.runtime.dispatch import Refused
+                raise Refused("open-pr: gh pr create failed (exit 1): No commits between main and issue-%d" % FRESH)
+            return dict(merged=False, pr=901, head=HEAD, branch="issue-%d" % FRESH)
+        def start(binding, state, issue, *rest):
+            began = dict(head=self.began, branch="issue-%d" % FRESH) if self.began else {}
+            return dict(began, plan=state["tasks"][str(issue)]["approvedPlan"], status="In progress")
+        self.publisher.advance(publish=publish, materialize=lambda cfg, state, issue: dict(repository="x", revision=HEAD),
+                               complete=complete, start=start)
 
     def fail_launch(self, stage, reason="worker checkout could not be prepared"):
         """From now on every launch of this stage fails before its worker starts."""
