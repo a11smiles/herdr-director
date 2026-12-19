@@ -55,6 +55,16 @@ def outage_turns(state,issue,stage):
                or record.get("refusedHandoff"))
 
 
+def review_receipts(state,issue,stage):
+    """The turns of this stage that left a review receipt, oldest first, as (id, action).
+
+    A turn that ended without a verdict reviewed nothing: a launch that was not delivered, and a turn the process
+    ended itself because its worker sat idle or its lead's seat was given up. Every reader that asks whether a plan
+    or a head has been reviewed reads this one list, so a turn the process ended never closes what it was given."""
+    rows=((key,state["actions"][key]) for key in state["stages"].get(f"{issue}/{stage}",[]))
+    return [(key,row) for key,row in rows if row.get("disposition") not in ("not-delivered","interrupted")]
+
+
 LAUNCH_WAITS=(0,30,60,120,300,900)
 LAUNCH_DEFECT=5
 

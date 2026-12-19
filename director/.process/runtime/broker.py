@@ -5,7 +5,7 @@ import copy
 import json
 import re
 import time
-from .dispatch import Refused, acknowledge, check_epoch, settle, turns_used
+from .dispatch import Refused, acknowledge, check_epoch, review_receipts, settle, turns_used
 from .effects import deliver
 from .journal import Conflict
 from .director import archive_stopped_jobs, occupied_issues, claim, finished_local_director, needs_local_worker_recovery, retire
@@ -85,9 +85,7 @@ def unverified_checks(task,head):
 def plan_reviewed(state,issue,plan):
     """Whether this plan has a review receipt. A turn that ended without a verdict reviewed nothing: it never
     blocks the review of its plan."""
-    return any(state["actions"][prior].get("plan")==plan
-               and state["actions"][prior].get("disposition") not in ("not-delivered","interrupted")
-               for prior in state["stages"].get(str(issue)+"/plan",[]))
+    return any(row.get("plan")==plan for _,row in review_receipts(state,issue,"plan"))
 
 
 def admitted_stage(state, issue, stage, cause, epoch, capacity=None, require_plan=False, project_admission=None, targets=None,
@@ -640,9 +638,7 @@ class Broker:
         if (key in state.get("requests",{}) or task.get("active") or task.get("stage")!="plan"
                 or not task.get("candidatePlan")):
             return
-        history=state["stages"].get(f"{issue}/plan",[])
-        prior=next((state["actions"][key] for key in reversed(history)
-                    if state["actions"][key].get("disposition") not in ("not-delivered","interrupted")),{})
+        prior=next((row for _,row in reversed(review_receipts(state,issue,"plan"))),{})
         if prior.get("disposition")!="revision-required" or not prior.get("finding"):
             return
         finding=self.load_finding(prior)

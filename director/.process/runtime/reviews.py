@@ -12,7 +12,7 @@ from pathlib import Path
 from .plans import read_plan,extract_scope
 import tempfile
 
-from .dispatch import Refused, check_epoch
+from .dispatch import Refused, check_epoch, review_receipts
 from .journal import Conflict
 from .directions import applicable,effective
 
@@ -246,9 +246,8 @@ def open_rejections(state,issue,stage,*,approved_plan=None,current=None):
     revised plan's reviewer is given and the resolutions its approval owes are both this list, so the gate never
     asks for a reference the grant did not carry. A turn that ended without a verdict hides nothing."""
     found=[]
-    for key in reversed(state["stages"].get(f"{issue}/{stage}",[])):
-        prior=state["actions"][key]
-        if key==current or prior.get("disposition") in ("not-delivered","interrupted"):
+    for key,prior in reversed(review_receipts(state,issue,stage)):
+        if key==current:
             continue
         if (prior.get("disposition") not in {"revision-required","exhausted"} or not prior.get("finding")
                 or (stage=="conformance" and prior.get("plan")!=approved_plan)):

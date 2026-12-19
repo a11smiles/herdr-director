@@ -1,5 +1,5 @@
 """Task-lifetime stage guards. Execute mutations inside a single conditional journal write."""
-from .dispatch import Refused, check_epoch, reserve, settle
+from .dispatch import Refused, check_epoch, reserve, review_receipts, settle
 from .reviews import correction_action
 
 NEXT={"plan":"development","development":"conformance","conformance":"qa","qa":"completion","completion":"publish-task-pr"}
@@ -215,15 +215,14 @@ def reviewed_head(state,issue,stage,task):
     proof=artifact.get("assessment") if artifact.get("proofAssignment") else None
     unshown=[dict(row) for row in task.get("unverifiedChecks",[]) if row.get("head")==head]
     disputed=task.get("disputedReview") or {}
-    for prior in state["stages"].get(str(issue)+"/"+stage, []):
+    for prior,reviewed in review_receipts(state,issue,stage):
         if disputed.get("stage")==stage and disputed.get("head")==head:
             # The developer disputed the last finding without a change: this head is judged once more.
             break
-        reviewed = state["actions"][prior]
         if prior in task.get("ownerReopened",()):
-            # A turn that ended without a verdict, or that the owner resumed, never closes its head to review.
+            # A turn the owner resumed never closes its head to review.
             continue
-        if reviewed.get("inputHead") == head and reviewed.get("plan") == plan and reviewed.get("disposition")!="not-delivered":
+        if reviewed.get("inputHead") == head and reviewed.get("plan") == plan:
             # A check the developer could not show sends the same head to review once more, with the check named.
             if ((not proof or reviewed.get("proofEvidence")==proof)
                     and reviewed.get("unverifiedChecks",[])==unshown):
