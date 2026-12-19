@@ -308,7 +308,8 @@ def earlier_first(state,issue,now=None):
     if not record:
         return None
     now=time.time() if now is None else now
-    working=WORKING.get(state.get("project"))
+    # What this process read from the board, else what the journal kept from the last process that read it.
+    working=WORKING.get(state.get("project")) or (state.get("boardOrder") or {}).get("working")
     if working is None or str(record.get("iterationStart") or NO_ITERATION)<=working:
         # The board's iterations are not known here, or the Task is of the earliest open one.
         return None

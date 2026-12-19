@@ -150,6 +150,18 @@ class OneLine(unittest.TestCase):
         self.assertEqual(found, {"7": "2026-12-01", "8": "x", "9": "2026-12-15", "10": "9999-12-31", "11": None})
         self.assertEqual((director.WORKING["o/r"], director.BOARD["o/r"][9]), ("2026-12-01", "2026-12-15"))
         self.assertFalse(scope_intake.stamp_iterations(store, 1, lambda: True, queue), "written once")
+        # a broker that has just started has read nothing: the journal tells it the earliest open iteration, so a
+        # queued Task of a later iteration waits for the first selection there as well
+        self.assertEqual(store.state["boardOrder"]["working"], "2026-12-01")
+        for memory in (director.WORKING, director.BOARD, director.OFFERED, director.ASKED):
+            memory.clear()
+        self.addCleanup(director.ASKED.clear)
+        store.state["tasks"]["8"].update(slotWait=5, iterationStart="2026-12-15")
+        self.assertIn("offered the free team slot first", director.earlier_first(store.state, 8, 1000))
+        self.assertIsNone(director.earlier_first(store.state, 7, 1000))
+        # the order is written again only when the earliest open iteration changes
+        self.assertTrue(scope_intake.stamp_iterations(store, 1, lambda: True, dict(queue, iteration="i2")))
+        self.assertEqual(store.state["boardOrder"]["working"], "2026-12-15")
         self.assertFalse(scope_intake.stamp_iterations(store, 1, lambda: True, dict(iteration="i1", issues=[])))
 
     def test_a_waiter_without_a_seat_loses_its_turn_for_files_when_it_is_not_next_for_a_seat(self):

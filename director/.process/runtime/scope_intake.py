@@ -227,7 +227,8 @@ def stamp_iterations(store,epoch,enabled,queue):
     """Give every record of the journal that names no iteration the start of the one its Task is in on the board, so
     the Tasks that wait for a seat stand in iteration order from the first board read after a release that knows
     the order. True when something was written. Records the board does not list are left as they are: they come
-    last. The day the earliest open iteration starts is noted for the seat admission (director.WORKING)."""
+    last. The day the earliest open iteration starts is noted for the seat admission, in this process
+    (director.WORKING) and in the journal (boardOrder) for the next one."""
     starts=queue.get("starts")
     if not starts:
         return False
@@ -241,10 +242,16 @@ def stamp_iterations(store,epoch,enabled,queue):
         director.BOARD[state.get("project")]={issue:starts.get(found) or NO_ITERATION for issue,found in placed.items()}
         found=[(int(key),record) for field in ("tasks","migrationInventory") for key,record in state.get(field,{}).items()
                if "iterationStart" not in record and key.isdigit() and int(key) in placed]
-        if not found:
+        working=starts.get(queue.get("iteration"))
+        known=(state.get("boardOrder") or {}).get("working")==working
+        if not found and known:
             return False
         for issue,record in found:
             record["iterationStart"]=starts.get(placed[issue]) or NO_ITERATION
+        if not known:
+            # Kept in the journal: a broker that has just started knows the earliest open iteration before it has
+            # read the board itself, so a restart is no moment for a later iteration to take a seat first.
+            state["boardOrder"]=dict(working=working,at=int(time.time()))
         try:
             store.append(tip,state)
             return True
