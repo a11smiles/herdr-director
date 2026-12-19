@@ -526,7 +526,7 @@ def sweep_snapshots(folder,*,now=None,dry=False,live=None,measure=size_kb):
                 remove(made)
             removed.append((name,size))
         except OSError as error:
-            kept.append((name,type(error).__name__))
+            kept.append((name,"could not be read or removed ("+fault(error)+")"))
     return removed,kept
 
 
