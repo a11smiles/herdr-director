@@ -134,7 +134,18 @@ def assembly_principal(binding,train,members):
         return dict(pr=train["pr"],head=train["head"],risk=floor,members=members,blockAtLevel=settings["security"]["blockAtLevel"])
 
 
-def prepare_open_train(binding, observation, *, record=read_record, metadata=review_metadata, aggregate=assembly_principal, member_checks=member_failures):
+def left_inventory(binding,included,blocked,queue):
+    """Whether a member whose metadata is invalid is no longer a Ready candidate at the head the train carries. Its
+    block is then nobody's to repair on this train: the train is assembled again without it."""
+    try:
+        ready = {(row["pr"],row["head"]) for row in queue(binding,binding["project"]["train"]["readyStatus"])["candidates"]}
+    except (Refused,OSError,KeyError,TypeError,ValueError,subprocess.SubprocessError):
+        return False
+    return any((row["pr"],row["head"]) not in ready for row in included if row["pr"] in blocked)
+
+
+def prepare_open_train(binding, observation, *, record=read_record, metadata=review_metadata, aggregate=assembly_principal, member_checks=member_failures,
+                       queue=train_inventory):
     train = observation["train"]
     value = record(binding,train)
     if value["train"] != observation["branch"] or value["head"] != train["head"] or value["base"] != train["base"]:
@@ -167,6 +178,8 @@ def prepare_open_train(binding, observation, *, record=read_record, metadata=rev
     if not rows or len(set(rows)) != len(rows) or not all(isinstance(row,str) and row for row in rows):
         raise Refused("invalid train matrix row inventory")
     members = [dict(pr=row["pr"],head=row["head"]) for row in value["included"]]
+    if blocked and left_inventory(binding,members,blocked,queue):
+        return dict(next="refresh-train-assembly")
     whole = None if blocked else aggregate(binding,train,members)
     if whole:
         principal.append(whole)
