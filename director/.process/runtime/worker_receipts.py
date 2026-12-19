@@ -728,11 +728,41 @@ UNACKNOWLEDGED=("the assignment was settled before it was acknowledged, so the r
                 "for this assignment with its grant and outbox, then settle again")
 
 
+def own_assignment(area, action):
+    """Whether its lead carries this assignment out itself, with the grant and the outbox the process put inside the
+    lead's session and nowhere else (issue_team.attach_stage)."""
+    return bool((action.get("architectRequest") or {}).get("selfStage")) and (Path(area)/"attached-in-lead").is_file()
+
+
 def own_session(area, action):
-    """Whether this assignment was launched into its lead's own session: the lead carries it out itself, and the
-    process put its grant and its outbox inside that session and nowhere else (issue_team.attach_stage)."""
-    return (bool((action.get("architectRequest") or {}).get("selfStage")) and action.get("status")=="launched"
-            and bool(action.get("terminal")) and (Path(area)/"attached-in-lead").is_file())
+    """Whether this assignment was launched into its lead's own session and is not acknowledged yet."""
+    return own_assignment(area,action) and action.get("status")=="launched" and bool(action.get("terminal"))
+
+
+def settle_again(area, action, request):
+    """The exact command that hands the same result in again from the lead's session. The file is the one in the
+    assignment's outbox folder that holds the signed result, when the lead wrote it there."""
+    from .issue_team import stage_packet
+    packet=stage_packet(action["id"])
+    file=""
+    if request.get("assessment"):
+        held=next((path.name for path in sorted((Path(area)/"outbox").glob("*.json"))
+                   if path.is_file() and not path.is_symlink() and path.stat().st_size<=131072
+                   and hashlib.sha256(path.read_bytes()).hexdigest()==request["assessment"]),None)
+        file=" "+(packet["outbox"]+"/"+held if held else "<the file you settled with>")
+    return (f"PROCESS_WORKER_GRANT={packet['grant']} PROCESS_WORKER_OUTBOX={packet['outbox']} "
+            f"{packet['grant']}/process-worker settle {request['target']}{file}")
+
+
+def expired_own(area, action, request, now):
+    """Why a signed result of an own-session assignment is handed back, or None: its request ran out before it was
+    read. A signed request lasts one hour, and the same result handed in again is never read while the old request
+    lies in the outbox, so the process frees the slot and names the command."""
+    if not own_assignment(area,action) or type(request.get("expires")) is not int or request["expires"]>now:
+        return None
+    return ("the signed request of this result ran out before the process read it (a signed request lasts one hour). "
+            "Nothing in the result was judged and nothing in it needs to change. The old request is set aside; run "
+            "this now in your session to hand the same result in again: "+settle_again(area,action,request))
 
 
 def acknowledge_with_result(store, trust, area, action, *, clock=time.time, out=None):
@@ -971,6 +1001,10 @@ def receive(cfg, store, action_id, *, enabled=None):
                 continue
             break
         if op == "settle":
+            late=expired_own(area,action,packet["request"],time.time())
+            if late:
+                # Handed back in this pass with the command, as a refused settlement is: the outbox slot is freed.
+                raise SettlementRefused(late)
             # A referral for files outside the plan is the lead's plan scope decision, not a stop for the owner.
             from .referral import lead_decides
             lead_decides(cfg,state,action,packet["request"])
