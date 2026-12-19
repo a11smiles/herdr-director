@@ -602,6 +602,89 @@ def two_waiters():
                                        reason="write scope is next for task #361, which has waited for it longer")})
 
 
+def file_triangle():
+    """The three Tasks recorded on 19 December at 10:11Z, all without a seat. #361 holds its files and is back from QA
+    for a correction; #433 asked for files #361 and a repair of #447 edit and has waited longest; #432 asked for
+    files of both and waits behind them. Each gave its seat up for files; the repair of #447 is still out."""
+    claim = lambda *files: dict(policy="launch-rules", hotFiles=[], writeFiles=list(files))
+    task = lambda stage, at, files, blockers: dict(
+        stage=stage, active=None, slotEpoch=1, scope_evidence="e", launchAdmission=claim(*files), resources=dict(files=list(files)),
+        slotWait=at, slotYielded=at, seatYields=[dict(kind="files", at=at, blockers=blockers, mark="m")])
+    lead = lambda key, issue: dict(id=key, issue=issue, stage="issue-team", epoch=1, status="settled", disposition="interrupted")
+    wait = lambda key, since, files, reason: dict(lead=key, role="developer", files=list(files), since=since, reason=reason)
+    a, b, c = ["infra/outputs.tf", "infra/compute.tf"], ["infra/compute.tf", "infra/main.tf", "tools/check.mjs"], ["infra/outputs.tf", "infra/main.tf"]
+    return dict(project="o/r", epoch=1, owner=dict(machine="m", terminal="t0"), stages={"361/development": ["d1"]}, landedTasks={},
+                migrationInventory={},
+                tasks={"361": task("qa", 300, a, [433]), "433": task("conformance", 100, b, [447]), "432": task("development", 400, c, [433])},
+                actions=dict(l361=lead("l361", 361), l433=lead("l433", 433), l432=lead("l432", 432),
+                             repair=dict(id="repair", issue=447, stage="development", epoch=1, status="acknowledged", repairPr=454,
+                                         repairFiles=["tools/check.mjs"], terminal="t9")),
+                issueTeams={"361": "l361", "433": "l433", "432": "l432"},
+                fileWaits={"433": wait("l433", 90, b, "write scope overlaps repair for task #447"),
+                           "361": wait("l361", 280, a, "write scope is next for task #433, which has waited for it longer"),
+                           "432": wait("l432", 390, c, "write scope is next for task #433, which has waited for it longer")})
+
+
+def run_triangle(state, binding, *, minutes=60, cap=3, work=3):
+    """A pass a minute over the file triangle with the process's own rules: who rests (seat_yield.resting), who is
+    next for a seat (director.slot_queue, require_slot), whether a developer dispatch is admitted (admission.
+    check_files) and what a refused seat does after two minutes (seat_yield.give_up). An admitted Task develops for
+    `work` minutes and completes; the repair of #447 ends after ten. Returns (the Tasks in the order they completed,
+    what happened each minute, how often each Task was seated)."""
+    from kit.runtime import admission, director, seat_yield
+    from kit.runtime.broker import CapacityFull
+    done, trail, seatings, busy, refused = [], [], {}, {}, {}
+    for minute in range(1, minutes + 1):
+        now = 1000 + 60 * minute
+        if minute == 10:
+            state["actions"]["repair"]["status"] = "settled"
+        for issue in list(busy):
+            if now >= busy[issue]:
+                state["tasks"][str(issue)].update(stage="complete", active=None)
+                state["actions"][state["issueTeams"][str(issue)]]["status"] = "settled"
+                state["actions"]["dev%d" % issue]["status"] = "settled"
+                done.append(issue)
+                trail.append((minute, issue, "complete"))
+                del busy[issue]
+        seated = {int(key) for key, lead in state["issueTeams"].items() if state["actions"][lead]["status"] != "settled"}
+        for issue in director.slot_queue(state, now):
+            try:
+                director.require_slot(state, seated, cap, issue)
+            except CapacityFull:
+                continue
+            key = "lead%d-%d" % (issue, minute)
+            state["actions"][key] = dict(id=key, issue=issue, stage="issue-team", epoch=1, status="acknowledged", terminal="t" + key)
+            state["issueTeams"][str(issue)] = key
+            for name in ("slotWait", "slotYielded"):
+                state["tasks"][str(issue)].pop(name, None)
+            seated.add(issue)
+            seatings[issue] = seatings.get(issue, 0) + 1
+            trail.append((minute, issue, "seated"))
+        for issue in sorted(seated - set(busy)):
+            task, lead = state["tasks"][str(issue)], state["actions"][state["issueTeams"][str(issue)]]
+            try:
+                admission.check_files(binding, state, issue, task["resources"]["files"])
+            except admission.FilesHeld as held:
+                since = refused.setdefault(issue, now)
+                prior = state["fileWaits"].get(str(issue)) or {}
+                state["fileWaits"][str(issue)] = dict(lead=lead["id"], role="developer", files=held.files, reason=str(held),
+                                                      since=prior.get("since", now) if prior.get("lead") == lead["id"] else now)
+                if now - since >= seat_yield.FILES_AFTER:
+                    seat_yield.give_up(state, lead, "its dispatch waits for files another Task is editing: %s" % held, now,
+                                       kind="files", bound=seat_yield.FILES_AFTER)
+                    refused.pop(issue)
+                    trail.append((minute, issue, "yielded: %s" % held))
+                continue
+            refused.pop(issue, None)
+            state["fileWaits"].pop(str(issue), None)
+            state["actions"]["dev%d" % issue] = dict(id="dev%d" % issue, issue=issue, stage="development", epoch=1, status="acknowledged",
+                                                     terminal="td%d" % issue)
+            task.update(stage="development", active="dev%d" % issue)
+            busy[issue] = now + 60 * work
+            trail.append((minute, issue, "develops"))
+    return done, trail, seatings
+
+
 def place_of(state, issue):
     from kit.runtime import places
     return places.task_place(state, issue)

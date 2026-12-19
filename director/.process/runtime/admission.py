@@ -72,15 +72,52 @@ def file_line(state):
     return [(issue,wait) for _,issue,wait in sorted(rows,key=lambda row:row[:2])]
 
 
+def held_by(state,issue,files):
+    """The Task other than `issue` that edits some of these files now, or None: one that has not released its claim
+    (releases), or one whose pull request a repair turn is out for."""
+    files=set(files)
+    for number,task in state.get("tasks",{}).items():
+        if number==str(issue) or number in state.get("landedTasks",{}) or releases(task) or behind(state,number,issue):
+            continue
+        claim=task.get("launchAdmission")
+        if files.intersection(claimed_files(task) if claim else task.get("declaredFiles",[])):
+            return int(number)
+    for action in state.get("actions",{}).values():
+        if (action.get("repairPr") and action.get("status")!="settled" and action.get("issue")!=int(issue)
+                and str(action.get("issue")) not in state.get("landedTasks",{}) and files.intersection(action.get("repairFiles") or [])):
+            return action["issue"]
+    return None
+
+
+def can_take(state,number,wait):
+    """Whether this waiter could take the files it waits for in this pass: nobody else edits them, and it is seated
+    or waits for a seat with its work still to do. A place in the line refuses nobody while its own wait cannot end."""
+    task=state.get("tasks",{}).get(str(number)) or {}
+    return task.get("stage") not in RELEASED and held_by(state,number,wait.get("files",[])) is None
+
+
 def waiting_ahead(state,issue,files):
-    """The Task that asked for some of these files earlier and still waits for them, or None. Files go to whoever
-    waited longest, so a launch that overlaps many Tasks is never passed again and again."""
+    """The Task that asked for some of these files earlier, still waits for them and could take them now, or None.
+    Files go to whoever waited longest, so a launch that overlaps many Tasks is never passed again and again. The
+    line orders only Tasks that do not hold the files: the further turns of the Task that edits them (a correction
+    after a review) are never refused for a Task that waits behind it, and a waiter that cannot take the files in
+    this pass keeps its place without holding back whoever can use them now."""
+    task=state.get("tasks",{}).get(str(issue)) or {}
+    held=set() if releases(task) else set(claimed_files(task))
     for number,wait in file_line(state):
         if number==int(issue):
             return None
-        if set(files).intersection(wait.get("files",[])):
+        # What this Task edits itself is not waited for, unless its claim is the idle one that gives way (behind).
+        wanted=set(files) if behind(state,issue,number) else set(files)-held
+        if wanted.intersection(wait.get("files",[])) and can_take(state,number,wait):
             return number
     return None
+
+
+def files_free(state,issue,files):
+    """Whether a dispatch of this Task for these files would be admitted now, as far as the journal tells: nobody
+    else edits them and nobody who can take them stands before it in the line."""
+    return held_by(state,issue,files) is None and waiting_ahead(state,issue,files) is None
 
 
 def behind(state,holder,issue):
@@ -89,6 +126,9 @@ def behind(state,holder,issue):
     the holder for the older waiter's place, and neither wait could end."""
     order=[number for number,_ in file_waits(state)]
     if int(issue) not in order or int(holder) not in order or order.index(int(issue))>order.index(int(holder)):
+        return False
+    if state.get("stages",{}).get(f"{int(holder)}/development"):
+        # It has developed on these files: what it wrote is under review, and its correction edits them again.
         return False
     return not any(row.get("issue")==int(holder) and row.get("status")!="settled"
                    and row.get("stage") not in ("issue-team","backlog-filing") for row in state.get("actions",{}).values())
