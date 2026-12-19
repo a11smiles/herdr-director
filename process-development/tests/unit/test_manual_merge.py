@@ -153,3 +153,12 @@ class ManualMergeRefusalTests(unittest.TestCase):
         self.assertTrue(task["recheckClaims"])
         self.assertEqual(task["launchAdmission"]["hotFiles"],[])
         self.assertEqual(task["launchAdmission"]["writeFiles"],[])
+        # The journal is read again after the hosted reads, and a revision taken in between is tried again: a busy
+        # journal moves every few seconds and the reads take longer than that.
+        from kit.runtime.journal import Conflict
+        state.pop("landedTasks")
+        reads = store.read.call_count
+        store.append.side_effect = [Conflict("project changed during machine admission"), None]
+        with patches[0],patches[1]:
+            self.assertEqual(import_landed_task(store,"mac",config,82,7,self.head)["status"],"Merged")
+        self.assertEqual((store.append.call_count >= 2, store.read.call_count - reads), (True, 3))

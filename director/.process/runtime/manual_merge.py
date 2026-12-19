@@ -1,6 +1,7 @@
 """Read immutable proof of an individual PR landing on the configured default branch."""
 from .delivery import SHA
 from .dispatch import Refused, check_epoch
+from .journal import Conflict
 from .tracker import ITEMS, project_items, query
 from .admission import claimed_files,release_claims
 import hashlib
@@ -98,22 +99,34 @@ def import_landed_task(store, machine, binding, issue, number, head, *, read=que
     key = str(issue)
     record = dict(pr=number,head=head,merge=proof["merge"],branch=proof["branch"],node=linked[0]["node"],
                   project=project,item=matches[0]["id"])
-    receipts = state.setdefault("landedTasks",{})
-    if key in receipts:
-        if receipts[key]["record"] != record:
-            raise Refused("existing landed task evidence differs")
+    epoch = state["epoch"]
+    # The hosted reads above take seconds and the journal is written every few seconds: what is written is decided
+    # on the journal as it stands now, and a revision taken in between is tried again.
+    for _ in range(8):
+        revision,state = store.read()
+        if (not state or (state.get("owner") or {}).get("machine") != machine or state["project"] != binding["slug"]
+                or state["epoch"] != epoch):
+            raise Refused("manual merge import requires the registered project owner")
+        receipts = state.setdefault("landedTasks",{})
+        if key in receipts:
+            if receipts[key]["record"] != record:
+                raise Refused("existing landed task evidence differs")
+            return receipts[key]
+        task = state.get("tasks",{}).get(key,{})
+        action = state["actions"].get(task.get("artifact"),{})
+        pending = any(entry["issue"] == issue and entry["status"] != "settled" for entry in state["actions"].values())
+        if pending or task.get("active") or (task.get("artifact") and action.get("head") != head):
+            raise Refused("active worker or different delivered head needs reconciliation")
+        files = claimed_files(task)
+        if files:
+            if action.get("head") != head:
+                raise Refused("cannot release claims without a matching delivered head")
+            evidence = hashlib.sha256(json.dumps(record,sort_keys=True).encode()).hexdigest()
+            release_claims(task,files,"merged",evidence)
+        receipts[key] = dict(record=record,tip=proof["tip"],status=matches[0]["status"]["name"])
+        try:
+            store.append(revision,state)
+        except Conflict:
+            continue
         return receipts[key]
-    task = state.get("tasks",{}).get(key,{})
-    action = state["actions"].get(task.get("artifact"),{})
-    pending = any(entry["issue"] == issue and entry["status"] != "settled" for entry in state["actions"].values())
-    if pending or task.get("active") or (task.get("artifact") and action.get("head") != head):
-        raise Refused("active worker or different delivered head needs reconciliation")
-    files = claimed_files(task)
-    if files:
-        if action.get("head") != head:
-            raise Refused("cannot release claims without a matching delivered head")
-        evidence = hashlib.sha256(json.dumps(record,sort_keys=True).encode()).hexdigest()
-        release_claims(task,files,"merged",evidence)
-    receipts[key] = dict(record=record,tip=proof["tip"],status=matches[0]["status"]["name"])
-    store.append(revision,state)
-    return receipts[key]
+    raise Conflict("landed task import needs journal reconciliation")
