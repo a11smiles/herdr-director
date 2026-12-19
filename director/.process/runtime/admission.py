@@ -52,13 +52,24 @@ def waiting_ahead(state,issue,files):
     return None
 
 
+def behind(state,holder,issue):
+    """Whether this holder's claim cannot block `issue`: the holder edits nothing (no turn of its work is out) and
+    itself waits in the file queue behind `issue`. Otherwise the older waiter would wait for the holder's claim and
+    the holder for the older waiter's place, and neither wait could end."""
+    order=[number for number,_ in file_waits(state)]
+    if int(issue) not in order or int(holder) not in order or order.index(int(issue))>order.index(int(holder)):
+        return False
+    return not any(row.get("issue")==int(holder) and row.get("status")!="settled"
+                   and row.get("stage") not in ("issue-team","backlog-filing") for row in state.get("actions",{}).values())
+
+
 def claim_conflict(state,issue):
     """Refuse development on files another Task took while this Task's claim was released."""
     mine=set(claimed_files(state["tasks"][str(issue)]))
     if not mine:
         return
     for number,task in state.get("tasks",{}).items():
-        if number==str(issue) or number in state.get("landedTasks",{}) or releases(task):
+        if number==str(issue) or number in state.get("landedTasks",{}) or releases(task) or behind(state,number,issue):
             continue
         if mine.intersection(claimed_files(task)):
             raise FilesHeld(f"write scope overlaps task #{number}",mine)
@@ -118,8 +129,9 @@ def check_files(binding,state,issue,names):
                 raise FilesHeld(f"write scope overlaps repair for task #{action['issue']}",files)
     for number, task in state.get("tasks", {}).items():
         prior = task.get("launchAdmission") or {}
-        if str(issue)==number or number in state.get("landedTasks",{}) or releases(task):
+        if str(issue)==number or number in state.get("landedTasks",{}) or releases(task) or behind(state,number,issue):
             # A Task that is complete, parked, held or waiting for a slot edits nothing: its claims hold nobody back.
+            # Neither does one that waits in the file queue behind this Task with no turn out.
             continue
         if files.intersection(prior.get("hotFiles",[])):
             raise FilesHeld(f"hot-file claim held by task #{number}",files)
