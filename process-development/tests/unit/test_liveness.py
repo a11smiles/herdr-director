@@ -51,6 +51,26 @@ class ForcedRefusals(unittest.TestCase):
                     self.assertEqual(result["place"], "held")
 
 
+class WholePass(unittest.TestCase):
+    def test_the_broker_pass_and_the_minute_selection_run_whole_in_the_rehearsal(self):
+        import tempfile
+        from liveness_world import World
+        with tempfile.TemporaryDirectory() as root:
+            world = World("adopted-failed-check.json", root)
+            with world.installed():
+                names = [name for name, _ in world.sweeps()]
+                failed = [world.step(60) for _ in range(5)]
+                _, state = world.store.read()
+        self.assertIn("delivery watch", names)
+        self.assertIn("selection", names)
+        self.assertEqual(failed, [[]] * 5, "no part of the pass raises")
+        # The selection ran each minute to its answer; the rehearsal's project has no tracker to select from.
+        cycle = state["directorBootstrap"]
+        self.assertGreaterEqual(cycle["cycle"], 5)
+        self.assertEqual(cycle["action"]["next"], "no-eligible-task")
+        self.assertIn("Docker does not answer", world.heard.getvalue())
+
+
 class FileQueue(unittest.TestCase):
     def test_two_queued_dispatches_never_wait_on_each_other(self):
         import tempfile

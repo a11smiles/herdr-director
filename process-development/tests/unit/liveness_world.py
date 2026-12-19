@@ -4,7 +4,11 @@ One World owns everything outside the journal: the clock, Herdr (every terminal 
 the host (unreachable), the launch of a lead or a worker (a terminal that never answers) and the Governor (out). It
 is installed in one place, `World.installed()`: the clock and the command runner are replaced where the runtime
 reads them, including the defaults its functions captured. A gate is forced through the runtime's one seam,
-`dispatch.FORCED`. The sweeps that run are the process's real ones."""
+`dispatch.FORCED`. The sweeps that run are the process's real ones.
+The pass is the broker's whole pass (monitor.DeliveryWatch.advance) and the minute's backlog selection
+(DirectorChannel.scheduled_bootstrap) besides the lead service, the owner stops, the idle workers and the rulings.
+Not rehearsed: a tracker to select from and workers that act. The selection therefore ends at "no eligible Task",
+and a Task's path from selection to Ready is not covered here."""
 import contextlib
 import copy
 import hashlib
@@ -41,6 +45,10 @@ class Store:
 class World:
     def __init__(self, fixture, root):
         state = json.loads((FIXTURES / fixture).read_text()) if isinstance(fixture, str) else copy.deepcopy(fixture)
+        # The Director of the recorded project is running its launch, so the minute's selection has a caller.
+        self.director = hashlib.sha256(("director/" + state["project"]).encode()).hexdigest()
+        state.setdefault("directorLaunch", dict(id=self.director, state="launched", terminal=state["owner"]["terminal"]))
+        state.setdefault("directorBootstrap", dict(epoch=state["epoch"], cycle=1))
         self.store = Store(state)
         self.root = Path(root)
         for name in ("wt", "co", "w"):
@@ -54,7 +62,7 @@ class World:
                         cache=str(self.root / "w" / "cache"))
         self.sent, self.closed, self.unknown, self.log, self.seq = [], set(), [], [], 0
         self.asked, self.refusals, self.heard = {}, {}, io.StringIO()
-        self.channel = None
+        self.channel, self.watch, self.selects = None, None, True
 
     # ---- everything outside the journal
     def clock(self):
@@ -78,6 +86,8 @@ class World:
         rows = {key: row for key, row in state["actions"].items() if row.get("terminal") and row["terminal"] not in self.closed
                 and row.get("status") != "settled"}
         if argv[0] == "ls":
+            if "process.director=" + self.director in argv:
+                return reply(dict(terminals=[dict(address=state["owner"]["terminal"])], hidden_finished=0))
             label = next((part for part in argv if part.startswith("process.action=")), None)
             if label:
                 key = label.split("=", 1)[1]
@@ -89,6 +99,10 @@ class World:
                               hidden_finished=0))
         if argv[0] == "get":
             terminal = argv[-1]
+            if terminal == state["owner"]["terminal"]:
+                return reply(dict(address=terminal, labels={"process.director": self.director, "herdr.space": "s", "herdr.tab": "t"},
+                                  cwd=self.cfg["worktree"],
+                                  state="live", status=dict(state="idle"), status_ms=self.start * 1000))
             key = self.asked.get(terminal)
             from kit.runtime.herdr import worker_launch_parent
             return reply(dict(address=terminal, parent=worker_launch_parent(state, key), labels={"process.action": key},
@@ -228,7 +242,25 @@ class World:
             from kit.runtime import convergence, stop_rulings
             convergence.rule(self.cfg, self.store, channel.authority)
             stop_rulings.rule(self.cfg, self.store, channel.authority)
-        return (("lead service", leads), ("dispatch holds", lambda: dispatch_wait.sweep(channel)),
+        def delivery_watch():
+            # The broker's own pass as a whole (monitor.DeliveryWatch.advance): dead containers, acknowledgment
+            # deadlines, refills, dispatch holds, task recovery, existing-PR routing.
+            from kit.runtime import monitor
+            if self.watch is None:
+                self.watch = monitor.DeliveryWatch(dict(self.cfg, automaticSources=True), self.store, lambda: True,
+                                                   lambda *a, **k: None, director=channel, session_timers=lambda: True)
+            self.watch.advance()
+        def selection():
+            # The minute's backlog selection (DirectorChannel.scheduled_bootstrap), run to its end in this pass.
+            if not self.selects:
+                return
+            channel.cfg["automaticSources"] = True
+            channel.boot_check_at = 0
+            channel.scheduled_bootstrap(self.now)
+            if channel.boot_future is not None:
+                channel.boot_future.result()
+                channel.collect_bootstrap()
+        return (("lead service", leads), ("delivery watch", delivery_watch), ("selection", selection),
                 ("owner stops", owner_stops), ("idle workers", workers), ("Governor rulings", rulings))
 
     def step(self, seconds=60):
