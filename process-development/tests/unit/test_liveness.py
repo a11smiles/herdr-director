@@ -208,6 +208,22 @@ class EarliestIterationFirst(unittest.TestCase):
                     self.assertEqual("slotWait" in state["migrationInventory"]["451"], ready)
 
 
+    def test_a_slot_kept_for_a_later_blocker_is_lent_to_a_ready_task_of_the_earlier_iteration(self):
+        import tempfile
+        from kit.runtime import scope_intake
+        from liveness_world import FRESH, kept_later_slot, seated
+        for ready, taken in ((True, FRESH), (False, 601)):
+            with self.subTest(ready=ready), tempfile.TemporaryDirectory() as root:
+                world = kept_later_slot(root, ready=ready)
+                with world.installed():
+                    world.step(60)
+                    _, state = world.store.read()
+                    self.assertEqual((seated(world), list(state["issueTeams"])), ((1, {taken}), [str(taken)]))
+                    # the later blocker keeps its slot only when nothing of the earlier iteration can start
+                    self.assertEqual("601" in state.get("slotLent", {}), ready)
+                    self.assertEqual(scope_intake.SELECTION_LOG["o/r"][0].split(":")[0], f"Selected #{taken} from " + ("MVP1" if ready else "S2"))
+
+
 class FileQueue(unittest.TestCase):
     def test_two_queued_dispatches_never_wait_on_each_other(self):
         import tempfile

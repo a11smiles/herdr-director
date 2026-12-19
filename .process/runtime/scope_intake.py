@@ -170,6 +170,8 @@ class _Intake:
     blockers=None
     repair=None
     seated=frozenset()
+    hold_later=None
+    put_off=()
 
     def passes(self,issue,reason):
         """Remember why selection moved past a Task, for the selection log."""
@@ -649,6 +651,10 @@ def work_blockers(ctx,row,seen):
     for number in ctx.blockers(ctx.binding,issue):
         if number in seen or number in ctx.claimed or number not in rows:
             continue
+        if ctx.hold_later and ctx.hold_later(rows[number]):
+            # A blocker of a later iteration waits until the earliest open one was offered the seat.
+            ctx.put_off.append(rows[number])
+            continue
         seen.add(number)
         result=consider_row(ctx,rows[number]) or work_blockers(ctx,rows[number],seen)
         if result:
@@ -764,20 +770,40 @@ def register_selected(cfg,store,binding,queue,claimed,epoch,enabled,*,observe=ob
             # Nothing waits on it any more, or it is delivered: the record of its lent slot goes with its reason.
             lend_slot(ctx,number,None)
     listed={found["issue"]:found for found in [*queue.get("others",[]),*queue["issues"]]}
+    own=blockers is not None and not queue.get("filtered") and refresh_pr is None and repair_issue is None
+    working=(queue.get("starts") or {}).get(queue.get("iteration"))
+    def later(start):
+        # Whether work that starts on this day belongs to an iteration after the earliest one that is still open.
+        return working is not None and (start or NO_ITERATION)>working
+    def behind(row):
+        return later((queue.get("starts") or {}).get(row.get("iteration")))
+    def blocker(number):
+        # A Task that a held Task waits on starts before the other work of its iteration, a queued existing PR
+        # included.
+        seen.add(number)
+        asked,passed=len(ctx.pending),len(ctx.passed)
+        result=consider_row(ctx,listed[number]) or work_blockers(ctx,listed[number],seen)
+        if result and not waiting(result):
+            lend_slot(ctx,number,None)
+            return result
+        # It cannot be seated in this pass: its slot is lent to the next Task in the queue instead of sitting
+        # empty, and it is considered first again on every later pass.
+        review=ctx.pending[asked] if len(ctx.pending)>asked else {}
+        reason=next((why for issue,why in ctx.passed[passed:] if issue==number),None) or review.get("next") or "not ready"
+        lend_slot(ctx,number,reason)
+        return None
+    # A blocker of a later iteration never outranks work of the earliest open one that can start now: it is put off
+    # until that work was offered the seat, and its kept slot is lent meanwhile.
+    put_off=[]
+    ctx.hold_later,ctx.put_off=(behind if own else None),[]
     for number in task_blockers(initial):
-        # A Task that a held Task waits on starts before anything else, a queued existing PR included.
         if number in listed and number not in claimed and number not in seen:
-            seen.add(number)
-            asked,passed=len(ctx.pending),len(ctx.passed)
-            result=consider_row(ctx,listed[number]) or work_blockers(ctx,listed[number],seen)
-            if result and not waiting(result):
-                lend_slot(ctx,number,None)
+            if own and behind(listed[number]):
+                put_off.append(number)
+                continue
+            result=blocker(number)
+            if result:
                 return selection_log(ctx,result)
-            # It cannot be seated in this pass: its slot is lent to the next Task in the queue instead of sitting
-            # empty, and it is considered first again on every later pass.
-            review=ctx.pending[asked] if len(ctx.pending)>asked else {}
-            reason=next((why for issue,why in ctx.passed[passed:] if issue==number),None) or review.get("next") or "not ready"
-            lend_slot(ctx,number,reason)
         elif (number not in listed and number not in claimed and blockers is not None and not queue.get("filtered")
               and refresh_pr is None and repair_issue is None):
             # A blocker the project's own queue does not list cannot be selected at all: it keeps no slot empty.
@@ -792,11 +818,13 @@ def register_selected(cfg,store,binding,queue,claimed,epoch,enabled,*,observe=ob
                 lend_slot(ctx,number,"its launch is held: "+held[:160])
             elif not held and str(number) in initial.get("slotLent",{}):
                 lend_slot(ctx,number,None)
-    own=blockers is not None and not queue.get("filtered") and refresh_pr is None and repair_issue is None
-    working=(queue.get("starts") or {}).get(queue.get("iteration"))
-    def later(start):
-        # Whether work that starts on this day belongs to an iteration after the earliest one that is still open.
-        return working is not None and (start or NO_ITERATION)>working
+    if put_off:
+        # The seat is free for the earlier work while it is offered: a later blocker's kept slot is lent from the
+        # start of the pass, and is its own again the moment the blocker itself is seated below.
+        name=(queue.get("titles") or {}).get(queue.get("iteration")) or "the earliest open iteration"
+        for number in put_off:
+            if str(number) not in initial.get("slotLent",{}):
+                lend_slot(ctx,number,f"#{number} belongs to a later iteration and {name} is offered the seat first")
     def queued(after):
         # An existing pull request that waits for a free team slot is next in its turn. Its measurement has not
         # changed, so nothing below would hand it out: it is taken from the slot queue itself.
@@ -829,7 +857,23 @@ def register_selected(cfg,store,binding,queue,claimed,epoch,enabled,*,observe=ob
             result=reconcile_scope(ctx,row,*observe(binding,row))
             if not waiting(result):
                 return selection_log(ctx,result)
-    result=rows(False) or queued(True) or rows(True)
+    result=rows(False)
+    if result:
+        return selection_log(ctx,result)
+    # Nothing of the earliest open iteration can start now: the later blockers come first among the later work.
+    ctx.hold_later=None
+    for number in put_off:
+        if number not in seen:
+            result=blocker(number)
+            if result:
+                return selection_log(ctx,result)
+    for row in ctx.put_off:
+        if row["issue"] not in seen and row["issue"] not in claimed:
+            seen.add(row["issue"])
+            result=consider_row(ctx,row) or work_blockers(ctx,row,seen)
+            if result and not waiting(result):
+                return selection_log(ctx,result)
+    result=queued(True) or rows(True)
     if result:
         return selection_log(ctx,result)
     result=settle_scan(ctx)
@@ -866,7 +910,8 @@ def lend_slot(ctx,number,reason,*,out=None):
         if reason:
             waiting=slot_queue(state)
             print(f"Slot kept for #{number} lent to "+(f"#{waiting[0]}" if waiting else "the next Task selected")
-                  +f": #{number} is not startable ({reason})",file=out or sys.stderr,flush=True)
+                  +(f": {reason}" if reason.startswith("#") else f": #{number} is not startable ({reason})"),
+                  file=out or sys.stderr,flush=True)
         return
 
 

@@ -139,6 +139,25 @@ class OneLine(unittest.TestCase):
         director.BOARD["o/r"] = {98: "2026-12-01", 99: "2026-12-15"}
         self.assertEqual([director.waits_ahead(state, issue, [50]) for issue in (98, 99, 97)], [[], [50], [50]])
 
+    def test_a_later_blocker_of_an_unready_earlier_task_waits_for_the_earlier_tasks_that_can_start(self):
+        self.addCleanup(lambda: [memory.clear() for memory in (director.WORKING, director.BOARD, director.OFFERED)])
+        row = lambda issue, iteration: dict(issue=issue, status="Todo", iteration=iteration)
+        queue = dict(iteration="MVP1", issues=[row(1, "MVP1"), row(2, "MVP1"), row(9, "S2")], existing=[], finished=[], others=[],
+                     starts={"MVP1": "2026-12-01", "S2": "2026-12-15"}, titles={})
+        state = dict(project="o/r", epoch=1, owner=dict(machine="m"), tasks={}, actions={}, migrationInventory={})
+        store = SimpleNamespace(read=lambda: (0, state), append=lambda tip, new: None)
+        for startable, taken in (({2, 9}, 2), ({9}, 9)):
+            def consider(ctx, found):
+                # Task 1 fails its readiness: Task 9 of the later iteration blocks it
+                if found["issue"] in startable:
+                    return dict(next="dispatch", issue=found["issue"])
+                ctx.unready.append(found["issue"])
+            with self.subTest(startable=startable), patch.object(scope_intake, "consider_row", consider), \
+                    patch.object(scope_intake, "intake_start", return_value=None), patch("sys.stderr"):
+                result = scope_intake.register_selected(dict(machine="m"), store, dict(slug="o/r"), queue, set(), 1, lambda: True,
+                                                        blockers=lambda binding, issue: [9] if issue == 1 else [])
+                self.assertEqual(result["issue"], taken)
+
     def test_the_board_read_gives_every_listed_record_its_iteration(self):
         from test_effects import MemoryStore
         self.addCleanup(lambda: [memory.clear() for memory in (director.WORKING, director.BOARD)])

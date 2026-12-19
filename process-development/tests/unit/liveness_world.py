@@ -303,7 +303,7 @@ class FreshWorld(World):
         super().__init__(state, root)
         self.start = self.now = 1797600000
         self.stop_at, self.checks_after, self.checks, self.acts, self.publisher = stop_at, checks_after, [], [], None
-        self.ready, self.board, self.placed, self.seats = True, {}, {}, None
+        self.ready, self.board, self.placed, self.seats, self.more = True, {}, {}, None, []
 
     def binding(self, cwd=None):
         found = super().binding(cwd)
@@ -322,10 +322,10 @@ class FreshWorld(World):
         register = scope_intake.register_selected
         def registered(cfg, store, binding, queue, claimed, epoch, enabled, **options):
             return register(cfg, store, binding, queue, claimed, epoch, enabled,
-                            observe=lambda binding, row: (dict(task), ["It works."]), ready=lambda root, issue: self.ready, **options)
+                            observe=lambda binding, row: (dict(task), ["It works."]), ready=lambda root, issue: issue != FRESH or self.ready, **options)
         kept = {name: getattr(director_channel, name) for name in ("selection_queue", "selected_iteration", "register_selected")}
         with super().installed():
-            director_channel.selection_queue = lambda *a, **k: dict(iteration="MVP1", issues=[dict(row, **self.placed)], existing=[],
+            director_channel.selection_queue = lambda *a, **k: dict(iteration="MVP1", issues=[dict(row, **self.placed), *self.more], existing=[],
                                                                     finished=[], others=[], **self.board)
             director_channel.selected_iteration = lambda binding: "MVP1"
             director_channel.register_selected = registered
@@ -619,6 +619,22 @@ def two_iterations(root, *, ready):
         pr=461, head="4" * 40, next="resume-existing-pr", evidence="e" * 64, criteriaDigest="c" * 64, observedAt=world.now - 60,
         row=dict(issue=451, status="Not Ready", iteration="S2"), slotWait=world.now - 3600, slotResumed=True,
         iterationStart="2026-12-15", minimumSpent=dict(plan=0, conformance=0))}
+    return world
+
+
+def kept_later_slot(root, *, ready):
+    """A project with one team seat, free. Task #157 is held until Task #601 is delivered, so a slot is kept for #601,
+    which belongs to the later iteration S2 and can start. The board also holds an unstarted Task of the earlier
+    iteration MVP1 that is ready to start, or is not."""
+    world = FreshWorld(root)
+    world.ready, world.seats = ready, 1
+    world.board = dict(starts={"MVP1": "2026-12-01", "S2": "2026-12-15"}, titles={"MVP1": "MVP1", "S2": "S2"})
+    world.placed = dict(iteration="MVP1")
+    world.more = [dict(issue=601, status="Todo", parent=70, item="ITEM_601", iteration="S2")]
+    world.store.state["tasks"]["157"] = dict(
+        stage="owner-decision", active=None, slotEpoch=world.store.state["epoch"], scope_evidence="e" * 64, criteria=["It works."],
+        ownerDecision=dict(ask=False, at=world.now - 3600, noticed=True, resume="qa", stage="qa", waitsOnTasks=[601],
+                           reason="Task #601 blocks it and is delivered first"))
     return world
 
 
