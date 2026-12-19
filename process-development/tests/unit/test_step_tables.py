@@ -42,5 +42,20 @@ class PromotionSteps(unittest.TestCase):
         self.assertEqual({name for name in self.OTHER if service.step_for(name)}, set())
 
 
+class BuildSteps(unittest.TestCase):
+    OTHER = {"empty-train", "rejected-train", "verified-draft", "train-under-test", "superseded-build",   # results
+             "build-fails-before-members", "failure-predates-selection", "reject-train",                        # the last step of a rejected build
+             "train-build", "train-promotion", "train-metadata", "train-publish", "train-record",
+             "drop-failed-member-checks", "resolve-matrix-failures",               # promotion's names, passed to shared code
+             "ls-remote", "rev-parse", "rev-list", "merge-base", "update-ref"}
+
+    def test_every_build_step_is_in_the_one_table_of_handlers(self):
+        from kit.runtime import assembly_service
+        names = words("assembly_service.py", "assembly_publish.py")
+        self.assertEqual(names - self.OTHER - set(assembly_service.STEP_METHODS), set())
+        for step, method in assembly_service.STEP_METHODS.items():
+            self.assertTrue(callable(getattr(assembly_service.AssemblyService, method)), step)
+
+
 if __name__ == "__main__":
     unittest.main()
