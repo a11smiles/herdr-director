@@ -229,6 +229,8 @@ def destination(config,store,stage):
                     "Approve when all written criteria are satisfied within scope.")
             from .operational import review_brief
             brief+=review_brief(config,task,action)
+        from .choice_ruling import brief as amended
+        brief+=amended(task)
         review_history=[]
         if stage in {"refinement","plan"}:
             review_history=rejected_sequence(state,action["issue"],"plan",Path(config["witness"]).with_suffix(".plans"),

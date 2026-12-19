@@ -10,6 +10,7 @@ from .authority import canonical
 from .dispatch import Refused,BudgetExhausted,worker_task
 from .directions import applicable,effective
 from .governor import decide_case, governor_target, read_case
+from . import choice_ruling
 from .incidental import signed_report
 from .plans import read_plan,extract_scope
 from .worker_receipts import source_for,action_area,publish_grant_reply
@@ -134,6 +135,7 @@ def handle_choices(cfg,store,authority,evaluate):
             reply=area/"grant"/path.name
             _,state=store.read()
             direction_ids=[r["id"] for r in applicable(state,state["actions"][active]["issue"],"implementation/"+active)]
+            again=False
             if reply.is_file():
                 previous=json.loads(reply.read_bytes())
                 if previous.get("directions",[])==direction_ids:
@@ -142,7 +144,12 @@ def handle_choices(cfg,store,authority,evaluate):
                             resolved=owner_readback(cfg,state,previous)
                             if resolved:
                                 publish_grant_reply(reply,resolved)
-                    continue
+                            # An Alert that asks the owner an engineering choice, opened before the Governor ruled
+                            # such choices, is still unanswered: the choice is ruled now and the Alert withdrawn.
+                            again=(not resolved and not previous.get("product")
+                                   and state.get("questions",{}).get(previous["question"],{}).get("state")!="answered")
+                    if not again:
+                        continue
             action=state["actions"][active]
             if (state["owner"]!=snapshot["owner"] or state["epoch"]!=action["epoch"]
                     or worker_task(state,action["issue"],active).get("active")!=active):
@@ -153,7 +160,7 @@ def handle_choices(cfg,store,authority,evaluate):
                 request,digest,raw=signed_report(area,active,path,"choice")
                 expected=dict(schema=1,operation="choice",project=state["project"],epoch=state["epoch"],
                               issue=action["issue"],stage=action["stage"],cause=active,target=digest)
-                if (type(request.get("expires")) is not int or request["expires"]<=time.time()
+                if (type(request.get("expires")) is not int or (request["expires"]<=time.time() and not again)
                         or request!=dict(expected,expires=request["expires"])):
                     raise Refused("choice does not match the current worker grant")
                 packet=choice_packet(cfg,state,action,json.loads(raw))
@@ -179,18 +186,36 @@ def handle_choices(cfg,store,authority,evaluate):
                     result=dict(route="owner",reason="Governor stage budget exhausted")
                 if result["route"]=="await-evidence":
                     continue
+                first=packet
+                if result["route"]=="owner":
+                    # No route came of the first reading: the Governor rules the choice, and the owner is asked only
+                    # for a difference in what a written criterion delivers.
+                    case=choice_ruling.packet(packet,worker_task(state,action["issue"],active),
+                                              read_plan(Path(cfg["witness"]).with_suffix(".plans"),action["plan"]).decode()
+                                              if action.get("plan") else None)
+                    result=choice_ruling.outcome(case,choice_ruling.decide(cfg,store,state["epoch"],authority,evaluate,case))
+                    if result["route"]=="await-evidence":
+                        continue
+                    packet=choice_ruling.owner_packet(case)
                 _,current=store.read()
                 if (current["owner"]!=state["owner"] or current["epoch"]!=state["epoch"]
                         or worker_task(current,action["issue"],active).get("active")!=active or
                         direction_ids!=[r["id"] for r in applicable(current,action["issue"],"implementation/"+active)]):
                     break
                 question=queue_question(cfg,store,state["epoch"],packet,result)
+                if packet is not first:
+                    choice_ruling.record(store,state["epoch"],action["issue"],result,question,int(time.time()))
                 if question:
                     referral=dict(result,question=question,action=packet["action"],issue=action["issue"],receipt=active)
                     result=owner_readback(cfg,current,referral) or referral
             except Malformed as error:
+                if again:
+                    continue
                 result=dict(route="refused",reason=f"The proposal was refused: {error}.")
             except (Refused,ValueError,KeyError,TypeError):
+                if again:
+                    # The earlier reply stands until the choice can be ruled.
+                    continue
                 result=dict(route="refused",reason="The request could not be verified against the current task and grant.")
             if direction_ids:
                 result=dict(result,directions=direction_ids)
