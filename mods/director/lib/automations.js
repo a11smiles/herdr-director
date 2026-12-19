@@ -5,8 +5,10 @@
 import { exec, appHome, readTextFile, writeTextFile, terminals } from "herdr";
 import * as fs from "fs/promises";
 import { bump, toastError } from "./store.js";
+import { nextVersion, onUnstick } from "./keep.js";
 
 export const A = { items: null, text: null, runs: {}, state: {}, seenText: null, seen: {}, sched: null, busy: false };
+onUnstick("automations", nextVersion(), () => { A.busy = false; }); // the loops restarted: an archive a stopped task left flagged is not running
 
 const dir = () => `${appHome()}/director`;
 const listPath = () => `${dir()}/automations.json`;

@@ -19,7 +19,7 @@ import { refreshInference } from "./inference.js";
 import { roiTick, roiFootprint } from "./roi.js";
 import { complianceTick } from "./compliance-state.js";
 import { createSync, mergedSince, dependencyEdges } from "./ghsync.js";
-import { keep, nextVersion, onRelease, releaseOld, trimAll, isOom } from "./keep.js";
+import { keep, nextVersion, onRelease, onUnstick, unstickAll, releaseOld, trimAll, isOom } from "./keep.js";
 import { optionNamed, sameStatus } from "./status.js";
 import { isAwaiting, compactComments, threadsQuery } from "./questions.js";
 
@@ -35,6 +35,15 @@ const initialState = () => ({
 // items, and the loops of the version being replaced and its replacement see the same owner.
 export const S = keep("store.S", initialState);
 for (const [k, v] of Object.entries(initialState())) if (!(k in S)) S[k] = v;
+
+// In-flight flags kept in S outlive the module version and the task that set them: the engine stops an old build's tasks on a
+// reload, and a task stopped mid-await never reaches its finally. So a flag names who set it (the loops' owner) and when, and
+// is ignored once that owner is gone or it is older than BUSY_MAX_MS; startLoops also clears every one when it takes over.
+export const BUSY_MAX_MS = 120000;
+const busyNow = (name) => { const b = S.busy[name]; return Boolean(b && b.owner === S.loopOwner && Date.now() - b.at < BUSY_MAX_MS); };
+const setBusy = (name) => { S.busy[name] = { at: Date.now(), owner: S.loopOwner }; };
+const clearBusy = (name) => { delete S.busy[name]; };
+export const isBusy = busyNow;
 
 /** Keeps at most `max` entries of a keyed collection, dropping those whose `at` is oldest. Returns how many went. */
 export function bound(obj, max, at = (v) => v?.at ?? v?.updatedAt ?? 0) {
@@ -723,7 +732,7 @@ async function loadCached() {
 const githubRun = runGuard(5 * 60 * 1000); // a sync takes seconds; one older than this never came back
 // The guard's view of the shared state: busy and the finish time are S's, the error shows in the status bar.
 const githubState = {
-  get busy() { return S.busy.github; }, set busy(v) { S.busy.github = v; },
+  get busy() { return busyNow("github"); }, set busy(v) { if (v) setBusy("github"); else clearBusy("github"); },
   get error() { return S.projectErrors.sync ?? null; }, set error(v) { S.projectErrors.sync = v; },
   get last() { return S.last.github; }, set last(v) { S.last.github = v; refreshBuilt(); },
 };
@@ -935,9 +944,9 @@ export function repoForFolder(machine, folder) {
 }
 
 export async function resolveRepos() {
-  if (S.busy.repos) return;
-  S.busy.repos = true;
-  try { await resolveReposNow(); } finally { S.busy.repos = false; }
+  if (busyNow("repos")) return;
+  setBusy("repos");
+  try { await resolveReposNow(); } finally { clearBusy("repos"); }
 }
 async function resolveReposNow() {
   for (const sp of spaces()) {
@@ -1534,23 +1543,28 @@ export async function ensureSnapshots(key) { try { await loadSnapshots(key); } c
 export const LOOP_STALE_MS = 30000;
 const LOOP_WATCH_MS = 10000;
 
-/** True once a later save of this module has started its loops: this version's timers have nothing left to do. */
-const replaced = () => (S.loopVer ?? 0) > VERSION;
+/** True while a later save of this module runs the loops: this version's timers have nothing to do. A newer version that has
+ *  not beaten for LOOP_STALE_MS (its copy was closed, its timers were stopped) does not count: liveness wins over version
+ *  order, so an older version takes the loops (a rollback, or a newer build that never got going). */
+const beating = () => Boolean(S.loopBeat) && Date.now() - S.loopBeat < LOOP_STALE_MS;
+const replaced = () => (S.loopVer ?? 0) > VERSION && beating();
 
 export function ensureLoops(cx) {
   if (checking()) return;
   startLoops(cx);
-  const watch = cx.timer.every(LOOP_WATCH_MS, (cx) => { if (replaced()) { watch?.cancel?.(); return; } startLoops(cx); });
+  // Never cancelled: the version that owns the loops may stop beating at any time, and then a copy of any version restarts them.
+  cx.timer.every(LOOP_WATCH_MS, (cx) => { startLoops(cx); });
 }
 
 export function startLoops(cx) {
   if (checking()) return;
   if (replaced()) return; // a newer save of the mod runs the loops
-  if (S.loopVer === VERSION && S.loopBeat && Date.now() - S.loopBeat < LOOP_STALE_MS) return;
+  if (S.loopVer === VERSION && beating()) return;
   // Taking over from another version (or from a stale owner): stop its timers now rather than at its next tick, and
   // let go of what the versions before this one derived (their models and parsed caches; the shared data stays).
   for (const t of S.loopTasks ?? []) { try { t.cancel?.(); } catch { /* already stopped */ } }
-  if (S.loopVer !== VERSION) releaseOld(); // a version's own loops restarting (a stale beat) must not drop what it is still using
+  if ((S.loopVer ?? 0) < VERSION) releaseOld(); // a version's own loops restarting (a stale beat), or an older version taking over from a dead newer one, must not drop what is in use
+  unstickAll(); // whatever the owner before this one (or its stopped tasks) left flagged as running is not running
   const token = {};
   S.loopOwner = token;
   S.loopVer = VERSION;
@@ -1591,8 +1605,8 @@ export function startLoops(cx) {
   // The request card above the agent's terminal takes room only while that session's agent waits on you.
   every(700, (cx) => {
     // A new space gets its repo looked up within a second, not on the next 30-second pass.
-    if (!S.busy.repos && spaces().some((sp) => !S.repoOf[sp.id])) cx.spawn(async () => { await resolveRepos(); bump(); });
-    if (!S.busy.reqScreens) { S.busy.reqScreens = true; cx.spawn(async () => { try { await refreshRequestScreens(); } finally { S.busy.reqScreens = false; } }); }
+    if (!busyNow("repos") && spaces().some((sp) => !S.repoOf[sp.id])) cx.spawn(async () => { await resolveRepos(); bump(); });
+    if (!busyNow("reqScreens")) { setBusy("reqScreens"); cx.spawn(async () => { try { await refreshRequestScreens(); } finally { clearBusy("reqScreens"); } }); }
     const s = activeSession();
     const show = Boolean(s && requests().some((r) => r.session.id === s.id));
     if (show !== S.reqShown) { S.reqShown = show; run(show ? "layout.show" : "layout.hide", { id: "agent-request" }); }
@@ -1608,6 +1622,14 @@ export async function refreshNow() {
 export function toastError(title, e) {
   notify({ title, body: String(e?.message ?? e), level: "error" });
 }
+
+// The loops restarted: the flags of a run whose task was stopped (the guard's current run, busy, loading) are cleared, and the
+// jobs the tick throttles by "last started" (set before the job runs) are due again, so nothing waits out a dead run's turn.
+onUnstick("store", VERSION, () => {
+  githubRun.reset(); GH.G.busy = false; GH.G.loading = {}; BILL.B.busy = false; RUNS.W.busy = false;
+  S.busy = {}; S.syncing = false;
+  for (const k of ["repos", "ctx", "automations", "machines", "usage", "usageLocal"]) delete S.last[k];
+});
 
 // What this version derived from the shared data, for the version after it (or an out-of-memory retry) to drop.
 onRelease("store", VERSION, () => { INDEX = new WeakMap(); budgetCache = { at: 0, value: null }; });

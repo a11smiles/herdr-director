@@ -7,12 +7,14 @@
 // Apply, Start and Stop are buttons; local hours are kept by each machine's own reconcile job.
 import { exec, machines, appHome, readTextFile } from "herdr";
 import { S, cfg, bump, editConfig } from "./store.js";
+import { nextVersion, onUnstick } from "./keep.js";
 
 const HELPER = '"$HOME/.config/herdr-app/director/bin/inference-server"';
 // The helpers a machine needs: the inference server, and the ones Director's meters read.
 const HELPERS = ["inference-server", "gpu-usage", "agent-context", "claude-statusline", "codex-usage", "director-plan"];
 
 export const I = { status: {}, doctor: {}, busy: {}, last: 0, shared: null };
+onUnstick("inference", nextVersion(), () => { I.busy = {}; I.last = 0; }); // the loops restarted: what a stopped task left working is not
 
 const mkey = (m) => m ?? "";
 const onOf = (machine) => (machine ? machine : undefined);

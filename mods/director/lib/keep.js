@@ -7,6 +7,7 @@
 // keeps its own copy, as before.
 
 const K = (globalThis.__directorKeep ??= { state: {}, seq: 0, releases: [] });
+K.unstick ??= []; // a registry made by a build without this field (a rollback, a half-written save) still works
 
 /** The state called `name`, made by `make` the first time any version asks. */
 export const keep = (name, make) => (K.state[name] ??= make());
@@ -26,6 +27,23 @@ export function releaseOld() {
   K.releases = K.releases.filter((r) => newest.get(r.name) === r);
   for (const r of old) { try { r.fn("old"); } catch { /* a version that is already gone */ } }
   return old.length;
+}
+
+/** Registers how this version of `name` clears the in-flight flags it keeps (busy, loading, building, a guard's current run).
+ *  A task the engine stops on a reload never reaches its `finally`, so a flag it set stays set while the module lives on. */
+export function onUnstick(name, version, fn) {
+  K.unstick = K.unstick.filter((r) => !(r.name === name && r.version === version));
+  K.unstick.push({ name, version, fn });
+  const mine = K.unstick.filter((r) => r.name === name).sort((a, b) => b.version - a.version);
+  for (const r of mine.slice(8)) K.unstick = K.unstick.filter((x) => x !== r); // keeps the newest few: the live version is among them
+}
+
+/** The loops are (re)starting, so nothing started by an earlier owner can be trusted to still be running: every registered
+ *  version clears its flags. Returns how many ran. */
+export function unstickAll() {
+  let n = 0;
+  for (const r of K.unstick.slice()) { try { r.fn(); n += 1; } catch { /* a version that is already gone */ } }
+  return n;
 }
 
 export const releaseCount = () => K.releases.length;

@@ -12,6 +12,8 @@ export function runGuard(stuckMs, now = Date.now) {
     },
     /** True if the token was the live run (and frees the guard); false for an abandoned one. */
     end(token) { if (current?.id !== token) return false; current = null; return true; },
+    /** Forgets the current run, as if it had been abandoned: its end() changes nothing. For a run whose task is known to be gone. */
+    reset() { current = null; },
     get running() { return current !== null; },
   };
 }

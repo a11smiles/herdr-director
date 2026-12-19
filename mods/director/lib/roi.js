@@ -17,7 +17,7 @@ import { readTextFile, writeTextFile, machines, home, appHome, exec, checking } 
 import { S, cfg, bump, expandPath, editConfig, allItems, requests, GH, BILL, RUNS, billedRepos, pickedProject, identities, repoEntries } from "./store.js";
 import { buildRoi, withAccounts, accountList, accountResolver, resolveRepos, parseBlock, parseVerdicts, parseTrainBody, evidenceOf, isoDay, DAY, sameRepo, ledgerOfRepo } from "./roi-math.js";
 import { pick } from "./nav.js";
-import { keep, nextVersion, onRelease, trimAll, isOom } from "./keep.js";
+import { keep, nextVersion, onRelease, onUnstick, trimAll, isOom } from "./keep.js";
 import * as fs from "fs/promises";
 import { sameStatus, statusIn } from "./status.js";
 
@@ -215,8 +215,10 @@ async function limited(key, f) {
 }
 
 async function collectLedger(st, dir, machine) {
-  if (Date.now() - (st.collectedAt ?? 0) < 60 * 60000) return null;
-  st.collectedAt = Date.now();
+  // st is shared by every version: a collection whose task a reload stopped never reaches its finally, so `collecting` is
+  // also cleared when the loops restart (onUnstick), and the hour is counted from the finish, not the start.
+  if (st.collecting || Date.now() - (st.collectedAt ?? 0) < 60 * 60000) return null;
+  st.collecting = true;
   const options = { on: machine, timeout: 600000 };
   try {
     const helper = await readTextFile(appHome() + "/director/bin/roi-ledger.py");
@@ -232,6 +234,7 @@ async function collectLedger(st, dir, machine) {
     st.collectionError = null;
     return result.stdout.trim();
   } catch (e) { st.collectionError = String(e?.message ?? e); }
+  finally { st.collectedAt = Date.now(); delete st.collecting; }
   return null;
 }
 
@@ -500,8 +503,16 @@ export function roiFootprint() {
 
 // What a newer version of this module drops (everything it derived, never the shared files) or an out-of-memory retry
 // drops (the model and parsed PRs, which the next build makes again).
-onRelease("roi", nextVersion(), (kind) => {
+const VERSION = nextVersion();
+onRelease("roi", VERSION, (kind) => {
   R.model = null; R.pending = null; PARSED.clear();
   if (kind === "old") { R.gh = { repo: null, at: 0, since: null, loading: false, error: null, repos: {}, prs: [], trains: [], evidence: {}, notes: [] }; BUILDS.length = 0; EV.data = null; }
   else R.settingsKey = null;
+});
+
+// The loops restarted: whatever a stopped task left flagged as running is not running, so the next tick starts it again.
+onUnstick("roi", VERSION, () => {
+  R.building = false; R.filesBusy = { ledger: false, inference: false }; EV.busy = false;
+  if (R.ghStarted) { R.ghStarted = 0; R.ghStale = true; }
+  for (const kind of Object.values(R.files)) for (const st of Object.values(kind)) delete st.collecting;
 });

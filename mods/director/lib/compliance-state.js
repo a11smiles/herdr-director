@@ -11,7 +11,7 @@ import { S, cfg, bump, expandPath, repoPaths, GH, pickedProject } from "./store.
 import { parseBlock, DAY } from "./roi-math.js";
 import { buildCompliance, parseCommitLog } from "./compliance.js";
 import { pick } from "./nav.js";
-import { nextVersion, onRelease } from "./keep.js";
+import { nextVersion, onRelease, onUnstick } from "./keep.js";
 
 export const PERIODS = [30, 90, 180];
 export const periodDays = () => { const p = Number(pick("compliance.period", 30)); return PERIODS.includes(p) ? p : 30; };
@@ -93,7 +93,10 @@ function rebuild() {
 }
 
 // What a newer version of this module (or an out-of-memory retry) drops: the model and the parsed PRs are derived.
-onRelease("compliance", nextVersion(), () => { PARSED.clear(); parsedRepo = null; C.model = null; C.key = null; C.ghStale = true; });
+const VERSION = nextVersion();
+onRelease("compliance", VERSION, () => { PARSED.clear(); parsedRepo = null; C.model = null; C.key = null; C.ghStale = true; });
+// The loops restarted: a read or build that a stopped task left flagged as running is not running (see keep.js onUnstick).
+onUnstick("compliance", VERSION, () => { C.building = false; C.commitsBusy = false; });
 
 /** The model for the project and period on screen, or null while it is being built. */
 export const complianceModel = () => (C.model && C.key === keyNow() ? C.model : null);
