@@ -43,6 +43,23 @@ def working(action, info):
                 and (info.get("status") or {}).get("state") not in IDLE)
 
 
+def own_turn(action, lead):
+    """Whether this turn is the lead's own assignment, carried out in the lead's session."""
+    return bool((action.get("architectRequest") or {}).get("selfStage")) and action.get("terminal") == (lead or {}).get("terminal")
+
+
+def own_step(action):
+    """What a lead is told when the process keeps refusing the handoff of its own assignment. The lead is the
+    worker here: nobody else can be told, and a step that only says "settle it" would repeat what was refused."""
+    from .issue_team import stage_packet
+    refusal, packet = action["receiptRefusal"], stage_packet(action["id"])
+    return (f"resolve-refused-handoff: you handed in your own {action['stage']} assignment {action['id'][:12]} and the "
+            f"process refused it {refusal['count']} times: {refusal['reason']}. Nothing of it was read. Do what that "
+            f"names in this session, with the setup lines at the end of {packet['instructions']}, and settle again; no "
+            "dispatch of the next stage is accepted before that. If it cannot be corrected, do nothing more: the "
+            "process stops this turn for a ruling and frees the seat")
+
+
 def beyond_team(state, action, now):
     """Whether the lead was told of this refusal as often as a step is repeated and a grace period passed since."""
     from .issue_team import LEAD_REMINDERS, refused_receipt_step
@@ -50,7 +67,8 @@ def beyond_team(state, action, now):
     if lead.get("status") != "acknowledged" or lead.get("epoch") != state.get("epoch"):
         return True
     record = lead.get("idleReminders") or {}
-    key = hashlib.sha256(refused_receipt_step(action).encode()).hexdigest()[:16]
+    step = own_step(action) if own_turn(action, lead) else refused_receipt_step(action)
+    key = hashlib.sha256(step.encode()).hexdigest()[:16]
     return record.get("step") == key and record.get("count", 0) >= LEAD_REMINDERS and now - record.get("at", 0) >= GRACE
 
 

@@ -614,6 +614,10 @@ def owed_step_of(cfg,state,own):
         text+=(f". Its settle was refused because the draft adds {', '.join(files)} to the recorded scope decision. You "
                f"are the scope authority for this: if the criteria need them, run {command(own['issue'],files)} now and "
                "settle the draft again; the review count is kept")
+    elif own.get("receiptRefusal"):
+        # Its own handoff keeps being refused: the lead is told why, as it would be told of a worker's.
+        from .refused_handoff import own_step
+        return own_step(own)
     return text
 
 
