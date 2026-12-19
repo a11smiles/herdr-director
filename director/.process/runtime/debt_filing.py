@@ -526,13 +526,20 @@ class DebtService:
             return
         if self.session_enabled and self.session_enabled():
             from .question_sweep import advance_sweep
+            waits=self.__dict__.setdefault("sweepWaits",{})
             for slot,job in state.get("jobs",{}).items():
                 if job["job"]=="question-sweep" and job["state"]!="complete":
                     try:
                         advance_sweep(self.cfg,self.store,project_binding(self.cfg["worktree"]),slot,
                                       self.session_enabled,self.capacity)
+                        waits.pop(slot,None)
                     except (OSError,ValueError,KeyError,RuntimeError,subprocess.SubprocessError) as error:
-                        print("Question sweep pending",slot,fault(error),file=sys.stderr,flush=True)
+                        from .question_sweep import waits_on
+                        # Said when it starts and when its reason changes, not once a pass while it lasts.
+                        reason=waits_on(error)
+                        if waits.get(slot)!=reason:
+                            waits[slot]=reason
+                            print(f"Question sweep pending {slot}: {reason}",file=sys.stderr,flush=True)
         refused=self.__dict__.setdefault("refusedQuestions",{})
         for identity,item in state.get("productQuestions",{}).items():
             if item["status"]=="filed":

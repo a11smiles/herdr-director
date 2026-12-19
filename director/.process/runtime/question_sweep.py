@@ -230,4 +230,14 @@ def advance_sweep(cfg,store,binding,slot,enabled,capacity,*,observe=question_evi
                 pending.append((number,error))
     if pending:
         numbers=",".join(str(number) for number,_ in pending)
-        raise Refused("Question sweep needs reconciliation for "+numbers) from pending[0][1]
+        raise Refused("Question sweep needs reconciliation for "+numbers+": "+
+                      "; ".join(f"#{number} {waits_on(error)}" for number,error in pending)) from pending[0][1]
+
+
+def waits_on(error):
+    """Why one Question of a sweep was left for the next pass, in words: the process's own refusal as it was worded
+    where it was raised, any other error by its kind and place."""
+    from .seat_yield import fault
+    if isinstance(error,(Refused,Conflict)) and str(error):
+        return " ".join(str(error).split())[:200]
+    return fault(error)

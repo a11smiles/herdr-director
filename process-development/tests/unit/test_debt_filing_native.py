@@ -1,4 +1,6 @@
 import runtime_loaded  # noqa: F401  (before anything here replaces a runtime name)
+import contextlib
+import io
 import json
 import tempfile
 import unittest
@@ -319,6 +321,21 @@ class DebtServiceTests(unittest.TestCase):
                 patch.object(debt_filing, "advance_question_filing") as question, \
                 patch("kit.runtime.question_sweep.advance_sweep") as sweep:
             yield dict(enabled=enabled, advance=advance, assign=assign, question=question, sweep=sweep)
+
+    def test_a_sweep_that_waits_is_logged_with_its_reason_once_until_the_reason_changes(self):
+        self.store.state["jobs"] = {"s1": dict(job="question-sweep", state="open")}
+        service = DebtService(self.cfg, self.store, lambda: True, "cap", session_enabled=lambda: True)
+        full = Refused("Question sweep needs reconciliation for 695: #695 project issue cap reached")
+        error = io.StringIO()
+        with self.environment() as seen, contextlib.redirect_stderr(error):
+            seen["sweep"].side_effect = [full, full, KeyError("slot"), None, full]
+            for _ in range(5):
+                service.advance()
+        lines = error.getvalue().splitlines()
+        self.assertEqual(lines[0], "Question sweep pending s1: Question sweep needs reconciliation for 695: #695 project issue "
+                                   "cap reached")
+        self.assertRegex(lines[1], r"^Question sweep pending s1: KeyError 'slot' at \S+\.py:\d+ in \w+$")
+        self.assertEqual(lines[2:], lines[:1])
 
     def test_each_open_item_is_routed_to_its_own_writer_and_failures_do_not_block_the_next(self):
         state = self.store.state

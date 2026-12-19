@@ -152,6 +152,21 @@ class SweepRecoveryTests(unittest.TestCase):
         self.assertEqual((self.store.state["jobs"]["first"]["state"], self.store.state["jobs"]["first"]["decisions"]),
                          ("complete", {"2": "no-current-owner-answer"}))
 
+    def test_a_sweep_left_for_the_next_pass_says_why_for_each_of_its_questions(self):
+        """The broker's log printed this refusal as the bare word Refused: nobody could tell what it waited on."""
+        self.prepare(issues=[2, 3, 4])
+        def observe(binding, number):
+            if number == 2:
+                raise Refused("Question needs a verified parent")
+            if number == 3:
+                raise OSError("text a remote wrote")
+            raise Conflict("Question publication journal busy")
+        with self.assertRaises(Refused) as caught:
+            self.tick(observe, lambda *a, **k: dict(items=[dict(issue=2), dict(issue=3), dict(issue=4)]))
+        self.assertRegex(str(caught.exception), r"^Question sweep needs reconciliation for 2,3,4: #2 Question needs a verified "
+                                               r"parent; #3 OSError at question_sweep\.py:\d+ in advance_question; #4 Question publication journal busy$")
+        self.assertEqual(sweep.waits_on(Refused()), "Refused")
+
     def test_in_flight_assessments_a_spent_budget_and_lost_status_responses_are_recovered_once(self):
         self.prepare()
         answered = lambda *a, **k: dict(items=[dict(issue=2)])
