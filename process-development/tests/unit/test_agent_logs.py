@@ -292,6 +292,24 @@ class SourceAndHintTests(AgentLogsCase):
         self.assertEqual((self.logs["codex_dir"](), self.logs["copilot_dir"]()),
                          (str(self.root / "cx/sessions"), str(self.root / "cp/session-state")))
 
+    def test_a_claude_session_records_the_config_folder_its_transcript_came_from(self):
+        main = write_lines(self.home / ".claude-work/projects/p/aaaa.jsonl", [{"type": "x"}])
+        sub = write_lines(self.home / ".claude/projects/p/s1/subagents/agent-b.jsonl", [{"type": "x"}])
+        outside = write_lines(self.root / "elsewhere/projects/p/cc.jsonl", [{"type": "x"}])
+        self.assertEqual(self.logs["parse_claude"](str(main)).account, "~/.claude-work")
+        self.assertEqual(self.logs["parse_claude"](str(sub)).account, "~/.claude")
+        self.assertEqual(self.logs["parse_claude"](str(outside)).account, str((self.root / "elsewhere").resolve()))
+        self.assertIsNone(self.logs["claude_account"](str(self.root / "no-projects-folder/x.jsonl")))
+        self.assertIsNone(self.logs["parse_codex"](str(write_lines(self.root / "cx/sessions/r.jsonl", [{}]))).account)
+        merged = self.logs["merge_sessions"]([session_item(account=None), session_item(account="~/.claude-work")])
+        self.assertEqual(merged[("claude-code", "s1")]["account"], "~/.claude-work")
+
+    def test_a_row_carries_the_account_of_its_session_and_null_without_one(self):
+        day = {DAY1: day_item(1795046400, 1795046460, durations=30)}
+        found = self.logs["rows"]({("claude-code", "a"): session_item(session="a", days=day, account="~/.claude"),
+                                   ("codex", "b"): session_item("codex", "b", days=day)}, DAY1, DAY1)
+        self.assertEqual([(r["harness"], r["account"]) for r in found], [("claude-code", "~/.claude"), ("codex", None)])
+
     def test_hint_path_accepts_only_plain_session_ids(self):
         hint_path = self.logs["hint_path"]
         self.assertEqual(hint_path("codex", "a-B_1"), str(self.state / "session-hints/codex/a-B_1.json"))
