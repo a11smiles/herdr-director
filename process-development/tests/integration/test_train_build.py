@@ -18,7 +18,7 @@ class TrainBuildTests(unittest.TestCase):
     def test_killed_wrapper_reclaims_only_its_disposable_workload(self):
         kit = Path(__file__).resolve().parents[2]/"kit"
         image = subprocess.check_output(["docker","image","inspect","--format","{{.Id}}","python:3.14-slim"],text=True).strip()
-        with tempfile.TemporaryDirectory() as temp:
+        with tempfile.TemporaryDirectory(dir=os.environ.get("PROCESS_TEST_SHORT")) as temp:
             root = Path(temp)
             scripts = root/".process/scripts"
             scripts.mkdir(parents=True)
@@ -112,7 +112,7 @@ class TrainBuildTests(unittest.TestCase):
     def test_registered_build_runs_at_head_using_base_policy_and_keeps_measured_failure(self):
         cli = Path(__file__).resolve().parents[2]/"kit/bin/process-job"
         image = subprocess.check_output(["docker","image","inspect","--format","{{.Id}}","python:3.14-slim"],text=True).strip()
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(dir=os.environ.get("PROCESS_TEST_SHORT")) as tmp:
             root = Path(tmp)
             def git(*args):
                 return subprocess.check_output(["git","-C",root,*args],text=True).strip()

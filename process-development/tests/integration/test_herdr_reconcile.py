@@ -20,7 +20,7 @@ from kit.runtime.worker_receipts import action_area,issue_grant
 
 class HerdrReceiptTests(unittest.TestCase):
     def test_crashed_sender_recovers_exact_existing_terminal_without_worker_ack(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(dir=os.environ.get("PROCESS_TEST_SHORT")) as tmp:
             p = Path(tmp)
             hc = shutil.which("hc")
             env = dict(HOME=tmp, HC_SESSION="receipt", HC_SOCKET=str(p/"h.sock"),

@@ -143,7 +143,7 @@ else: sys.exit(42)
     def test_signed_start_recovers_only_the_registered_owner(self):
         slug = "example/project"
         cli = Path(__file__).resolve().parents[2] / "kit/bin/process"
-        with tempfile.TemporaryDirectory() as temp:
+        with tempfile.TemporaryDirectory(dir=os.environ.get("PROCESS_TEST_SHORT")) as temp:
             root = Path(temp)
             project = root / "project"
             remote = root / "remote"

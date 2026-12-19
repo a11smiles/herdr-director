@@ -163,18 +163,25 @@ class NothingLeftTests(unittest.TestCase):
         self.addCleanup(process.kill)
         return process
 
-    def test_a_process_is_found_by_its_environment_and_by_a_file_it_holds_open(self):
+    def test_a_process_is_found_by_its_environment_and_one_that_only_holds_a_file_open_is_never_counted_or_stopped(self):
         named = self.sleeper(env=dict(os.environ, HOME=str(self.root/"home")))
         with open(self.root/"held", "w") as held:
+            # What a container runtime's virtual machine looks like to the run: a file open there, nothing else.
             holder = self.sleeper(stdout=held)
             other = self.sleeper()
             deadline = time.monotonic() + 10
             rows = {}
-            while not {named.pid, holder.pid} <= set(rows) and time.monotonic() < deadline:
+            while named.pid not in rows and time.monotonic() < deadline:
                 rows = self.runner["left_processes"]([self.root])
-        self.assertLessEqual({named.pid, holder.pid}, set(rows))
-        self.assertNotIn(other.pid, rows)
-        self.assertNotIn(os.getpid(), rows)
+            self.assertIn(named.pid, rows)
+            self.assertNotIn(holder.pid, rows)
+            self.assertNotIn(other.pid, rows)
+            self.assertNotIn(os.getpid(), rows)
+            with self.assertRaises(SystemExit) as failed:
+                self.runner["require_nothing_left"]("unit", [], [self.root], settle=0)
+            self.assertNotIn(f"process {holder.pid}", str(failed.exception))
+            self.assertIsNone(holder.poll(), "a process the run did not start is left running")
+        self.assertNotIn("lsof", (Path(__file__).resolve().parents[1]/"run-tests.py").read_text())
 
     def test_a_run_that_leaves_a_process_or_an_entry_fails_naming_it_and_ends_the_process(self):
         left = self.sleeper(env=dict(os.environ, TMPDIR=str(self.root)))

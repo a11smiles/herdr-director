@@ -97,8 +97,11 @@ def marks(roots):
 
 
 def left_processes(roots, *, run=subprocess.run):
-    """The processes that still point into the run's temporary folders: by command line, by environment or by an
-    open file. Returns {pid: command}. The runner, its parent and the listing commands are not counted."""
+    """The processes the run started that are still alive: their command line or their environment names one of the
+    run's temporary folders. Returns {pid: command}. The runner and its parent are not counted.
+
+    A process that merely has a file open there is not the run's: a container runtime's virtual machine holds a
+    bind-mounted test folder open, serves every container on the machine, and must never be counted or stopped."""
     found = marks(roots)
     own = {os.getpid(), os.getppid()}
     pids = set()
@@ -107,20 +110,10 @@ def left_processes(roots, *, run=subprocess.run):
         pid, _, command = line.strip().partition(" ")
         if pid.isdigit() and any(mark in command for mark in found) and " -axEo pid=,command=" not in command:
             pids.add(int(pid))
-    try:
-        opened = run(["lsof", "-u", str(os.getuid()), "-Fpn"], capture_output=True, text=True, errors="replace", timeout=60).stdout
-    except (OSError, subprocess.SubprocessError):
-        opened = ""
-    pid = None
-    for line in opened.splitlines():
-        if line.startswith("p") and line[1:].isdigit():
-            pid = int(line[1:])
-        elif line.startswith("n") and pid and any(line[1:] == mark or line[1:].startswith(mark + "/") for mark in found):
-            pids.add(pid)
     rows = {}
     for pid in sorted(pids - own):
         shown = run(["ps", "-o", "command=", "-p", str(pid)], capture_output=True, text=True, errors="replace").stdout.strip()
-        if shown and "lsof -u" not in shown:
+        if shown:
             rows[pid] = shown[:300]
     return rows
 
