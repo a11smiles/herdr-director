@@ -83,10 +83,10 @@ class OpenQuestionTests(unittest.TestCase):
             self.open(dict(self.spec, title="Changed"))
         marker = "<!-- process-question:tok -->\n\n"
         self.store.state["filedProductQuestions"] = {self.id: dict(token="tok", author=7)}
-        for rows in ([], [dict(number=1, body=marker, type={"name": "Question"}, user={"id": 7})] * 2):
-            self.rows[:] = rows
-            with self.subTest(rows=len(rows)), self.assertRaisesRegex(Refused, "unique hosted receipt"):
-                self.open()
+        # No issue carries the token yet. (Two that do are settled on the first: see the liveness strand case.)
+        self.rows[:] = []
+        with self.assertRaisesRegex(Refused, "unique hosted receipt"):
+            self.open()
         self.store.state["filedProductQuestions"][self.id]["number"] = 99
         self.rows[:] = [dict(number=31, body=marker + "x", type={"name": "Question"}, user={"id": 7})]
         with self.assertRaisesRegex(Refused, "unique hosted receipt"):

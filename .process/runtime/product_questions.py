@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import secrets
 import subprocess
+import sys
 import tempfile
 
 from .authority import canonical
@@ -78,6 +79,10 @@ def check_placement(binding,spec):
         subprocess.run(command,cwd=root,check=True,capture_output=True,stdin=subprocess.DEVNULL,timeout=300)
 
 
+# Look-ups, a pass apart, that find no issue for a reservation before its create is sent again.
+RESEND_AFTER=3
+
+
 def open_question(cfg,store,binding,identity,proposal,enabled,*,read=query,prepare=creation_inputs,send=create_remote,
                   placement=check_placement):
     _,state=owned_state(cfg,store,binding,enabled)
@@ -92,7 +97,28 @@ def open_question(cfg,store,binding,identity,proposal,enabled,*,read=query,prepa
     # The placement check and the creation inputs take longer than the journal stands still, and neither reads the
     # journal: they are measured once, before the reservation, and each journal read is held to its own write.
     hold=getattr(store,"hold",contextlib.nullcontext)
-    prepared=None
+    prepared,sent=None,False
+    def inputs():
+        nonlocal prepared
+        if prepared is None:
+            placement(binding,spec)
+            prepared=prepare(binding,parent,spec,kind="Question",parent_kind=kind)
+        return prepared
+    def change(record,update):
+        """Write one change to this filing's reservation; false when the reservation is no longer the one read."""
+        for _ in range(8):
+            with hold():
+                tip,state=owned_state(cfg,store,binding,enabled)
+                if state.get("filedProductQuestions",{}).get(identity_key)!=record:
+                    return False
+                state["filedProductQuestions"][identity_key].update(update)
+                try:
+                    store.append(tip,state)
+                except Conflict:
+                    continue
+            record.update(update)
+            return True
+        raise Conflict("Question filing needs journal reconciliation")
     with requirement_lock(cfg,parent):
         for _ in range(8):
             _,state=owned_state(cfg,store,binding,enabled)
@@ -100,42 +126,53 @@ def open_question(cfg,store,binding,identity,proposal,enabled,*,read=query,prepa
             if record:
                 marker="<!-- process-question:"+record["token"]+" -->\n\n"
                 pages=read(["api","--paginate","--slurp",f'repos/{binding["slug"]}/issues/{parent}/sub_issues?per_page=100'])
-                matches=[row["number"] for page in pages for row in page if
-                         (row.get("type") or {}).get("name")=="Question" and row["user"]["id"]==record["author"]
-                         and (row.get("body") or "").startswith(marker)]
-                if len(matches)!=1 or record.get("number",matches[0])!=matches[0]:
-                    raise Refused("Question creation awaits a unique hosted receipt")
+                matches=sorted(row["number"] for page in pages for row in page if
+                               (row.get("type") or {}).get("name")=="Question" and row["user"]["id"]==record["author"]
+                               and (row.get("body") or "").startswith(marker))
                 if record.get("number"):
+                    if record["number"] not in matches:
+                        raise Refused("Question creation awaits a unique hosted receipt")
                     return record
+                if matches:
+                    # The first one created is the Question. A later one with the same token is the owner's to
+                    # close: the process says so once and closes nothing.
+                    update=dict(number=matches[0],**({"duplicates":matches[1:]} if matches[1:] else {}))
+                    if not change(record,update):
+                        continue
+                    if matches[1:]:
+                        print(f"Question #{matches[0]} under #{parent} was created more than once: "
+                              f"{', '.join('#'+str(n) for n in matches[1:])} carry the same filing and are left for the "
+                              f"owner to close. #{matches[0]} is the Question the process uses",file=sys.stderr,flush=True)
+                    return record
+                if sent:
+                    raise Refused("Question creation awaits a unique hosted receipt")
+                # Reserved, and no issue carries its token. Three look-ups a pass apart find none: the create did
+                # not land, and it is sent again under the same token. This look-up is the one that precedes it.
+                lookups=record.get("lookups",0)+1
+                if not change(record,dict(lookups=lookups%RESEND_AFTER)):
+                    continue
+                if lookups<RESEND_AFTER:
+                    raise Refused("Question creation awaits a unique hosted receipt")
+                author,fields=inputs()
+                if author!=record["author"]:
+                    raise Refused("Question filing reservation belongs to another author")
+            else:
+                author,fields=inputs()
+                record=dict(token=secrets.token_hex(24),author=author)
                 with hold():
                     tip,state=owned_state(cfg,store,binding,enabled)
-                    if state.get("filedProductQuestions",{}).get(identity_key)!=record:
+                    if identity_key in state.get("filedProductQuestions",{}):
                         continue
-                    record=state["filedProductQuestions"][identity_key]
-                    record["number"]=matches[0]
+                    state.setdefault("filedProductQuestions",{})[identity_key]=record
                     try:
                         store.append(tip,state)
-                        return record
                     except Conflict:
                         continue
-            if prepared is None:
-                placement(binding,spec)
-                prepared=prepare(binding,parent,spec,kind="Question",parent_kind=kind)
-            author,fields=prepared
-            record=dict(token=secrets.token_hex(24),author=author)
-            with hold():
-                tip,state=owned_state(cfg,store,binding,enabled)
-                if identity_key in state.get("filedProductQuestions",{}):
-                    continue
-                state.setdefault("filedProductQuestions",{})[identity_key]=record
-                try:
-                    store.append(tip,state)
-                except Conflict:
-                    continue
             _,live=owned_state(cfg,store,binding,enabled)
             if live["epoch"]!=state["epoch"] or live["filedProductQuestions"][identity_key]!=record:
                 raise Refused("Question filing reservation changed before creation")
             send(binding,parent,fields,"<!-- process-question:"+record["token"]+" -->\n\n"+spec["body"],kind="Question")
+            sent=True
     raise Conflict("Question filing needs journal reconciliation")
 
 
