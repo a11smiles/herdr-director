@@ -84,6 +84,43 @@ def deliver(store, issue, stage, cause, epoch, send, *, admit=reserve,before_adm
     return send_reserved(store,action["id"],epoch,send)
 
 
+# The sends this process is inside right now: one that is still preparing its worker is not a lost launch.
+SENDING=set()
+
+
+def fail_launch(state,failed,reason):
+    """Settle a launch that never started a worker: no turn is counted, the Task is free for the next try, and a
+    launch that fails again and again is said as a process defect."""
+    failed.update(status="settled",disposition="not-delivered",transport="exec-refused",settledAt=int(time.time()),
+                  launchError=reason)
+    from .dispatch import LAUNCH_DEFECT,unstarted
+    run=0
+    for key in reversed(state.get("stages",{}).get(f"{failed['issue']}/{failed['stage']}",[])):
+        if not unstarted(state["actions"][key]):
+            break
+        run+=1
+    if run>=LAUNCH_DEFECT:
+        print(f"Process defect: {failed['stage']} for #{failed['issue']} could not be launched {run} times in a row: "
+              f"{reason}. No turn is counted; the launch is tried again every fifteen minutes",file=sys.stderr,flush=True)
+    task=state.get("tasks",{}).get(str(failed["issue"]),{})
+    if task.get("active")==failed["id"]:
+        task["active"]=None
+        from .workflow import restore_recheck
+        restore_recheck(state,failed)
+        if "dispute" in failed:
+            task["disputedReview"]=failed["dispute"]
+        if "reviewAuthorization" in failed:
+            authorization=failed["reviewAuthorization"]
+            task.update(reviewStop=authorization["stop"],reviewPermit=authorization["permit"])
+            if authorization.get("forward"):
+                task["forwardPermit"]=authorization["stop"]["receipt"]
+        if last_turn(state,failed):
+            task["stage"]="owner-decision"
+            task["exhaustedLaunch"]=failed["id"]
+            from .reviews import assign_review
+            assign_review(state,failed,1800)
+
+
 def send_reserved(store,action_id,epoch,send):
     """Acquire the only send right. A missing historical marker provides no right to retry."""
     for _ in range(8):
@@ -104,9 +141,11 @@ def send_reserved(store,action_id,epoch,send):
             continue
     else:
         raise Conflict("delivery send claim needs reconciliation")
+    SENDING.add(action_id)
     try:
         terminal = send(action)
     except NotDelivered as error:
+        SENDING.discard(action_id)
         reason=" ".join(": ".join(str(part) for part in (error,error.__cause__) if part and str(part)).split())[:400]
         print(f"Launch of {action['stage']} for #{action['issue']} failed before the worker started ({action_id[:12]}): {reason}",
               file=sys.stderr,flush=True)
@@ -116,34 +155,7 @@ def send_reserved(store,action_id,epoch,send):
             failed=state["actions"][action_id]
             if failed["status"]!="reserved" or failed.get("transport")!="send-claimed" or failed.get("terminal"):
                 raise Refused("failed launch conflicts with the recorded worker identity")
-            failed.update(status="settled",disposition="not-delivered",transport="exec-refused",settledAt=int(time.time()),
-                          launchError=reason)
-            from .dispatch import LAUNCH_DEFECT,unstarted
-            run=0
-            for key in reversed(state.get("stages",{}).get(f"{failed['issue']}/{failed['stage']}",[])):
-                if not unstarted(state["actions"][key]):
-                    break
-                run+=1
-            if run>=LAUNCH_DEFECT:
-                print(f"Process defect: {failed['stage']} for #{failed['issue']} could not be launched {run} times in a row: "
-                      f"{reason}. No turn is counted; the launch is tried again every fifteen minutes",file=sys.stderr,flush=True)
-            task=state.get("tasks",{}).get(str(failed["issue"]),{})
-            if task.get("active")==action_id:
-                task["active"]=None
-                from .workflow import restore_recheck
-                restore_recheck(state,failed)
-                if "dispute" in failed:
-                    task["disputedReview"]=failed["dispute"]
-                if "reviewAuthorization" in failed:
-                    authorization=failed["reviewAuthorization"]
-                    task.update(reviewStop=authorization["stop"],reviewPermit=authorization["permit"])
-                    if authorization.get("forward"):
-                        task["forwardPermit"]=authorization["stop"]["receipt"]
-                if last_turn(state,failed):
-                    task["stage"]="owner-decision"
-                    task["exhaustedLaunch"]=action_id
-                    from .reviews import assign_review
-                    assign_review(state,failed,1800)
+            fail_launch(state,failed,reason)
             try:
                 store.append(revision,state)
                 break
@@ -152,6 +164,8 @@ def send_reserved(store,action_id,epoch,send):
         else:
             raise Conflict("verified failed send needs admission reconciliation")
         raise
+    finally:
+        SENDING.discard(action_id)
     for _ in range(8):
         revision, state = store.read()
         record_launch(state, action["id"], epoch, terminal)

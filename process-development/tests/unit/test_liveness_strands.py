@@ -7,6 +7,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+import unittest.mock
 
 from kit.runtime import analyst
 from kit.runtime.authority import canonical
@@ -146,3 +147,40 @@ class PublicationRefusedForTheSameReason(unittest.TestCase):
         self.assertEqual((own["governor"], own["resume"]), (STOP, "publish-task-pr"))
         self.assertIn("publish-task-pr has been refused for 30 minutes for the same reason", own["reason"])
         self.assertNotIn("publicationError", flow.store.state["tasks"]["7"])      # a ruling back to the step starts the bound anew
+
+
+class LaunchFailedAfterItsSendWasClaimed(unittest.TestCase):
+    """A send that fails with anything but a refused executable: the watch's passes for ten minutes, nobody acting."""
+
+    def test_the_claimed_launch_is_released_uncounted_and_the_task_is_free_for_the_next(self):
+        from kit.runtime import effects, monitor
+        from kit.runtime.dispatch import new_state, unstarted
+        store = MemoryStore()
+        store.state = dict(new_state("r"), epoch=1, owner=dict(machine="m", terminal="t0"))
+        store.state["tasks"] = {"7": dict(stage="development", active=None, criteria=["Do it."])}
+        def admit(state, issue, stage, cause, epoch):
+            row = dict(id="a1", issue=issue, stage=stage, cause=cause, epoch=epoch, status="reserved", ordinal=1)
+            state["actions"]["a1"] = row
+            state["stages"].setdefault("7/development", []).append("a1")
+            state["tasks"]["7"]["active"] = "a1"
+            return row
+        def timed_out(action):
+            raise subprocess.TimeoutExpired(["hc", "run"], 30)
+        clock = [1000]
+        with self.assertRaises(subprocess.TimeoutExpired), unittest.mock.patch.object(effects.time, "time", lambda: clock[0]):
+            effects.deliver(store, 7, "development", "plan-approved", 1, timed_out, admit=admit)
+        row = store.state["actions"]["a1"]
+        self.assertEqual((row["status"], row["transport"], store.state["tasks"]["7"]["active"]), ("reserved", "send-claimed", "a1"))
+        held = []
+        with tempfile.TemporaryDirectory() as root, unittest.mock.patch.object(effects.time, "time", lambda: clock[0]):
+            cfg = dict(worktree=root, witness=root + "/head", machine="m", project="r")
+            effects.SENDING.add("a1")           # while the send is still preparing its worker nothing is released
+            self.assertFalse(monitor.release_lost_send(cfg, store, "a1", find=lambda *a: None, clock=lambda: 9000))
+            effects.SENDING.discard("a1")
+            for minute in range(1, 11):
+                clock[0] = 1000 + 60 * minute
+                monitor.release_lost_send(cfg, store, "a1", find=lambda *a: None, clock=lambda: clock[0])
+                held.append((store.state["actions"]["a1"]["status"], store.state["tasks"]["7"]["active"]))
+        self.assertEqual(held[:4], [("reserved", "a1")] * 4)
+        self.assertEqual(set(held[4:]), {("settled", None)})                 # released at five minutes, for good
+        self.assertTrue(unstarted(store.state["actions"]["a1"]))                # no turn is counted
