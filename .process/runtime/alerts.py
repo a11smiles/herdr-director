@@ -108,6 +108,27 @@ def release_answered(cfg,store,tip,state,rec,key,run):
         return None
 
 
+def reopen_vanished(store,tip,state,rec,key,root):
+    """Ask again an Alert whose terminal was removed without a recorded answer; False means the journal moved."""
+    log=root/(key+".answer")
+    try:
+        said=re.fullmatch(r"\d\d:\d\d:\d\d EVENT ANSWER "+key[:20]+r": ([^\r\n]+)\n",log.read_text())
+    except OSError:
+        said=None
+    if said:
+        rec.update(state="answered",answer=save_bytes(root,said[1].encode()))
+        apply_answer(state,rec,key,json.loads(read_plan(root,rec["details"])),said[1])
+    else:
+        rec.update(state="pending",reopened=rec.get("reopened",0)+1)
+        rec.pop("terminal",None)
+        log.unlink(missing_ok=True)
+    try:
+        store.append(tip,state)
+        return True
+    except Conflict:
+        return False
+
+
 def review_question_stale(state,rec,details):
     """A review referral is current only while its answer could still route this exact candidate."""
     if not details["action"].startswith("review/"):
@@ -338,6 +359,11 @@ def advance_question(cfg,store,key,run=subprocess.run):
             if settled and supersede_question(store,tip,state,rec,reason="the process moved forward without an answer"):
                 return rec
             if settled:
+                continue
+            if rec["state"]=="open" and rec.get("terminal"):
+                # An Alert that was open and is gone, with no answer in its log, is still owed: it is asked again.
+                if reopen_vanished(store,tip,state,rec,key,root):
+                    return rec
                 continue
             return rec
         if rec.get("terminal") and rec["terminal"] != terminal:

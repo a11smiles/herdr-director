@@ -233,6 +233,30 @@ def remeasure_kept_gate(state,issue,task,now):
     return what+": the delivery hold the Governor kept is lifted and its gates are measured again"
 
 
+def gate_ruling_owed(task):
+    """Whether a Task parked for its owner on a held delivery gate is owed the Governor's ruling: the Governor was closed
+    out of the stop by a release that gave a ruling on a held gate no turns of its own."""
+    own=task.get("ownerDecision") or {}
+    gate=task.get("gateDecision") or {}
+    from .adjudication import GATE_HELD
+    return bool(task.get("stage")=="owner-decision" and not task.get("active") and own.get("ask") and own.get("governorSpent")
+                and not own.get("governor") and not own.get("held") and own.get("asked") and gate.get("held")
+                and not gate.get("ownerAnswer") and not str(gate["held"]).startswith(GATE_HELD[2])
+                and not closed_case(task,f"stop/task/{own['asked']}/"))
+
+
+def owe_gate_ruling(state,issue,task,now):
+    """Withdraw the owner's question of such a park: its Alert goes stale and the Governor rules."""
+    if not gate_ruling_owed(task):
+        return False
+    own=task["ownerDecision"]
+    state.get("reviewAssignments",{}).pop(own.get("receipt"),None)
+    # Its receipt is new, so the Alert that asked the owner about the old one is stale.
+    task["ownerDecision"]={key:value for key,value in task_stop(state,issue,task,own,now).items() if key!="noticed"}
+    task["ownerDecision"]["receipt"]=hashlib.sha256(canonical([own["receipt"],"governor-owed"])).hexdigest()
+    return True
+
+
 def asks_owner(own):
     """Whether this park would ask its owner to resume it: no answer was given and nothing else carries it."""
     return bool(own) and not any(own.get(key) for key in ("governor","held","waitsOn","waitsOnTasks","waitsOnFiling","gate"))
@@ -279,6 +303,9 @@ def closed_case(record,stop):
     """The last case on this stop when it ends the matter for the Governor, or None: it held the stop for process
     repair, or it has no turn left to rule with. Asking again in the same state would only repeat that."""
     done=[row for row in rows(record) if str(row.get("case","")).startswith(stop)]
+    if (done and done[-1].get("reason")==NO_TURNS and not done[-1].get("allowance") and (record.get("gateDecision") or {}).get("held")):
+        # A held delivery gate was ruled on by a release that gave its ruling no turns of its own: it is ruled on again.
+        return None
     return done[-1] if done and (done[-1].get("choice")==HOLD or done[-1].get("reason")==NO_TURNS or done[-1].get("closed")) else None
 
 
@@ -515,6 +542,9 @@ def ruling_row(packet,result,now):
         row.update(choice=HOLD,reason=" ".join(str(result.get("closure") or "the Governor held it").split()))
     else:
         row["reason"]=result.get("reason") or "the Governor returned no ruling"
+        if result.get("allowance"):
+            # The ruling on a held delivery gate had its own turns and they are spent: nothing else decides it.
+            row["allowance"]=True
         if result.get("reason")==OUTAGE:
             # The provider did not answer: that is no case, and the stop is asked again when it does.
             row["outage"]=True
@@ -755,21 +785,50 @@ def grant_kind(store,epoch,issue,name):
         if name.startswith("scope") and len([given for given in record.get("kindTurns",[]) if given.startswith("scope")])>=CASES:
             # Three sets of files had their turn: a fourth scope decision is the owner's.
             return False
+        if name.startswith("gate:") and len([given for given in record.get("kindTurns",[]) if given.startswith("gate:")])>=GATE_RULINGS:
+            # Three heads had their ruling: a fourth held delivery gate is the owner's.
+            return False
         record["kindTurns"]=[*record.get("kindTurns",[]),name]
         record["ownerTurns"]=dict(record.get("ownerTurns") or {},governor=(record.get("ownerTurns") or {}).get("governor",0)+1)
         try:
             store.append(tip,state)
         except Conflict:
             continue
-        print(f"Task #{issue}: the Governor's turns are used up and this is its first {name.split(':')[0]} decision"+(" on these files" if ":" in name else "")+": one turn is given for it",
+        print(f"Task #{issue}: the Governor's ruling on a held delivery gate of {name[5:]} has a turn of its own, whatever the turns spent on other stops"
+              if name.startswith("gate:") else
+              f"Task #{issue}: the Governor's turns are used up and this is its first {name.split(':')[0]} decision"+(" on these files" if ":" in name else "")+": one turn is given for it",
               file=sys.stderr,flush=True)
         return True
     return False
 
 
+GATE_RULINGS=3     # rulings on held delivery gates for one Task, one for each pull request head
+
+
+def gate_name(packet):
+    """The allowance a Governor case on a held delivery gate draws on: one turn for each head, or None for any other case."""
+    try:
+        head=(json.loads(packet["evidence"]).get("heldGate") or {}).get("head")
+    except (KeyError,TypeError,ValueError,AttributeError):
+        return None
+    return "gate:"+str(head)[:12] if head else None
+
+
+def gate_allowed(store,epoch,issue,name):
+    """Whether the ruling on this held gate has its turn: given once for each head, at most GATE_RULINGS for a Task. The
+    turns the Governor spent on other stops neither bar it nor are spent by it."""
+    _,state=store.read()
+    check_epoch(state,epoch)
+    record=state.get("tasks",{}).get(str(issue)) or state.get("migrationInventory",{}).get(str(issue)) or {}
+    return name in record.get("kindTurns",[]) or grant_kind(store,epoch,issue,name)
+
+
 def decide(cfg,store,state,authority,evaluate,target,packet):
     from .governor import decide_case
     run=lambda:decide_case(store,cfg["machine"],state["epoch"],packet,authority,cfg["governorEvidence"],evaluate,target=target)
+    name=gate_name(packet)
+    if name and not gate_allowed(store,state["epoch"],packet["issue"],name):
+        return dict(route="owner",reason=NO_TURNS,allowance=True)
     try:
         return run()
     except BudgetExhausted:
@@ -779,7 +838,7 @@ def decide(cfg,store,state,authority,evaluate,target,packet):
                 return run()
             except BudgetExhausted:
                 pass
-        return dict(route="owner",reason=NO_TURNS)
+        return dict(route="owner",reason=NO_TURNS,**({"allowance":True} if name else {}))
 
 
 def said(key,row):

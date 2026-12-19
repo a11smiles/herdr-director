@@ -297,6 +297,23 @@ def moved_on(state,issue,task):
     recall_team(state,issue)
 
 
+def asked_before(state,own):
+    """Whether a question already asked for this very stop is over, answered or withdrawn. The Alert of a stop is named by
+    its receipt, so a stop that comes back with the same receipt (a Task resumed that met the same gate again) would
+    find that question and open nothing."""
+    return any(rec.get("action")=="owner-stop/"+str(own.get("receipt")) and rec.get("state") in ("answered","superseded")
+               for rec in state.get("questions",{}).values())
+
+
+def ask_again(state,issue,task):
+    """Name the stop anew, so that the question of it is a new one."""
+    own=task["ownerDecision"]
+    rounds=own.get("asks",0)+1
+    own.update(asks=rounds,receipt=hashlib.sha256(canonical([own["receipt"],"asked-again",rounds])).hexdigest())
+    own.pop("question",None)
+    print(f"Task #{issue} is parked and its earlier Alert is over: its owner is asked again",file=sys.stderr,flush=True)
+
+
 def apply(state,rec,details,task,answer):
     """Route the owner's answer to a parked Task: resume it, or record that it stays parked."""
     if stale(state,rec,details) or not details["action"].startswith("owner-stop/") or answer not in details["options"]:
@@ -402,7 +419,7 @@ class OwnerStops:
 def advance(cfg,store,binding,snapshot,enabled,*,post=post_notice,ask=question,clock=time.time):
     """Move every Task at owner-decision one step: forward or park it, post its notice, then queue its Alert."""
     from .convergence import owed_ruling,reroute,stop_unchanged,unchanged_loop
-    from .stop_rulings import park_review_loop,review_loop,review_words
+    from .stop_rulings import gate_ruling_owed as owed_gate,owe_gate_ruling as owe_gate,park_review_loop,review_loop,review_words
     changed=False
     for key,task in snapshot.get("tasks",{}).items():
         issue=int(key)
@@ -447,14 +464,25 @@ def advance(cfg,store,binding,snapshot,enabled,*,post=post_notice,ask=question,c
                 # Parked by a release that asked the owner about a turn budget: the question is withdrawn and the
                 # Governor rules on the open finding.
                 changed|=_write(store,snapshot,enabled,key,task,lambda state,live:reroute(state,issue,live,int(clock())))
+            elif owed_gate(task):
+                # The owner was sent a held delivery gate the Governor had no turn for: the ruling has its own turn now.
+                changed|=_write(store,snapshot,enabled,key,task,lambda state,live:owe_gate(state,issue,live,int(clock())))
             elif not own.get("noticed"):
                 if own.get("defect"):
                     print(f"Task #{key} has no admissible next step at {own['resume']}: {own['reason']}. "
                           "This is a defect in the process",file=sys.stderr,flush=True)
                 post(binding,issue,notice(own))
                 changed|=_write(store,snapshot,enabled,key,task,lambda state,live:live["ownerDecision"].update(noticed=True))
-            elif own.get("ask") and not own.get("question"):
-                asked=ask(cfg,store,snapshot,issue,task,own)
+            elif own.get("ask") and not own.get("held") and (not own.get("question") or asked_before(snapshot,own)):
+                fresh=snapshot
+                if asked_before(snapshot,own):
+                    if not _write(store,snapshot,enabled,key,task,lambda state,live:ask_again(state,issue,live)):
+                        continue
+                    changed=True
+                    fresh=store.read()[1]
+                    task=fresh["tasks"][key]
+                    own=task["ownerDecision"]
+                asked=ask(cfg,store,fresh,issue,task,own)
                 if asked:
                     changed|=_write(store,snapshot,enabled,key,task,
                                     lambda state,live:live["ownerDecision"].update(question=asked))
