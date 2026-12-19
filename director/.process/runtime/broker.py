@@ -225,6 +225,32 @@ class SettlementShape:
         return bool(self.assessing or self.handoff or self.revised_approval or self.assigned_proof)
 
 
+GATE_KEPT=300
+
+
+def kept_gate(kept,name,gate,clock,*,fresh):
+    """One of the dispatch's outside gates (the iteration and Requirement check, the resource measurement) with
+    its last answer per Task kept for five minutes.
+
+    The dispatch itself always asks again (fresh) and leaves its answer. The check that decides what a lead is told
+    reuses an answer younger than five minutes, so a seated lead costs one measurement, not one a minute."""
+    if gate is None:
+        return None
+    def ask(*args):
+        key=(name,args[-1])
+        found=kept.get(key)
+        if fresh or not found or clock()>=found[0]:
+            try:
+                found=(clock()+GATE_KEPT,None,gate(*args))
+            except Refused as error:
+                found=(clock()+GATE_KEPT,error,None)
+            kept[key]=found
+        if found[1] is not None:
+            raise type(found[1])(*found[1].args)
+        return copy.deepcopy(found[2])
+    return ask
+
+
 class Broker:
     def __init__(self, project, store, trust, executor, clock=time.time, *, machine=None, capacity=None,
                  verify_head=None, archive_plan=None, verify_finding=None, load_finding=None,
@@ -232,6 +258,7 @@ class Broker:
                  archive_handoff=None,restore_handoff=None,check_registration=None,targets=None,check_iteration=None,
                  check_interrupted=None,review_deadline=1800,read_plan_text=None,premise_config=None,verify_coaching=None):
         self.premise_config=premise_config
+        self.gates={}
         self.read_plan_text=read_plan_text
         self.review_deadline=review_deadline
         self.check_interrupted=check_interrupted
@@ -344,15 +371,46 @@ class Broker:
             before = copy.deepcopy(live) if grouped and not reuse else None
             action = admitted_stage(live, issue, stage, cause, epoch, capacity=self.capacity,
                         require_plan=self.archive_plan is not None, targets=self.targets,
-                        project_admission=(lambda *_: previous[1]) if reuse else self.project_admission,
-                        check_iteration=None if reuse else self.check_iteration, check_interrupted=self.check_interrupted,
-                        premise_config=self.premise_config)
+                        project_admission=(lambda *_: previous[1]) if reuse else self.gate("resources",fresh=True),
+                        check_iteration=None if reuse else self.gate("iteration",fresh=True),
+                        check_interrupted=self.check_interrupted,premise_config=self.premise_config)
             if before is not None and "launchAdmission" in task:
                 grant = task["launchAdmission"]
                 if "writeFiles" in grant:
                     previous = group_admission_inputs(before, issue, grant), grant
             return action
         return admit
+
+    def gate(self,name,*,fresh):
+        source=self.project_admission if name=="resources" else self.check_iteration
+        return kept_gate(self.gates,name,source,self.clock,fresh=fresh)
+
+    def dispatch_refusal(self,state,issue,stage):
+        """Why a dispatch of this stage would be refused now, or None: the dispatch's own admission, with every gate
+        it faces, run on a copy of the state that is thrown away.
+
+        The step a lead is told is decided with this, so the process names no dispatch it would then refuse. One
+        pass asks it several times for the same Task: an answer for an unchanged Task is reused for twenty seconds."""
+        task=state.get("tasks",{}).get(str(issue),{})
+        mark=hashlib.sha256(json.dumps([task,state["stages"].get(f"{issue}/{stage}",[])],sort_keys=True,default=str).encode()).hexdigest()
+        found=self.gates.get(("answer",issue,stage))
+        if found and found[1]==mark and self.clock()<found[0]:
+            return found[2]
+        answer=self.measured_refusal(state,issue,stage)
+        self.gates[("answer",issue,stage)]=(self.clock()+20,mark,answer)
+        return answer
+
+    def measured_refusal(self,state,issue,stage):
+        scratch=copy.deepcopy(state)
+        try:
+            admitted_stage(scratch,issue,stage,"lead-step",state["epoch"],capacity=self.capacity,
+                           require_plan=self.archive_plan is not None,targets=self.targets,
+                           project_admission=self.gate("resources",fresh=False),
+                           check_iteration=self.gate("iteration",fresh=False),
+                           check_interrupted=self.check_interrupted,premise_config=self.premise_config)
+        except Refused as error:
+            return " ".join(str(error).split()) or type(error).__name__
+        return None
 
     def _dispatch(self, request):
         if request["target"] != request["stage"] or request["target"] not in self.executor:
