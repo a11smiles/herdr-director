@@ -1336,3 +1336,55 @@ class ProductQuestionTheGovernorRaisedOnAStop(unittest.TestCase):
             with unittest.mock.patch.object(debt_filing.time, "time", return_value=__import__("time").time() + debt_filing.QUESTION_RETRY + 1):
                 service.advance()
             self.assertEqual((len(calls), len(said)), (2, 1), "tried again later, and the same reason is not said twice")
+
+
+class ReceiptOfAFinishedRepair(unittest.TestCase):
+    """Task #447 as it stood: its developer finished the merge of PR #454 with main, and the log said
+    "Worker receipt pending 928fe175… KeyError" and then "repair requires readback of the corrected PR head". The
+    first names no cause; the second was the host still reporting the old head a moment after it took the push."""
+
+    def test_an_error_that_is_no_refusal_is_said_with_the_key_it_missed_and_its_place(self):
+        from kit.runtime import worker_receipts
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        cfg = dict(project="o/r", checkoutRoot=temp.name)
+        action = "a" * 64
+        area = Path(temp.name) / (hashlib.sha256(b"o/r").hexdigest() + "-" + action)
+        (area / "outbox").mkdir(parents=True)
+        (area / "outbox/settle.json").write_text("{}")
+
+        # The real receipt path on a journal that lacks what it reads: the fault is the process's own.
+        store = __import__("types").SimpleNamespace(read=lambda: (1, dict(project="o/r")))
+        said = []
+        with unittest.mock.patch("builtins.print", side_effect=lambda *a, **k: said.append(" ".join(map(str, a)))):
+            collector = worker_receipts.ReceiptCollector(cfg, store, clock=lambda: 100)
+            collector.poll()
+        self.assertRegex(said[0], rf"^Worker receipt pending {action} KeyError 'actions' at worker_receipts\.py:\d+ in receive$")
+        self.assertFalse([line for line in said if re.search(r"(KeyError|TypeError|ValueError|RuntimeError|OSError)$", line)], said)
+
+    def test_the_pushed_head_is_read_again_until_the_host_reports_it(self):
+        from kit.runtime import review_repair
+        from kit.runtime.dispatch import Refused
+        binding = dict(slug="o/r", branch="main", project={})
+        action = dict(issue=447, repairPr=454, inputHead="a" * 40, head="b" * 40)
+        row = lambda head: dict(pr=454, state="OPEN", head=head, branch="task-447", base="main", headRepository="o/r", baseRepository="o/r")
+        for stale, outcome in ((2, "published"), (review_repair.READBACKS, "refused")):
+            with self.subTest(outcome):
+                reads, pushed, waited = [], [], []
+
+                def observe(binding, issue):
+                    reads.append(1)
+                    # The first read is before the push; the host then reports the old head `stale` more times.
+                    return dict(pulls=[row("a" * 40 if len(reads) <= 1 + stale else "b" * 40)])
+                run = lambda: review_repair.publish_repair(binding, action, observe, lambda *a: pushed.append(a), wait=waited.append)
+                if outcome == "published":
+                    run()
+                    self.assertEqual((len(pushed), len(reads), waited), (1, 4, [review_repair.READBACK_WAIT] * 2))
+                else:
+                    with self.assertRaisesRegex(Refused, "repair requires readback of the corrected PR head"):
+                        run()
+                    self.assertEqual((len(pushed), len(reads)), (1, 1 + review_repair.READBACKS))
+        with self.subTest("another head after the push is refused at once"):
+            heads = iter(["a" * 40, "c" * 40])
+            with self.assertRaisesRegex(Refused, "readback"):
+                review_repair.publish_repair(binding, action, lambda b, i: dict(pulls=[row(next(heads))]), lambda *a: None, wait=lambda s: None)

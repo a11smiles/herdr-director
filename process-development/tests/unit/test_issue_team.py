@@ -789,7 +789,8 @@ class TeamWatchTests(unittest.TestCase):
         with patch("builtins.print") as report:
             service(self.channel)
             service(self.channel)
-        self.assertEqual(report.call_args_list[0].args[:3],("Issue architect mailbox","old","RuntimeError"))
+        # An error that is no refusal is named with its place, never by its bare name.
+        self.assertEqual(report.call_args_list[0].args[:3],("Issue architect mailbox","old","RuntimeError at an unknown place"))
         self.assertNotIn("old",self.channel.mailbox_jobs)
         self.channel.mailboxes.submit.assert_called_once()
         self.lead["status"]="settled"

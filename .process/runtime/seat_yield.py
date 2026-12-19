@@ -311,12 +311,15 @@ def wrote_since(area):
 
 
 def fault(error):
-    """An error of the process in words, with its place: `KeyError at issue_team.py:612`."""
+    """An error of the process in words, with what it missed and its place: `KeyError 'head' at issue_team.py:612 in
+    owed_step`. Only a missing key or index is named, since that is the program's own name for what it looked up;
+    the text of any other error is left out, as it may repeat what a worker or a remote wrote."""
     import traceback
     frames = traceback.extract_tb(error.__traceback__)
     frames = [frame for frame in frames if "/runtime/" in frame.filename] or frames
-    place = f"{Path(frames[-1].filename).name}:{frames[-1].lineno}" if frames else "an unknown place"
-    return f"{type(error).__name__} at {place}"
+    place = f"{Path(frames[-1].filename).name}:{frames[-1].lineno} in {frames[-1].name}" if frames else "an unknown place"
+    missed = " " + " ".join(str(error).split())[:80] if isinstance(error, LookupError) and str(error) else ""
+    return f"{type(error).__name__}{missed} at {place}"
 
 
 def idle_step(channel, state, lead):

@@ -4,6 +4,7 @@ import hashlib
 import json
 import re
 import sys
+import time
 
 from .authority import canonical
 from .dispatch import Refused, check_epoch
@@ -781,7 +782,12 @@ def deliver_repair(channel, issue, rejection):
     return handoff(receipt)
 
 
-def publish_repair(binding, action, observe, push):
+# How often, and how far apart in seconds, the pull request is read again after the push before its head counts as
+# not read back: the host reports the new head a moment after it accepts the push.
+READBACKS,READBACK_WAIT=5,3
+
+
+def publish_repair(binding, action, observe, push, *, wait=time.sleep):
     def pull():
         observed = observe(binding, action["issue"])["pulls"]
         if any(p["pr"]==action["repairPr"] and p["state"] in {"CLOSED","MERGED"} for p in observed):
@@ -802,9 +808,14 @@ def publish_repair(binding, action, observe, push):
     if prior["head"] != action["inputHead"]:
         raise RepairSuperseded("another writer advanced the issue branch before repair")
     push("refs/heads/"+prior["branch"], prior["head"], action["head"])
-    current = pull()
-    if (current["branch"], current["head"]) != (prior["branch"], action["head"]):
-        raise Refused("repair requires readback of the corrected PR head")
+    for attempt in range(READBACKS):
+        current = pull()
+        if (current["branch"], current["head"]) == (prior["branch"], action["head"]):
+            return
+        if current["head"] != prior["head"] or attempt == READBACKS-1:
+            # Another head, or still the old one after every read: the next pass reads it again before any push.
+            raise Refused("repair requires readback of the corrected PR head")
+        wait(READBACK_WAIT)
 
 
 def repair_record(storage, job):

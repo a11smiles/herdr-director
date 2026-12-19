@@ -968,7 +968,10 @@ def service(channel):
             # The same outcome of the same lead is said once, not on every pass.
             said=channel.__dict__.setdefault("mailboxSaid",{})
             if job.exception():
-                text=(type(job.exception()).__name__,str(job.exception()) if isinstance(job.exception(),(Refused,Conflict)) else "")
+                from .seat_yield import fault
+                failed=job.exception()
+                # A refusal is worded by the process; any other error is named with what it missed and where.
+                text=(type(failed).__name__,str(failed)) if isinstance(failed,(Refused,Conflict)) else (fault(failed),"")
                 if said.get(key)!=text:
                     said[key]=text
                     print("Issue architect mailbox",key,*text,file=sys.stderr,flush=True)
