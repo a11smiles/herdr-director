@@ -269,8 +269,10 @@ def claim(state, machine, terminal):
 # in the issue field; that number is never a seated issue.
 # A Governor case is one hosted call with no terminal: it never takes a team slot, so a parked Task is ruled on
 # while every slot is in use.
+# The analyst of a Question sweep reads the owner's answer to a Question, whose number is no Task's: the answer is
+# applied while every slot is in use, and the Task it frees is what then asks for a slot.
 BESIDE_TEAMS=frozenset({"delivery-review","backlog-filing","principal-review","train-provenance","promotion-provenance",
-                        "governor"})
+                        "governor","question-sweep"})
 
 
 def teamed_issues(state):

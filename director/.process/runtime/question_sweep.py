@@ -7,7 +7,6 @@ from pathlib import Path
 import subprocess
 
 from .authority import canonical
-from .broker import require_capacity
 from .dispatch import BudgetExhausted,Refused,reserve
 from .effects import deliver
 from .harness import launch_argv
@@ -179,7 +178,10 @@ def advance_sweep(cfg,store,binding,slot,enabled,capacity,*,observe=question_evi
                 def admit(live,*args):
                     if not enabled() or live["owner"]!=state["owner"] or live["jobs"][slot]["state"]=="complete":
                         raise Refused("Question analyst requires the active schedule slot")
-                    require_capacity(live,capacity,number)
+                    if capacity is not None:
+                        # The analyst works beside the teams and waits for no team slot; a broker whose
+                        # registration changed or whose dispatch is paused still starts nobody.
+                        capacity()
                     row=reserve(live,*args,verified_delivery_head=True)
                     row.update(evidence=evidence,slot=slot)
                     return row

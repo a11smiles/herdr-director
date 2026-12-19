@@ -167,6 +167,33 @@ class SweepRecoveryTests(unittest.TestCase):
                                                r"parent; #3 OSError at question_sweep\.py:\d+ in advance_question; #4 Question publication journal busy$")
         self.assertEqual(sweep.waits_on(Refused()), "Refused")
 
+    def test_an_answered_question_gets_its_analyst_while_every_team_slot_is_in_use(self):
+        """The live case: three Tasks held the project's three slots, so the analyst of two answered Questions was
+        refused a slot on every pass and the owner's answers were never applied."""
+        from kit.runtime.director import occupied_issues, require_slot
+        from kit.runtime.broker import CapacityFull
+        self.prepare()
+        answered = lambda *a, **k: dict(items=[dict(issue=2)])
+        self.store.state["tasks"] = {str(n): dict(slotEpoch=1, stage="qa") for n in (350, 352, 433)}
+        seats = lambda: (3, ())
+        with self.assertRaisesRegex(CapacityFull, "project issue cap reached"):  # what a new Task is told on this board
+            require_slot(self.store.state, occupied_issues(self.store.state, ()), 3, 2)
+        made = dict(id="n" * 64, issue=2, stage="question-sweep", status="launched", epoch=1, cause="question/x")
+        with patch.object(sweep, "review_checkout", return_value=nullcontext(dict(root=self.tmp.name))), \
+                patch.object(sweep, "git", return_value="a" * 40), patch.object(sweep, "deliver") as deliver, \
+                patch.object(sweep, "reserve", side_effect=lambda live, *a, **k: dict(made)):
+            self.tick(lambda *a: self.packet, answered, capacity=seats)
+            self.assertEqual((deliver.call_count, deliver.call_args.args[1:3]), (1, (2, "question-sweep")))
+            deliver.call_args.kwargs["admit"](self.store.state, 2, "question-sweep", "question/x", 1)
+            # A paused project or a changed registration still starts nobody, and the line says so.
+            paused = Mock(side_effect=Refused("project dispatch is paused"))
+            with self.assertRaisesRegex(Refused, "needs reconciliation for 2: #2 project dispatch is paused$"):
+                self.tick(lambda *a: self.packet, answered, capacity=paused)
+            self.assertEqual(deliver.call_count, 1)
+        # The analyst at work holds no team slot either.
+        self.store.state["actions"] = {made["id"]: made}
+        self.assertEqual(sorted(occupied_issues(self.store.state, ())), [350, 352, 433])
+
     def test_in_flight_assessments_a_spent_budget_and_lost_status_responses_are_recovered_once(self):
         self.prepare()
         answered = lambda *a, **k: dict(items=[dict(issue=2)])
