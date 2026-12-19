@@ -819,11 +819,17 @@ class ServeServices:
 
 RELOAD_WAIT = 30
 # The train services and the job each one advances. A restart leaves their steps like any other after RELOAD_WAIT:
-# a broker that takes up the journal where a build, a publication of it, a matrix, a rebuild on a moved base, the
-# principal findings, the final description, mark-ready, the hosted validation wait, the merge or its reconciliation
-# was cut off ends where an uninterrupted run ends, with no hosted write made twice (test_train_kill_rehearsal).
+# a broker that takes up the journal where a publication, a rebuild's publication on a moved base, the principal
+# findings, the final description, mark-ready, the hosted validation wait, the merge or its reconciliation was cut
+# off ends where an uninterrupted run ends, with no hosted write made twice (test_train_kill_rehearsal).
 TRAIN_SERVICES = {"assemblies": "train-build", "promotions": "train-promotion"}
-# A Task publication step has no such rehearsal: it is never left in the middle, and is waited for at most this long.
+# The steps that run a container: an assembly, a build or a matrix. Its run outlives a broker that leaves and does
+# not hold the slot lock, so the next broker would start a second one beside it: two matrices at once fall below the
+# memory floor, and two builds race on the train branch. A restart waits for such a step like a Task publication.
+HEAVY_STEPS = {"screen-train", "assemble-train", "verify-build", "identify-build-failure", "assemble-promotion",
+               "check-promotion-build", "isolate-promotion-build", "verify-train-matrix", "compare-matrix-baseline",
+               "resolve-matrix-failures"}
+# A Task publication step has no rehearsal of its own: it is never left in the middle either.
 UNCUT_SERVICES = ("publications",)
 UNCUT_WAIT = 7200
 
@@ -839,28 +845,32 @@ def in_flight(services):
 
 
 def train_steps(store):
-    """{service: the step its open job is at} for the train services, read from the journal; best effort."""
+    """{service: the step its open job is at} for the train services, read from the journal, or None when the
+    journal cannot be read. With several open jobs, a step that runs a container is the one named."""
     try:
         _, state = store.read()
         jobs = [job for job in (state or {}).get("jobs", {}).values() if job.get("state") != "complete"]
     except Exception:
-        return {}
+        return None
     found = {}
     for name, kind in TRAIN_SERVICES.items():
-        step = next((job.get("next") or (job.get("preparation") or {}).get("next") for job in jobs if job.get("job") == kind), None)
-        if step:
-            found[name] = step
+        steps = [(job.get("preparation") or {}).get("next") or job.get("next") or ("screen-train" if kind == "train-build" else None)
+                 for job in jobs if job.get("job") == kind and (kind != "train-build" or job.get("candidates"))]
+        steps = [step for step in steps if step]
+        if steps:
+            found[name] = next((step for step in steps if step in HEAVY_STEPS), steps[0])
     return found
 
 
 def restart_on_release(services, *, wait=RELOAD_WAIT, uncut_wait=UNCUT_WAIT, steps=None, out=None, leave=os._exit,
                        clock=time.monotonic):
     """Close the services for a restart on a new release. Every close waits for the step its service has in flight,
-    and a Governor case, a review or a train matrix can take many minutes: the broker would dispatch nothing for that
-    long on every install. The steps in flight are named and waited for `wait` seconds. After that they are left,
-    a train step named with the step it is at: each is fenced by the journal and the new broker takes it up again.
-    A Task publication is the exception: its step is waited for, said once with how long it has run, for at most
-    `uncut_wait` seconds."""
+    and a Governor case or a review can take many minutes: the broker would dispatch nothing for that long on every
+    install. The steps in flight are named and waited for `wait` seconds. After that they are left, a train step
+    named with the step it is at: each is fenced by the journal and the new broker takes it up again. Two kinds are
+    never left in the middle: a Task publication, and a train step that runs a container (HEAVY_STEPS; a train step
+    the journal does not name counts as one). Those are waited for, said once with how long they have run, for at
+    most `uncut_wait` seconds."""
     say = out or (lambda text: print(text, file=sys.stderr, flush=True))
     began = clock()
     busy = in_flight(services)
@@ -872,20 +882,24 @@ def restart_on_release(services, *, wait=RELOAD_WAIT, uncut_wait=UNCUT_WAIT, ste
     if not closing.is_alive():
         return
     still = in_flight(services) or busy
-    held = [name for name in still if name in UNCUT_SERVICES]
+    at = steps() if steps and any(name in TRAIN_SERVICES for name in still) else {}
+    unknown, at = at is None, at or {}
+    label = lambda name: f"{name} at {at[name]}" if at.get(name) else name
+    held = [name for name in still if name in UNCUT_SERVICES
+            or (name in TRAIN_SERVICES and (unknown or at.get(name) in HEAVY_STEPS))]
     if held:
-        say(f"Restart on the new release waits for {', '.join(held)}, {int(clock()-began)} seconds so far: a Task "
-            f"publication step is not cut off. It is waited for at most {int(uncut_wait)//60} minutes")
+        say(f"Restart on the new release waits for {', '.join(label(name) for name in held)}, {int(clock()-began)} seconds so "
+            "far: a Task publication is not cut off, and a build or matrix run would go on beside the one the new broker "
+            f"starts. It is waited for at most {int(uncut_wait)//60} minutes")
         deadline = began + uncut_wait
-        while closing.is_alive() and clock() < deadline and any(name in UNCUT_SERVICES for name in in_flight(services)):
+        while closing.is_alive() and clock() < deadline and any(name in held for name in in_flight(services)):
             closing.join(min(1, max(0.01, deadline - clock())))
         if not closing.is_alive():
             return
-        still = in_flight(services) or [name for name in still if name not in UNCUT_SERVICES]
-    at = (steps() if steps and any(name in TRAIN_SERVICES for name in still) else {}) or {}
-    named = ", ".join(f"{name} at {at[name]}" if at.get(name) else name for name in still)
-    say(f"Restart on the new release goes ahead after {int(clock()-began)} seconds with {named or 'a service'} still "
-        "at work: each step is fenced by the journal and the new broker takes it up again")
+        still = in_flight(services) or [name for name in still if name not in held]
+    say(f"Restart on the new release goes ahead after {int(clock()-began)} seconds with "
+        f"{', '.join(label(name) for name in still) or 'a service'} still at work: each step is fenced by the journal and "
+        "the new broker takes it up again")
     leave(RELEASE_RELOAD_EXIT)
 
 
