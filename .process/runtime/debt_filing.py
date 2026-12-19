@@ -320,13 +320,32 @@ def reserve_requirement(cfg,store,binding,identity,proposal,enabled,spec,childre
     key=hashlib.sha256(canonical([binding["slug"],feature,criterion])).hexdigest()
     ledger="plannedRequirements" if planning else "debtRequirements"
     prefix="<!-- process-planning:" if planning else "<!-- process-debt:"
-    with requirement_lock(cfg,feature):
-        for _ in range(12):
+    # The hosted reads (the Feature's children, the creation inputs) take longer than the journal stands still, and
+    # neither reads the journal. Each is made outside a journal read, and each journal write re-reads the journal and
+    # appends at once: a busy journal then costs a retry of the write, never another hosted read, and never the filing.
+    prepared=None
+    def write(entry,record):
+        """Put `record` where the ledger holds `entry`; false when the ledger moved and the hosted state is read again."""
+        for _ in range(16):
             tip,state=owned_state(cfg,store,binding,enabled)
             if guard:
                 guard(state)
-            entry=state.setdefault(ledger,{}).get(key)
+            if state.setdefault(ledger,{}).get(key)!=entry:
+                return None
+            state[ledger][key]=record
+            try:
+                store.append(tip,state)
+                return state
+            except Conflict:
+                continue
+        raise Conflict("debt Requirement needs journal reconciliation")
+    with requirement_lock(cfg,feature):
+        for _ in range(12):
             observed=children(binding,feature)
+            _,state=owned_state(cfg,store,binding,enabled)
+            if guard:
+                guard(state)
+            entry=state.get(ledger,{}).get(key)
             if planning and "debt" in spec["labels"] and any(identify(row["body"])==criterion and
                     "debt" not in {label["name"] for label in row.get("labels",[])} for row in observed):
                 raise Refused("matching Requirement lacks the debt classification required for placement")
@@ -334,20 +353,20 @@ def reserve_requirement(cfg,store,binding,identity,proposal,enabled,spec,childre
             if action=="reuse":
                 return record
             if action=="adopt":
-                state[ledger][key]=record
-                try:
-                    store.append(tip,state)
+                # The Requirement this filing created (its token) or one that already claims the outcome is read
+                # back from the tracker and recorded: this is the reconciliation of a create whose record was lost.
+                if write(entry,record):
                     return dict(record,reuse=record["finding"]!=identity or record.get("adopted",False))
-                except Conflict:
-                    continue
-            author,fields=prepare(binding,feature,proposal,kind="Requirement",parent_kind="Feature")
-            entry=dict(finding=identity,author=author,token=secrets.token_hex(24),iteration=proposal["iteration"],
-                       sentAt=int(time.time()))
-            state[ledger][key]=entry
-            try:
-                store.append(tip,state)
-            except Conflict:
                 continue
+            if prepared is None:
+                prepared=prepare(binding,feature,proposal,kind="Requirement",parent_kind="Feature")
+            author,fields=prepared
+            reserved=dict(finding=identity,author=author,token=secrets.token_hex(24),iteration=proposal["iteration"],
+                          sentAt=int(time.time()))
+            state=write(entry,reserved)
+            if not state:
+                continue
+            entry=reserved
             _,live=owned_state(cfg,store,binding,enabled)
             if guard:
                 guard(live)

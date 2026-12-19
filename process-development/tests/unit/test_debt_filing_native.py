@@ -125,6 +125,37 @@ class ReserveRequirementTests(unittest.TestCase):
             self.reserve()
         self.send.assert_not_called()
 
+    def test_a_journal_that_moves_during_every_hosted_read_still_records_the_created_requirement(self):
+        # The broker writes its journal while the writer reads the tracker: every read of the Feature's children and of
+        # the creation inputs finds the journal moved when it returns. The create is sent once, and the Requirement it
+        # made is read back by its token and recorded in the same run, with no reconciliation left for anybody.
+        store, hosted = self.store, []
+
+        def moved(*_, **__):
+            tip, state = store.read()
+            state["others"] = state.get("others", 0) + 1
+            store.append(tip, state)
+
+        def children(binding, feature):
+            moved()
+            return list(hosted)
+
+        def send(binding, feature, fields, text, *, kind):
+            hosted.append(dict(child(9, "The debt is visible."), body=text))
+        self.prepare.side_effect = lambda *args, **kw: (moved(), (5, dict(fields=1)))[1]
+        self.send.side_effect = send
+        recorded = reserve_requirement(self.cfg, store, self.binding, "f1", self.proposal, lambda: True, self.spec, children,
+                                       self.prepare, self.send)
+        (entry,) = store.state["debtRequirements"].values()
+        self.assertEqual((recorded["number"], recorded["reuse"], entry["number"], self.send.call_count, self.prepare.call_count),
+                         (9, False, 9, 1, 1))
+        # A run that died after its create (the record of the number never written) is reconciled by the next run the
+        # same way: the token finds the one issue, and nothing is created again.
+        del store.state["debtRequirements"][next(iter(store.state["debtRequirements"]))]["number"]
+        again = reserve_requirement(self.cfg, store, self.binding, "f1", self.proposal, lambda: True, self.spec, children,
+                                    self.prepare, self.send)
+        self.assertEqual((again["number"], self.send.call_count), (9, 1))
+
     def test_a_reservation_that_changed_or_vanished_before_creation_is_refused(self):
         entry = dict(finding="f1", author=5)
         confirm_reservation(dict(epoch=1, debtRequirements=dict(k=entry)), dict(epoch=1), "debtRequirements", "k", entry)
