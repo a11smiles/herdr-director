@@ -3,7 +3,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from kit.runtime import director, dispatch_wait, places
+from kit.runtime import dispatch_wait, places
 from kit.runtime.admission import FilesHeld, LaunchHeld
 from kit.runtime.broker import CapacityFull
 from kit.runtime.dispatch import BudgetExhausted, Refused
@@ -64,8 +64,9 @@ class HeldDispatchTests(unittest.TestCase):
         # It takes no seat while the hold stands, and what the places command says names the hold.
         self.assertTrue(dispatch_wait.unseated(state, 432))
         self.assertEqual(places.line_up(state), [])
-        with self.assertRaisesRegex(CapacityFull, "Sprint 2"):
-            director.require_slot(state, set(), 5, 432)
+        with patch("kit.runtime.director_channel.bound_stage", return_value="plan"), \
+                patch("kit.runtime.director_channel.dispatch_error", return_value=LaunchHeld(MOVED)):
+            self.assertIsInstance(dispatch_wait.seat_refusal(channel(state), state, 432), CapacityFull)
         self.assertIn(MOVED, dispatch_wait.place_note(task))
         self.assertEqual(swept(state, 900, LaunchHeld(MOVED), said), [])
         # A hold that has stood an hour is a defect line of the places command, pull request or not.
@@ -130,3 +131,27 @@ class HeldDispatchTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+
+class SeatAskedAgain(unittest.TestCase):
+    """A recorded wait never refuses a seat by itself: the hold is asked again where the lead is seated."""
+
+    def test_a_wait_from_the_admission_is_dropped_and_a_dispatch_hold_is_asked_again(self):
+        def held(at):
+            state = idle_team()
+            state["actions"]["lead"].update(status="settled", disposition="interrupted")
+            state["tasks"]["432"]["dispatchWait"] = dict(kind="gate", reason="old words", since=1, at=at)
+            return state
+        def asked(state, answer):
+            with patch("kit.runtime.director_channel.bound_stage", return_value="plan"), \
+                    patch("kit.runtime.director_channel.dispatch_error", return_value=answer):
+                return dispatch_wait.seat_refusal(channel(state), state, 432)
+        state = held("admission")
+        self.assertIsNone(asked(state, LaunchHeld("not asked here")))
+        self.assertNotIn("dispatchWait", state["tasks"]["432"])
+        state = held("dispatch")
+        self.assertIn("new words", str(asked(state, LaunchHeld("new words"))))
+        self.assertIn("dispatchWait", state["tasks"]["432"])
+        self.assertIsNone(asked(state, None))
+        self.assertNotIn("dispatchWait", state["tasks"]["432"])

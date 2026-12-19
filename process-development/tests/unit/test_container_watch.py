@@ -59,8 +59,8 @@ class ContainerWatch(unittest.TestCase):
 
     def test_docker_down_ends_nothing_and_back_empty_ends_lead_and_turns_in_the_second_pass(self):
         store = Store(journal())
-        results, said, closed = self.passes(store, [None, None, [], []])
-        self.assertEqual(results, [False, False, True, True])
+        results, said, closed = self.passes(store, [[LEAD, REVIEW], None, None, [], []])
+        self.assertEqual(results, [True, False, False, True, True])
         actions = store.state["actions"]
         self.assertEqual([(actions[key]["status"], actions[key]["disposition"]) for key in (LEAD, OWN, REVIEW)],
                          [("settled", "interrupted")] * 3)
@@ -79,7 +79,10 @@ class ContainerWatch(unittest.TestCase):
         self.passes(store, [[LEAD], [LEAD]])
         self.assertEqual({row["status"] for row in store.state["actions"].values()}, {"acknowledged", "launched"})
         store = Store(journal())
-        self.passes(store, [[], [LEAD, REVIEW], []])                            # seen gone once, then there again
+        self.passes(store, [[LEAD, REVIEW], [], [LEAD, REVIEW], []])            # seen gone once, then there again
+        self.assertEqual({row["status"] for row in store.state["actions"].values()}, {"acknowledged", "launched"})
+        store = Store(journal())
+        self.passes(store, [[], [], [], []])                                    # never seen running: never judged gone
         self.assertEqual({row["status"] for row in store.state["actions"].values()}, {"acknowledged", "launched"})
 
     def test_a_review_that_ended_without_a_verdict_is_no_receipt_of_its_plan(self):

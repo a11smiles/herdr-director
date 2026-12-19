@@ -83,6 +83,10 @@ def admit_team(channel,state,issue,epoch):
             if not seat_held(state,issue,observed):
                 # Earlier work of this issue is no seat: a lead for it is admitted like any other new team.
                 occupied=occupied-{issue}
+            from .dispatch_wait import seat_refusal
+            held=seat_refusal(channel,state,issue)
+            if held:
+                raise held
             require_slot(state,occupied,limit,issue)
         # The lead being admitted takes the slot the Task waited for.
         for waited in (task,prior):

@@ -5,10 +5,13 @@ restarted, the machine slept through a kill) the harness in the terminal stays u
 nothing it was given can come back. The watch lists the project's containers once a pass. A turn that is out with
 no container in two passes running is ended as not delivered and takes no turn of its stage; a lead is settled as
 interrupted, which seats its replacement in the same service pass. While Docker does not answer nothing is ended:
-no answer says nothing about a container."""
+no answer says nothing about a container. And only a container this watch has seen running can be gone: one it
+never saw (a launch that runs no container, a Docker that lists another machine's) is not judged."""
+import json
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 from .journal import Conflict
 
@@ -27,18 +30,39 @@ def listed(cfg, run=subprocess.run):
     return {line.strip() for line in found.stdout.splitlines() if line.strip()}
 
 
+def seen_before(cfg, memory, alive, state):
+    """The receipts whose container this watch has seen running, kept beside the journal so a restart of the
+    broker does not forget them. Receipts of turns that are no longer out are dropped."""
+    kept = Path(str(cfg["witness"]) + ".containers") if cfg.get("witness") else None
+    if "seen" not in memory:
+        try:
+            memory["seen"] = set(json.loads(kept.read_text())) if kept else set()
+        except (OSError, ValueError, TypeError):
+            memory["seen"] = set()
+    out = {holder(row) for row in state.get("actions", {}).values() if row.get("status") != "settled"}
+    seen = (memory["seen"] | alive) & out
+    if seen != memory["seen"]:
+        memory["seen"] = seen
+        try:
+            if kept:
+                kept.write_text(json.dumps(sorted(seen)))
+        except OSError:
+            pass
+    return seen
+
+
 def holder(row):
     """The receipt whose container carries this turn: the lead's for a stage the lead works itself, else its own."""
     request = row.get("architectRequest") or {}
     return request.get("lead") if request.get("selfStage") and request.get("lead") else row["id"]
 
 
-def gone(state, alive, now):
-    """The turns and leads that are out with no container, oldest first."""
+def gone(state, alive, now, seen):
+    """The turns and leads that are out and whose container was seen running and is listed no longer, oldest first."""
     rows = [row for row in state.get("actions", {}).values()
             if row.get("epoch") == state.get("epoch") and row.get("status") in ("launched", "acknowledged")
             and row.get("terminal") and row.get("stage") != "governor"
-            and now - int(row.get("sendClaimedAt") or row.get("reservedAt") or now) >= GRACE and holder(row) not in alive]
+            and now - int(row.get("sendClaimedAt") or row.get("reservedAt") or now) >= GRACE and holder(row) not in alive and holder(row) in seen]
     return sorted(rows, key=lambda row: (row.get("reservedAt") or 0, row["id"]))
 
 
@@ -80,13 +104,14 @@ def sweep(cfg, store, memory, *, enabled=lambda: True, clock=time.time, run=subp
         return False
     if memory.pop("down", None):
         say("Docker answers again")
-    missing = {row["id"] for row in gone(state, alive, now)}
+    known = seen_before(cfg, memory, alive, state)
+    missing = {row["id"] for row in gone(state, alive, now, known)}
     seen, memory["missing"] = memory.get("missing", set()), missing
     for key in sorted(missing & seen):
         for _ in range(8):
             tip, live = store.read()
             row = live["actions"].get(key) or {}
-            if live.get("epoch") != state["epoch"] or row.get("id") not in {found["id"] for found in gone(live, alive, now)}:
+            if live.get("epoch") != state["epoch"] or row.get("id") not in {found["id"] for found in gone(live, alive, now, known)}:
                 break
             what = end(live, row, now)
             if not what:
