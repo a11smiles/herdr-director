@@ -9,14 +9,21 @@ closes the one of an earlier release when it opens the next. It never merges it:
 default branch (pull_request_target), so the update is checked by the copy it replaces, and trains go on validating
 by that copy until the update is merged.
 
-The setting is off unless the project turns it on; with it off nothing here reads or writes the host.
+The setting is off unless the project turns it on; with it off nothing here reads or writes the host. It is on when
+the project's own `.process/project.json` has `hostedValidator.processUpdates` true, or when the owner's broker
+configuration on this machine (the JSON under ~/.process/brokers/<id>.json) has the same key,
+`"hostedValidator": {"processUpdates": true}`, which only the owner of the machine can write. The project's explicit
+`false` refuses the update whatever the machine says. A failed attempt is tried again after a wait that doubles from
+five minutes to six hours.
 """
 import difflib
+import json
 import os
 import re
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 from .dispatch import Refused
@@ -25,10 +32,19 @@ PREFIX = "process/validator-"
 SETTING = ("hostedValidator", "processUpdates")
 
 
-def enabled(binding):
-    """Whether the project lets the process open the update pull request. Anything but true is off."""
-    section = binding["project"].get(SETTING[0])
-    return isinstance(section, dict) and section.get(SETTING[1]) is True
+def setting(section):
+    """True, False or None (unset) for the `processUpdates` flag of a `hostedValidator` section."""
+    flag = section.get(SETTING[1]) if isinstance(section, dict) else None
+    return flag if isinstance(flag, bool) else None
+
+
+def enabled(binding, cfg=None):
+    """Whether the process may open the update pull request: the project says true, or says nothing and the owner's
+    broker configuration says true. The project's explicit false wins. Anything but true is off."""
+    project = setting(binding["project"].get(SETTING[0]))
+    if project is not None:
+        return project
+    return setting((cfg or {}).get(SETTING[0])) is True
 
 
 def kit_release():
@@ -192,11 +208,11 @@ def publish(binding, root, made, *, read, fence, build=commit, git=None):
 
 
 def advance(cfg, binding, seen, *, release=None, read=None, checkout=None, fence=lambda: None, tip=None, out=None,
-            send=publish):
+            send=publish, clock=time.time):
     """Open the update pull request when the setting is on and the hosted copy is on record as older than the kit.
     Tried once for each kit release and default-branch head; a failure is tried again on the next pass. Returns what
     was published, or None."""
-    if not enabled(binding):
+    if not enabled(binding, cfg):
         return None
     from . import hosted_validator
     from .defects import folder
@@ -206,17 +222,35 @@ def advance(cfg, binding, seen, *, release=None, read=None, checkout=None, fence
     mark = (release, (tip or hosted_validator.default_head)(binding))
     if seen.get("update") == mark:
         return None
+    wait = seen.get("updateWait")
+    if wait and wait["mark"] == mark and clock() < wait["until"]:
+        return None
     if read is None:
         from .tracker import query as read
     if checkout is None:
         from .pull_review import review_checkout as checkout
     from .train_source import git
-    with checkout(binding) as source:
-        root = Path(source["root"])
-        made = plan(source, root, git(root, "rev-parse", "HEAD"), release)
-        result = made and send(source, root, made, read=read, fence=fence)
+    try:
+        with checkout(binding) as source:
+            root = Path(source["root"])
+            made = plan(source, root, git(root, "rev-parse", "HEAD"), release)
+            result = made and send(source, root, made, read=read, fence=fence)
+    except Exception:
+        tries = (wait["tries"] if wait and wait["mark"] == mark else 0) + 1
+        seen["updateWait"] = dict(mark=mark, tries=tries, until=clock() + min(300 * 2 ** (tries - 1), 21600))
+        raise
+    seen.pop("updateWait", None)
     seen["update"] = mark
     if result:
+        seen.setdefault("pr", {})[release] = result["pr"]
+        name = folder(cfg) / (hosted_validator.KEY + ".json")
+        try:
+            record = json.loads(name.read_text())
+            if record.get("names"):
+                record["text"] = hosted_validator.text(binding["slug"], binding["branch"], record["names"], result["pr"])
+                name.write_text(json.dumps(record))
+        except (OSError, ValueError):
+            pass
         say = out or (lambda text: print(text, file=sys.stderr, flush=True))
         say(f"Hosted validator update: PR #{result['pr']} on {result['branch']} "
             + ("opened" if result["opened"] else "is open")

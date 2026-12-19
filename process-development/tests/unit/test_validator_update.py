@@ -132,7 +132,9 @@ class UpdatePullRequest(unittest.TestCase):
         said, seen = [], {}
         def advance(binding):
             return validator_update.advance(cfg, binding, seen, release=RELEASE, read=hosted.read, checkout=hosted.checkout,
-                                            fence=hosted.fence, tip=lambda binding: hosted.base, out=said.append, send=send)
+                                            fence=hosted.fence, tip=lambda binding: hosted.base, out=said.append, send=send,
+                                            clock=lambda: now[0])
+        now = [1000]
         on = dict(hosted.binding, project=dict(PROJECT, hostedValidator=dict(processUpdates=True)))
         for name, project in (("absent", PROJECT), ("false", dict(PROJECT, hostedValidator=dict(processUpdates=False))),
                               ("not a flag", dict(PROJECT, hostedValidator=dict(processUpdates="yes"))), ("no section", dict(PROJECT, hostedValidator=True))):
@@ -152,13 +154,26 @@ class UpdatePullRequest(unittest.TestCase):
                                 "closed; it is merged by the project's own review, not by the process"])
         self.assertIsNone(advance(on), "once for a kit release and default-branch head")
         self.assertEqual(send.call_count, 1)
-        # a failure is not remembered: the next pass tries again
+        # a failure is not remembered as done: it is tried again after a wait that doubles up to a cap
         seen.clear()
+        send.reset_mock()
         send.side_effect = validator_update.Refused("the validator update branch differs")
-        with self.assertRaises(validator_update.Refused):
-            advance(on)
+        for waited, later in ((300, 1300), (600, 1900), (1200, 3200)):
+            with self.assertRaises(validator_update.Refused):
+                advance(on)
+            calls = send.call_count
+            now[0] += waited - 1
+            self.assertIsNone(advance(on), "no attempt while it waits")
+            self.assertEqual(send.call_count, calls)
+            now[0] += 1
+        for _ in range(8):
+            with self.assertRaises(validator_update.Refused):
+                advance(on)
+            now[0] += 21600
+        self.assertEqual(seen["updateWait"]["until"] - now[0] + 21600, 21600, "the wait is capped at six hours")
         send.side_effect = None
         self.assertEqual(advance(on)["pr"], 50)
+        self.assertNotIn("updateWait", seen)
         # the dry run reads the checkout's own copy of the default branch and writes nothing
         def export(binding, root):
             (root / ".github/process-validator").mkdir(parents=True)
@@ -167,6 +182,43 @@ class UpdatePullRequest(unittest.TestCase):
         shown = validator_update.dry_run(on, read=export, tip=lambda binding: hosted.base, release=RELEASE)
         self.assertEqual(shown[-1], "3 files changed, 4 insertions(+), 1 deletions(-)")
         self.assertIn("nothing to compare", validator_update.dry_run(on, read=lambda binding, root: False, release=RELEASE)[0])
+
+    def test_the_owners_broker_configuration_can_turn_the_update_on_and_the_projects_explicit_refusal_wins(self):
+        machine = dict(hostedValidator=dict(processUpdates=True))
+        def project(value=None):
+            return dict(project=PROJECT if value is None else dict(PROJECT, hostedValidator=dict(processUpdates=value)))
+        self.assertTrue(validator_update.enabled(project(True)))
+        self.assertTrue(validator_update.enabled(project(True), dict(hostedValidator=dict(processUpdates=False))))
+        self.assertTrue(validator_update.enabled(project(), machine))
+        self.assertFalse(validator_update.enabled(project(False), machine), "the project's explicit false wins")
+        self.assertFalse(validator_update.enabled(project()))
+        self.assertFalse(validator_update.enabled(project(), {}))
+        for odd in ("yes", 1, None, True):
+            self.assertFalse(validator_update.enabled(project(), dict(hostedValidator=odd)))
+        self.assertFalse(validator_update.enabled(project(), dict(hostedValidator=dict(processUpdates="yes"))))
+
+    def test_the_first_run_on_an_older_default_branch_opens_one_pull_request_and_the_record_names_it(self):
+        hosted = self.hosted
+        cfg = dict(witness=str(hosted.root.parent / "head"), hostedValidator=dict(processUpdates=True))
+        record = defects.folder(cfg) / (hosted_validator.KEY + ".json")
+        seen, said = {}, []
+        found = hosted_validator.check(cfg, hosted.binding, seen, release=RELEASE, find=lambda binding: ["a.py"],
+                                       tip=lambda binding: hosted.base, out=said.append)
+        self.assertEqual(found, ["a.py"])
+        self.assertIn("(process-broker init-project in a checkout, delivered as a pull request)", said[0])
+        result = validator_update.advance(cfg, hosted.binding, seen, release=RELEASE, read=hosted.read, checkout=hosted.checkout,
+                                          fence=hosted.fence, tip=lambda binding: hosted.base, out=said.append)
+        self.assertEqual((result["pr"], result["opened"], hosted.pulls[0]["head"]["ref"]), (50, True, "process/validator-aaaaaaaaaaaa"))
+        self.assertEqual(hosted.pulls[0]["title"], "[process] Update the hosted validator to kit release aaaaaaaaaaaa")
+        self.assertEqual(sorted(git(hosted.root, "diff", "--name-only", hosted.base, result["head"]).splitlines()),
+                         [".github/process-validator/pr-metadata.py", ".github/workflows/trusted-train.yml"])
+        self.assertIn("(pull request #50 opened by the process, merged by the project's own review)", json.loads(record.read_text())["text"])
+        # a later pass on a new default-branch head keeps the line worded with the open pull request
+        said.clear()
+        hosted_validator.check(cfg, hosted.binding, seen, release=RELEASE, find=lambda binding: ["a.py"],
+                               tip=lambda binding: "h2", out=said.append)
+        self.assertEqual(len(said), 0, "the same words are not said again")
+        self.assertIn("pull request #50", json.loads(record.read_text())["text"])
 
 
 if __name__ == "__main__":
