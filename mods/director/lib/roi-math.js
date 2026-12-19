@@ -645,6 +645,14 @@ export function splitByAccount({ plans = {}, overages = {}, compute = {}, names 
   return { rows, charged, unattributed };
 }
 
+/** The days of [pStart, pEnd) a plan is charged: all of them, or only those on or after its optional "from" month ("YYYY-MM", UTC). An invalid "from" is ignored. */
+export function planDays(from, pStart, pEnd) {
+  const m = typeof from === "string" ? /^(\d{4})-(0[1-9]|1[0-2])$/.exec(from.trim()) : null;
+  const days = (pEnd - pStart) / DAY;
+  if (!m) return days;
+  return Math.max(0, Math.min(days, (pEnd - Date.UTC(+m[1], +m[2] - 1, 1)) / DAY));
+}
+
 /** The period's cost components before enablement is moved out (accrual), from config. */
 function directCosts(conf, pStart, pEnd, O, ledgerLines, events, github, activityFrom, usage) {
   const days = (pEnd - pStart) / DAY;
@@ -653,7 +661,7 @@ function directCosts(conf, pStart, pEnd, O, ledgerLines, events, github, activit
   if (typeof conf.overages === "number" && conf.overagesAccount && over.total) over.byAccount = { [conf.overagesAccount]: over.total };
   // Plans, overages and compute that belong to an account are charged by usage (splitByAccount); the rest stays whole.
   const plansBy = {};
-  for (const l of conf.licenses ?? []) { const a = typeof l.account === "string" ? l.account : ""; plansBy[a] = (plansBy[a] ?? 0) + apportion(l.monthly, days); }
+  for (const l of conf.licenses ?? []) { const a = typeof l.account === "string" ? l.account : ""; plansBy[a] = (plansBy[a] ?? 0) + apportion(l.monthly, planDays(l.from, pStart, pEnd)); }
   const computeAccount = typeof conf.computeAccount === "string" && conf.computeAccount !== NOT_TIED ? conf.computeAccount : "";
   const computeAll = apportion(conf.computeMonthly, days);
   const sharing = typeof usage?.accountOf === "function"; // without a way to tell a row's account nothing can be split: every line stays whole

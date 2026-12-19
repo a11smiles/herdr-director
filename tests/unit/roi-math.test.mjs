@@ -639,3 +639,25 @@ test("accounts: a Herdr worktree row with no repo takes the one repository whose
   const r = M.resolveRepos([{ repo: null, cwd: "/Users/u/.herdr/worktrees/multi/123-x" }, { repo: null, cwd: "/Users/u/.herdr/worktrees/dup/1" }, { repo: null, cwd: "/tmp/process-hosted-claude/slot-1/session" }], folders);
   assert.deepEqual(r.map((x) => x.repo), ["a/multi", null, null]);
 });
+
+// A plan line's optional "from" month: days before its first day aren't charged.
+{
+  const pEnd = Date.UTC(2026, 11, 19), pStart = pEnd - 90 * 86400000;
+  const lic = (l, extra = {}) => M.periodFigures({ prs: [], allPrs: [], trains: [], evidence: {}, ledger: [] }, { stabilizationDays: 28, enablementLabels: [], licenses: [l], computeMonthly: 0, ...extra }, pStart, pEnd, 90 * 86400000).direct;
+  const days = 48; // 1 Nov to 19 Dec
+  test("plan from: a 90-day period ending 19 Dec charges a $200 plan from 2026-11 only for the days from 1 Nov", () => {
+    near(lic({ name: "P", monthly: 200, from: "2026-11" }).lic, M.apportion(200, days), 1e-6);
+  });
+  test("plan from: no from is unchanged; a future from charges nothing; an invalid from is ignored", () => {
+    const whole = M.apportion(200, 90);
+    near(lic({ name: "P", monthly: 200 }).lic, whole, 1e-6);
+    near(lic({ name: "P", monthly: 200, from: "2027-01" }).lic, 0, 1e-9);
+    for (const from of ["2026-13", "nov", "", null, 5, "2026-1", "2026-11-01"]) near(lic({ name: "P", monthly: 200, from }).lic, whole, 1e-6);
+    near(lic({ name: "P", monthly: 200, from: "2025-01" }).lic, whole, 1e-6);
+  });
+  test("plan from: the per-account split uses the reduced amount", () => {
+    const f = M.periodFigures({ prs: [], allPrs: [], trains: [], evidence: {}, ledger: [{ ...row("claude-code", "a/multi", 60), day: "2026-12-10" }], allLedger: [{ ...row("claude-code", "a/multi", 60), day: "2026-12-10" }, { ...row("claude-code", "a/other", 40), day: "2026-12-10" }], accountOf },
+      M.withAccounts({ stabilizationDays: 28, enablementLabels: [], licenses: [{ name: "Claude Max", monthly: 200, from: "2026-11" }], computeMonthly: 0, overages: [] }), pStart, pEnd, 90 * 86400000);
+    near(f.direct.lic, M.apportion(200, days) * 0.6, 1e-6);
+  });
+}

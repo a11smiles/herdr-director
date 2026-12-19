@@ -25,11 +25,14 @@ const nums = (rhs, what, n) => {
 };
 
 // "name = value" lines <-> config shapes.
-const fmtLicenses = (ls) => (ls ?? []).map((l) => `${l.name} = ${l.monthly}`).join("\n");
+const fmtLicenses = (ls) => (ls ?? []).map((l) => `${l.name} = ${l.monthly}${l.from ? ` since ${l.from}` : ""}`).join("\n");
 const parseLicenses = (s) => lines(s).map((l) => {
   const i = l.lastIndexOf("=");
   if (i < 0) throw new Error(`Licenses: "${l}" needs "name = monthly"`);
-  return { name: l.slice(0, i).trim(), monthly: numOrNull(l.slice(i + 1), `Licenses: ${l}`) ?? 0 };
+  const m = /^(.*?)\s+since\s+(\S*)\s*$/i.exec(l.slice(i + 1));
+  if (m && !/^\d{4}-(0[1-9]|1[0-2])$/.test(m[2])) throw new Error(`Licenses: "${l}" needs "since YYYY-MM"`);
+  const rhs = m ? m[1] : l.slice(i + 1);
+  return { name: l.slice(0, i).trim(), monthly: numOrNull(rhs, `Licenses: ${l}`) ?? 0, ...(m ? { from: m[2] } : {}) };
 });
 // One box per account holds its plans ("name = monthly") and its overages ("YYYY-MM provider = amount"); moving a
 // line to another box moves it to that account.
@@ -157,7 +160,7 @@ export const roiSettings = {
         .child(sect("What you pay", null))
         .children(this.accountKeys.map((key, i) => {
           const row = roiModel()?.scope?.accounts?.find((a) => a.account === key);
-          return many(`${accountName(key, roiConf().accounts)}: plans (name = $ a month) and overages (YYYY-MM provider = $)`, `acct${i}`,
+          return many(`${accountName(key, roiConf().accounts)}: plans (name = $ a month [since YYYY-MM]) and overages (YYYY-MM provider = $)`, `acct${i}`,
             row ? `This period ${money(row.cost)} · this project uses ${percent(row.share)} · charged ${money(row.charged)}${row.note ? ` · ${row.note}` : ""}` : null,
             "C_lic and C_tok cash. What you pay for this account: each plan or seat with its monthly price, and any month billed beyond it (e.g. \"2026-11 Claude = 45\"), one per line. Every project pays the share of this account's tokens its sessions used in the period.");
         }))
