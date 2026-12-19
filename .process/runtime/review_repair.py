@@ -119,6 +119,12 @@ def conflict_reference(storage, rejection):
     return validate_source(dict(ref="refs/heads/"+record["train"], revision=record["head"]))
 
 
+def granted_files(state,number):
+    """The files a Governor ruling added to this pull request's repair scope."""
+    from .referral import granted
+    return granted(state.get("migrationInventory",{}).get(str(number)))
+
+
 def reserve_repair_files(binding, state, issue, rejection, epoch):
     from .admission import check_files, resource_scope
     history = state["stages"].get(f"{issue}/development", [])
@@ -262,7 +268,7 @@ def delegate_criterion_repair(channel,issue,verdict):
         raise Refused("QA correction requires the approved plan's file scope")
     if not files:
         raise Refused("QA correction requires the PR's changed files")
-    paths=resource_scope(dict(files=files,sql=False,heavy=False))["files"]
+    paths=resource_scope(dict(files=sorted({*files,*granted_files(state,issue)}),sql=False,heavy=False))["files"]
     from .scope_intake import commit_instructions,delivery_lane
     lane=delivery_lane(cfg,pull)
     kind="conformance" if native else "delivery" if delivery else "security" if security else "qa"
@@ -303,6 +309,8 @@ def delegate_criterion_repair(channel,issue,verdict):
         riding=rider if action.get("threadRejection") else None
         if riding:
             brief+=riding[2]
+        from .referral import BRIEF as referral_brief
+        brief+=referral_brief
         brief+=commit_instructions(action.get("deliveryLane"),issue)
         command=launch_argv(spec["harness"],spec["role"],brief,spec.get("model"))
         return send_reviewer(cfg,store,channel.enabled,source,action["inputHead"],spec,command,
@@ -423,7 +431,7 @@ def delegate_ci_repair(channel,issue,*,logs=failed_check_logs):
         return settled
     gate=pull.get("planGate") or {}
     files=gate["files"] if gate.get("approved") and gate.get("files") else correction_scope(pull_files(binding,pull["pr"]))
-    paths=resource_scope(dict(files=files,sql=False,heavy=False))["files"]
+    paths=resource_scope(dict(files=sorted({*files,*granted_files(state,issue)}),sql=False,heavy=False))["files"]
     criteria=[row["text"] for row in task_evidence(binding,issue,pull["pr"],pull["head"],require_ticked=False)["criteria"]]
     report=dict(issue=issue,pr=pull["pr"],head=pull["head"],checks=logs(binding,pull["pr"]))
     digest=save_bytes(Path(cfg["witness"]).with_suffix(".pr-evidence"),canonical(report))
@@ -453,6 +461,8 @@ def delegate_ci_repair(channel,issue,*,logs=failed_check_logs):
                "report. Settle referred-to-owner only when a failure cannot be corrected inside the file scope at "
                "all, with a report that names it and the reason. A check, tool, SDK, service or network "
                "missing from this worker is never that case: deliver what you corrected and settle approved.")
+        from .referral import BRIEF as referral_brief
+        brief+=referral_brief
         brief+=commit_instructions(action.get("deliveryLane"),issue)
         command=launch_argv(spec["harness"],spec["role"],brief,spec.get("model"))
         return send_reviewer(cfg,store,channel.enabled,source,action["inputHead"],spec,command,
@@ -562,7 +572,7 @@ def delegate_thread_repair(channel,issue,*,comments=None):
     gate=pull.get("planGate") or {}
     files=gate["files"] if gate.get("approved") and gate.get("files") else correction_scope(pull_files(binding,pull["pr"]))
     # The correction may change the files the comments sit on, whatever the rest of its scope lists.
-    paths=resource_scope(dict(files=sorted({*files,*finding_files(storage,digest)}),sql=False,heavy=False))["files"]
+    paths=resource_scope(dict(files=sorted({*files,*finding_files(storage,digest),*granted_files(state,issue)}),sql=False,heavy=False))["files"]
     criteria=[row["text"] for row in task_evidence(binding,issue,pull["pr"],pull["head"],require_ticked=False)["criteria"]]
     lane=delivery_lane(cfg,pull)
     def admit(live,number,stage,reason,epoch):
@@ -596,6 +606,8 @@ def delegate_thread_repair(channel,issue,*,comments=None):
         ruled=pull.get("governorBinding") or {}
         if ruled.get("head")==pull["head"]:
             brief+=" A Governor ruling returned this pull request to work. What this turn must do: "+ruled["statement"]
+        from .referral import BRIEF as referral_brief
+        brief+=referral_brief
         brief+=commit_instructions(action.get("deliveryLane"),issue)
         command=launch_argv(spec["harness"],spec["role"],brief,spec.get("model"))
         numbered=[dict(row,number=index) for index,row in enumerate(threads,1)]

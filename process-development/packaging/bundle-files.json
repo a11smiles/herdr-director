@@ -325,6 +325,7 @@
   "runtime/review_repair.py",
   "runtime/scope_amendment.py",
   "runtime/review_wait.py",
+  "runtime/referral.py",
   "runtime/seat_yield.py",
   "runtime/refused_handoff.py",
   "runtime/worker_tools.py",

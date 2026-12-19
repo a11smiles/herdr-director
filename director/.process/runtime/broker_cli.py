@@ -169,7 +169,8 @@ def destination(config,store,stage):
                  "entry from /run/process-grant/review-steps.json, "
                  "plus distinct expected and observed results. Incidental findings go to the architect separately.")
         if stage=="development":
-            brief+=DEVELOPER_NOTE
+            from .referral import TASK_NOTE
+            brief+=DEVELOPER_NOTE+TASK_NOTE
         correction = None
         proof_evidence=None
         if action.get("proofEvidence"):
