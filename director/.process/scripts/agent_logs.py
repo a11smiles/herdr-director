@@ -6,7 +6,8 @@ Reads, read-only and line by line:
 - Claude Code: `projects/*/*.jsonl` and `projects/*/*/subagents/agent-*.jsonl` (with each subagent's `.meta.json`)
   under $CLAUDE_CONFIG_DIR, ~/.claude and every ~/.claude-* folder. Model, effort and usage come from assistant
   entries (one call per message id); active time from `turn_duration` entries; the role from `agent-setting`
-  entries or the subagent's agentType.
+  entries or the subagent's agentType. A row's `account` is the config folder the transcript was found under (the
+  Claude account that ran it), `~/.claude` or `~/.claude-<name>`; null for Codex and Copilot rows.
 - Codex: `sessions/**/*.jsonl` under $CODEX_HOME or ~/.codex. Version, cwd, git and parent from `session_meta`;
   model and effort from `turn_context`; usage from `token_usage_record` (one call per response), else from the
   growth of `token_count`'s `info.total_token_usage`; active time from `task_complete`'s duration; the agent from
@@ -124,6 +125,7 @@ class Session:
         self.cwd = None
         self.repo = None
         self.branch = None
+        self.account = None
         self.days = {}
         self.first = None
         self.last = None
@@ -174,7 +176,8 @@ class Session:
 
     def to_json(self):
         return {"harness": self.harness, "session": self.session, "version": self.version, "parent": self.parent,
-                "role": self.role, "cwd": self.cwd, "repo": self.repo, "branch": self.branch, "days": self.days}
+                "role": self.role, "cwd": self.cwd, "repo": self.repo, "branch": self.branch, "account": self.account,
+                "days": self.days}
 
 
 def check(deadline, count):
@@ -210,6 +213,7 @@ def parse_claude(path, deadline=None):
     name = os.path.basename(path)[:-len(".jsonl")]
     subagent = os.path.basename(os.path.dirname(path)) == "subagents"
     session = Session("claude-code", name[len("agent-"):] if subagent and name.startswith("agent-") else name)
+    session.account = claude_account(path)
     if subagent:
         session.parent = os.path.basename(os.path.dirname(os.path.dirname(path)))
         try:
@@ -421,6 +425,24 @@ def claude_dirs():
     return found
 
 
+def claude_account(path):
+    """The Claude config folder a transcript sits under (the folder holding its `projects` folder), as `~/...` when it
+    is beneath the home folder, else absolute; None when the path is not under a `projects` folder."""
+    folder = os.path.dirname(path)
+    while folder and os.path.basename(folder) != "projects":
+        parent = os.path.dirname(folder)
+        if parent == folder:
+            return None
+        folder = parent
+    if not folder:
+        return None
+    config = os.path.realpath(os.path.dirname(folder))
+    user = os.path.realpath(home())
+    if config == user or not config.startswith(user + os.sep):
+        return config
+    return "~" + config[len(user):]
+
+
 def codex_dir():
     return os.path.join(os.environ.get("CODEX_HOME") or home(".codex"), "sessions")
 
@@ -557,8 +579,8 @@ def merge_sessions(parsed):
             merged[key] = copy(item)
             continue
         into = merged[key]
-        for field in ("parent", "role", "cwd", "repo", "branch"):
-            into[field] = into[field] or item[field]
+        for field in ("parent", "role", "cwd", "repo", "branch", "account"):
+            into[field] = into.get(field) or item.get(field)
         if into["version"] == "unknown":
             into["version"] = item["version"]
         for name, day in item["days"].items():
@@ -621,6 +643,7 @@ def rows(merged, since, until):
                 "parentSession": item["parent"], "agent": agent_name(role), "role": normalize_role(role),
                 "automation": hints.get("automation") if isinstance(hints.get("automation"), str) else None,
                 "cwd": item["cwd"], "repo": repo_slug(item["repo"], item["cwd"]), "branch": item["branch"],
+                "account": item.get("account"),
                 "models": models, "started": iso(day["started"]), "ended": iso(day["ended"]),
                 "wallSeconds": int(round(day["ended"] - day["started"])), "activeSeconds": int(round(active)),
                 "tokens": dict(day["tokens"]),
@@ -639,8 +662,8 @@ def write_atomic(path, text):
 
 # The parsed sessions the index caches depend on the parsers: raise this whenever a parser changes what it records,
 # so an index an older parser wrote is discarded and every source is read again (2: the parser stopped reading Codex's
-# made-up agent_path as the role).
-INDEX_VERSION = 2
+# made-up agent_path as the role; 3: a Claude session records the config folder its transcript came from).
+INDEX_VERSION = 3
 
 
 def load_index(path):
