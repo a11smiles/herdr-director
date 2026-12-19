@@ -12,6 +12,7 @@ from .authority import canonical
 from .dispatch import Refused,check_epoch
 from .journal import Conflict
 from .plans import read_plan,save_bytes
+from .seat_yield import fault
 
 
 MARK="<!-- process-unverified-check %s -->"
@@ -133,5 +134,5 @@ def record_delivered(cfg,store,binding,snapshot,enabled,*,post=post_comment):
                 except Conflict:
                     continue
         except (OSError,KeyError,TypeError,ValueError,RuntimeError,subprocess.SubprocessError) as error:
-            print(f"Task #{key} unverified-check note pending: {type(error).__name__}: {error}",file=sys.stderr,flush=True)
+            print(f"Task #{key} unverified-check note pending: {fault(error)}: {error}",file=sys.stderr,flush=True)
     return changed

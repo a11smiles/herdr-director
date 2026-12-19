@@ -19,6 +19,7 @@ import tempfile
 import threading
 import time
 import uuid
+from .seat_yield import fault
 
 
 # A stored conversation past this size has been compacted several times by its harness; the role starts again from a
@@ -723,7 +724,7 @@ def converse(plan, harness, model, docker, ident, url, grant, tmp, cwd, env, *, 
     try:
         meta,reason = resumable(plan,env)
     except Exception as error:  # the stored conversation is only ever an optimisation
-        meta,reason = None,"the stored conversation could not be read ("+type(error).__name__+")"
+        meta,reason = None,"the stored conversation could not be read ("+fault(error)+")"
     if harness=="codex":
         # Codex records the directory a session ran in; one stable private directory per conversation keeps a
         # resumed session in the place it expects.
@@ -736,7 +737,7 @@ def converse(plan, harness, model, docker, ident, url, grant, tmp, cwd, env, *, 
         try:
             restore_conversation(plan,meta,claude_home(tmp,env),cwd)
         except (OSError,ValueError,KeyError,TypeError) as error:
-            meta,reason = None,"the stored conversation could not be restored ("+type(error).__name__+")"
+            meta,reason = None,"the stored conversation could not be restored ("+fault(error)+")"
     status = None
     if meta:
         say(f"resuming {meta['session']} for {plan['role']} on issue {plan['issue']}")
@@ -758,7 +759,7 @@ def converse(plan, harness, model, docker, ident, url, grant, tmp, cwd, env, *, 
         if kept:
             result.update(session=kept["session"],sha256=kept["sha256"],bytes=kept["bytes"],turns=kept["turns"])
     except Exception as error:
-        say(f"not kept for {plan['role']} on issue {plan['issue']}: {type(error).__name__}")
+        say(f"not kept for {plan['role']} on issue {plan['issue']}: {fault(error)}")
     try:
         record = Path(grant).parent/"conversation-result.json"
         record.write_text(json.dumps(result))

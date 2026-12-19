@@ -43,14 +43,14 @@ class FailedRequestTests(unittest.TestCase):
         said = self.serve(KeyError("assessment"))
         reply = json.loads((self.area / "grant/team-replies/n1").read_text())
         self.assertEqual((reply["accepted"], reply["stop"]["issue"]), (False, 7))
-        self.assertRegex(reply["stop"]["reason"], r"^the process failed on this request with KeyError at issue_team\.py:\d+\. "
+        self.assertRegex(reply["stop"]["reason"], r"^the process failed on this request with KeyError 'assessment' at issue_team\.py:\d+ in \w+\. "
                                                   "Nothing in your request is wrong")
         self.assertFalse((self.area / "outbox/request-n1").exists(), "the queue behind it is free")
         self.assertFalse(issue_team.unanswered_request(self.area))
         self.assertRegex(said, r"Lead request of #7 \(dispatch-role security-reviewer\) answered as refused: the process failed on "
-                               r"this request with KeyError at \S+: 'assessment'\. This is a defect in the process")
+                               r"this request with KeyError 'assessment' at \S+ in \w+: 'assessment'\. This is a defect in the process")
         self.assertEqual(len(said.splitlines()), 1)
-        self.assertRegex(self.stopped[0], "KeyError at")
+        self.assertRegex(self.stopped[0], "KeyError 'assessment' at")
 
     def test_an_error_that_may_pass_is_tried_again_before_it_is_answered(self):
         for error in (Conflict("journal moved"), subprocess.TimeoutExpired("gh", 5)):

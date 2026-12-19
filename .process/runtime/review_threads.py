@@ -17,6 +17,7 @@ from .authority import canonical
 from .dispatch import Refused,check_epoch
 from .journal import Conflict
 from .plans import read_plan,save_bytes
+from .seat_yield import fault
 
 
 EVERY=120
@@ -106,7 +107,7 @@ def observe(store,binding,snapshot,enabled,read_at,*,read=read_threads,clock=tim
         try:
             found=read(binding,pr)
         except FAILURES as error:
-            print(f"PR #{pr} review comments not read: {type(error).__name__}: {error}",file=out or sys.stderr,flush=True)
+            print(f"PR #{pr} review comments not read: {fault(error)}: {error}",file=out or sys.stderr,flush=True)
             continue
         seen=(snapshot.get("reviewThreads") or {}).get(str(pr)) or {}
         threads=found["threads"] if found["state"]=="OPEN" else []

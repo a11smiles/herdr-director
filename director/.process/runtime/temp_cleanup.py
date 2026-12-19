@@ -19,6 +19,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path
+from .seat_yield import fault
 
 
 # The name prefixes of the temporary folders this kit makes. Nothing else in the temporary folder is considered.
@@ -131,7 +132,7 @@ def keep_conversations(home,archive):
         shutil.move(str(source),str(target/"projects"))
         return count
     except OSError as error:
-        raise Kept("its transcripts could not be moved ("+type(error).__name__+")") from error
+        raise Kept("its transcripts could not be moved ("+fault(error)+")") from error
 
 
 class Kept(Exception):
@@ -338,7 +339,7 @@ def sweep_temp(root,archive,*,now=None,dry=False,live=None,docker=None,measure=s
         except Kept as held:
             kept.append((name,str(held)))
         except OSError as error:
-            kept.append((name,"could not be read or removed ("+type(error).__name__+")"))
+            kept.append((name,"could not be read or removed ("+fault(error)+")"))
     for name in RETIRED:
         old=root/name
         with contextlib.suppress(OSError):
@@ -484,7 +485,7 @@ def sweep_turns(root,prefix,state,*,now=None,dry=False,mounts="",measure=size_kb
             if parts:
                 rows.append((ident,size))
         except OSError as error:
-            print(f"Cleanup of worker turn {ident[:12]} pending: {type(error).__name__}",file=sys.stderr,flush=True)
+            print(f"Cleanup of worker turn {ident[:12]} pending: {fault(error)}",file=sys.stderr,flush=True)
     return rows
 
 
@@ -531,7 +532,7 @@ class Sweeper:
         try:
             state=self.store.read()[1]  # read on the serving loop: the journal is not shared between threads
         except Exception as error:
-            print(f"Cleanup pending: {type(error).__name__}: {str(error)[:200]}",file=sys.stderr,flush=True)
+            print(f"Cleanup pending: {fault(error)}: {str(error)[:200]}",file=sys.stderr,flush=True)
             return
         self.thread=threading.Thread(target=self.once,args=(state,),name="temp-cleanup",daemon=True)
         self.thread.start()
@@ -551,7 +552,7 @@ class Sweeper:
             if line:
                 print(line,file=sys.stderr,flush=True)
         except Exception as error:  # cleanup never stops the broker
-            print(f"Cleanup pending: {type(error).__name__}: {str(error)[:200]}",file=sys.stderr,flush=True)
+            print(f"Cleanup pending: {fault(error)}: {str(error)[:200]}",file=sys.stderr,flush=True)
 
     def close(self):
         if self.thread:

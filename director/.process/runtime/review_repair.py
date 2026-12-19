@@ -14,6 +14,7 @@ from .migration import linked_pull_inventory
 from .plans import read_plan, save_bytes
 from .iteration import selected_iteration
 from .tracker import query,selection_queue,status_queue
+from .seat_yield import fault
 
 
 # What QA's record says about a criterion's box. A developer sent back to correct a delivered change builds from the
@@ -223,7 +224,7 @@ def delegate_criterion_repair(channel,issue,verdict):
     except (OSError,ValueError) as error:
         # A report the process stored and cannot read is named: a crash here would repeat on every pass.
         raise Refused(f"the stored {verdict['stage']} report {str(verdict.get('assessment'))[:12]} of pull request "
-                      f"#{pull.get('pr')} cannot be read ({type(error).__name__}), so its repair cannot be assigned") from error
+                      f"#{pull.get('pr')} cannot be read ({fault(error)}), so its repair cannot be assigned") from error
     if native:
         from .native_review_worker import verify_verdict
         from .native_review_permits import stopped_native
@@ -288,7 +289,7 @@ def delegate_criterion_repair(channel,issue,verdict):
         rider=thread_rider(cfg,binding,state,issue,pull)
     except (Refused,OSError,KeyError,TypeError,ValueError) as error:
         rider=None
-        print(f"Existing PR #{pull['pr']} review comments not added to its correction: {type(error).__name__}: {error}",
+        print(f"Existing PR #{pull['pr']} review comments not added to its correction: {fault(error)}: {error}",
               file=sys.stderr,flush=True)
     def admit(live,number,stage,reason,epoch):
         prior=live["migrationInventory"][str(number)]
@@ -367,7 +368,7 @@ def outside_ci_failure(channel,binding,issue,pr,head,*,settle=None,clock=None):
         outcome=(settle or outside_failure)(binding,pr,head,reran=channel.__dict__.setdefault("ciReruns",set()),
                                            extra=1 if measured.get("landed") and measured.get("head")==head else 0)
     except (Refused,OSError,KeyError,TypeError,ValueError,subprocess.SubprocessError) as error:
-        print(f"Existing PR #{pr} failed checks not measured: {type(error).__name__}: {error}",file=sys.stderr,flush=True)
+        print(f"Existing PR #{pr} failed checks not measured: {fault(error)}: {error}",file=sys.stderr,flush=True)
         return None
     debt=(outcome or {}).get("debt") or []
     now=int((clock or time.time)())
@@ -636,7 +637,7 @@ def existing_base_conflict(cfg,binding,issue,pull,*,measure=None):
     try:
         return measure(cfg,binding,issue,pull["pr"],pull["head"])
     except (OSError,ValueError,KeyError,RuntimeError,subprocess.SubprocessError) as error:
-        print(f"Existing PR #{pull['pr']} merge with {binding.get('branch')} not measured: {type(error).__name__}: {error}",
+        print(f"Existing PR #{pull['pr']} merge with {binding.get('branch')} not measured: {fault(error)}: {error}",
               file=sys.stderr,flush=True)
         return None
 

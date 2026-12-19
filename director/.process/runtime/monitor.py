@@ -11,6 +11,7 @@ from .dispatch import Refused
 from .effects import reconcile_launch,send_reserved
 from .journal import Conflict,settle
 from .herdr import find_launch,terminal_identity
+from .seat_yield import fault
 
 
 def observe(previous, *, project, task, kind, evidence, owner, wake):
@@ -366,7 +367,7 @@ class DeliveryWatch:
         try:
             return past_conflicts(run,said=say,what=name)
         except (ValueError,RuntimeError,OSError,subprocess.SubprocessError) as error:
-            say(f"{name} pending {type(error).__name__} {where(error)}")
+            say(f"{name} pending {fault(error)} {where(error)}")
 
     def advance(self):
         _,state=self.store.read()
@@ -400,7 +401,7 @@ class DeliveryWatch:
                     if owned_session(self.cfg,state,owner,receipt)["herdr"] in {"absent","finished"}:
                         reap_worker(self.cfg,self.store,owner,receipt,enabled=self.enabled)
             except (ValueError,RuntimeError,OSError,subprocess.SubprocessError) as error:
-                print("Worker cleanup pending",type(error).__name__,file=sys.stderr,flush=True)
+                print("Worker cleanup pending",fault(error),file=sys.stderr,flush=True)
         for key,row in state["actions"].items():
             if row.get("rateHolds") and row["status"] == "acknowledged":
                 release_rate_holds(self.cfg,self.store,key,self.enabled,int(time.time()))
@@ -411,33 +412,33 @@ class DeliveryWatch:
                 try:
                     release_stalled_qa(self.cfg,self.store,key,self.enabled)
                 except (OSError,RuntimeError,ValueError,subprocess.SubprocessError) as error:
-                    print("QA worker retirement pending",key,type(error).__name__,file=sys.stderr,flush=True)
+                    print("QA worker retirement pending",key,fault(error),file=sys.stderr,flush=True)
             if row["stage"] in {"plan","conformance","qa"} and row["status"] in {"launched","acknowledged"}:
                 try:
                     observe_missing_verdict(self.cfg,self.store,key,self.enabled)
                 except (ValueError,RuntimeError,OSError,subprocess.SubprocessError) as error:
-                    print("Reviewer readback pending",key,type(error).__name__,file=sys.stderr,flush=True)
+                    print("Reviewer readback pending",key,fault(error),file=sys.stderr,flush=True)
             if row["stage"] in GONE_REVIEWS and row["status"] in {"launched","acknowledged"}:
                 try:
                     if end_gone_review(self.cfg,self.store,key,self.enabled,self.gone_reviews):
                         print(f"{row['stage']} of #{row['issue']} ended without a verdict ({key[:12]}): its worker terminal is gone; "
                               "the stage is free for its next turn",file=sys.stderr,flush=True)
                 except (ValueError,RuntimeError,OSError,subprocess.SubprocessError) as error:
-                    print("Reviewer readback pending",key,type(error).__name__,file=sys.stderr,flush=True)
+                    print("Reviewer readback pending",key,fault(error),file=sys.stderr,flush=True)
             if row["status"]=="reserved" and row.get("transport")=="send-claimed" and not row.get("terminal"):
                 try:
                     if release_lost_send(self.cfg,self.store,key):
                         print(f"Lost launch of {row['stage']} for #{row['issue']} released ({key[:12]}): no worker terminal exists; "
                               "no turn is counted and it is sent again",file=sys.stderr,flush=True)
                 except (ValueError,RuntimeError,OSError,subprocess.SubprocessError) as error:
-                    print("Lost launch readback pending",key,type(error).__name__,file=sys.stderr,flush=True)
+                    print("Lost launch readback pending",key,fault(error),file=sys.stderr,flush=True)
             started=row.get("reservedAt",row.get("firstObservedAt"))
             if (self.cfg.get("acknowledgmentDeadlineSeconds") and row["epoch"]==state["epoch"] and row["stage"]!="governor" and row["status"] in {"reserved","launched"} and
                     (started is None or time.time()>=started+self.cfg["acknowledgmentDeadlineSeconds"])):
                 try:
                     reconcile_ack(self.cfg,self.store,key,self.enabled,self.send)
                 except (ValueError,RuntimeError,OSError,subprocess.SubprocessError) as error:
-                    print("Worker acknowledgment reconciliation pending",key,type(error).__name__,file=sys.stderr,flush=True)
+                    print("Worker acknowledgment reconciliation pending",key,fault(error),file=sys.stderr,flush=True)
         if self.director is not None and self.enabled():
             from .refill import check_dependency_wait,dependency_waits,needs_exit_observation,observe_release,refill
             from .director_channel import mailbox
@@ -447,7 +448,7 @@ class DeliveryWatch:
                     try:
                         observe_release(self.cfg,self.store,key,self.enabled)
                     except (OSError,ValueError,RuntimeError,subprocess.SubprocessError) as error:
-                        print("Worker release observation pending",key,type(error).__name__,file=sys.stderr,flush=True)
+                        print("Worker release observation pending",key,fault(error),file=sys.stderr,flush=True)
             _,state=self.store.read()
             owner=state.get("owner") or {}
             if owner.get("machine")!=self.cfg["machine"] or not self.enabled():
@@ -456,7 +457,7 @@ class DeliveryWatch:
                 try:
                     check_dependency_wait(self.director,key,owner,state["epoch"])
                 except (ValueError,RuntimeError,OSError,subprocess.SubprocessError) as error:
-                    print("Dependency readback pending",key,type(error).__name__,file=sys.stderr,flush=True)
+                    print("Dependency readback pending",key,fault(error),file=sys.stderr,flush=True)
             pending=[key for key,row in state.get("workerRefills",{}).items() if row["next"]=="select-replacement"]
             launch=state.get("directorLaunch") or {}
             if (pending and owner.get("machine")==self.cfg["machine"] and launch.get("state")=="launched"
@@ -476,7 +477,7 @@ class DeliveryWatch:
                         try:
                             self.advance_coaching(slot,job)
                         except (ValueError,RuntimeError,OSError,subprocess.SubprocessError) as error:
-                            print("Coaching window pending",slot,type(error).__name__,file=sys.stderr,flush=True)
+                            print("Coaching window pending",slot,fault(error),file=sys.stderr,flush=True)
 
     def advance_coaching(self,slot,job):
         from .coaching import launch_coaching_qa,launch_window
@@ -502,7 +503,7 @@ class DeliveryWatch:
                 self.future.result()
             except (ValueError,RuntimeError,OSError,subprocess.SubprocessError) as error:
                 from .director_channel import where
-                print("Worker acknowledgment inventory pending",type(error).__name__,where(error),file=sys.stderr,flush=True)
+                print("Worker acknowledgment inventory pending",fault(error),where(error),file=sys.stderr,flush=True)
         self.next=time.monotonic()+min(15,self.cfg.get("acknowledgmentDeadlineSeconds") or 15)
         self.future=self.pool.submit(self.advance)
 

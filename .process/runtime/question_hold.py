@@ -18,6 +18,7 @@ from .authority import canonical
 from .dispatch import Refused,check_epoch
 from .journal import Conflict
 from .owner_stop import OwnerStops,parked,recall_team
+from .seat_yield import fault
 
 OPTION="noted"
 SCOPE="question-answer"
@@ -873,7 +874,7 @@ class QuestionHolds(OwnerStops):
         try:
             self.work()
         except Exception as error:
-            print("Question hold sweep pending",type(error).__name__," ".join(str(error).split())[:300],file=sys.stderr,flush=True)
+            print("Question hold sweep pending",fault(error)," ".join(str(error).split())[:300],file=sys.stderr,flush=True)
 
     def sweep(self):
         from .config import project_binding
@@ -996,5 +997,5 @@ def advance(cfg,store,binding,snapshot,enabled,*,closed=(),answered=(),write=edi
             quiet=bool(filed) and all(row["number"] in known for row in filed.values())
             changed|=stop_task(cfg,store,snapshot,enabled,issue,rows,quiet=quiet,clock=clock,run=run)
         except (OSError,KeyError,TypeError,ValueError,RuntimeError,subprocess.SubprocessError) as error:
-            print(f"Task #{issue} Question hold pending: {type(error).__name__}: {error}",file=sys.stderr,flush=True)
+            print(f"Task #{issue} Question hold pending: {fault(error)}: {error}",file=sys.stderr,flush=True)
     return changed

@@ -19,6 +19,7 @@ from .split_coverage import current_sources,task_sources
 from .task_links import owned_state
 from .train_source import git
 from .tracker import task_readiness
+from .seat_yield import fault
 
 
 def task_review(cfg,store,binding,issue,enabled,capacity,*,ready=task_readiness,review=None,correct=None,file=None):
@@ -44,7 +45,7 @@ def task_review(cfg,store,binding,issue,enabled,capacity,*,ready=task_readiness,
     if previous:
         return previous
     def missing(error):
-        reason=str(error) if isinstance(error,Refused) else type(error).__name__
+        reason=str(error) if isinstance(error,Refused) else fault(error)
         return dict(issue=issue,ready=False,next="restore-readiness-evidence",
                     gaps=[dict(issue=issue,reason="cannot verify current readiness evidence: "+reason)])
     try:
@@ -293,7 +294,7 @@ def assess(cfg,store,binding,number,enabled,capacity,*,observe=requirement_conte
             ask_spent(cfg,store,state,number,context["digest"])
         except (Refused,Conflict,OSError,KeyError,TypeError,ValueError) as error:
             import sys
-            print(f"Requirement #{number} review question pending: {type(error).__name__} {str(error)[:200]}",file=sys.stderr,flush=True)
+            print(f"Requirement #{number} review question pending: {fault(error)} {str(error)[:200]}",file=sys.stderr,flush=True)
         return pending(action,"resolve-requirement-review")
     def dispatch(source,packet,row):
         spec=cfg["targets"][stage]
@@ -348,7 +349,7 @@ def assess(cfg,store,binding,number,enabled,capacity,*,observe=requirement_conte
                 advise(cfg,store,binding,enabled,number,result,checkout=checkout,comment=comment)
             except (Refused,Conflict,OSError,KeyError,TypeError,ValueError,subprocess.SubprocessError) as error:
                 import sys
-                print(f"Requirement #{number} sizing note pending: {type(error).__name__} {str(error)[:200]}",file=sys.stderr,flush=True)
+                print(f"Requirement #{number} sizing note pending: {fault(error)} {str(error)[:200]}",file=sys.stderr,flush=True)
             return dict(result,receipt=last["id"],taskCriteria=digests,next="ready" if result["ready"] else "correct-requirement")
     failed_send=last and last.get("disposition")=="not-delivered"
     # Five turns bound the review of one written state. A state written since the last review is reviewed: a Task

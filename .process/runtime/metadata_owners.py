@@ -12,6 +12,7 @@ import subprocess
 import sys
 
 from .dispatch import Refused
+from .seat_yield import fault
 
 AUTHOR = "author"
 
@@ -161,7 +162,7 @@ def settle(cfg, state, binding, preparation, previous, *, fence=lambda: None, re
             try:
                 outcome = repair(cfg, state, binding, member, fence)
             except (Refused, OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
-                outcome = "not rewritten (%s)" % (str(error)[:200] or type(error).__name__)
+                outcome = "not rewritten (%s)" % (str(error)[:200] or fault(error))
             if passes >= BOUND:
                 held[str(member["pr"])] = dict(head=member["head"], owner=PROCESS, reason="; ".join(lines)[:600])
                 raise_defect(cfg, member, lines, passes)

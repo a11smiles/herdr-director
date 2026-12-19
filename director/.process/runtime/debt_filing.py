@@ -22,6 +22,7 @@ from .task_links import owned_state,requirement_lock
 from .journal import Conflict
 from .product_questions import advance_question_filing
 from .herdr import launch_info, worker_launch_parent
+from .seat_yield import fault
 
 
 def filing_context(binding,source,read=query):
@@ -531,7 +532,7 @@ class DebtService:
                         advance_sweep(self.cfg,self.store,project_binding(self.cfg["worktree"]),slot,
                                       self.session_enabled,self.capacity)
                     except (OSError,ValueError,KeyError,RuntimeError,subprocess.SubprocessError) as error:
-                        print("Question sweep pending",slot,type(error).__name__,file=sys.stderr,flush=True)
+                        print("Question sweep pending",slot,fault(error),file=sys.stderr,flush=True)
         refused=self.__dict__.setdefault("refusedQuestions",{})
         for identity,item in state.get("productQuestions",{}).items():
             if item["status"]=="filed":
@@ -556,7 +557,7 @@ class DebtService:
                               f"{QUESTION_RETRY//60} minutes. This is a defect in the process",file=sys.stderr,flush=True)
                     refused[identity]=(str(error),time.time()+QUESTION_RETRY)
                     continue
-                print("Product Question filing pending",identity,type(error).__name__,*([str(error)] if isinstance(error,Refused) else []),
+                print("Product Question filing pending",identity,fault(error),*([str(error)] if isinstance(error,Refused) else []),
                       file=sys.stderr,flush=True)
         # Work an owner's answer needs is filed ahead of debt: a held Task waits on it.
         for identity,item in sorted(state.get("incidentalFindings",{}).items(),key=lambda row:not row[1].get("answerScope")):
@@ -578,7 +579,7 @@ class DebtService:
                     assign_filing(self.cfg,self.store,binding,identity,self.enabled,self.capacity)
             except (OSError,ValueError,KeyError,RuntimeError,subprocess.SubprocessError) as error:
                 from .task_create import say_changed
-                say_changed(("filing",identity)," ".join(["Backlog filing pending",identity,type(error).__name__,
+                say_changed(("filing",identity)," ".join(["Backlog filing pending",identity,fault(error),
                                                           *([str(error)] if isinstance(error,Refused) else [])]))
 
     def poll(self):
@@ -588,7 +589,7 @@ class DebtService:
             try:
                 self.future.result()
             except Exception as error:
-                print("Backlog service pending",type(error).__name__,file=sys.stderr,flush=True)
+                print("Backlog service pending",fault(error),file=sys.stderr,flush=True)
         self.next_at=time.monotonic()+15
         self.future=self.pool.submit(self.advance)
 

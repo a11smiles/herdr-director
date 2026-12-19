@@ -19,6 +19,7 @@ from .alerts import queue_question, advance_question
 from .plans import read_plan
 from .directions import applicable,effective
 from .authority import canonical
+from .seat_yield import fault
 
 
 def deliver_review_assignment(cfg,store,receipt,*,clock=time.time,send=subprocess.run,locate=None):
@@ -115,7 +116,7 @@ def repair_published(cfg,task):
                   file=sys.stderr,flush=True)
             return "repaired"
     except (OSError,ValueError,RuntimeError,subprocess.SubprocessError) as error:
-        print(f"PR #{pr} description repair pending: {type(error).__name__}",file=sys.stderr,flush=True)
+        print(f"PR #{pr} description repair pending: {fault(error)}",file=sys.stderr,flush=True)
         return False
     return True
 
@@ -454,7 +455,7 @@ def no_ruling(store,epoch,issue,receipt,clock=time.time):
 def unruled(cfg,store,state,issue,task,error,clock=time.time):
     """A Task whose ruling failed in this pass: said once for each reason, waited for within the bound, and then
     stopped for the Governor's own stop case, which needs no review packet. True when the Task was stopped."""
-    words=f"{type(error).__name__}: {' '.join(str(error).split())[:300]}"
+    words=f"{fault(error)}: {' '.join(str(error).split())[:300]}"
     if SAID.get(issue)!=words:
         SAID[issue]=words
         print(f"Task #{issue} ruling pending: {words}; the other Tasks are ruled on meanwhile",file=sys.stderr,flush=True)
@@ -497,7 +498,7 @@ def adjudicate_task(cfg,store,state,issue_string,task,authority,evaluate,finding
         try:
             adjudicate_gate(cfg,store,state,int(issue_string),authority,evaluate)
         except (OSError,KeyError,TypeError,ValueError,RuntimeError,subprocess.SubprocessError) as error:
-            print(f"Task #{issue_string} delivery gate pending: {type(error).__name__}: {' '.join(str(error).split())[:300]}",
+            print(f"Task #{issue_string} delivery gate pending: {fault(error)}: {' '.join(str(error).split())[:300]}",
                   file=sys.stderr,flush=True)
         return False
     if not task.get("reviewStop"):
@@ -517,7 +518,7 @@ def adjudicate_task(cfg,store,state,issue_string,task,authority,evaluate,finding
             result = {"route":"owner","reason":"governor-stage-exhausted"}
         except FAILED as error:
             # The Governor's own failure is waited for like a missing answer, and bounded like one.
-            result = dict(route="await-evidence",error=f"{type(error).__name__}: {' '.join(str(error).split())[:200]}")
+            result = dict(route="await-evidence",error=f"{fault(error)}: {' '.join(str(error).split())[:200]}")
     if result["route"] == "await-evidence":
         since = no_ruling(store,state["epoch"],issue_string,task["reviewStop"]["receipt"],clock)
         if since is None or clock()-since < NO_RULING:
@@ -610,7 +611,7 @@ class ReviewService:
                 work()
                 STEP_SAID.pop(name,None)
             except Exception as error:
-                words=f"{type(error).__name__}: {' '.join(str(error).split())[:300]}"
+                words=f"{fault(error)}: {' '.join(str(error).split())[:300]}"
                 if STEP_SAID.get(name)!=words:
                     STEP_SAID[name]=words
                     print(f"Review service step {name} pending: {words}; the other steps go on",file=sys.stderr,flush=True)
@@ -654,7 +655,7 @@ class ReviewService:
                             binding=project_binding(self.cfg["worktree"])
                             publish_limit(self.cfg,self.store,binding,int(key),self.enabled)
                         except (ValueError,OSError,RuntimeError,subprocess.SubprocessError) as error:
-                            print("Plan review handoff pending",key,type(error).__name__,file=sys.stderr,flush=True)
+                            print("Plan review handoff pending",key,fault(error),file=sys.stderr,flush=True)
         finally:
             if self.cfg.get("installedHerdr"):
                 _, state = self.store.read()
@@ -664,7 +665,7 @@ class ReviewService:
                         try:
                             advance_question(self.cfg,self.store,key)
                         except (ValueError,OSError,RuntimeError,subprocess.SubprocessError) as error:
-                            print("Owner Alert pending",key,type(error).__name__,file=sys.stderr,flush=True)
+                            print("Owner Alert pending",key,fault(error),file=sys.stderr,flush=True)
 
     def poll(self):
         if "governorSigningKey" not in self.cfg or time.monotonic() < self.next_at:
@@ -675,7 +676,7 @@ class ReviewService:
             try:
                 self.future.result()
             except Exception as error:
-                print("Review adjudication pending",type(error).__name__,file=sys.stderr,flush=True)
+                print("Review adjudication pending",fault(error),file=sys.stderr,flush=True)
         self.next_at = time.monotonic()+15
         self.future = self.pool.submit(self.run)
 
