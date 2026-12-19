@@ -27,9 +27,40 @@ def read_attribution(area,digest):
     return notes
 
 
-def import_head(area, source, head, *, scope,attribution=None,protected=(),beyond=None):
+def record_rounds(git,base,rounds):
+    """Write the attribution note of every commit of the recorded developer turns that has none. A hosted worker's
+    checkout runs the note hook only when the project carries one, and the process knows who made the turn: which
+    role, on which harness and model. Only the branch's own commits are noted (first parent), never those a merge
+    of the default branch brought in. A note the worker or an earlier turn wrote stands as it is."""
+    import time
+    noted=set()
+    if git("for-each-ref","--format=%(objectname)","refs/notes/agent"):
+        noted={line.split()[1] for line in git("notes","--ref=agent","list").splitlines() if len(line.split())==2}
+    for turn in rounds:
+        try:
+            commits=git("rev-list","--first-parent",(turn.get("since") or base)+".."+turn["head"]).splitlines()
+        except Refused:
+            continue  # history this shallow copy does not hold: nothing of that turn is noted here
+        for commit in commits:
+            if commit in noted:
+                continue
+            added=removed=0
+            for row in git("show","--numstat","--format=",commit).splitlines():
+                parts=row.split("\t")
+                if len(parts)>=3 and parts[0].isdigit() and parts[1].isdigit():
+                    added,removed=added+int(parts[0]),removed+int(parts[1])
+            at=time.strftime("%Y-%m-%dT%H:%M:%SZ",time.gmtime(int(git("show","-s","--format=%ct",commit))))
+            value=json.dumps(dict(schemaVersion=1,agent=turn["agent"],session=turn["session"],
+                                  lines=dict(added=added,removed=removed),recordedAt=at,recordedBy="process"),sort_keys=True)
+            git("-c","user.name=Process","-c","user.email=process@localhost","notes","--ref=agent","add","-m",value,commit)
+            noted.add(commit)
+
+
+def import_head(area, source, head, *, scope,attribution=None,protected=(),beyond=None,rounds=()):
     """`beyond`, when given, collects the changed files outside `scope` instead of refusing them: the caller hands
-    them to a reviewer for a ruling."""
+    them to a reviewer for a ruling. `rounds` names the developer turns the process itself recorded (each with its
+    `head`, the agent and the session of the turn, and `since` for a turn before this one): a commit of such a turn
+    that carries no attribution note gets one from that record."""
     base = source["revision"]
     if not isinstance(head, str) or len(head) != len(base) or not re.fullmatch("[0-9a-f]{40}|[0-9a-f]{64}",head):
         raise Refused("invalid developer head")
@@ -98,6 +129,7 @@ def import_head(area, source, head, *, scope,attribution=None,protected=(),beyon
                 raise Refused("invalid attribution note format")
             git("-C",str(repo),"-c","user.name=Process","-c","user.email=process@localhost",
                 "notes","--ref=agent","add","-m",value,commit)
+        record_rounds(lambda *args:git("-C",str(repo),*args),base,rounds)
         if attribution is not None:
             (repo/"process-attribution").write_text(attribution)
         git("-C",str(repo),"fsck","--strict","--no-dangling",head)

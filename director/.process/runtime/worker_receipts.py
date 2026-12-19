@@ -221,6 +221,39 @@ def witness_area(cfg, suffix):
     return Path(cfg["witness"]).with_suffix(suffix)
 
 
+NOTE_HARNESS={"claude":"claude-code"}
+
+
+def developer_rounds(cfg, state, action, head):
+    """The developer turns of this Task as the journal records them, oldest first and this one last: for each the
+    head it delivered, who made it (the registered developer target, with the harness and model the turn was given)
+    and the turn as its session. The commits of a turn carry this as their attribution when no note names them."""
+    import time
+    target=dict((cfg.get("targets") or {}).get("development") or {})
+    def turn(row,delivered,since=None):
+        assigned=row.get("assignedAgent") or {}
+        harness=assigned.get("harness") or target.get("harness") or "unknown"
+        model=assigned.get("model") or (target.get("model") if harness==target.get("harness") else None) or "unknown"
+        began=row.get("acknowledgedAt") or row.get("reservedAt")
+        return dict(head=delivered,since=since,
+                    agent=dict(role=row.get("coachingRole") or target.get("role") or "developer",
+                               harness=NOTE_HARNESS.get(harness,harness),harnessVersion="unknown",model=model,effort=None),
+                    session=dict(id="process-turn-"+str(row.get("id"))[:16],activeSecondsAtCommit=None,
+                                 started=time.strftime("%Y-%m-%dT%H:%M:%SZ",time.gmtime(began)) if began else None))
+    rounds=[]
+    task=(state.get("tasks") or {}).get(str(action.get("issue"))) or {}
+    before=(task.get("started") or {}).get("head")
+    earlier=sorted((row for row in state.get("actions",{}).values()
+                    if row.get("issue")==action.get("issue") and row.get("stage")=="development" and row.get("id")!=action.get("id")
+                    and row.get("status")=="settled" and row.get("disposition")=="approved" and row.get("head")),
+                   key=lambda row:row.get("settledAt") or 0)
+    for row in earlier if before and not action.get("repairPr") else ():
+        if row["head"]!=before:
+            rounds.append(turn(row,row["head"],before))
+            before=row["head"]
+    return [*rounds,turn(action,head)]
+
+
 def verify_worker_head(cfg, area, state, action, head, attribution=None):
     if (area/"grant/attribution-required").exists() and attribution is None:
         raise Refused("developer handoff requires the commit note inventory")
@@ -253,7 +286,7 @@ def verify_worker_head(cfg, area, state, action, head, attribution=None):
         from .gate_findings import finding_files
         scope = [*scope,*finding_files(witness_area(cfg,".pr-evidence"),action["gateEvidence"])]
         beyond = []
-    import_head(area, source, head, scope=scope,attribution=attribution,
+    import_head(area, source, head, scope=scope,attribution=attribution,rounds=developer_rounds(cfg,state,action,head),
                 protected=protected_files(cfg),**({} if beyond is None else dict(beyond=beyond)))
     if beyond:
         action["outOfPlan"] = sorted(beyond)
