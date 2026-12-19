@@ -194,6 +194,26 @@ def close_empty_train(binding,number,*,run=subprocess.run):
     return number
 
 
+def build_branch(binding,slot):
+    """The train branch the hourly build of this slot assembles: the first promotion slot after the build's instant."""
+    from .assembly_source import assembly_script
+    kit=assembly_script()
+    at=datetime.fromisoformat(slot.rsplit("/",1)[-1])
+    return kit["train_name"](at,kit["read_config"](binding["project"]))
+
+
+def close_emptied_draft(binding,slot,*,read=query,run=subprocess.run,branch=None):
+    """The number of the open draft train this hourly build owns, closed because the build found no pull request left to
+    carry (every member merged, closed or held off the train), or None. The build's own record ends empty without
+    reaching the assembler, which is what closes an emptied draft; a draft already listing members that left would
+    otherwise stay open and invalid until its slot."""
+    wanted=branch or build_branch(binding,slot)
+    for node in open_trains(binding,read=read):
+        if node["headRefName"]==wanted and node["isDraft"]:
+            return close_empty_train(binding,node["number"],run=run)
+    return None
+
+
 def close_superseded_trains(binding,state,*,read=query,run=subprocess.run):
     """Close each draft train that can no longer merge with one comment saying why; branches and members stay."""
     closed=[]

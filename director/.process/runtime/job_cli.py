@@ -186,7 +186,26 @@ def collect_job(cfg,store,state,binding,job,slot,now,*,read_queue,read_reviews,r
                 return read_reviews(binding)
             return review_inventory(binding,Path(cfg["witness"]).with_suffix(".review-evidence"))
         return train_queue(state,binding,read_queue,read_riders if job == "train-build" else None,cfg)
-    return collect_delivery_queue(store,cfg["machine"],state["epoch"],job,slot,load)
+    record = collect_delivery_queue(store,cfg["machine"],state["epoch"],job,slot,load)
+    if job == "train-build" and record.get("state") == "complete" and record.get("result") == "empty-train":
+        close_emptied_draft_train(binding,slot)
+    return record
+
+
+def close_emptied_draft_train(binding,slot):
+    """An hourly build that found nothing to carry ends without the assembler: the draft it owns, if any, is closed here.
+    A failed read or close is said and tried again by the next hourly build."""
+    from .train_cleanup import close_emptied_draft
+    try:
+        number = close_emptied_draft(binding,slot)
+    except Exception as error:
+        # Best effort: the build's own record is already kept, whatever this step could not read or close.
+        print("Empty train close pending",fault(error),*([str(error)[:300]] if isinstance(error,Refused) else []),
+              file=sys.stderr,flush=True)
+        return None
+    if number:
+        print(f"Train PR #{number} closed: no Ready pull request is left for it",file=sys.stderr,flush=True)
+    return number
 
 
 def schedules(project):
