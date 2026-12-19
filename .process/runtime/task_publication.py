@@ -900,6 +900,8 @@ class TaskPublication:
 
     def _publish_changes(self,turn):
         witness = turn.witness
+        if self._park_empty(turn):
+            return None
         source = turn.funcs["materialize"](self.cfg,turn.state,turn.issue)
         receipt = turn.funcs["publish"](turn.binding,turn.state,turn.issue,source,witness.with_suffix(".pr-evidence"),
                                         witness.with_suffix(".qa-evidence"),turn.fence)
@@ -910,6 +912,27 @@ class TaskPublication:
         if receipt.get("descriptionWarning"):
             print("Task #%d: %s"%(turn.issue,receipt["descriptionWarning"]),file=sys.stderr,flush=True)
         return dict(publication=receipt,stage="verify-task-completion")
+
+    def _park_empty(self,turn):
+        """A delivery that holds no commit has no pull request to open: the host refuses one. The Task is parked for
+        its owner's verification in this pass, with its seat given up, and nothing is tried again. True when parked."""
+        from .operational import empty_delivery,park_delivered
+        head = empty_delivery(turn.state,turn.issue,turn.task)
+        if not head:
+            return False
+        for _ in range(8):
+            tip,live = turn.fence()
+            if not park_delivered(live,turn.issue,int(time.time())):
+                return False
+            try:
+                self.store.append(tip,live)
+            except Conflict:
+                continue
+            print(f"Task #{turn.key} delivered no change: the head it handed off, {head[:12]}, is the commit its branch "
+                  "started from, so there is no pull request to open. Nothing is published; its seat is given up and "
+                  "its owner is asked to verify it",file=sys.stderr,flush=True)
+            return True
+        raise Conflict("PR publication readback needs journal reconciliation")
 
     def _record(self,turn,changes):
         """Append the changes to the journal unless they are already recorded; ownership loss drops them silently."""

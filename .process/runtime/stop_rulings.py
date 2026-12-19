@@ -806,7 +806,7 @@ def rule(cfg,store,authority,*,evaluate=None,clock=time.time,parent=None,binding
         if release_repairs(cfg,store,state,lambda:True,clock=clock):
             _,state=store.read()
     except Exception as error:
-        print("Release repair pending",type(error).__name__," ".join(str(error).split())[:300],file=sys.stderr,flush=True)
+        print("Release repair pending",fault(error),file=sys.stderr,flush=True)
         _,state=store.read()
     for key,held_record,entry in ([(key,task,False) for key,task in state.get("tasks",{}).items() if task.get("stage")=="owner-decision"]+
                                   [(key,item,True) for key,item in state.get("migrationInventory",{}).items()
