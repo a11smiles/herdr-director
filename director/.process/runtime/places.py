@@ -112,6 +112,7 @@ def task_place(state,issue,*,cap=None,seated=None):
     """(place, detail, position) of one Task's open pull request, or ("none", why, None)."""
     from .director import teamed_issues
     from .owner_park import parked
+    from .seat_yield import place_note,resting
     key=str(issue)
     seated=teamed_issues(state) if seated is None else seated
     task=state.get("tasks",{}).get(key)
@@ -128,7 +129,9 @@ def task_place(state,issue,*,cap=None,seated=None):
                 return "parked","waits for the process, not the owner: "+str(own.get("reason")),None
             return "parked","waits for the owner: "+str(own.get("reason") or own.get("question") or "an owner decision"),None
         if released and issue in waiting:
-            return "queued","released and waits for a free team slot",waiting.index(issue)+1
+            return "queued","released and waits for a free team slot"+place_note(task),waiting.index(issue)+1
+        if resting(state,issue,time.time()):
+            return "queued","waits its turn for a team slot"+place_note(task),None
         if stage in {"complete","done"}:
             sent=task.get("publication") if isinstance(task.get("publication"),dict) else {}
             return ready_place(state,issue,sent.get("pr"),sent.get("head")) or (
@@ -145,7 +148,9 @@ def task_place(state,issue,*,cap=None,seated=None):
                 return "parked","waits for the process, not the owner: "+str(own.get("reason")),None
             return "parked","waits for the owner: "+str(own.get("reason") or "an owner decision"),None
         if released and issue in waiting:
-            return "queued","resumed and waits for a free team slot",waiting.index(issue)+1
+            return "queued","resumed and waits for a free team slot"+place_note(entry),waiting.index(issue)+1
+        if resting(state,issue,time.time()):
+            return "queued","waits its turn for a team slot"+place_note(entry),None
         if issue in seated:
             return "seated","its team resumes the existing pull request",None
     done=(entry or {}).get("completionCheck") or {}
