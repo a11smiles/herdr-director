@@ -867,7 +867,9 @@ def remind_idle_lead(channel,area,state,lead,*,clock=time.time,observe=launch_in
         return False
     stepless.discard(lead["id"])
     # The reminder is claimed in the journal first, so a restart never repeats it.
-    current["idleReminders"]=dict(step=key,count=count+1,at=now)
+    # `first` is when this step was first delivered to this lead: its idle time for the step counts from there
+    # (seat_yield.delivered).
+    current["idleReminders"]=dict(step=key,count=count+1,at=now,first=record.get("first",record.get("at",now)) if count else now)
     try:
         channel.store.append(tip,live)
     except Conflict:

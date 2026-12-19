@@ -349,6 +349,16 @@ def still_since(lead, info):
     return int(info.get("status_ms") or 0) // 1000
 
 
+def delivered(lead, step):
+    """When this step was first delivered to this lead by the process (issue_team.remind_idle_lead), or None. A
+    lead's idle time on a step it owes starts there, never before: time a worker spent, or time before the lead was
+    told, is not the lead's."""
+    told = lead.get("idleReminders") or {}
+    if told.get("step") != hashlib.sha256(str(step).encode()).hexdigest()[:16]:
+        return None
+    return int(told.get("first") or told.get("at") or 0) or None
+
+
 def due(state, lead, step, since, now, changed=0, *, bound=IDLE_AFTER, ends=None):
     """Whether this seat yields now. `changed` is when the broker last saw the Task's state differ. `ends` names
     the turns that returned nothing, when those are what the seat waits on."""
@@ -373,7 +383,7 @@ def reason(step, bound=IDLE_AFTER):
     return f"yielded its seat after {bound // 60} idle minutes: {' '.join(str(step).split())[:900]}"
 
 
-def give_up(state, lead, step, now, *, kind="owed", bound=IDLE_AFTER, ends=(), cfg=None):
+def give_up(state, lead, step, now, *, kind="owed", bound=IDLE_AFTER, ends=(), cfg=None, told=False):
     """Stand the lead down and queue its Task behind the rest, or stop it for the Governor on the second yield at the
     same step with nothing changed. A Task at a stage the process carries is never stopped here: a stop would take
     it out of the process's hands. Returns "yielded" or "stopped"."""
@@ -398,8 +408,11 @@ def give_up(state, lead, step, now, *, kind="owed", bound=IDLE_AFTER, ends=(), c
     if kind == "files":
         row["blockers"] = sorted({int(number) for number in re.findall(r"task #(\d+)", str(step))})
     record["seatYields"] = [*before[-4:], row]
-    if kind == "defect" or (again and kind not in ("process", "files")):
-        stop(state, issue, record, step, now, scope=scope, defect=kind == "defect")
+    if kind == "defect" or told or (again and kind not in ("process", "files")):
+        # A step its lead was told and left undone past the bound is the Governor's at once: the seat is never given
+        # to the queue with that step still owed and nobody sent for it.
+        stop(state, issue, record, step, now, scope=scope, defect=kind == "defect",
+             told=bound if told and not again else None)
         lead.update(status="settled", disposition="owner-decision", settledAt=now)
         return "stopped"
     record.update(slotWait=now, slotYielded=now)
@@ -409,12 +422,16 @@ def give_up(state, lead, step, now, *, kind="owed", bound=IDLE_AFTER, ends=(), c
     return "yielded"
 
 
-def stop(state, issue, record, step, now, *, scope=(), defect=False):
-    """The Governor stop of a Task whose seat yielded twice in the same state. `scope` names the files its successor
-    plan needs beyond the recorded scope decision: the Governor can then grant them. `defect`: the process failed on
-    the seat itself, which no ruling repairs; the Task is held for repair and examined again when the kit changes."""
+def stop(state, issue, record, step, now, *, scope=(), defect=False, told=None):
+    """The Governor stop of a Task whose lead left its step undone: one lead that was told the step (`told` is the
+    idle bound it passed), or two leads in turn in the same state. `scope` names the files its successor plan needs
+    beyond the recorded scope decision: the Governor can then grant them. `defect`: the process failed on the seat
+    itself, which no ruling repairs; the Task is held for repair and examined again when the kit changes."""
     from .stop_rulings import entry_stop, task_stop
     why = f"two leads in turn left the same step undone with nothing changed between: {' '.join(str(step).split())[:300]}"
+    if told:
+        why = (f"its lead was told this step and left it undone for {told // 60} idle minutes, and it is not a step the "
+               f"process can take for it: {' '.join(str(step).split())[:300]}")
     if defect:
         why = " ".join(str(step).split())[:300]
         stop(state, issue, record, step, now)
@@ -538,12 +555,18 @@ def yield_idle_seat(channel, area, state, lead, *, clock=time.time, observe=None
         from .issue_team import unanswered_request as waiting
     if waiting(area):
         return False
-    step = None
+    step = owed = None
     if not failure:
         try:
             step = idle_step(channel, state, lead)
         except Exception as error:  # the step could not be computed: that is judged, not skipped
             failure = fault(error)
+    if step and not failure:
+        try:
+            from .issue_team import owed_step
+            owed = owed_step(channel, state, lead)
+        except Exception:  # not known to be the lead's own step: the seat is judged as one nobody was told of
+            owed = None
     if failure:
         found = failed_check(channel, state, lead, failure)
     else:
@@ -571,6 +594,14 @@ def yield_idle_seat(channel, area, state, lead, *, clock=time.time, observe=None
     # What the lead handed in counts as its activity, also while the process has not taken it up.
     # A wait for files counts from when the dispatch joined the file queue.
     seen[lead["id"]] = (seen[lead["id"]][0], max(seen[lead["id"]][1], wrote_since(area), found.get("since") or 0))
+    told = None
+    if found["kind"] == "owed" and step and step == owed:
+        # The step is this lead's own: its idle time starts when the step was delivered to it. Until then nothing
+        # is counted against the seat; the reminder that follows in this same check delivers it.
+        told = delivered(lead, step)
+        if told is None:
+            return False
+        seen[lead["id"]] = (seen[lead["id"]][0], max(seen[lead["id"]][1], told))
     since = still_since(lead, observe(lead["id"], worker_launch_parent(state, lead["id"]), channel.cfg["worktree"]))
     if not due(state, lead, step, since, now, seen[lead["id"]][1], **how):
         return False
@@ -580,7 +611,8 @@ def yield_idle_seat(channel, area, state, lead, *, clock=time.time, observe=None
             or live.get("issueTeams", {}).get(str(lead["issue"])) != lead["id"]
             or not due(live, current, step, since, now, seen[lead["id"]][1], **how)):
         return False
-    done = give_up(live, current, step, now, kind=found["kind"], bound=found["bound"], ends=found["ends"] or (), cfg=channel.cfg)
+    done = give_up(live, current, step, now, kind=found["kind"], bound=found["bound"], ends=found["ends"] or (), cfg=channel.cfg,
+                   told=told is not None)
     try:
         channel.store.append(tip, live)
     except Conflict:
@@ -595,6 +627,9 @@ def yield_idle_seat(channel, area, state, lead, *, clock=time.time, observe=None
         say(f"Task #{lead['issue']} stopped for a Governor ruling: its lead {lead['id'][:12]} left the plan scope decision "
             f"on {', '.join(own['scope'])} unmade for {found['bound'] // 60} idle minutes; the Governor can grant the "
             "scope; its seat is free and the stage is not given again meanwhile")
+    elif done == "stopped" and told is not None and "two leads in turn" not in str((record_of(live, lead["issue"]).get("ownerDecision") or {}).get("reason")):
+        say(f"Task #{lead['issue']} stopped for a Governor ruling: its lead {lead['id'][:12]} was told its step and left it "
+            f"undone for {found['bound'] // 60} idle minutes; its seat is free. The step: {' '.join(str(step).split())[:200]}")
     elif done == "stopped":
         say(f"Task #{lead['issue']} yielded its seat twice at the same step with nothing changed: the Governor rules on it "
             f"and its seat is free. The step: {' '.join(str(step).split())[:200]}")

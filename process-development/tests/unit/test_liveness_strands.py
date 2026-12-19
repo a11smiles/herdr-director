@@ -971,9 +971,14 @@ class ScopeDecisionItsLeadLeftUnmade(unittest.TestCase):
         self.assertIsNone(container_watch.end(state, state["actions"][self.DEV], self.refused + 60),
                           "the stage is not given again while the decision is open")
         # The developer worked fifteen minutes before its handoff was refused: none of that is the lead's idle time.
-        for now in range(self.refused + 60, self.refused + 900, 60):
+        # Nor is any time before the step was delivered to the lead: until then the seat is not judged at all.
+        self.assertFalse(self.minute(self.refused + 5000), "a lead that was never told its step keeps its seat")
+        told = self.refused + 60
+        self.store.state["actions"][self.LEAD]["idleReminders"] = dict(step=hashlib.sha256(step.encode()).hexdigest()[:16],
+                                                                      count=1, at=told, first=told)
+        for now in range(told + 60, told + 900, 60):
             self.assertFalse(self.minute(now), "the seat is not given up before the lead had its bound")
-        self.assertTrue(self.minute(self.refused + 900))
+        self.assertTrue(self.minute(told + 900))
         state = self.store.read()[1]
         task, own = state["tasks"]["341"], state["tasks"]["341"]["ownerDecision"]
         self.assertEqual((task["stage"], task["active"], task.get("seatYields"), own["scope"]),
@@ -1015,3 +1020,54 @@ class ScopeDecisionItsLeadLeftUnmade(unittest.TestCase):
         with self.assertRaises(Refused):
             referral.lead_decides(self.cfg, state, again, dict(target="referred-to-owner"),
                                   read=lambda cfg, key: dict(said, files=["app/other.ts"]))
+
+
+class StepItsLeadWasToldAndLeftUndone(unittest.TestCase):
+    """A seated lead that owes a step only it can take, checked minute by minute as the process does: the seat is
+    judged first, then the reminder. The seat is never given to the queue with the step owed and nobody sent."""
+
+    DECISION = "resolve-existing-pr-verification: read it, correct what it names or report it as a blocker"
+
+    def test_its_idle_time_starts_when_the_step_is_delivered_and_at_the_bound_the_governor_has_it(self):
+        from kit.runtime import issue_team, seat_yield
+        from test_seat_yield import Store, seated
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        area = Path(temp.name)
+        (area / "outbox").mkdir()
+        (area / "grant/team-replies").mkdir(parents=True)
+        store = Store(seated())
+        # The worker's turn ended long ago and the lead has sat still since: none of that is counted before it is told.
+        channel = __import__("types").SimpleNamespace(cfg=dict(worktree="/w"), enabled=lambda: True, store=store)
+        said, sent, start = [], [], 50_000
+        still = dict(state="live", address="t2", status=dict(state="idle"), status_ms=(start - 5000) * 1000)
+
+        def minute(now):
+            state = store.read()[1]
+            lead = state["actions"]["lead"]
+            with unittest.mock.patch.object(issue_team, "owed_step", return_value=self.DECISION), \
+                    unittest.mock.patch.object(issue_team, "team_status", return_value=dict(
+                        selfStage=False, nextAction=dict(next="resolve-existing-pr-verification"))), \
+                    unittest.mock.patch.object(seat_yield, "idle_step", return_value=self.DECISION), \
+                    unittest.mock.patch.object(issue_team, "worker_launch_parent", return_value=None), \
+                    unittest.mock.patch("kit.runtime.herdr.worker_launch_parent", return_value=None):
+                if seat_yield.yield_idle_seat(channel, area, state, lead, clock=lambda: now, observe=lambda *a: still,
+                                              close=lambda *a: None, out=said.append):
+                    return "seat judged"
+                if issue_team.send_owed_dispatch(channel, area, state, lead, clock=lambda: now, observe=lambda *a: still):
+                    return "sent"
+                return "told" if issue_team.remind_idle_lead(channel, area, state, lead, clock=lambda: now, observe=lambda *a: still,
+                                                             send=lambda *a: sent.append(a)) else None
+
+        self.assertEqual(minute(start), "told", "the step is delivered in the first check, and nothing is judged before")
+        self.assertIn("waits on you: " + self.DECISION, sent[0][1])
+        first = store.state["actions"]["lead"]["idleReminders"]["first"]
+        seen = [minute(now) for now in range(start + 60, start + seat_yield.IDLE_AFTER, 60)]
+        self.assertEqual(set(seen) - {None, "told"}, set(), "nothing is taken from the lead inside its bound")
+        self.assertEqual(store.state["actions"]["lead"]["idleReminders"]["first"], first, "a second reminder restarts no clock")
+        self.assertEqual(minute(first + seat_yield.IDLE_AFTER), "seat judged")
+        task, lead = store.state["tasks"]["7"], store.state["actions"]["lead"]
+        self.assertEqual((task["stage"], "slotWait" in task, lead["disposition"]), ("owner-decision", False, "owner-decision"))
+        self.assertIn("its lead was told this step and left it undone for 15 idle minutes", task["ownerDecision"]["reason"])
+        self.assertEqual((task["ownerDecision"]["governor"], task["ownerDecision"]["ask"]), ("stop", False))
+        self.assertIn("stopped for a Governor ruling: its lead lead was told its step", said[-1])

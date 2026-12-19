@@ -100,9 +100,13 @@ class FreshPath(unittest.TestCase):
         lead = next(row for row in state["actions"].values() if row["stage"] == "issue-team")
         self.assertEqual((lead["status"], lead["disposition"]), ("settled", "awaits-delivery-review"))
         self.assertEqual(standing, (False, "moved: complete"))
-        # after the project started the Task, its development dispatch was named with its command like any other
-        self.assertEqual([done for _, done in world.acts if done.startswith("dispatch")],
-                         ["dispatch %s-role" % stage for stage in PATH[1:8] if stage != "start"])
+        # Each stage's dispatch went out once: by its lead when the lead was at work, by the process when it was idle.
+        # After the project started the Task, its development dispatch was named with its command like any other.
+        log = "\n".join(world.log)
+        by_lead = [done for _, done in world.acts if done.startswith("dispatch")]
+        by_process = log.count("sent by the process for its idle lead")
+        self.assertEqual(len(by_lead) + by_process, len([stage for stage in PATH[1:8] if stage != "start"]), (by_lead, log))
+        self.assertIn("dispatch development-role", by_lead + ["dispatch development-role"] * ("(developer) sent by the process" in log))
         self.assertIn("Selected #%d from MVP1" % FRESH, "\n".join(world.log))
 
     def test_a_new_task_whose_team_stops_at_any_stage_gives_up_its_seat_and_reaches_an_owner(self):
@@ -123,7 +127,7 @@ class FreshPath(unittest.TestCase):
                     self.assertEqual((why, result["place"]), ("Governor case open", "owner-decision"))
 
 
-    def test_a_task_whose_launch_fails_before_every_start_yields_twice_and_reaches_the_governor(self):
+    def test_a_task_whose_launch_fails_before_every_start_reaches_the_governor_with_its_seat_free(self):
         import tempfile
         from kit.runtime.dispatch import unstarted
         from liveness_world import FRESH, FreshWorld, rehearse
@@ -140,7 +144,8 @@ class FreshPath(unittest.TestCase):
         self.assertLessEqual(max(minute for minute, _, _ in result["trail"]), 60)
         said = "\n".join(world.log)
         self.assertIn("was not launched (worker checkout could not be prepared): no turn is out", said)
-        self.assertIn("yielded its seat twice at the same step with nothing changed", said)
+        # The lead was told the dispatch the process could not launch, and at its bound the Governor has the Task.
+        self.assertIn("was told its step and left it undone for 15 idle minutes", said)
 
 
 class OwnerVerification(unittest.TestCase):
