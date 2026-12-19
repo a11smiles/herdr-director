@@ -565,8 +565,8 @@ export function accountResolver({ identities = [], repoIdentity = () => undefine
     if (row?.harness === "copilot-cli") return "copilot";
     if (row?.harness !== "claude-code") return null;
     if (typeof row.account === "string" && row.account) return dirs.get(normalizeDir(row.account, home)) ?? null;
-    const id = row.repo ? repoIdentity(row.repo) : undefined;
-    if (id === undefined) return null;
+    if (!row.repo) return null;
+    const id = repoIdentity(row.repo); // undefined: a repository outside the tracked projects, which has no identity either
     return id ? `claude:${id}` : DEFAULT_ACCOUNT;
   };
 }

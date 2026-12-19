@@ -617,12 +617,6 @@ test("the comparison can be split by risk level, each split costed on the same b
   });
 }
 
-console.log(`\n${passed} passed, ${failed} failed`);
-process.exit(failed ? 1 : 0);
-
-console.log(`\n${passed} passed, ${failed} failed`);
-process.exit(failed ? 1 : 0);
-
 // ---------- accounts: a subscription's cost shared by usage ----------
 const row = (harness, repo, tokens, extra = {}) => ({ harness, repo, day: "2026-12-10", tokens: { input: tokens }, ...extra });
 const ids = [{ key: "missional", configDir: "~/.claude-missional" }];
@@ -647,6 +641,12 @@ test("accounts: an account used only by an untracked repo charges the project no
   const rows = [row("claude-code", "a/stranger", 500, { account: "~/.claude-missional" })];
   const s = split({ plans: { "claude:missional": 90 }, allRows: rows, mineRows: [] });
   assert.equal(s.rows[0].charged, 0); assert.equal(s.rows[0].tokens, 500);
+});
+test("accounts: a repository outside the tracked projects counts in its account's denominator and is charged to no project", () => {
+  assert.equal(accountOf(row("claude-code", "a/untracked", 1)), "claude"); // idOf has no entry: no configured identity, so the default account
+  const rows = [row("claude-code", "a/multi", 25), row("claude-code", "a/untracked", 75)];
+  const s = split({ plans: { claude: 200 }, allRows: rows, mineRows: [rows[0]] });
+  near(s.rows[0].share, 0.25, 1e-9); near(s.rows[0].charged, 50, 1e-9);
 });
 test("accounts: a zero-usage account charges nothing and says so; no division by zero", () => {
   const s = split({ plans: { codex: 50 }, allRows: [], mineRows: [] });
@@ -682,7 +682,7 @@ test("accounts: existing global lines read as the default Claude account's (Code
 test("accounts: with default assignment, multipli pays its token share of the default account and Missional starts at zero cost", () => {
   const rows = [row("claude-code", "a/multi", 60), row("claude-code", "a/other", 40)];
   const conf = M.withAccounts({ stabilizationDays: 28, enablementLabels: [], licenses: [{ name: "Claude Max", monthly: 200 }], computeMonthly: 0, overages: [] });
-  const f = M.periodFigures({ prs: [], allPrs: [], trains: [], evidence: {}, ledger: [rows[0]], allLedger: rows, accountOf }, conf, 0, M.MONTH_DAYS * 86400000, M.MONTH_DAYS * 86400000);
+  const f = M.periodFigures({ prs: [], allPrs: [], trains: [], evidence: {}, ledger: [rows[0]], allLedger: rows, accountOf }, conf, Date.UTC(2026, 11, 1), Date.UTC(2026, 11, 1) + M.MONTH_DAYS * 86400000, M.MONTH_DAYS * 86400000); // the rows are of 10 Dec
   near(f.direct.lic, 120, 1e-6); assert.deepEqual(f.direct.accounts.map((r) => r.account), ["claude"]);
 });
 test("accounts: a Herdr worktree row with no repo takes the one repository whose clone folder is named in its path", () => {
@@ -712,3 +712,6 @@ test("accounts: a Herdr worktree row with no repo takes the one repository whose
     near(f.direct.lic, M.apportion(200, days) * 0.6, 1e-6);
   });
 }
+
+console.log(`\n${passed} passed, ${failed} failed`);
+process.exit(failed ? 1 : 0);
