@@ -17,6 +17,7 @@ import { readTextFile, writeTextFile, machines, home, appHome, exec, checking } 
 import { S, cfg, bump, expandPath, editConfig, allItems, requests, GH, BILL, RUNS, billedRepos, pickedProject, identities, repoEntries } from "./store.js";
 import { buildRoi, withAccounts, accountList, accountResolver, resolveRepos, parseBlock, parseVerdicts, parseTrainBody, evidenceOf, isoDay, DAY, sameRepo, ledgerOfRepo } from "./roi-math.js";
 import { pick } from "./nav.js";
+import { keep, nextVersion, onRelease, trimAll, isOom } from "./keep.js";
 import * as fs from "fs/promises";
 import { sameStatus, statusIn } from "./status.js";
 
@@ -96,7 +97,9 @@ export const roiRepo = () => pickedProject("roi.project")?.repo ?? null;
 export const R = {
   ghStale: true, billStale: true, listening: false, ghStarted: 0, ver: 0, builtKey: null, model: null, buildError: null, builtAt: 0,
   gh: { repo: null, at: 0, since: null, loading: false, error: null, repos: {}, prs: [], trains: [], evidence: {}, notes: [] }, // the picked repository's only
-  files: { ledger: {}, inference: {} }, // kind -> machineKey -> { home, days: { day: { at, lines } }, error, loading }
+  // kind -> machineKey -> { home, days: { day: { at, lines, sig, present } }, error, loading }. The rows are what a save of the
+  // mod would otherwise read and parse again for each version (about 13 MiB for 8,000 sessions): one copy for all versions.
+  files: keep("roi.files", () => ({ ledger: {}, inference: {} })),
   filesAt: { ledger: 0, inference: 0 }, filesBusy: { ledger: false, inference: false },
 };
 
@@ -251,12 +254,16 @@ async function loadFiles(kind, since) {
       for (let i = 0; i < todo.length; i += 8) {
         await Promise.all(todo.slice(i, i + 8).map(async (d) => {
           const text = await limited(key, () => readTextFile(`${dir}/${d}.jsonl`, { on: m.name ?? undefined }));
+          // A day is told apart by its length and a hash, not kept as text: the text would double what the rows weigh.
+          const sig = text == null ? null : `${text.length}:${hash(text)}`, had = st.days[d];
+          if (had && had.sig === sig) { had.at = Date.now(); return; }
           const lines = [];
           if (text) for (const ln of text.split("\n")) { if (!ln.trim()) continue; try { lines.push(JSON.parse(ln)); } catch { /* skip a bad line */ } }
-          if (!st.days[d] || st.days[d].text !== text) changed = true;
-          st.days[d] = { at: Date.now(), lines, text, present: text != null };
+          changed = true;
+          st.days[d] = { at: Date.now(), lines, sig, present: text != null };
         }));
       }
+      for (const d of Object.keys(st.days)) if (d < isoDay(since)) delete st.days[d]; // days before the window are never read again
       st.error = st.collectionError ?? null;
     } catch (e) { st.error = String(e?.message ?? e); }
   }));
@@ -295,6 +302,7 @@ export function sourceStatus(kind) {
 // GitHub keeps no history of a project's Status field, so Director notes the first time it sees each task
 // in the completion status, and each alert (an agent waiting on you) that goes away. Saved in
 // director/roi/events.json; it runs whether or not the ROI view is open.
+const EVENT_KEEP_DAYS = 2 * Math.max(...PERIODS) + 40;
 const EV = { text: undefined, data: null, at: 0, open: new Set(), dirty: false, busy: false };
 const evPath = () => `${appHome()}/director/roi/events.json`;
 
@@ -319,6 +327,8 @@ async function recordEvents() {
     for (const id of EV.open) if (!open.has(id)) { EV.data.alerts.push({ at: now }); EV.dirty = true; }
     EV.open = open;
     if (EV.data.alerts.length > 5000) EV.data.alerts = EV.data.alerts.slice(-5000);
+    // Nothing reads a completion older than the longest period and the one before it.
+    for (const [k, at] of Object.entries(EV.data.complete)) if (now - at > EVENT_KEEP_DAYS * DAY) { delete EV.data.complete[k]; EV.dirty = true; }
     if (EV.dirty) {
       const text = `${JSON.stringify(EV.data)}\n`;
       try { await fs.mkdir(`${appHome()}/director/roi`, { recursive: true }); } catch { /* exists */ }
@@ -341,6 +351,8 @@ function withComplete(prs) {
 // ---------- the tick (status bar timer) ----------
 
 export function roiTick(cx) {
+  // Like every build, in a background task: a build inside the timer callback could run past the app's budget for it.
+  if (buildDue(Date.now())) cx.spawn(async () => flushBuild());
   if (S.config && !EV.busy && Date.now() - EV.at >= 30000) cx.spawn(async () => recordEvents());
   if (!S.config) return;
   // The snapshot says when a sync (or the cached load at startup) changed a repository; a sync that
@@ -399,10 +411,35 @@ function githubBilling(repo) {
   return { items: BILL.items([owner]), repos: [name], owners: [{ owner, kind: BILL.owner(owner)?.kind ?? null, error: BILL.owner(owner)?.error ?? null }] };
 }
 
-/** Builds the model from what's loaded. Called by each load when it finishes, and when the period or config change. */
+// Loads, syncs, the ledger and the settings each ask for a build as they finish, often within a second of each other
+// (build.log showed seven builds in four seconds). A request only records its reason; the tick builds once, when no
+// request has come for COALESCE_MS (or the first one has waited MAX_WAIT_MS), and never while a build is going.
+export const COALESCE_MS = 1000, MAX_WAIT_MS = 5000;
+
+/** Asks for the model to be built from what's loaded: called by each load when it finishes, and when the period or config change. */
 export function rebuild(reason = "") {
+  const now = Date.now();
+  const p = (R.pending ??= { reasons: [], first: now, at: now });
+  if (reason && !p.reasons.includes(reason)) p.reasons.push(reason);
+  p.at = now;
+}
+
+/** Builds now if a request is pending and the burst is over (`now` is for tests). Returns whether it built. */
+const buildDue = (now) => Boolean(R.pending) && !R.building && (now - R.pending.at >= COALESCE_MS || now - R.pending.first >= MAX_WAIT_MS);
+export function flushBuild(now = Date.now()) {
+  if (!buildDue(now)) return false;
+  const p = R.pending;
+  R.pending = null;
+  rebuildNow(p.reasons.join("+"));
+  return true;
+}
+
+/** Builds the model from what's loaded, at once. An out-of-memory failure drops what can be derived again and tries once more. */
+export function rebuildNow(reason = "", retried = false) {
+  if (R.building) return;
   const t0 = Date.now();
   const P = periodDays(), repo = roiRepo();
+  R.building = true;
   // Until the picked project's PRs are read, R.gh still holds nothing of it (roiTick empties it on a new pick).
   const g = R.gh.repo === repo ? R.gh : { prs: [], trains: [], evidence: {}, questions: [] };
   const since = Date.now() - 2 * P * DAY;
@@ -422,7 +459,11 @@ export function rebuild(reason = "") {
         earliest: earliestDay ? Date.parse(earliestDay) : null });
     }
     R.buildError = null; R.builtAt = Date.now();
-  } catch (e) { R.buildError = String(e?.message ?? e); }
+  } catch (e) {
+    if (isOom(e) && !retried) { R.building = false; trimAll(); return rebuildNow(`${reason}+retry`, true); }
+    R.buildError = isOom(e) ? "out of memory" : String(e?.message ?? e);
+  }
+  R.building = false;
   logBuild({ at: new Date(t0).toISOString(), reason, repo: repo ?? undefined, ms: Date.now() - t0, prs: g.prs.length, error: R.buildError ?? undefined });
   bump();
 }
@@ -449,3 +490,18 @@ export function githubCovers() {
 /** Forces a GitHub and file reload on the next tick. */
 export function refreshRoi() { R.ghStale = true; R.gh.error = null; R.filesAt.ledger = 0; R.filesAt.inference = 0; R.settingsKey = null; }
 export const configPath = () => `${appHome()}/director/config.json`;
+
+/** Item counts of what ROI holds, for the sync log. */
+export function roiFootprint() {
+  let days = 0, rows = 0;
+  for (const kind of Object.values(R.files)) for (const st of Object.values(kind)) for (const d of Object.values(st.days)) { days += 1; rows += d.lines.length; }
+  return { ledgerDays: days, ledgerRows: rows, roiPrs: R.gh.prs.length, parsedPrs: PARSED.size, model: R.model ? 1 : 0, builds: BUILDS.length };
+}
+
+// What a newer version of this module drops (everything it derived, never the shared files) or an out-of-memory retry
+// drops (the model and parsed PRs, which the next build makes again).
+onRelease("roi", nextVersion(), (kind) => {
+  R.model = null; R.pending = null; PARSED.clear();
+  if (kind === "old") { R.gh = { repo: null, at: 0, since: null, loading: false, error: null, repos: {}, prs: [], trains: [], evidence: {}, notes: [] }; BUILDS.length = 0; EV.data = null; }
+  else R.settingsKey = null;
+});

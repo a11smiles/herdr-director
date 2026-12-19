@@ -12,22 +12,39 @@ import { createBilling } from "./ghbilling.js";
 import { createRuns } from "./ghruns.js";
 import { exec, hc, run, home, spaces, agents, terminals, machines, appHome, readTextFile, writeTextFile, shared, setShared, checking, notify } from "herdr";
 import * as fs from "fs/promises";
-import { buildWanted, refreshBuilt } from "./models.js";
+import { buildWanted, refreshBuilt, modelCount } from "./models.js";
 import { refreshIterations } from "./iterations.js";
 import { automationOfSpace, automationOfTerminal, refreshAutomations, terminalInSpace } from "./automations.js";
 import { refreshInference } from "./inference.js";
-import { roiTick } from "./roi.js";
+import { roiTick, roiFootprint } from "./roi.js";
 import { complianceTick } from "./compliance-state.js";
 import { createSync, mergedSince, dependencyEdges } from "./ghsync.js";
+import { keep, nextVersion, onRelease, releaseOld, trimAll, isOom } from "./keep.js";
 import { optionNamed, sameStatus } from "./status.js";
 import { isAwaiting, compactComments, threadsQuery } from "./questions.js";
 
-export const S = {
+// This module version's number: a later save has a higher one, so an older version knows it was replaced.
+const VERSION = nextVersion();
+const initialState = () => ({
   config: null, configText: null, configError: null,
   projects: {}, projectErrors: {}, deps: {}, depErrors: {}, repoIssues: {}, mergedPRs: {},
   repoOf: {}, prs: {}, typeColors: {}, specs: {}, threads: {}, ctx: {}, usage: [], machineStats: {}, snapshots: {},
   last: {}, busy: {}, rev: 0,
-};
+});
+// One state object for every version of this module (see keep.js): a save doesn't make a second copy of the project
+// items, and the loops of the version being replaced and its replacement see the same owner.
+export const S = keep("store.S", initialState);
+for (const [k, v] of Object.entries(initialState())) if (!(k in S)) S[k] = v;
+
+/** Keeps at most `max` entries of a keyed collection, dropping those whose `at` is oldest. Returns how many went. */
+export function bound(obj, max, at = (v) => v?.at ?? v?.updatedAt ?? 0) {
+  const keys = Object.keys(obj);
+  if (keys.length <= max) return 0;
+  const drop = keys.sort((a, b) => at(obj[a]) - at(obj[b])).slice(0, keys.length - max);
+  for (const k of drop) delete obj[k];
+  return drop.length;
+}
+export const BOUNDS = { threads: 200, prs: 60, specs: 100, history: 300 };
 
 export function bump() {
   S.rev += 1;
@@ -82,7 +99,7 @@ export const GH = createSync({
   readTextFile: readCache,
   writeTextFile: (path, text) => writeCache(path, text),
   dir: () => `${dirHome()}/cache/github`,
-});
+}, keep("store.gh", () => ({ repos: {}, savedAt: {}, dirty: {} })));
 
 // What GitHub bills the watched organizations (lib/ghbilling.js): read about every 6 hours by the same loop.
 export const BILL = createBilling({
@@ -90,7 +107,7 @@ export const BILL = createBilling({
   readTextFile: readCache,
   writeTextFile: (path, text) => writeCache(path, text),
   dir: () => `${dirHome()}/cache/github/billing`,
-});
+}, keep("store.billing", () => ({ owners: {} })));
 // Actions runner minutes per workflow run (lib/ghruns.js), for charging each PR and train its own CI. Only
 // repositories an organization owns: a personal account's Actions are free.
 export const RUNS = createRuns({
@@ -98,7 +115,7 @@ export const RUNS = createRuns({
   readTextFile: readCache,
   writeTextFile: (path, text) => writeCache(path, text),
   dir: () => `${dirHome()}/cache/github/runs`,
-});
+}, keep("store.runs", () => ({ repos: {} })));
 export const billedRepos = () => (cfg().repos ?? []).map((r) => String(r.repo ?? "")).filter((r) => r.includes("/") && BILL.owner(r.split("/")[0])?.kind === "org");
 
 /** The owners (organizations or users) of the watched repositories. */
@@ -658,9 +675,16 @@ export function findPR(repo, num) {
 
 const projectCachePath = (key) => `${dirHome()}/cache/projects/${key.replace("/", "__")}.json`;
 
+// A project is written when its items changed (every fetch that found something, a status edit), or every
+// PROJECT_SAVE_IDLE otherwise, not on every two-minute sync: serialising 2,000 items is megabytes of strings each time.
+const PROJECT_SAVE_IDLE = 30 * 60000;
+const projectSaved = {};
 async function saveProjectCache(key) {
-  if (checking() || !S.projects[key]) return;
-  try { await writeCache(projectCachePath(key), JSON.stringify(S.projects[key])); } catch { /* next fetch */ }
+  const p = S.projects[key];
+  if (checking() || !p) return;
+  const mark = `${p.ver ?? 0}:${p.fullAt}:${p.items?.length ?? 0}`, prev = projectSaved[key];
+  if (prev && prev.mark === mark && Date.now() - prev.at < PROJECT_SAVE_IDLE) return;
+  try { await writeCache(projectCachePath(key), JSON.stringify(p)); projectSaved[key] = { mark, at: Date.now() }; } catch { /* next fetch */ }
 }
 
 /** Throughput's merged PRs, the dependency edges and the issue-type colors, from the shared GitHub snapshot. */
@@ -719,10 +743,16 @@ async function githubWork() {
     // One incremental sync per repository feeds Throughput, dependencies, issue types and ROI.
     const repos = [...new Set([...cfg().projects.map((p) => p.repo), ...(cfg().repos ?? []).map((r) => r.repo)].filter(Boolean))];
     const t0 = Date.now();
-    const synced = (await GH.syncAll(repos)) ?? {};
-    // One line per sync in cache/github/sync.log (the newest 200), so a failing sync is never silent.
+    let synced = (await GH.syncAll(repos)) ?? {};
+    // Out of memory: everything that can be derived again goes (models, parsed caches), then the failed repositories
+    // are tried once more, instead of leaving every page on the error until the app restarts.
+    const lost = repos.filter((r) => synced[r]?.error != null && isOom(synced[r].error));
+    if (lost.length) { trimAll(); INDEX = new WeakMap(); GH.G.busy = false; synced = { ...synced, ...((await GH.syncAll(lost)) ?? {}) }; }
+    // One line per sync in cache/github/sync.log (the newest 200), so a failing sync is never silent. It carries an
+    // approximate footprint (item counts per store), so an out-of-memory error can be traced to what was held.
+    const mem = footprint();
     exec("sh", ["-c", 'mkdir -p "$(dirname "$2")"; printf "%s\\n" "$1" >> "$2"; tail -n 200 "$2" > "$2.tmp" && mv "$2.tmp" "$2"', "log",
-      JSON.stringify({ at: new Date().toISOString(), ms: Date.now() - t0, repos, synced }), `${dirHome()}/cache/github/sync.log`]).catch(() => {});
+      JSON.stringify({ at: new Date().toISOString(), ms: Date.now() - t0, repos, synced, mem, retried: lost.length ? lost : undefined }), `${dirHome()}/cache/github/sync.log`]).catch(() => {});
     for (const p of cfg().projects) {
       const key = projectKey(p);
       try { S.projects[key] = await fetchProject(p, S.projects[key]); S.projectErrors[key] = null; await snapshot(key); await saveProjectCache(key); }
@@ -736,6 +766,16 @@ async function githubWork() {
     // Runner minutes: a bounded number of REST calls per sync, newest runs first.
     await RUNS.syncAll(billedRepos());
   }
+}
+
+/** Item counts per store, for the sync log: what this version of the mod holds (the sizes follow from the counts). */
+export function footprint() {
+  const n = (o) => Object.keys(o ?? {}).length;
+  const gh = {};
+  for (const r of Object.keys(GH.G.repos)) gh[r] = [n(GH.G.repos[r].prs), n(GH.G.repos[r].issues)];
+  return { v: VERSION, gh, items: Object.fromEntries(Object.entries(S.projects).map(([k, p]) => [k, p.items?.length ?? 0])),
+    threads: n(S.threads), prs: n(S.prs), specs: n(S.specs), history: S.history?.length ?? 0, snapshots: n(S.snapshots),
+    runs: Object.fromEntries(Object.entries(RUNS.W.repos).map(([k, d]) => [k, n(d.runs)])), models: modelCount(), ...roiFootprint() };
 }
 
 /** The status bar's sync button: abandons a stuck refresh (and the billing/runs locks it left), then syncs now. */
@@ -774,7 +814,7 @@ export const projectData = (p) => (p ? S.projects[projectKey(p)] ?? null : null)
 // Views call these many times per render, so each project's items are indexed once per fetch
 // (a fetch replaces the project object). Items are the originals, tagged with their project,
 // so a status change made in place shows everywhere at once.
-const INDEX = new WeakMap();
+let INDEX = new WeakMap();
 function indexOf(p) {
   let ix = INDEX.get(p);
   if (!ix) {
@@ -847,6 +887,7 @@ export async function syncThreads(proj, only = null) {
       changed = true;
     });
   }
+  bound(S.threads, BOUNDS.threads);
   if (changed) bump();
 }
 
@@ -1079,7 +1120,7 @@ async function trackHistory() {
     ended.push({ ...rec, id: `${w.address}-${w.started}`, ended: t?.finished_ms ?? seen ?? Date.now(), exit: t?.exit_code ?? null, screen });
   }
   if (!ended.length) return;
-  S.history = [...ended, ...S.history.filter((h) => !ended.some((e) => e.id === h.id))].slice(0, 300);
+  S.history = [...ended, ...S.history.filter((h) => !ended.some((e) => e.id === h.id))].slice(0, BOUNDS.history);
   const text = JSON.stringify({ items: S.history });
   try { await writeTextFile(histPath(), text, S.histText); S.histText = text; }
   catch { S.histText = (await readTextFile(histPath()).catch(() => null)) ?? null; }
@@ -1426,6 +1467,7 @@ export async function loadPr(session, force) {
     try { comments = JSON.parse(await gh(["api", `repos/${session.repo}/pulls/${pr.number}/comments`])); }
     catch (error) { commentsError = String(error?.message ?? error); }
     S.prs[key] = { pr, comments, commentsError, at: Date.now() };
+    bound(S.prs, BOUNDS.prs);
   } catch (e) {
     const msg = String(e?.message ?? e);
     S.prs[key] = { pr: null, none: /no pull requests found/i.test(msg), error: /no pull requests found/i.test(msg) ? null : msg, at: Date.now() };
@@ -1440,6 +1482,7 @@ export async function loadSpec(repo, number) {
   S.specs[key] = { loading: true, at: Date.now() };
   try { S.specs[key] = { ...JSON.parse(await gh(["issue", "view", String(number), "-R", repo, "--json", "title,body,labels,url,state"])), at: Date.now() }; }
   catch (e) { S.specs[key] = { error: String(e?.message ?? e), at: Date.now() }; }
+  bound(S.specs, BOUNDS.specs);
   bump();
 }
 export const specOf = (repo, number) => S.specs[`${repo}#${number}`] ?? null;
@@ -1491,19 +1534,29 @@ export async function ensureSnapshots(key) { try { await loadSnapshots(key); } c
 export const LOOP_STALE_MS = 30000;
 const LOOP_WATCH_MS = 10000;
 
+/** True once a later save of this module has started its loops: this version's timers have nothing left to do. */
+const replaced = () => (S.loopVer ?? 0) > VERSION;
+
 export function ensureLoops(cx) {
   if (checking()) return;
   startLoops(cx);
-  cx.timer.every(LOOP_WATCH_MS, (cx) => startLoops(cx));
+  const watch = cx.timer.every(LOOP_WATCH_MS, (cx) => { if (replaced()) { watch?.cancel?.(); return; } startLoops(cx); });
 }
 
 export function startLoops(cx) {
   if (checking()) return;
-  if (S.loopBeat && Date.now() - S.loopBeat < LOOP_STALE_MS) return;
+  if (replaced()) return; // a newer save of the mod runs the loops
+  if (S.loopVer === VERSION && S.loopBeat && Date.now() - S.loopBeat < LOOP_STALE_MS) return;
+  // Taking over from another version (or from a stale owner): stop its timers now rather than at its next tick, and
+  // let go of what the versions before this one derived (their models and parsed caches; the shared data stays).
+  for (const t of S.loopTasks ?? []) { try { t.cancel?.(); } catch { /* already stopped */ } }
+  if (S.loopVer !== VERSION) releaseOld(); // a version's own loops restarting (a stale beat) must not drop what it is still using
   const token = {};
   S.loopOwner = token;
+  S.loopVer = VERSION;
   S.loopBeat = Date.now();
   const tasks = [];
+  S.loopTasks = tasks;
   // Every loop timer goes through here: a replaced owner stops, the owner proves it is alive.
   const every = (ms, f) => {
     tasks.push(cx.timer.every(ms, (cx) => {
@@ -1555,3 +1608,6 @@ export async function refreshNow() {
 export function toastError(title, e) {
   notify({ title, body: String(e?.message ?? e), level: "error" });
 }
+
+// What this version derived from the shared data, for the version after it (or an out-of-memory retry) to drop.
+onRelease("store", VERSION, () => { INDEX = new WeakMap(); budgetCache = { at: 0, value: null }; });

@@ -5,6 +5,7 @@
 // its timer (a much larger budget) and views only read them. A view that finds its model missing
 // or stale asks for it with want() and shows "Preparing…" for a moment.
 import { S, cfg, snapshotsOf, bump } from "./store.js";
+import { nextVersion, onRelease } from "./keep.js";
 import { definedIterations } from "./iterations.js";
 import { dateOnly, addDays } from "./dates.js";
 import { statusSet, sameStatus, ownNames, firstAt, countFor } from "./status.js";
@@ -55,6 +56,12 @@ export function buildWanted(max = 2) {
   if (built) bump();
   return built;
 }
+
+/** How many models are held, for the sync log's footprint. */
+export const modelCount = () => CACHE.size;
+const VERSION = nextVersion();
+// What a newer version of this module (or an out-of-memory retry) drops: the models are built again from the project.
+onRelease("models", VERSION, () => { const kinds = [...CACHE.keys()]; CACHE.clear(); WANTED.clear(); for (const k of kinds) WANTED.add(k); });
 
 /** After a fetch, rebuild the models that were already in use. */
 export function refreshBuilt() {

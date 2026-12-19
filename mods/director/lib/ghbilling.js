@@ -30,8 +30,8 @@ export const compactItem = (i) => ({
   qty: Number(i.quantity) || 0, unit: i.unitType ?? "", net: Number(i.netAmount) || 0, gross: Number(i.grossAmount) || 0,
 });
 
-export function createBilling(deps) {
-  const B = { owners: {}, busy: false, listeners: new Set(), texts: {} };
+export function createBilling(deps, share = {}) {
+  const B = { owners: share.owners ?? {}, busy: false, listeners: new Set(), texts: {} };
   const path = (owner) => `${deps.dir()}/${owner}.json`;
   const empty = (owner) => ({ schemaVersion: SCHEMA, owner, kind: null, months: {}, error: null, errorAt: 0, syncedAt: 0 });
   const tell = (owner) => { for (const f of B.listeners) { try { f(owner); } catch { /* a listener's problem */ } } };

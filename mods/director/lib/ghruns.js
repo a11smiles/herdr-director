@@ -50,8 +50,8 @@ export const compactRun = (r) => ({
   branch: r.head_branch ?? "", pr: runPr(r), done: r.status === "completed", minutes: null, weighted: null, selfHosted: null,
 });
 
-export function createRuns(deps) {
-  const W = { repos: {}, busy: false, listeners: new Set() };
+export function createRuns(deps, share = {}) {
+  const W = { repos: share.repos ?? {}, busy: false, listeners: new Set() };
   const path = (repo) => `${deps.dir()}/${repo.replace("/", "__")}.json`;
   const empty = (repo) => ({ schemaVersion: SCHEMA, repo, listedTo: null, listedFrom: null, runs: {}, syncedAt: 0, error: null });
   const tell = (repo) => { for (const f of W.listeners) { try { f(repo); } catch { /* a listener's problem */ } } };

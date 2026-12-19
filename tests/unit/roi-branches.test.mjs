@@ -144,10 +144,10 @@ await test("refreshRoi marks everything stale and sourceStatus reports what is l
 await test("rebuild records a build error instead of throwing", () => {
   setCfg({});
   const old = X.R.gh.prs; X.R.gh.prs = [null];
-  X.rebuild("test");
+  X.rebuildNow("test");
   assert.ok(X.R.buildError);
   X.R.gh.prs = old;
-  X.rebuild("test");
+  X.rebuildNow("test");
   assert.equal(X.R.buildError, null);
   assert.equal(X.roiModel(), X.R.model);
 });
@@ -271,7 +271,7 @@ await test("a build is written to build.log under the app home when the app is n
   const dir = mkdtempSync(`${tmpdir()}/roi-buildlog-`);
   try {
     setCfg({}); H.appHome = dir; H.checking = false;
-    X.rebuild("logged");
+    X.rebuildNow("logged");
     const file = `${dir}/director/roi/build.log`;
     for (let i = 0; i < 100 && !(() => { try { return readFileSync(file, "utf8"); } catch { return ""; } })().includes("logged"); i++) await new Promise((r) => setTimeout(r, 10));
     assert.match(readFileSync(file, "utf8"), /"reason":"logged"/);
@@ -280,7 +280,7 @@ await test("a build is written to build.log under the app home when the app is n
 
 await test("the build log keeps only the last 100 builds", () => {
   setCfg({});
-  for (let i = 0; i < 105; i++) X.rebuild(`n${i}`);
+  for (let i = 0; i < 105; i++) X.rebuildNow(`n${i}`);
   assert.equal(X.R.buildError, null);
   assert.equal(X.R.buildError, null);
 });

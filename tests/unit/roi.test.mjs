@@ -21,7 +21,8 @@ function serve(prs, { delay = 0 } = {}) {
   };
 }
 const cx = () => { const jobs = []; return { jobs, spawn: (f) => jobs.push(Promise.resolve().then(f)) }; };
-const settle = async (c) => { while (c.jobs.length) await Promise.allSettled(c.jobs.splice(0)); };
+// A build waits for its burst to end (1 s); the tests jump past it.
+const settle = async (c) => { do { while (c.jobs.length) await Promise.allSettled(c.jobs.splice(0)); X.flushBuild(Date.now() + 10000); } while (c.jobs.length); };
 
 await test("ROI is built as soon as the shared sync has the PRs, with the view never opened (and no GitHub calls of its own)", async () => {
   serve([prNode(1, 40, true), prNode(2, 20, true), prNode(3, 5, false)], { delay: 20 });

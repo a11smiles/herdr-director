@@ -49,14 +49,16 @@ export const ISSUE_FIELDS = `number title url state createdAt closedAt updatedAt
   blockedBy(first: 50) { nodes { number state repository { nameWithOwner } } }`;
 
 /** The engine. deps: { graphql(query) -> data, exec(cmd, args, opts), readTextFile(path), writeTextFile(path, text), dir() }. */
-export function createSync(deps) {
+export function createSync(deps, share = {}) {
   // Memory matters: mods share one 256 MiB engine, and a large snapshot is ~18 MiB parsed and ~12 MiB as text. So
   // only the parsed snapshot is kept (never its text), and it's written only when something changed (or every
   // SAVE_IDLE, so a restart resumes from near now), not on every two-minute sync.
   // dirty: a repository whose in-memory snapshot holds a change not yet saved; unannounced: one whose change the
   // listeners haven't been told about. Both are cleared only after a successful save, so a failed save (a full
   // disk) is retried by the next sync, which then also tells the listeners. loading: one read of a file per repository.
-  const G = { repos: {}, busy: false, listeners: new Set(), savedAt: {}, dirty: {}, unannounced: {}, loading: {} };
+  // share: { repos, savedAt, dirty } objects that outlive this module version (lib/keep.js), so a save of the mod keeps one copy of the snapshots.
+  const G = { repos: share.repos ?? {}, busy: false, listeners: new Set(), savedAt: share.savedAt ?? {}, dirty: share.dirty ?? {}, unannounced: {}, loading: {} };
+  for (const k of Object.keys(G.repos)) if (G.repos[k]?.schemaVersion !== SCHEMA) { delete G.repos[k]; delete G.savedAt[k]; } // another version's layout
   const q = (s) => JSON.stringify(s);
   const path = (repo) => `${deps.dir()}/${repo.replace("/", "__")}.json`;
   const empty = (repo) => ({ schemaVersion: SCHEMA, repo, since: null, syncedAt: 0, fullAt: 0, typesAt: 0, revertsAt: 0, prs: {}, issues: {}, types: {}, reverts: [] });

@@ -11,6 +11,7 @@ import { S, cfg, bump, expandPath, repoPaths, GH, pickedProject } from "./store.
 import { parseBlock, DAY } from "./roi-math.js";
 import { buildCompliance, parseCommitLog } from "./compliance.js";
 import { pick } from "./nav.js";
+import { nextVersion, onRelease } from "./keep.js";
 
 export const PERIODS = [30, 90, 180];
 export const periodDays = () => { const p = Number(pick("compliance.period", 30)); return PERIODS.includes(p) ? p : 30; };
@@ -90,6 +91,9 @@ function rebuild() {
   C.key = key; C.builtVer = C.commitsVer; C.ghStale = false;
   bump();
 }
+
+// What a newer version of this module (or an out-of-memory retry) drops: the model and the parsed PRs are derived.
+onRelease("compliance", nextVersion(), () => { PARSED.clear(); parsedRepo = null; C.model = null; C.key = null; C.ghStale = true; });
 
 /** The model for the project and period on screen, or null while it is being built. */
 export const complianceModel = () => (C.model && C.key === keyNow() ? C.model : null);
