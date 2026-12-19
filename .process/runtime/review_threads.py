@@ -153,13 +153,22 @@ def answer_case(text):
     return "corrected" if CORRECTED.match(text) else "reasoned" if REASONED.match(text) else None
 
 
+def before_security(task):
+    """Whether this Task's completion check stands at the security review of its published head. Comments on that
+    head are answered first: the completion check reads them only after the review, the answer moves the head, and
+    the review would be made twice. Until then nothing gives the comments an owner."""
+    check=task.get("completionCheck") or {}
+    return (task.get("stage")=="verify-task-completion" and check.get("next")=="review-task-security"
+            and check.get("head")==(task.get("publication") or {}).get("head"))
+
+
 def owed_registered(state,key,task):
     """The recorded comments on a registered Task's published head that nobody is correcting."""
     published=task.get("publication") or {}
     artifact=state.get("actions",{}).get(task.get("artifact")) or {}
     if (not published.get("pr") or published.get("merged") or task.get("active") or task.get("ownerDecision")
             or task.get("gateCorrection") or task.get("correction") or task.get("gateDecision")
-            or task.get("stage") not in WAITING or published.get("head")!=artifact.get("head")):
+            or not (task.get("stage") in WAITING or before_security(task)) or published.get("head")!=artifact.get("head")):
         return []
     return recorded(state,published["pr"],published["head"])
 

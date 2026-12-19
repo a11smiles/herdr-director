@@ -482,11 +482,26 @@ def stop(state, issue, record, step, now, *, scope=(), defect=False, told=None):
                                                                     stage=needed_stage(state, issue, record) or "development"), now)
 
 
+def team_owed(record):
+    """What a published Task at its completion check owes that only its team gives, or None. The check answered that
+    the published head needs its security review, and that review is dispatched by the Task's lead (reviewer_launch.
+    security_launch_allowed). A Task that gave up its seat while its hosted checks ran is at a stage the process
+    carries and would rest there without end: nothing the process does alone moves it from here."""
+    check, published = record.get("completionCheck") or {}, record.get("publication") or {}
+    if (record.get("stage") != "verify-task-completion" or record.get("active") or record.get("ownerDecision")
+            or check.get("next") != "review-task-security" or not published.get("pr") or check.get("head") != published.get("head")):
+        return None
+    return (f"PR #{published['pr']} is published on {str(published.get('head'))[:12]}, its hosted checks have finished and its "
+            "completion owes the security review of that head: its lead dispatches it, so it takes the next free team seat")
+
+
 def resting(state, issue, now):
     """Whether this Task yielded its seat a moment ago: the queue and selection have the seat first."""
     record = record_of(state, issue)
     since = record.get("slotYielded")
     if not since or record.get("slotWait") != since:
+        return False
+    if team_owed(record):
         return False
     last = (record.get("seatYields") or [{}])[-1]
     if last.get("kind") == "files":
@@ -533,6 +548,10 @@ def place_note(record):
     rows = (record or {}).get("seatYields") or []
     if not rows or not record.get("slotYielded") or record.get("slotWait") != record["slotYielded"]:
         return ""
+    owed = team_owed(record)
+    if owed:
+        # What it yielded for is over: the line says what it waits for now, not what it waited for then.
+        return "; " + owed
     return f"; {rows[-1]['reason']} (yielded {len(rows)} time{'s' if len(rows) != 1 else ''})"
 
 

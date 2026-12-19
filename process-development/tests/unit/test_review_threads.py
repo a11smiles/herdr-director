@@ -210,6 +210,16 @@ class RegisteredTaskTests(unittest.TestCase):
             with self.subTest(held=held):
                 self.assertIsNone(self.route(registered(**held)))
         self.assertIsNone(self.route(dict(registered(), reviewThreads={})))
+        # 14:37Z: three published pull requests had passed their hosted checks 30 to 110 minutes before, each with
+        # unresolved comments, and stood at the completion check's security review with no seat. The comments are
+        # answered before that review, which the answer's new head would otherwise need a second time.
+        waits = registered("verify-task-completion")
+        task = waits["tasks"]["160"]
+        task["completionCheck"] = dict(next="review-task-security", head=task["publication"]["head"], pr=task["publication"]["pr"])
+        self.assertEqual(self.route(waits)["stage"], "development")
+        for other in (dict(next="await-task-checks", head=task["publication"]["head"]), dict(next="review-task-security", head="0" * 40)):
+            task["completionCheck"] = other
+            self.assertIsNone(self.route(waits), "the completion check reads the comments itself, or stands on another head")
 
     def test_comments_are_added_to_a_correction_its_developer_has_not_started(self):
         state = registered("development", correction="finding")
