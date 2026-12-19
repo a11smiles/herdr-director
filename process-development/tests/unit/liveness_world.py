@@ -246,6 +246,8 @@ class World:
         def rulings():
             from kit.runtime import convergence, stop_rulings
             convergence.rule(self.cfg, self.store, channel.authority)
+            from kit.runtime import operational
+            operational.return_holds(self.cfg, self.store)
             stop_rulings.rule(self.cfg, self.store, channel.authority)
         def delivery_watch():
             # The broker's own pass as a whole (monitor.DeliveryWatch.advance): dead containers, acknowledgment
@@ -598,6 +600,40 @@ def two_waiters():
                 fileWaits={"361": dict(lead="a", role="developer", files=["infra/README.md"], since=10, reason="write scope overlaps task #433"),
                            "433": dict(lead="b", role="developer", files=["infra/main.tf", "infra/README.md"], since=20,
                                        reason="write scope is next for task #361, which has waited for it longer")})
+
+
+def place_of(state, issue):
+    from kit.runtime import places
+    return places.task_place(state, issue)
+
+
+def verification_wait(issue=434):
+    """A Task whose plan declares no repository change, at the moment its plan reviewer approved it: built with the
+    process's own steps, with its lead still seated when the approval lands."""
+    from kit.runtime import operational
+    from kit.runtime.dispatch import acknowledge, new_state, settle
+    from kit.runtime.workflow import authorize_draft, authorize_stage, begin_task, finish_stage
+    state = new_state("o/r")
+    state.update(epoch=1, owner=dict(machine="m", terminal="t0"), issueTeams={str(issue): "1" * 64}, landedTasks={})
+    state["actions"]["1" * 64] = dict(id="1" * 64, issue=issue, stage="issue-team", epoch=1, status="acknowledged", terminal="t5",
+                                    reservedAt=10, acknowledgedAt=10)
+    begin_task(state, issue, ["The live setting holds.", "The live check passes."])
+    task = state["tasks"][str(issue)]
+    draft = authorize_draft(state, issue, 1)
+    acknowledge(state, draft["id"], 1, "t6")
+    settle(state, draft["id"], 1, "approved")
+    task.update(active=None, candidatePlan="p" * 64, probeContracts=[dict(
+        id="live-check", criterion="The live check passes.", entry="pnpm check:live", actions=[], environments=["a checkout of main"],
+        target="the hosted repository", postcondition="exit 0")])
+    operational.record_draft(task, dict(plan="p" * 64, noChange="the criteria are settings of the hosted repository"))
+    review = authorize_stage(state, issue, "plan", 1)
+    review["plan"] = "p" * 64
+    acknowledge(state, review["id"], 1, "t7")
+    finish_stage(state, issue, review["id"], 1, "approved")
+    review["settledAt"] = 20
+    task["approvedPlan"] = "p" * 64
+    operational.park(state, review, 20)
+    return state
 
 
 ISSUES = {"task-refinement-scope-refused.json": 432, "task-resting-after-yield.json": 432, "adopted-failed-check.json": 413,

@@ -127,6 +127,8 @@ def task_place(state,issue,*,cap=None,seated=None):
     waiting=line_up(state)
     released=state.get("tasks",{}).get(key,{}).get("slotWait") or (entry or {}).get("slotWait")
     if key in state.get("landedTasks",{}):
+        if state["landedTasks"][key].get("status")=="verified-by-owner":
+            return "landed","its owner verified it by hand; closed in the process with no pull request, and the owner sets Done",None
         return "landed","its merge is recorded; the pull request is left for the host to close",None
     if task:
         stage=task.get("stage")

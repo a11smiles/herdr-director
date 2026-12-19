@@ -8,7 +8,10 @@ const {createHash, randomUUID} = require("node:crypto");
 function validateDraftScope(text, grant) {
   const pattern = JSON.parse(fs.readFileSync(path.join(grant,"scope-format.json")));
   const item = new RegExp("^(?:" + pattern + ")$");
-  let scope = false, sawScope = false, paths = 0;
+  // A plan that changes no repository file says so on the section's only line (plans.NO_CHANGE).
+  const noneFile = path.join(grant,"scope-none-format.json");
+  const none = fs.existsSync(noneFile) ? new RegExp("^(?:" + JSON.parse(fs.readFileSync(noneFile)) + ")$") : null;
+  let scope = false, sawScope = false, paths = 0, declared = 0, lines = 0;
   for (const line of text.split(/\r?\n/)) {
     const heading = /^#{1,2}\s+(.*)$/.exec(line);
     if (heading) {
@@ -16,6 +19,8 @@ function validateDraftScope(text, grant) {
       if (scope && sawScope) throw Error("duplicate plan section");
       sawScope ||= scope;
     } else if (scope && line.trim()) {
+      lines++;
+      if (none && none.test(line.trimEnd())) { declared++; continue; }
       const matched = item.exec(line.trimEnd());
       if (!matched) throw Error("malformed plan scope: list one backticked path per bullet");
       const name = matched[1];
@@ -25,7 +30,8 @@ function validateDraftScope(text, grant) {
       paths++;
     }
   }
-  if (!paths) throw Error("missing plan scope");
+  if (declared && lines > 1) throw Error("malformed plan scope: a plan that changes no repository file has that one line alone");
+  if (!paths && !declared) throw Error("missing plan scope");
 }
 
 function validateDebtOutcomes(report, grant) {

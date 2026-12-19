@@ -181,6 +181,9 @@ def issue_grant(cfg, action, argv, *, base=None, plan=None, criteria=(), correct
         from .plans import SCOPE_ITEM
         (grant/"scope-format.json").write_text(json.dumps(SCOPE_ITEM))
         (grant/"scope-format.json").chmod(0o444)
+        from .plans import NO_CHANGE
+        (grant/"scope-none-format.json").write_text(json.dumps(NO_CHANGE))
+        (grant/"scope-none-format.json").chmod(0o444)
     assigned_stage = action.get("reviewStage",action["stage"]) if action["stage"]=="native-review" else action["stage"]
     if assigned_stage=="coaching-qa":
         assigned_stage="qa"
@@ -382,6 +385,10 @@ def assess_refinement(env):
             raise Refused(draft_refusal(action["issue"],sorted(set(paths)-set(approved["files"]))))
     result=dict(plan=sha,resources=resources)
     probes=probe_contracts(data["text"],task["criteria"],task.get("probeContracts",()))
+    from .operational import require_probe
+    from .plans import no_change
+    result["noChange"]=no_change(data["text"])
+    require_probe(result["noChange"],probes)
     if probes or "probeContracts" in task:
         result["probeContracts"]=probes
     if contract is not None:

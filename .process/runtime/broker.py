@@ -617,8 +617,11 @@ class Broker:
                 task["probeContracts"]=verified["probeContracts"]
             if verified["resources"] is not None:
                 task.update(resources=verified["resources"],resourceAssessment=verified["plan"],recheckClaims=True)
+            from .operational import record_draft
+            record_draft(task,verified)
         elif action["disposition"] in ("referred-to-owner","exhausted"):
             task["stage"]="owner-decision"
+            task.pop("planReturn",None)
 
     def _record_outcome(self, state, action, shape):
         """Stamp the settlement, record a stop, and assign the owner review it calls for."""
@@ -634,6 +637,9 @@ class Broker:
                 assign_review(state,action,self.review_deadline)
         if action["stage"] == "plan" and action.get("plan") and action["disposition"] == "approved":
             state["tasks"][str(action["issue"])]["approvedPlan"] = action["plan"]
+            # A plan that changes no repository file is never started: its owner verifies it by hand.
+            from .operational import park
+            park(state,action,action["settledAt"])
 
     def _correct_finding(self, request):
         if (set(request) != {"schema","operation","project","issue","epoch","receipt","expires"}

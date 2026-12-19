@@ -43,6 +43,9 @@ def draft_cause(state,issue):
     if task["stage"]!="plan" or task.get("approvedPlan"):
         return None
     plan=task.get("candidatePlan")
+    if task.get("planReturn"):
+        # Returned to planning by its owner's check or by a kit release: that return is the cause of the next draft.
+        return "return/"+task["planReturn"]["receipt"]
     if not plan:
         return "successor/"+task["scopeDecision"] if task.get("scopeDecision") else "initial"
     history=state["stages"].get(f"{issue}/plan",[])
@@ -73,7 +76,12 @@ def authorize_draft(state,issue,epoch):
     if action["status"]=="settled":
         raise Refused("the architect already supplied this draft")
     action["previousPlan"]=task.get("candidatePlan")
-    if action["previousPlan"]:
+    back=task.get("planReturn")
+    if back and cause.startswith("return/"):
+        action["planReturn"]=dict(back)
+        if action["previousPlan"]:
+            action["plan"]=action["previousPlan"]
+    if action["previousPlan"] and not (back and back.get("kind")=="owner" and cause.startswith("return/")):
         history=state["stages"].get(f"{issue}/plan",[])
         review=state["actions"][history[-1] if history else task["reviewStop"]["receipt"]]
         action.update(plan=action["previousPlan"],reviewReceipt=review["id"])
