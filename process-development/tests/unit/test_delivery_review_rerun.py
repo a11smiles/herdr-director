@@ -124,8 +124,13 @@ class DeliveryReviewRerunTests(unittest.TestCase):
                 state["actions"][key] = dict(state["actions"]["r5"], id=key, cause=CAUSE + AGAIN + str(number))
                 state["stages"]["12/delivery-review"].append(key)
             job.launch.reset_mock()
+            # the slot is not left open on a review nobody runs again: it ends as a review limit for the Director
+            job.record = Mock()
             for _ in range(2):
-                self.assertFalse(job.continue_prepared(state, SLOT, state["jobs"][SLOT], row, prepared, (SLOT, 12)))
+                self.assertTrue(job.continue_prepared(state, SLOT, state["jobs"][SLOT], row, prepared, (SLOT, 12)))
+            limit = job.record.call_args[0][4]
+            self.assertEqual((limit["next"], limit["last"], limit["pr"]), ("review-limit", "again2", row["pr"]))
+            self.assertEqual(job.record.call_args[0][5], prepared)
         job.launch.assert_not_called()
         job.publish.assert_not_called()
         self.assertEqual(len(said), 2)

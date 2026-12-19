@@ -57,5 +57,32 @@ class BuildSteps(unittest.TestCase):
             self.assertTrue(callable(getattr(assembly_service.AssemblyService, method)), step)
 
 
+class ReviewSteps(unittest.TestCase):
+    # reconcile-final-review is the Director's own step on a review limit, shown in its context (context.py).
+    OTHER = {"completed-work-review", "delivery-review", "reconcile-final-review"}
+
+    def test_every_delivery_review_step_is_in_the_one_table_and_an_unknown_one_is_refused(self):
+        from unittest.mock import Mock
+        from kit.runtime import scheduled_review
+        from kit.runtime.dispatch import Refused
+        from kit.runtime.jobs import finish_review_inventory
+        self.assertEqual(words("scheduled_review.py") - self.OTHER - set(scheduled_review.PREPARED), set())
+        for step, method in scheduled_review.PREPARED.items():
+            if method:
+                self.assertTrue(callable(getattr(scheduled_review.ScheduledReview, method)), step)
+            else:
+                # a step nothing takes on ends the candidate's part of the slot
+                job = dict(inventory="i", candidates=[dict(issue=1)], preparations={"1": dict(next=step)})
+                finish_review_inventory(job)
+                self.assertEqual(job.get("state"), "complete", step)
+        slot = "o/r/completed-work-review/2026-12-19T06:00:00+00:00"
+        state = dict(owner=dict(machine="m"), epoch=1, jobs={slot: dict(job="completed-work-review", state="reserved", inventory="i",
+                     candidates=[dict(issue=1, pr=2, head="h")], preparations={"1": dict(next="invented-step")})})
+        service = scheduled_review.ScheduledReview(dict(machine="m"), Mock(read=Mock(return_value=("tip", state))), lambda: True)
+        self.addCleanup(service.close)
+        with self.assertRaisesRegex(Refused, "delivery review step invented-step of Task #1 has no handler"):
+            service.advance()
+
+
 if __name__ == "__main__":
     unittest.main()

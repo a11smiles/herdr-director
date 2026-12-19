@@ -17,6 +17,12 @@ from .plans import read_plan, save_bytes
 from .pull_review import review_inputs,review_packet,ReviewTargetChanged,ReviewEvidenceChanged,ReviewChecksPending
 
 
+# Every step a review candidate's preparation can stand at, and what takes it on. The last three end the
+# candidate's part of the slot (jobs.finish_review_inventory). A name outside this table is refused.
+PREPARED = {"await-ci":"prepare_row","review-evidence":"continue_prepared",
+            "review-limit":None,"superseded":None,"inspect-pr-link":None}
+
+
 def record_preparation(store,machine,epoch,slot,inventory,issue,receipt,*,previous=None):
     for _ in range(8):
         revision,state = store.read()
@@ -101,6 +107,8 @@ class ScheduledReview:
                 if self.retry.get(key,0) > time.monotonic():
                     continue
                 prepared = job.get("preparations",{}).get(str(row["issue"]))
+                if prepared and prepared["next"] not in PREPARED:
+                    raise Refused(f"delivery review step {prepared['next']} of Task #{row['issue']} has no handler")
                 if prepared and prepared["next"]!="await-ci":
                     if self.continue_prepared(state,slot,job,row,prepared,key):
                         return True
@@ -133,9 +141,13 @@ class ScheduledReview:
             if admitted["id"] not in said:
                 said.add(admitted["id"])
                 print(f"Task #{issue} has no admissible next step at delivery-review: the review of PR #{row['pr']} "
-                      f"{str(row['head'])[:12]} was run {len(runs)} times and {why}. This is a defect in the process",
-                      file=sys.stderr,flush=True)
-            return False
+                      f"{str(row['head'])[:12]} was run {len(runs)} times and {why}. This is a defect in the process; "
+                      "the review is handed to the Director as a review limit",file=sys.stderr,flush=True)
+            # The slot is not left open on a review nobody will run again: it ends as a review limit, which the
+            # Director is shown and reconciles, as a review with no turn left does.
+            self.record(state,slot,job,issue,dict(next="review-limit",pr=row["pr"],head=row["head"],
+                                                  evidence=prepared["evidence"],last=admitted["id"]),prepared)
+            return True
         if self.publish and admitted["status"]=="settled" and str(issue) not in job.get("verdicts",{}):
             return self.publish_verdict(state,slot,job,row,prepared,key,admitted)
         return False
