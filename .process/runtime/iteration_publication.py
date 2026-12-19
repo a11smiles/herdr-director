@@ -193,7 +193,7 @@ def live_publication(cfg,store,binding,enabled,epoch,plan):
 
 
 def record_publication(store,live,key,plan,n,result):
-    for _ in turns(store, 8):
+    for _ in range(8):
         tip,state=live()
         ledger=state.setdefault("iterationPublications",{}).setdefault(key,{})
         entry=ledger.setdefault(plan["digest"],{})

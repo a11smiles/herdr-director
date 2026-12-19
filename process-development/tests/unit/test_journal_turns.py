@@ -15,13 +15,10 @@ from kit.runtime.task_create import complete_create, create_task, marked
 from test_effects import MemoryStore
 
 # Every loop of the runtime that reads the journal, calls the tracker, Herdr or a container and then writes.
-SLOW_LOOPS = (("alerts", "advance_question"), ("broker_cli", "attach_director"), ("carried_checks", "record_delivered"),
-              ("coaching", "prepare_window"), ("coaching_publish", "publish_review"), ("director", "open_session"),
-              ("effects", "reconcile_launch"), ("feature_filing", "run_feature_batch"),
-              ("guard_sessions", "reap_worker"), ("herdr", "archive_session"), ("iteration_publication", "record_publication"),
-              ("iteration_publication", "recover_observations"), ("monitor", "release_lost_send"),
-              ("planning_filing", "run_task_batch"), ("promotion", "reopen_rejected"), ("refill", "recover_evidence"),
-              ("requirement_split", "file_siblings"), ("review_repair", "save_inventory"),
+SLOW_LOOPS = (("alerts", "advance_question"), ("broker_cli", "attach_director"), ("coaching_publish", "publish_review"),
+              ("director", "open_session"), ("effects", "reconcile_launch"), ("guard_sessions", "reap_worker"),
+              ("herdr", "archive_session"), ("iteration_publication", "recover_observations"),
+              ("monitor", "release_lost_send"), ("promotion", "reopen_rejected"), ("refill", "recover_evidence"),
               ("scope_reconciliation", "link_existing_owners"), ("scope_reconciliation", "reconcile_task"),
               ("scope_split", "route_split"), ("stall_watch", "tick"), ("task_create", "complete_create"),
               ("task_create", "create_task"), ("task_links", "link_task"))

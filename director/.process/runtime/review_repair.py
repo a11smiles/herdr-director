@@ -9,7 +9,7 @@ import time
 from .authority import canonical
 from .dispatch import Refused, check_epoch
 from .jobs import start_slot
-from .journal import Conflict, turns
+from .journal import Conflict
 from .migration import linked_pull_inventory
 from .plans import read_plan, save_bytes
 from .iteration import selected_iteration
@@ -915,7 +915,7 @@ def refresh_after_start(director,binding,read_inventory=inventory):
 
 def save_inventory(cfg,store,epoch,slot,packet,*,on_restart=None):
     evidence = save_bytes(Path(cfg["witness"]).with_suffix(".repair-evidence"),canonical(packet))
-    for _ in turns(store, 8):
+    for _ in range(8):
         tip,state = store.read()
         check_epoch(state,epoch)
         if (state.get("owner") or {}).get("machine") != cfg["machine"]:
