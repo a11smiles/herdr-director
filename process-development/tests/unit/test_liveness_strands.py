@@ -8,6 +8,7 @@ import hashlib
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
 import unittest
 import unittest.mock
@@ -2128,12 +2129,23 @@ class NoBareExceptionNameIsAReason(unittest.TestCase):
         runtime = Path(seat_yield.__file__).parent
         found = []
         for path in sorted(runtime.glob("*.py")):
-            text = path.read_text()
-            if path.name == "seat_yield.py":
-                start = text.index("def fault(error):")
-                text = text[:start] + text[text.index("\ndef ", start + 5):]
-            found += [f"{path.name}:{number}" for number, line in enumerate(text.splitlines(), 1)
-                      if re.search(r"type\([^()]*(\(\))?\)\.__name__|__class__\.__name__", line)]
+            inside = None
+            for number, line in enumerate(path.read_text().splitlines(), 1):
+                indent = len(line) - len(line.lstrip())
+                if inside is not None and line.strip() and indent <= inside:
+                    inside = None
+                if line.strip() == "def fault(error):":
+                    # fault itself, and its copy in a file the host supervisor runs outside the package.
+                    inside = indent
+                if inside is None and re.search(r"type\([^()]*(\(\))?\)\.__name__|__class__\.__name__", line):
+                    found.append(f"{path.name}:{number}")
+            relative = set(re.findall(r"(?m)^from (\.\S*) import", path.read_text()))
+            if path.name in ("hosted_worker.py", "temp_cleanup.py") or relative <= {".seat_yield"}:
+                # A file with no other tie to the package is run or loaded by its path (the host supervisor runs
+                # hosted_worker.py, which loads temp_cleanup.py): an unguarded relative import stops every launch.
+                ran = subprocess.run([sys.executable, "-IB", "-c", "import runpy,sys;runpy.run_path(sys.argv[1])", str(path)],
+                                     capture_output=True, text=True, timeout=60)
+                self.assertEqual((ran.returncode, ran.stderr), (0, ""), path.name)
         self.assertEqual(found, [], "an exception is put into words with fault(error), never with its bare type name")
 
         def lookup():

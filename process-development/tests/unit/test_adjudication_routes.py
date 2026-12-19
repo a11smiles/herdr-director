@@ -144,7 +144,8 @@ class GateAdjudicationTests(GateFixture):
             with patch.object(adj, "forward_owner_routes"), patch.object(adj, "rule_disputes"), patch("builtins.print") as said, \
                     patch.object(adj, "adjudicate_gate", side_effect=OSError("offline")) as gate:
                 adj.adjudicate_one(self.cfg, self.store, Mock(), Mock())
-            self.assertEqual((gate.call_args.args[3], said.call_args.args[0]), (1, "Task #1 delivery gate pending: OSError: offline"))
+            self.assertEqual(gate.call_args.args[3], 1)
+            self.assertRegex(said.call_args.args[0], r"^Task #1 delivery gate pending: OSError at adjudication\.py:\d+ in \w+: offline$")
 
     def test_the_published_description_is_repaired_before_remeasurement_and_a_failed_repair_is_tried_again(self):
         task = dict(publication=dict(pr=12))

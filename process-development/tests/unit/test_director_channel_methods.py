@@ -467,8 +467,9 @@ class NextTaskAndPollTests(ChannelCase):
         self.assertEqual((bootstrap.call_count, process.call_count), (2, 2))
         self.assertEqual(process.call_args.args[0], mailbox_area)
         messages = [call.args[:2] for call in printed.call_args_list]
-        self.assertEqual(messages, [("Director bootstrap observation pending", "Refused"),
-                                    ("Director request pending", "OSError")])
+        self.assertEqual(messages[0], ("Director bootstrap observation pending", "Refused"))
+        self.assertEqual((len(messages), messages[1][0]), (2, "Director request pending"))
+        self.assertRegex(messages[1][1], r"^OSError at director_channel\.py:\d+ in poll$")
 
 
 class MountMailboxTests(unittest.TestCase):

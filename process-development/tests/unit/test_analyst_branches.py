@@ -37,7 +37,7 @@ class TaskReviewHoldTests(unittest.TestCase):
     def test_task_readiness_holds_name_the_next_action_and_cited_gaps(self):
         self.assertEqual(self.require(ready=Mock(return_value=dict(ready=True, size=None))),
                          dict(issue=7, ready=True, next="bug-task-ready"))
-        self.held("restore-readiness-evidence \\(#7 cannot verify current readiness evidence: OSError\\)",
+        self.held("restore-readiness-evidence \\(#7 cannot verify current readiness evidence: OSError at analyst\\.py:\\d+ in task_review\\)",
                   ready=Mock(side_effect=OSError("gone")))
         self.held("correct-task-readiness \\(#7 no criteria \\(first / second\\)\\)",
                   ready=Mock(return_value=dict(ready=False, gaps=[dict(issue=7, reason="no criteria", outcomes=["first", "second"])])))

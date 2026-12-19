@@ -1134,7 +1134,6 @@ class ReceiptCollector:
                     return_settlement(self.cfg, self.store, area, action_id, str(refusal),
                                       example=getattr(refusal,"example",None))
                 except (OSError, RuntimeError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
-                    from .seat_yield import fault
                     print("Worker refusal pending", action_id, fault(error), file=sys.stderr, flush=True)
             except (OSError, RuntimeError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
                 # Diagnostics contain no worker-supplied text, signatures or credentials.
@@ -1151,7 +1150,6 @@ class ReceiptCollector:
                 # A plan scope refusal is read back for its files: it is not cut inside a path.
                 # Any other error is a fault of the process: it is named with what it missed and where, so the
                 # line is never an exception's bare name.
-                from .seat_yield import fault
                 text = (" ".join([fault(error), str(error)[:4000 if SCOPE_MARK in str(error) else 400]])
                         if isinstance(error, Refused) else fault(error))
                 for line in note_receipt_refusal(self.cfg, self.store, self.__dict__.setdefault("refused", {}), action_id, text):

@@ -13,7 +13,17 @@ import subprocess
 import sys
 import threading
 import time
-from .seat_yield import fault
+try:
+    from .seat_yield import fault
+except ImportError:
+    # This file is also loaded by its path, outside the package: the same words are made here.
+    def fault(error):
+        import traceback
+        from pathlib import Path
+        frames = traceback.extract_tb(error.__traceback__)
+        place = f"{Path(frames[-1].filename).name}:{frames[-1].lineno} in {frames[-1].name}" if frames else "an unknown place"
+        missed = " " + " ".join(str(error).split())[:80] if isinstance(error, LookupError) and str(error) else ""
+        return f"{type(error).__name__}{missed} at {place}"
 
 
 SPACE=re.compile(r"issue-([0-9a-f]{32})-([0-9]+)")
