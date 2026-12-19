@@ -7,6 +7,7 @@ import { glyph, panel, pill, bar, page, ghColor, pctColor, STATUS_LABEL, chip, s
 import { S, cfg, sessionList, requests, allItems, ctxOf, statusColor, machineName, machineRealName, workSessions, sessionLabel } from "../lib/store.js";
 import { serversOn, statusOf } from "../lib/inference.js";
 import { go, openSession, setPick } from "../lib/nav.js";
+import { sameStatus, statusIn } from "../lib/status.js";
 
 const GiB = 1024 ** 3;
 
@@ -100,7 +101,7 @@ export const dashboard = {
     const count = (st) => ss.filter((s) => s.status === st).length;
     const ms = machines();
     const qt = cfg().types.question, qs = cfg().statuses.question;
-    const openQ = allItems().filter((it) => it.type === qt && it.state === "OPEN" && it.status !== qs.resolved);
+    const openQ = allItems().filter((it) => it.type === qt && it.state === "OPEN" && !sameStatus(it.status, qs.resolved));
 
     const tiles = h_flex().gap(12).flex_wrap()
       .child(tile("t-sessions", "Sessions", ss.length, h_flex().gap(10).flex_wrap().text_size(12).text_color(t.muted)
@@ -137,7 +138,7 @@ export const dashboard = {
     // iteration first, oldest question first within it, then those in no iteration. Filling
     // the 15 in that order means an iteration with more than 15 shows only its first 15.
     const QCAP = 15;
-    const askedQ = openQ.filter((q) => q.status === qs.asked);
+    const askedQ = openQ.filter((q) => sameStatus(q.status, qs.asked));
     const iterStart = (q) => (q.iteration ? dateOnly(q.iteration.startDate) || 0 : Infinity);
     const shownQ = [...askedQ].sort((a, b) => iterStart(a) - iterStart(b) || (a.iteration?.title ?? "").localeCompare(b.iteration?.title ?? "")
       || a.createdAt - b.createdAt || a.number - b.number).slice(0, QCAP);
@@ -163,11 +164,12 @@ export const dashboard = {
 
     const work = cfg().statuses.work;
     const inflight = ss.map((s) => s.item?.status).filter(Boolean);
-    const maxN = Math.max(1, ...work.map((w) => inflight.filter((x) => x === w).length));
+    const maxN = Math.max(1, ...work.map((w) => inflight.filter((x) => sameStatus(x, w)).length));
     const statusPanel = panel("p-status", "In-flight issues by status",
-      work.filter((w) => inflight.includes(w)).map((w) => {
-        const n = inflight.filter((x) => x === w).length;
-        const proj = ss.find((s) => s.item?.status === w)?.item?.project;
+      work.filter((w) => statusIn(inflight, w)).map((w) => {
+        const n = inflight.filter((x) => sameStatus(x, w)).length;
+        const first = ss.find((s) => sameStatus(s.item?.status, w))?.item, proj = first?.project;
+        w = first?.status ?? w; // the project's own spelling
         return h_flex().gap(10).items_center().text_size(12.5)
           .child(div().w(120).flex_none().child(pill(w, statusColor(proj, w), true)))
           .child(div().flex_1().child(bar((n / maxN) * 100, ghColor(statusColor(proj, w)), 10)))

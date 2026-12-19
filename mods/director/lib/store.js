@@ -19,6 +19,7 @@ import { refreshInference } from "./inference.js";
 import { roiTick } from "./roi.js";
 import { complianceTick } from "./compliance-state.js";
 import { createSync, mergedSince, dependencyEdges } from "./ghsync.js";
+import { optionNamed } from "./status.js";
 
 export const S = {
   config: null, configText: null, configError: null,
@@ -792,7 +793,7 @@ export function findIssue(repo, num) {
 }
 
 export function statusOption(proj, name) {
-  return proj?.status?.options?.find((o) => o.name === name) ?? null;
+  return optionNamed(proj?.status?.options, name);
 }
 export const statusColor = (proj, name) => statusOption(proj, name)?.color ?? "GRAY";
 
@@ -807,7 +808,7 @@ export async function setStatus(item, name) {
     throw new Error("GitHub did not confirm the selected project item");
   }
   const it = proj.items.find((x) => x.itemId === item.itemId);
-  if (it) it.status = name;
+  if (it) it.status = opt.name; // the project's own spelling
   proj.ver = (proj.ver ?? 0) + 1; // charts and the board rebuild
   bump();
 }

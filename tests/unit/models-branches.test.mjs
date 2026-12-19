@@ -114,6 +114,22 @@ await test("a blocker in the same lane pushes what it blocks one column deeper, 
   assert.ok(x(11) < x(12) && x(12) === x(13) && x(13) < x(14), "columns by depth: 11, then 12 and 13, then 14");
   S.deps = {};
 });
+await test("a status the project spells differently from the config still counts: work in progress, aging, the flow and the board", () => {
+  const options = [{ name: "Todo" }, { name: "In progress" }, { name: "Done" }];
+  const saved = T.cfg;
+  T.cfg = { ...saved, statuses: { work: ["Todo", "In Progress", "Done"], wip: ["In Progress"], done: ["Done"] } };
+  T.snaps = { days: [{ date: day(NOW - 2 * DAY), counts: { "In progress": 3 }, points: {} }], firstSeen: {} };
+  const items = [it(1, { status: "In progress", statusAt: NOW - 4 * DAY }), it(2, { status: "Todo" }), it(3, { status: "done" })];
+  const charts = build("charts", project(items, { status: { options } }));
+  assert.deepEqual(charts.aging.cols, ["In progress"], "the project's spelling is the column");
+  assert.equal(charts.aging.total, 1, "its item is work in progress");
+  assert.deepEqual(charts.cfd.order, ["Done", "In progress", "Todo"]);
+  assert.equal(charts.cfd.stacks.count.find((s) => s.st === "In progress").top[0], 3);
+  const board = build("board", project(items, { status: { options } }));
+  assert.deepEqual(Object.keys(board.byStatus).sort(), ["In progress", "Todo", "done"]);
+  assert.equal(board.menu.reduce((n, m) => n + m.open, 0) <= 2, true, "the done item is finished");
+  T.cfg = saved; T.snaps = null;
+});
 await test("charts: burn up, burn down, velocity, cycle, throughput, bugs, aging and the flow, with and without snapshots", () => {
   const items = [
     it(1, { iteration: current, createdAt: NOW - 20 * DAY, closedAt: NOW - 2 * DAY, estimate: 3, status: "Done" }),

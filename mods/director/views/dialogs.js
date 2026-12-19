@@ -6,6 +6,7 @@ import { chip, pill, button, muted, glyph } from "../lib/ui.js";
 import { openRepos } from "../lib/nav.js";
 import { S, cfg, projectKey, sessionList, setStatus, statusColor, toastError, refreshNow, loadConfig, configured, loadRepoIssues, machineName, repoEntries, repoPaths, projectsFolder, setProjectsFolder, tildify, expandPath, setEditor, identities, identityFor, identityArgv, addIdentity, removeIdentity, setupIdentity } from "../lib/store.js";
 import { agentInstructions } from "../lib/store.js";
+import { sameStatus, statusIn, statusIndex, optionNamed } from "../lib/status.js";
 
 export const label = (text) => div().text_size(11).font_semibold().text_color(theme().muted).child(text.toUpperCase());
 export const choice = (id, text, on, onClick, opts = {}) => {
@@ -78,9 +79,9 @@ export const newSession = {
     const paths = n.repo ? repoPaths(n.repo, n.machine) : null;
     const notSetUp = Boolean(n.repo && !paths); // a hint only: the session can still start in the folder below
     const q = this.find.value().trim().toLowerCase();
-    const open = (data?.items ?? (proj ? [] : S.repoIssues[n.repo] ?? [])).filter((it) => it.state === "OPEN" && it.type !== c.types.question && !c.statuses.done.includes(it.status))
+    const open = (data?.items ?? (proj ? [] : S.repoIssues[n.repo] ?? [])).filter((it) => it.state === "OPEN" && it.type !== c.types.question && !statusIn(c.statuses.done, it.status))
       .filter((it) => !q || `#${it.number} ${it.title}`.toLowerCase().includes(q))
-      .sort((a, b) => (c.statuses.work.indexOf(a.status) - c.statuses.work.indexOf(b.status)) || a.number - b.number).slice(0, 40);
+      .sort((a, b) => (statusIndex(c.statuses.work, a.status) - statusIndex(c.statuses.work, b.status)) || a.number - b.number).slice(0, 40);
     const issue = (data?.items ?? (proj ? [] : S.repoIssues[n.repo] ?? [])).find((it) => it.number === n.issue) ?? null;
     const branch = issue ? `${issue.number}-${slug(issue.title)}` : null;
     const agent = (n.agents ?? []).find((a) => a.key === n.agent) ?? null;
@@ -104,7 +105,7 @@ export const newSession = {
             name: issue ? `#${issue.number} ${issue.title}`.slice(0, 60) : undefined,
             folder, machine: n.machine ?? "", argv: await identityArgv(agent.run, agent.key, n.repo, n.machine), task: this.task.value().trim() || undefined,
           });
-          if (issue && data && n.moveStatus && issue.status !== "In Progress" && c.statuses.wip[0]) {
+          if (issue && data && n.moveStatus && c.statuses.wip[0] && !sameStatus(issue.status, c.statuses.wip[0])) {
             setStatus({ ...issue, project: data }, c.statuses.wip[0]).catch((e) => toastError("Session started, but the status didn't change", e));
           }
           close();
@@ -158,7 +159,7 @@ export const newSession = {
             .child(h_flex().id("ns-wt").gap(8).items_center().cursor_pointer().on_click((_e, cx) => { n.worktree = !n.worktree; cx.notify(); })
               .child(check(n.worktree)).child(div().text_size(12.5).truncate().child(`New worktree on branch ${branch}${paths?.worktrees ? ` in ${paths.worktrees}` : ""}`)))
             .when(Boolean(data), (e3) => e3.child(h_flex().id("ns-st").gap(8).items_center().cursor_pointer().on_click((_e, cx) => { n.moveStatus = !n.moveStatus; cx.notify(); })
-              .child(check(n.moveStatus)).child(div().text_size(12.5).child(`Move the issue to ${c.statuses.wip[0] ?? "In Progress"}`))))))
+              .child(check(n.moveStatus)).child(div().text_size(12.5).child(`Move the issue to ${optionNamed(data?.status?.options, c.statuses.wip[0])?.name ?? c.statuses.wip[0] ?? "In Progress"}`))))))
         .child(v_flex().gap(8).child(label("First message"))
           .child(div().p(8).rounded(7).bg(t.canvas).border(1).border_color(t.input).text_size(12.5).child(Textarea.new(this.task)))))
       .child(h_flex().h(60).px(20).gap(10).items_center().border_t(1).border_color(t.border)

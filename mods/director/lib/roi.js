@@ -18,6 +18,7 @@ import { S, cfg, bump, expandPath, editConfig, allItems, requests, GH, BILL, RUN
 import { buildRoi, parseBlock, parseVerdicts, parseTrainBody, evidenceOf, isoDay, DAY, sameRepo, ledgerOfRepo } from "./roi-math.js";
 import { pick } from "./nav.js";
 import * as fs from "fs/promises";
+import { sameStatus, statusIn } from "./status.js";
 
 // Published API prices, $ per million tokens (input, cached input, output), used for the API-equivalent
 // figures only. Claude: Anthropic's model pricing (cached 2026-11-03); OpenAI: its API pricing page, standard
@@ -303,10 +304,10 @@ async function recordEvents() {
       try { EV.data = EV.text ? JSON.parse(EV.text) : null; } catch { EV.data = null; }
       EV.data ??= { schemaVersion: 1, complete: {}, alerts: [] };
     }
-    const done = cfg().statuses?.work?.includes("Complete") ? "Complete" : (cfg().tracker?.completion ?? "Complete");
+    const done = statusIn(cfg().statuses?.work, "Complete") ? "Complete" : (cfg().tracker?.completion ?? "Complete");
     const now = Date.now();
     for (const it of allItems()) {
-      if (it.status === done && it.repo && it.number) {
+      if (sameStatus(it.status, done) && it.repo && it.number) {
         const k = `${it.repo}#${it.number}`;
         if (!EV.data.complete[k]) { EV.data.complete[k] = now; EV.dirty = true; }
       }

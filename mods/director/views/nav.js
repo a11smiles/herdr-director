@@ -8,6 +8,7 @@ import { currentView, openSession, pick, setPick, openRepos } from "../lib/nav.j
 import { automations, failures } from "../lib/automations.js";
 import { autoStatus, autoGlyph, nextRun } from "./automations.js";
 import { describe } from "../lib/cron.js";
+import { sameStatus } from "../lib/status.js";
 
 function header(title, right) {
   const t = theme();
@@ -95,13 +96,13 @@ function projectPicker(title, key, note = BOARD_NOTE) {
 
 function questionsNav() {
   const t = theme(), q = cfg().statuses.question, qt = cfg().types.question;
-  const open = allItems().filter((it) => it.type === qt && it.status !== q.resolved && it.state === "OPEN");
+  const open = allItems().filter((it) => it.type === qt && !sameStatus(it.status, q.resolved) && it.state === "OPEN");
   const filt = pick("q.filter", "open"), proj = pick("q.project", "all");
   const statusRow = (k, label) => row(`qs-${k}`, filt === k, () => setPick("q.filter", k),
-    h_flex().flex_1().items_center().child(k === "open" ? div().text_size(13).child(label) : pill(label, statusColor(open.find((x) => x.status === k)?.project, k), true)),
-    div().text_size(11.5).text_color(t.dim).child(String(k === "open" ? open.length : open.filter((x) => x.status === k).length)));
+    h_flex().flex_1().items_center().child(k === "open" ? div().text_size(13).child(label) : pill(label, statusColor(open.find((x) => sameStatus(x.status, k))?.project, k), true)),
+    div().text_size(11.5).text_color(t.dim).child(String(k === "open" ? open.length : open.filter((x) => sameStatus(x.status, k)).length)));
   return v_flex().size_full()
-    .child(header("Questions", `${open.filter((x) => x.status === q.asked).length} awaiting you`))
+    .child(header("Questions", `${open.filter((x) => sameStatus(x.status, q.asked)).length} awaiting you`))
     .child(v_flex().px(8).gap(2).child(statusRow("open", "All open")).child(statusRow(q.asked, q.asked)).child(statusRow(q.answered, q.answered)))
     .child(header("Project"))
     .child(v_flex().px(8).gap(2).children([["all", "All projects"], ...cfg().projects.map((p) => [p.repo, p.repo.split("/")[1]])].map(([k, label]) =>

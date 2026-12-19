@@ -7,6 +7,7 @@
 import { S, cfg, snapshotsOf, bump } from "./store.js";
 import { definedIterations } from "./iterations.js";
 import { dateOnly, addDays } from "./dates.js";
+import { statusSet, sameStatus, ownNames, firstAt, countFor } from "./status.js";
 
 const DAY = 86400000;
 const dayStart = (ms) => { const d = new Date(ms); d.setHours(0, 0, 0, 0); return d.getTime(); };
@@ -65,7 +66,7 @@ export function refreshBuilt() {
 function facts(data, pkey) {
   const c = cfg();
   const snaps = snapshotsOf(pkey) ?? { days: [], firstSeen: {} };
-  const doneSet = new Set(c.statuses.done), wipSet = new Set(c.statuses.wip);
+  const doneSet = statusSet(c.statuses.done), wipSet = statusSet(c.statuses.wip);
   // A status first seen on the first snapshot day was already set before Director started
   // recording, so that time says nothing about when the item got there.
   const recordedFrom = snaps.days.length ? Date.parse(snaps.days[0].date) + DAY : Infinity;
@@ -73,7 +74,7 @@ function facts(data, pkey) {
   for (const it of data.items) {
     if (it.type === c.types.question) continue;
     const raw = snaps.firstSeen[it.itemId] ?? {};
-    const seen = (n) => (raw[n] && raw[n] >= recordedFrom ? raw[n] : null);
+    const seen = (n) => { const at = firstAt(raw, n); return at && at >= recordedFrom ? at : null; };
     // GitHub records when the status was last set; the snapshots fill in earlier statuses.
     const setAt = it.statusAt ?? seen(it.status);
     let start = wipSet.has(it.status) ? setAt : null;
@@ -202,22 +203,22 @@ function buildCharts(data, pkey) {
 
   // Aging WIP: per status column, oldest first.
   {
-    const cols = c.statuses.wip.filter((n) => data.status?.options?.some((o) => o.name === n));
+    const cols = ownNames(c.statuses.wip, data.status?.options); // the project's spelling
     const by = new Map(cols.map((n) => [n, []]));
-    for (const w of work) { const l = by.get(w.it.status); if (l) l.push({ it: w.it, age: Math.max(0, (now - w.since) / DAY) }); }
+    for (const w of work) { const l = by.get(cols.find((n) => sameStatus(n, w.it.status))); if (l) l.push({ it: w.it, age: Math.max(0, (now - w.since) / DAY) }); }
     for (const l of by.values()) l.sort((a, b) => b.age - a.age);
     out.aging = { cols, by: Object.fromEntries(by), total: [...by.values()].reduce((a, l) => a + l.length, 0) };
   }
 
   // Cumulative flow: stacked statuses from the daily snapshots.
   {
-    const order = [...c.statuses.work].reverse().filter((n) => data.status?.options?.some((o) => o.name === n));
+    const order = ownNames([...c.statuses.work].reverse(), data.status?.options);
     const days = snaps.days.slice(-56);
     const res = { order, days: days.map((d) => d.date), stacks: { count: [], points: [] } };
     for (const k of ["count", "points"]) {
       let base = days.map(() => 0);
       for (const st of order) {
-        const top = days.map((d, i) => base[i] + ((k === "points" ? d.points : d.counts)?.[st] ?? 0));
+        const top = days.map((d, i) => base[i] + (countFor(k === "points" ? d.points : d.counts, st) ?? 0));
         res.stacks[k].push({ st, top, bottom: base });
         base = top;
       }
@@ -244,7 +245,7 @@ function buildDeps(data) {
 function layoutDeps(data, linkedOnly) {
   const c = cfg();
   const repo = data.repoName;
-  const doneSet = new Set(c.statuses.done);
+  const doneSet = statusSet(c.statuses.done);
   let open = data.items.filter((it) => it.state === "OPEN" && it.type !== c.types.question && !doneSet.has(it.status));
   if (linkedOnly) {
     const touched = new Set((S.deps[repo] ?? []).flat());
@@ -344,7 +345,7 @@ function buildRoadmap(data) {
     return s === null || Number.isNaN(s) ? null : { s, e };
   };
   const byNumber = new Map(data.items.map((it) => [it.number, it]));
-  const doneSet = new Set(c.statuses.done);
+  const doneSet = statusSet(c.statuses.done);
   const isDone = (it) => it.state === "CLOSED" || doneSet.has(it.status);
   const build = (withTasks, withDone) => {
     const placed = [];
@@ -383,7 +384,7 @@ function buildBoard(data) {
   for (const l of Object.values(byStatus)) l.sort((a, b) => a.number - b.number);
   // The board's iteration menu: past iterations only while they still hold unfinished work,
   // then the current one and everything after it, in date order.
-  const doneSet = new Set(c.statuses.done);
+  const doneSet = statusSet(c.statuses.done);
   const unfinished = (it) => it.state === "OPEN" && !doneSet.has(it.status);
   const openBy = new Map(), allBy = new Map();
   for (const it of work) {

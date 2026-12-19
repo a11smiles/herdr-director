@@ -7,8 +7,9 @@ import { S, requests, allItems, cfg, workSessions, forceGithubSync } from "../li
 import { VIEWS, currentView, go } from "../lib/nav.js";
 import { jumpResults, JUMP_MIN } from "../lib/jump.js";
 import { failures } from "../lib/automations.js";
+import { sameStatus } from "../lib/status.js";
 
-const askedCount = () => allItems().filter((it) => it.type === cfg().types.question && it.status === cfg().statuses.question.asked).length;
+const askedCount = () => allItems().filter((it) => it.type === cfg().types.question && sameStatus(it.status, cfg().statuses.question.asked)).length;
 
 export const rail = {
   render() {

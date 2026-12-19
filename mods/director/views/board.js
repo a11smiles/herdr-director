@@ -7,6 +7,7 @@ import { S, cfg, projectKey, pickedProject, sessionList, setStatus, statusColor,
 import { pick, setPick, openSession, openRepos } from "../lib/nav.js";
 import { fmtRange } from "./dashboard.js";
 import { model } from "../lib/models.js";
+import { ownNames, sameStatus, statusIn } from "../lib/status.js";
 
 export function selectedProject(key) {
   const conf = pickedProject(key);
@@ -41,7 +42,7 @@ export const board = {
     const M = model("board", projectKey(conf));
     if (!M) return empty("Preparing the board…");
     const options = data.status?.options ?? [];
-    const columns = c.statuses.work.filter((n) => options.some((o) => o.name === n));
+    const columns = ownNames(c.statuses.work, options); // the project's own spelling of each configured status it has
     const current = M.iterations.find((i) => i.tag === "Current")?.title ?? "all";
     const known = new Set(M.menu.map((x) => x.iter.title));
     const picked = pick("board.iter", current);
@@ -80,7 +81,7 @@ export const board = {
     };
 
     const column = (name) => {
-      const list = (M.byStatus[name] ?? []).filter(keep);
+      const list = Object.entries(M.byStatus).filter(([st]) => sameStatus(st, name)).flatMap(([, l]) => l).filter(keep);
       const color = ghColor(statusColor(data, name));
       return v_flex().w(264).flex_none().h_full().gap(8)
         .child(h_flex().gap(8).items_center().px(4).h(28)
@@ -93,7 +94,7 @@ export const board = {
           .when(list.length === 0, (el) => el.child(div().p(10).rounded(9).border(1).border_dashed().border_color(t.border).text_size(12).text_color(t.dim).child("Nothing here"))));
     };
 
-    const noStatus = Object.entries(M.byStatus).filter(([st]) => !columns.includes(st)).reduce((n, [, l]) => n + l.filter(keep).length, 0);
+    const noStatus = Object.entries(M.byStatus).filter(([st]) => !statusIn(columns, st)).reduce((n, [, l]) => n + l.filter(keep).length, 0);
     const sel = selNum ? (() => { const [r, n] = selNum.split("#"); const it = findIssue(r, Number(n)); return it && keep(it) ? it : null; })() : null;
 
     return v_flex().relative().size_full()
@@ -132,8 +133,8 @@ function detail(it, data, session) {
     .when(Boolean(it.parent), (el) => el.child(muted(`Part of ${it.parent.type ?? "issue"} #${it.parent.number} · ${it.parent.title}`)))
     .child(v_flex().gap(6)
       .child(div().text_size(11).font_semibold().text_color(t.muted).child("STATUS"))
-      .child(h_flex().gap(6).flex_wrap().children(c.statuses.work.filter((n) => data.status?.options?.some((o) => o.name === n)).map((n) =>
-        div().id(`mv-${n}`).cursor_pointer().opacity(n === it.status ? 1 : 0.55).hover((s) => s.opacity(1)).on_click(move(n)).child(pill(n, statusColor(data, n), true))))))
+      .child(h_flex().gap(6).flex_wrap().children(ownNames(c.statuses.work, data.status?.options).map((n) =>
+        div().id(`mv-${n}`).cursor_pointer().opacity(sameStatus(n, it.status) ? 1 : 0.55).hover((s) => s.opacity(1)).on_click(move(n)).child(pill(n, statusColor(data, n), true))))))
     .child(v_flex().gap(4).text_size(12.5).text_color(t.muted)
       .when(Boolean(it.iteration), (el) => el.child(`Iteration: ${it.iteration.title}`))
       .when(it.estimate != null, (el) => el.child(`Estimate: ${it.estimate}`))

@@ -40,6 +40,20 @@ test("roadmap bars narrower than 80px draw no empty child", async () => {
   fixture();
   assert.deepEqual((await drawAll("pm", views.pm, {}, { "pm.tab": "roadmap" }, 1)).problems, []);
 });
+test("the board shows a column in the project's own spelling when it differs only in case from the config", async () => {
+  await new Promise((res) => setTimeout(res, 50)); // an earlier test's Refresh may still be answering: let it finish before the state is set up
+  fixture();
+  const proj = store.S.projects["o/1"];
+  proj.status.options = proj.status.options.map((o) => (o.name === "In Progress" ? { ...o, name: "In progress" } : o));
+  proj.items = proj.items.map((it) => (it.status === "In Progress" ? { ...it, status: "In progress" } : it));
+  const wip = proj.items.filter((it) => it.status === "In progress" && it.type !== "Question").length;
+  assert.ok(wip > 0, "the fixture has work in progress");
+  const r = await drawAll("board", views.board, {}, { "board.iter": "all" }, 1);
+  assert.deepEqual(r.problems, []);
+  const text = r.first; // before the final draw: nothing is clicked, and a reload may fail by then
+  assert.match(text, /In progress/);
+  assert.doesNotMatch(text, /In Progress/);
+});
 const SHARED_KEYS = ["view", "mode", "query", "nav.filter", "nav.terms", "alert", "auto.sel", "auto.run", "machine", "history", "q.filter", "q.project", "q.sel",
   "board.project", "roi.project", "compliance.project", "board.iter", "board.type", "board.card", "board.menu", "pm.project", "pm.tab", "pm.metric", "pm.drill", "pm.burndown", "pm.menu", "dep.sel", "dep.linked", "dep.lane", "rm.zoom", "rm.tasks", "rm.done"];
 

@@ -7,6 +7,7 @@ import { pill, chip, button, page, panel, muted, ago, empty } from "../lib/ui.js
 import { cfg, allItems, statusColor, answerQuestion, setStatus, loadSpec, specOf, toastError, configured } from "../lib/store.js";
 import { pick, setPick, openRepos } from "../lib/nav.js";
 import { iterationsOf, fmtRange } from "./dashboard.js";
+import { sameStatus } from "../lib/status.js";
 
 export const questions = {
   init() {
@@ -21,9 +22,9 @@ export const questions = {
       .child(div().text_size(13).text_color(t.muted).child("Add a repository and its GitHub project to see its questions."))
       .child(button("q-first-project", "Add a repository", () => openRepos(), "primary", { icon: "plus" }));
     const filt = pick("q.filter", "open"), proj = pick("q.project", "all");
-    const list = allItems().filter((it) => it.type === c.types.question && it.state === "OPEN" && it.status !== q.resolved)
-      .filter((it) => (filt === "open" || it.status === filt) && (proj === "all" || it.repo === proj))
-      .sort((a, b) => (a.status === q.asked ? 0 : 1) - (b.status === q.asked ? 0 : 1) || a.createdAt - b.createdAt);
+    const list = allItems().filter((it) => it.type === c.types.question && it.state === "OPEN" && !sameStatus(it.status, q.resolved))
+      .filter((it) => (filt === "open" || sameStatus(it.status, filt)) && (proj === "all" || it.repo === proj))
+      .sort((a, b) => (sameStatus(a.status, q.asked) ? 0 : 1) - (sameStatus(b.status, q.asked) ? 0 : 1) || a.createdAt - b.createdAt);
     const CAP = 80, shown = list.slice(0, CAP);
     const iters = iterationsOf(shown);
     const groups = [...iters.map((i) => [i, shown.filter((it) => it.iteration?.title === i.title)]), [null, shown.filter((it) => !it.iteration)]].filter(([, l]) => l.length);
@@ -79,7 +80,7 @@ export const questions = {
           .when(Boolean(answer), (body) => body.child(div().p(10).rounded(8).bg(t.canvas).border(1).border_color(t.input).text_size(13).child(Textarea.new(answer))))
           .child(h_flex().gap(8)
             .child(button(`qa-${key}`, this.sending ? "Sending…" : `Answer and mark ${q.answered}`, send, "primary", { disabled: this.sending || !answer }))
-            .when(it.status === q.answered, (e2) => e2.child(button(`qr-${key}`, `Mark ${q.resolved}`, () => setStatus(it, q.resolved).catch((e) => toastError("Couldn't resolve", e)))))
+            .when(sameStatus(it.status, q.answered), (e2) => e2.child(button(`qr-${key}`, `Mark ${q.resolved}`, () => setStatus(it, q.resolved).catch((e) => toastError("Couldn't resolve", e)))))
             .child(div().flex_1())
             .child(button(`qg-${key}`, "Open on GitHub", (_e, cx) => cx.open_url(it.url), null, { icon: "external" }))));
     };
@@ -87,7 +88,7 @@ export const questions = {
     return page("questions",
       h_flex().gap(10).items_center()
         .child(div().text_size(18).font_semibold().child("Questions"))
-        .child(div().text_size(12.5).text_color(t.muted).child(`${list.filter((x) => x.status === q.asked).length} ${q.asked.toLowerCase()} · ${list.filter((x) => x.status === q.answered).length} ${q.answered.toLowerCase()}`)),
+        .child(div().text_size(12.5).text_color(t.muted).child(`${list.filter((x) => sameStatus(x.status, q.asked)).length} ${q.asked.toLowerCase()} · ${list.filter((x) => sameStatus(x.status, q.answered)).length} ${q.answered.toLowerCase()}`)),
       groups.map(([i, l]) => v_flex().gap(8)
         .child(h_flex().gap(10).items_center()
           .child(div().text_size(13).font_semibold().child(i ? i.title : "No iteration"))
