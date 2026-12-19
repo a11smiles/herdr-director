@@ -183,6 +183,26 @@ def _publish_step(run):
     return updated,dict(candidate,**changes)
 
 
+def published_before(binding,observation,candidate,storage,record):
+    """The preparation of a rebuild whose publication reached the hosted train before its broker stopped, or None.
+
+    The journal still stands at publish-promotion-build, and the hosted train already carries the head and the record
+    that build publishes. Its writer replaced the description, so the metadata block is gone until the metadata step
+    writes it: the preparation goes on at that step instead of starting again without it."""
+    train = observation["train"]
+    if candidate.get("next")!="publish-promotion-build" or not train or train["merge"] or "assembly" not in candidate:
+        return None
+    built = json.loads(read_plan(storage,candidate["assembly"]))["record"]
+    if (built["head"],built["base"],built["train"])!=(train["head"],train["base"],observation["branch"]):
+        return None
+    hosted = record(binding,train)
+    if any(hosted[key]!=built[key] for key in ("train","base","head","included")):
+        return None
+    publication = dict(pr=train["pr"],branch=observation["branch"],head=train["head"],promotion=True,
+                       record=save_bytes(storage,canonical(hosted)))
+    return dict(candidate,next="read-promotion-metadata",publication=publication)
+
+
 def _metadata_step(run):
     train = run.train
     run.fence()

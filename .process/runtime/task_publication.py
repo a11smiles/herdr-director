@@ -572,10 +572,11 @@ class TaskPublication:
         published = task.get("publication") or {}
         if task["stage"]!="complete" or task.get("active") or not published.get("pr"):
             return False
-        builds = sum(1 for job in state.get("jobs",{}).values() if job.get("job")=="train-build" and job.get("state")=="complete")
+        from .review_repair import published_conflicts,train_records
+        # One reading for each train record: a finished build, or a promotion's rebuilt or final publication.
+        builds = tuple((job.get("publication") or {}).get("record") or job.get("receipt") for _,job in train_records(state))
         seen = (published["pr"],published["head"],builds)
         if self.drops.get(key,(None,))[0]!=seen:
-            from .review_repair import published_conflicts
             try:
                 found = bool(builds and published_conflicts(self.cfg,state,[dict(pr=published["pr"],head=published["head"])]))
             except (OSError,KeyError,TypeError,ValueError,RuntimeError):

@@ -81,10 +81,18 @@ def end(state, row, now):
         return "lead"
     if holder(row) != row["id"]:
         return None     # a stage its lead works itself ends with the lead
-    if row["stage"] not in ENDED or row.get("idleClosed"):
+    if row["stage"] not in ENDED:
         return None
     if row.get("scopeRefusal"):
         return None     # it waits on a plan scope decision, which ends it: the stage is not given again before that
+    if row["stage"] == "development":
+        # A developer's turn is not ended by the idle rule's record alone: it is settled here, in this pass, and its
+        # Task is given the stage again with what the developer left in its checkout.
+        from .refill import release_gone
+        release_gone(state, row, now)
+        return "turn"
+    if row.get("idleClosed"):
+        return None
     from .idle_worker import end_turn
     end_turn(state, row, now, True)
     row["idleClosed"]["containerGone"] = True

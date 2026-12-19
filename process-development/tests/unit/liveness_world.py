@@ -303,6 +303,7 @@ class FreshWorld(World):
         super().__init__(state, root)
         self.start = self.now = 1797600000
         self.stop_at, self.checks_after, self.checks, self.acts, self.publisher = stop_at, checks_after, [], [], None
+        self.ready, self.board, self.placed, self.seats, self.more = True, {}, {}, None, []
 
     def binding(self, cwd=None):
         found = super().binding(cwd)
@@ -321,10 +322,11 @@ class FreshWorld(World):
         register = scope_intake.register_selected
         def registered(cfg, store, binding, queue, claimed, epoch, enabled, **options):
             return register(cfg, store, binding, queue, claimed, epoch, enabled,
-                            observe=lambda binding, row: (dict(task), ["It works."]), ready=lambda root, issue: True, **options)
+                            observe=lambda binding, row: (dict(task), ["It works."]), ready=lambda root, issue: issue != FRESH or self.ready, **options)
         kept = {name: getattr(director_channel, name) for name in ("selection_queue", "selected_iteration", "register_selected")}
         with super().installed():
-            director_channel.selection_queue = lambda *a, **k: dict(iteration="MVP1", issues=[row], existing=[], finished=[], others=[])
+            director_channel.selection_queue = lambda *a, **k: dict(iteration="MVP1", issues=[dict(row, **self.placed), *self.more], existing=[],
+                                                                    finished=[], others=[], **self.board)
             director_channel.selected_iteration = lambda binding: "MVP1"
             director_channel.register_selected = registered
             plan = save_bytes(Path(self.cfg["witness"]).with_suffix(".plans"),
@@ -350,6 +352,10 @@ class FreshWorld(World):
                 for name, value in kept.items():
                     setattr(director_channel, name, value)
                 self.publisher.close()
+
+    def capacity(self):
+        cap, live = super().capacity()
+        return self.seats or cap, live
 
     def sweeps(self):
         return (*super().sweeps(), ("publication", self.publication))
@@ -600,6 +606,66 @@ def two_waiters():
                 fileWaits={"361": dict(lead="a", role="developer", files=["infra/README.md"], since=10, reason="write scope overlaps task #433"),
                            "433": dict(lead="b", role="developer", files=["infra/main.tf", "infra/README.md"], since=20,
                                        reason="write scope is next for task #361, which has waited for it longer")})
+
+
+def two_iterations(root, *, ready):
+    """A project with one team seat, free: existing PR #461 of Task #451 in iteration S2 was resumed and waits for a
+    seat, and the board holds an unstarted Task of the earlier iteration MVP1 that is ready to start, or is not."""
+    world = FreshWorld(root)
+    world.ready, world.seats = ready, 1
+    world.board = dict(starts={"MVP1": "2026-12-01", "S2": "2026-12-15"}, titles={"MVP1": "MVP1", "S2": "S2"})
+    world.placed = dict(iteration="MVP1")
+    world.store.state["migrationInventory"] = {"451": dict(
+        pr=461, head="4" * 40, next="resume-existing-pr", evidence="e" * 64, criteriaDigest="c" * 64, observedAt=world.now - 60,
+        row=dict(issue=451, status="Not Ready", iteration="S2"), slotWait=world.now - 3600, slotResumed=True,
+        iterationStart="2026-12-15", minimumSpent=dict(plan=0, conformance=0))}
+    return world
+
+
+def kept_later_slot(root, *, ready):
+    """A project with one team seat, free. Task #157 is held until Task #601 is delivered, so a slot is kept for #601,
+    which belongs to the later iteration S2 and can start. The board also holds an unstarted Task of the earlier
+    iteration MVP1 that is ready to start, or is not."""
+    world = FreshWorld(root)
+    world.ready, world.seats = ready, 1
+    world.board = dict(starts={"MVP1": "2026-12-01", "S2": "2026-12-15"}, titles={"MVP1": "MVP1", "S2": "S2"})
+    world.placed = dict(iteration="MVP1")
+    world.more = [dict(issue=601, status="Todo", parent=70, item="ITEM_601", iteration="S2")]
+    world.store.state["tasks"]["157"] = dict(
+        stage="owner-decision", active=None, slotEpoch=world.store.state["epoch"], scope_evidence="e" * 64, criteria=["It works."],
+        ownerDecision=dict(ask=False, at=world.now - 3600, noticed=True, resume="qa", stage="qa", waitsOnTasks=[601],
+                           reason="Task #601 blocks it and is delivered first"))
+    return world
+
+
+def stranded_turn():
+    """Task #341 as recorded on 19 December: it gave up its seat after 15 idle minutes with its developer's refused
+    handoff still out, and the developer's container ended afterwards. Four other Tasks are seated and Task #7 has
+    waited for a seat longer than #341."""
+    key = lambda letter: letter * 64
+    lead = lambda letter, issue: dict(id=key(letter), issue=issue, stage="issue-team", epoch=1, status="acknowledged",
+                                      terminal="t" + letter, reservedAt=5000, acknowledgedAt=5000)
+    actions = {key(letter): lead(letter, issue) for letter, issue in (("a", 1), ("b", 2), ("c", 3), ("d", 4))}
+    actions[key("e")] = dict(lead("e", 341), status="settled", disposition="interrupted", settledAt=4000, reservedAt=1000,
+                             acknowledgedAt=1000, seatYield=dict(step="s", at=4000))
+    actions[key("f")] = dict(id=key("f"), issue=341, stage="development", epoch=1, status="acknowledged", terminal="t56h",
+                             ordinal=1, reservedAt=2000, acknowledgedAt=2100, receiptRefusal=dict(
+                                 count=3, reason="a correction that needs files outside the plan is a plan scope decision"))
+    task = lambda stage, **more: dict(dict(stage=stage, active=None, slotEpoch=1, scope_evidence="e", criteria=["It works."]), **more)
+    return dict(project="o/r", epoch=1, owner=dict(machine="m", terminal="t0"), stages={"341/development": [key("f")]},
+                landedTasks={}, actions=actions, migrationInventory={},
+                issueTeams={"1": key("a"), "2": key("b"), "3": key("c"), "4": key("d"), "341": key("e")},
+                tasks={"1": task("development"), "2": task("development"), "3": task("development"), "4": task("development"),
+                       "7": task("development", slotWait=3000),
+                       "341": task("development", active=key("f"), slotWait=4000, slotYielded=4000,
+                                   seatYields=[dict(kind="owed", at=4000, mark="m", step="s", lead=key("e"))])})
+
+
+def seated(world):
+    """(cap, the issues that hold a seat) as the process counts them."""
+    from kit.runtime.director import occupied_issues
+    cap, live = world.capacity()
+    return cap, occupied_issues(world.store.state, live)
 
 
 def file_triangle():

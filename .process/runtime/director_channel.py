@@ -302,7 +302,11 @@ def land_finished(channel,epoch,*,binding=None,queue=None,inspect=None,land=None
     if land is None:
         from .manual_merge import import_landed_task as land
     done=[]
-    for issue in queue(binding,tracked).get("finished",[]):
+    found=queue(binding,tracked)
+    # The board was read: records that name no iteration are given theirs, also while no selection runs.
+    from .scope_intake import stamp_iterations
+    stamp_iterations(channel.store,epoch,channel.enabled,found)
+    for issue in found.get("finished",[]):
         inventory=inspect(binding,issue)
         merged=next((pull for pull in inventory["pulls"] if pull["state"]=="MERGED"),None)
         if inventory["next"]!="verify-landed-task" or not merged:
@@ -375,8 +379,10 @@ class DirectorChannel:
         future,self.boot_future=self.boot_future,None
         completed=future.result()
         action=(completed or {}).get("action") or {}
-        self.say_no_selection(self.full_seats(self.store.read()[1]) if action.get("next")=="observe-capacity"
-                              else unselected(action))
+        # A turn that is out stops no selection by itself: it is named only when no team seat is free, and then the
+        # seats are what is said.
+        self.say_no_selection(self.full_seats(self.store.read()[1])
+                              if action.get("next") in ("observe-capacity","reconcile-existing-action") else unselected(action))
         if completed and launched_issue(completed.get("action",{})):
             self.boot_check_at=0
 

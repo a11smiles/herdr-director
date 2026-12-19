@@ -133,6 +133,28 @@ def observe_release(cfg,store,receipt,enabled,*,read=None):
     raise Conflict("worker release observation changed")
 
 
+def release_gone(state, action, now):
+    """Settle a developer turn whose worker container no longer exists, as an observed exit settles it: the turn is
+    interrupted and not counted, and a registered Task it was the active turn of goes to recover-development, where
+    its next developer starts from what this one left in its checkout."""
+    receipt = action["id"]
+    closed = dict(action.get("idleClosed") or dict(terminal=action.get("terminal"), reminders=0, at=now), toolOutage=True,
+                  containerGone=True)
+    action.update(status="settled", disposition="interrupted", settledAt=now, idleClosed=closed)
+    for route in state.get("repairQueue", {}).get("routes", []):
+        if route["issue"] == action["issue"] and (route.get("selection") or {}).get("receipt") == receipt:
+            route.pop("selection")
+            route.pop("checkedSlot", None)
+    task = state.get("tasks", {}).get(str(action["issue"]))
+    if action.get("repairPr") or not task or task.get("active") != receipt:
+        return
+    row = state.setdefault("workerRefills", {}).setdefault(receipt, dict(issue=action["issue"], source=receipt,
+                                                                          next="select-replacement", owner="director"))
+    row.pop("missingWorker", None)
+    row.update(finished=True, evidenceState="await-source-readback")
+    task.update(stage="recover-development", active=None, interruptedWorker=receipt)
+
+
 def release_repair(store, receipt, owner, observed, area, enabled):
     for _ in range(8):
         tip, state = store.read()

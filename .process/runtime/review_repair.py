@@ -113,6 +113,10 @@ def repair_cause(state,issue,cause):
 
 def conflict_reference(storage, rejection):
     from .task_source import validate_source
+    # A drop made when a promotion rebuilt its train is recorded with the promotion's evidence, not the build's.
+    storage = Path(storage)
+    if not (storage/rejection["record"]).exists():
+        storage = storage.with_suffix(".matrix-evidence")
     packet = json.loads(read_plan(storage, rejection["record"]))
     record = packet.get("record", packet)
     if record["train"] != rejection["train"]:
@@ -840,16 +844,27 @@ def repair_record(storage, job):
                                                  if r["run"] == run and r["reason"] in {"conflict","build"}])
 
 
+def train_records(state):
+    """The jobs that hold the published record of a train, newest slot first, each with the evidence folder its
+    record lies in: every finished build, and every promotion that rebuilt or finished its train. A promotion that
+    rebuilds its train on a moved default branch assembles it again and can leave a member out for a conflict, like
+    a build."""
+    rows = []
+    for slot, job in state.get("jobs", {}).items():
+        if job["job"] == "train-build" and job["state"] == "complete":
+            rows.append((slot.rsplit("/", 1)[-1], slot, ".build-evidence", job))
+        elif job["job"] == "train-promotion" and (job.get("publication") or {}).get("promotion"):
+            rows.append((slot.rsplit("/", 1)[-1], slot, ".matrix-evidence", job))
+    return [(suffix, job) for _, _, suffix, job in sorted(rows, key=lambda row: row[:2], reverse=True)]
+
+
 def published_conflicts(cfg, state, pulls):
-    storage = Path(cfg["witness"]).with_suffix(".build-evidence")
     candidates = {(pull["pr"], pull["head"]): pull for pull in pulls}
     found = {}
-    for _, job in sorted(state.get("jobs", {}).items(), reverse=True):
+    for suffix, job in train_records(state):
         if not candidates:
             break
-        if job["job"] != "train-build" or job["state"] != "complete":
-            continue
-        observed = repair_record(storage, job)
+        observed = repair_record(Path(cfg["witness"]).with_suffix(suffix), job)
         if not observed:
             continue
         digest, record = observed

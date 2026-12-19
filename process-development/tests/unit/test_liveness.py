@@ -168,6 +168,62 @@ class OwnerVerification(unittest.TestCase):
         self.assertEqual((state["tasks"]["434"]["stage"], state["tasks"]["434"]["approvedPlan"]), ("owner-decision", "p" * 64))
 
 
+class LeftBehindTurn(unittest.TestCase):
+    def test_a_yielded_task_with_a_turn_out_and_no_worker_holds_no_seat_and_the_next_in_the_queue_is_seated(self):
+        import tempfile
+        from liveness_world import World, seated, stranded_turn
+        with tempfile.TemporaryDirectory() as root:
+            world = World(stranded_turn(), root)
+            world.closed.add("t56h")        # the developer's container and terminal are gone
+            with world.installed():
+                # four leads sit and the fifth seat is free: the turn nobody works is not counted as one
+                self.assertEqual(seated(world), (5, {1, 2, 3, 4}))
+                failed = world.step(60)
+                _, state = world.store.read()
+                after = seated(world)
+        self.assertEqual(failed, [])
+        # within the pass the Task that waited longest has the seat, and #341 is next for one
+        lead = state["actions"][state["issueTeams"]["7"]]
+        self.assertEqual((lead["status"], "slotWait" in state["tasks"]["7"], after), ("acknowledged", False, (5, {1, 2, 3, 4, 7})))
+        self.assertEqual(state["issueTeams"]["341"], "e" * 64)
+
+
+class EarliestIterationFirst(unittest.TestCase):
+    def setUp(self):
+        from kit.runtime import director
+        self.addCleanup(lambda: [memory.clear() for memory in (director.WORKING, director.BOARD, director.OFFERED, director.ASKED)])
+
+    def test_a_free_seat_goes_to_a_ready_task_of_the_earlier_iteration_and_else_to_the_queued_later_pull_request(self):
+        import tempfile
+        from liveness_world import FRESH, seated, two_iterations
+        for ready, taken in ((True, FRESH), (False, 451)):
+            with self.subTest(ready=ready), tempfile.TemporaryDirectory() as root:
+                world = two_iterations(root, ready=ready)
+                with world.installed():
+                    failed = world.step(60)
+                    _, state = world.store.read()
+                    self.assertEqual((failed, seated(world)), ([], (1, {taken})))
+                    self.assertEqual(list(state["issueTeams"]), [str(taken)])
+                    # the pull request of the later iteration keeps its place while the earlier Task has the seat
+                    self.assertEqual("slotWait" in state["migrationInventory"]["451"], ready)
+
+
+    def test_a_slot_kept_for_a_later_blocker_is_lent_to_a_ready_task_of_the_earlier_iteration(self):
+        import tempfile
+        from kit.runtime import scope_intake
+        from liveness_world import FRESH, kept_later_slot, seated
+        for ready, taken in ((True, FRESH), (False, 601)):
+            with self.subTest(ready=ready), tempfile.TemporaryDirectory() as root:
+                world = kept_later_slot(root, ready=ready)
+                with world.installed():
+                    world.step(60)
+                    _, state = world.store.read()
+                    self.assertEqual((seated(world), list(state["issueTeams"])), ((1, {taken}), [str(taken)]))
+                    # the later blocker keeps its slot only when nothing of the earlier iteration can start
+                    self.assertEqual("601" in state.get("slotLent", {}), ready)
+                    self.assertEqual(scope_intake.SELECTION_LOG["o/r"][0].split(":")[0], f"Selected #{taken} from " + ("MVP1" if ready else "S2"))
+
+
 class FileQueue(unittest.TestCase):
     def test_two_queued_dispatches_never_wait_on_each_other(self):
         import tempfile

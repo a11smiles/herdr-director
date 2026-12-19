@@ -47,5 +47,25 @@ class StaleCopy(unittest.TestCase):
         self.assertIsNone(hosted_validator.older(dict(), read=lambda binding, root: False, files=files))
 
 
+class AdoptedReviews(unittest.TestCase):
+    def test_the_default_branch_copy_is_read_once_per_head_for_the_adopted_review_lookup(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+        binding = dict(slug="o/r", branch="main", root="/checkout")
+        shown = Mock(return_value=SimpleNamespace(returncode=0, stdout=b"for work in state.get('tasks')"))
+        with patch.dict(hosted_validator._CAPABLE, clear=True):
+            self.assertFalse(hosted_validator.reads_adopted(binding, run=shown, tip=lambda binding: "h1"))
+            self.assertFalse(hosted_validator.reads_adopted(binding, run=shown, tip=lambda binding: "h1"))
+            self.assertEqual(shown.call_count, 1)
+            self.assertEqual(shown.call_args.args[0][-1], "refs/remotes/origin/main:.github/process-validator/pr-metadata.py")
+            shown.return_value = SimpleNamespace(returncode=0, stdout=b"state.get('migrationInventory', {})")
+            self.assertTrue(hosted_validator.reads_adopted(binding, run=shown, tip=lambda binding: "h2"))
+            # a copy that cannot be read holds nothing
+            shown.return_value = SimpleNamespace(returncode=128, stdout=b"")
+            self.assertTrue(hosted_validator.reads_adopted(binding, run=shown, tip=lambda binding: "h3"))
+        kit = Path(hosted_validator.__file__).resolve().parents[1] / "scripts/pr-metadata.py"
+        self.assertIn(hosted_validator.READS_ADOPTED, kit.read_bytes(), "the kit's own validator has the lookup the hold tests for")
+
+
 if __name__ == "__main__":
     unittest.main()

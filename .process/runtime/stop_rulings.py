@@ -163,6 +163,10 @@ def reexamine(state,issue,record,now,*,entry=False,declares=None):
         measured=remeasure_gate(state,issue,record,now)
         if measured:
             return measured
+        if kept_gate(record):
+            # A hold the Governor itself kept is not the release's to measure once: it is measured again when the
+            # release or the Task's state differs from what the Governor ruled on.
+            return remeasure_kept_gate(state,issue,record,now)
     if own.get("governor")!=STOP or not own.get("defect") or (entry and (own.get("pr"),own.get("head"))!=(record.get("pr"),record.get("head"))):
         return None
     seen=examined(state,issue)
@@ -199,6 +203,33 @@ def reexamine(state,issue,record,now,*,entry=False,declares=None):
                asked=hashlib.sha256(canonical([base,seen["kit"],seen["mark"]])).hexdigest(),reason=own.get("stopped") or own["reason"])
     record["ownerDecision"]=entry_stop(state,issue,record,again,now) if entry else task_stop(state,issue,record,again,now)
     return what
+
+
+def kept_gate(task):
+    """Whether the Task is parked on a delivery hold the Governor itself kept (owner_stop.describe)."""
+    own=task.get("ownerDecision") or {}
+    return bool(own.get("gate") and own.get("process") and not own.get("governor")
+                and (task.get("gateDecision") or {}).get("held") and not (task.get("gateDecision") or {}).get("ownerAnswer"))
+
+
+def remeasure_kept_gate(state,issue,task,now):
+    """Lift a delivery hold the Governor kept once the kit release or the Task's state differs from what it ruled on:
+    the completion check measures the gates again, and a gate that still fails gets its own case. A hold an earlier
+    release wrote recorded nothing and is measured again once. No stage gains a turn. Returns what changed, or None."""
+    own=task["ownerDecision"]
+    seen=examined(state,issue)
+    if own.get("examined")==seen:
+        return None
+    before=own.get("examined") or {}
+    what="the kit release changed" if before.get("kit")!=seen["kit"] else "the Task's state changed"
+    from .owner_stop import resume
+    task["ownerDecision"]=dict(own,resume="verify-task-completion")
+    resume(state,issue,task,grant=0)
+    task.pop("gateDecision")
+    task.pop("gateFindings",None)
+    task.pop("slotResumed",None)
+    task.update(slotWait=now)
+    return what+": the delivery hold the Governor kept is lifted and its gates are measured again"
 
 
 def asks_owner(own):

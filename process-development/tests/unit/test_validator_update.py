@@ -1,0 +1,173 @@
+"""The process opens one pull request that brings the kit's hosted validator to the default branch, when the project lets it."""
+import contextlib
+import json
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+from kit.runtime import defects, hosted_validator, validator_update
+
+RELEASE, EARLIER = "a" * 64, "b" * 64
+PROJECT = dict(prMetadata=dict(riskRules=[dict(paths=[".github/**"], domains=["ci-cd"], minLevel="R3")]))
+
+
+def git(root, *args):
+    return subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True, text=True).stdout.strip()
+
+
+def kit_files(root):
+    return {root / ".github/process-validator/pr-metadata.py": b"new rules\nline two\n",
+            root / ".github/workflows/trusted-train.yml": b"workflow\n", root / ".github/process-validator/agent_logs.py": b"same\n"}
+
+
+class Hosted:
+    """A bare origin with a default branch that holds an older validator, a checkout of it, and the pull requests."""
+    def __init__(self, folder):
+        self.origin, self.root = Path(folder) / "origin.git", Path(folder) / "checkout"
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(self.origin)], check=True)
+        subprocess.run(["git", "clone", "-q", str(self.origin), str(self.root)], check=True, capture_output=True)
+        for name, text in ((".github/process-validator/pr-metadata.py", "old rules\n"),
+                           (".github/process-validator/agent_logs.py", "same\n"), ("app.txt", "app\n")):
+            (self.root / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.root / name).write_text(text)
+        git(self.root, "add", "-A")
+        git(self.root, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "base")
+        git(self.root, "push", "-q", "origin", "HEAD:main")
+        self.base = git(self.root, "rev-parse", "HEAD")
+        self.binding = dict(slug="o/r", branch="main", root=str(self.root), project=PROJECT)
+        self.pulls, self.calls, self.fenced = [], [], 0
+
+    def read(self, args):
+        self.calls.append(args)
+        if args == ["api", "user"]:
+            return dict(login="writer", id=7)
+        fields = dict(item.split("=", 1) for item in args if "=" in item and not item.startswith("repos/"))
+        if args[2] == "GET":
+            return [dict(row, head=dict(row["head"], sha=self.tip(row["head"]["ref"]))) for row in self.pulls if row["state"] == "open"]
+        if args[2] == "POST" and args[3].endswith("/pulls"):
+            self.pulls.append(dict(number=50 + len(self.pulls), state="open", title=fields["title"], body=fields["body"],
+                                   head=dict(ref=fields["head"], repo=dict(full_name="o/r"))))
+        elif args[2] == "PATCH":
+            next(row for row in self.pulls if args[3].endswith(f"/{row['number']}"))["state"] = fields["state"]
+        return {}
+
+    def tip(self, branch):
+        return git(self.origin, "rev-parse", "-q", "--verify", "refs/heads/" + branch)
+
+    def fence(self):
+        self.fenced += 1
+
+    def writes(self):
+        return [call[2:4] for call in self.calls if len(call) > 2 and call[2] in ("POST", "PATCH")]
+
+    def checkout(self, binding):
+        return contextlib.nullcontext(self.binding)
+
+
+class UpdatePullRequest(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.hosted = Hosted(folder.name)
+        files = patch.dict(validator_update.changed.__kwdefaults__, files=kit_files)
+        files.start()
+        self.addCleanup(files.stop)
+
+    def test_the_plan_is_exactly_the_init_project_files_that_differ_with_the_projects_own_risk_and_lane(self):
+        hosted = self.hosted
+        made = validator_update.plan(hosted.binding, hosted.root, hosted.base, RELEASE)
+        self.assertEqual(sorted(made["files"]), [".github/process-validator/pr-metadata.py", ".github/workflows/trusted-train.yml"])
+        self.assertEqual((made["branch"], made["title"], made["risk"], made["lane"], made["stat"][".github/process-validator/pr-metadata.py"]),
+                         ("process/validator-aaaaaaaaaaaa", "[process] Update the hosted validator to kit release aaaaaaaaaaaa",
+                          "R3", "High", (2, 1)))
+        self.assertTrue(made["body"].startswith("Lane: High\n\nProcess validator update."))
+        self.assertIn("- `.github/workflows/trusted-train.yml` (+1 -0)", made["body"])
+        self.assertIn("Risk floor by the project's risk rules: R3 (ci-cd).", made["body"])
+        shown = validator_update.lines(hosted.binding, made)
+        self.assertEqual((shown[0], shown[-1]), (f"Update pull request for o/r: branch process/validator-aaaaaaaaaaaa on main at {hosted.base[:12]}",
+                                                 "2 files changed, 3 insertions(+), 1 deletions(-)"))
+        for name, content in made["files"].items():
+            (hosted.root / name).parent.mkdir(parents=True, exist_ok=True)
+            (hosted.root / name).write_bytes(content)
+        self.assertIsNone(validator_update.plan(hosted.binding, hosted.root, hosted.base, RELEASE))
+        self.assertIn("no update pull request", validator_update.lines(hosted.binding, None)[0])
+        with self.assertRaisesRegex(validator_update.Refused, "release that would be delivered is unknown"):
+            validator_update.plan(hosted.binding, hosted.root, hosted.base, None)
+
+    def test_one_pull_request_is_opened_once_and_the_one_of_an_earlier_release_is_closed(self):
+        hosted = self.hosted
+        earlier = validator_update.plan(hosted.binding, hosted.root, hosted.base, EARLIER)
+        first = validator_update.publish(hosted.binding, hosted.root, earlier, read=hosted.read, fence=hosted.fence)
+        self.assertEqual((first["pr"], first["opened"], first["closed"], hosted.fenced), (50, True, [], 2))
+        self.assertEqual(hosted.tip("process/validator-bbbbbbbbbbbb"), first["head"])
+        self.assertEqual(sorted(git(hosted.root, "diff", "--name-only", hosted.base, first["head"]).splitlines()), sorted(earlier["files"]))
+        self.assertEqual(git(hosted.root, "show", "-s", "--format=%an <%ae>%n%s%n%b", first["head"]).splitlines(),
+                         ["writer <7+writer@users.noreply.github.com>", earlier["title"], "Lane: High"])
+        # the same plan again: the same commit, nothing pushed, nothing opened
+        before = len(hosted.writes())
+        again = validator_update.publish(hosted.binding, hosted.root, earlier, read=hosted.read, fence=hosted.fence)
+        self.assertEqual((again["head"], again["opened"], len(hosted.writes()), hosted.fenced), (first["head"], False, before, 2))
+        # a newer kit release: its own branch and pull request, and the earlier one is closed with the reason
+        made = validator_update.plan(hosted.binding, hosted.root, hosted.base, RELEASE)
+        newer = validator_update.publish(hosted.binding, hosted.root, made, read=hosted.read, fence=hosted.fence)
+        self.assertEqual((newer["pr"], newer["opened"], newer["closed"]), (51, True, [50]))
+        self.assertEqual([row["state"] for row in hosted.pulls], ["closed", "open"])
+        comment = next(call for call in hosted.calls if call[3:4] == ["repos/o/r/issues/50/comments"])
+        self.assertEqual(comment[-1], "body=Superseded by #51: the process now runs kit release aaaaaaaaaaaa.")
+        self.assertEqual(git(hosted.origin, "rev-parse", "refs/heads/main"), hosted.base, "the default branch is never written")
+        # a pull request somebody else opened from another branch is not the process's to close
+        hosted.pulls.append(dict(number=60, state="open", head=dict(ref="feature", repo=dict(full_name="o/r"))))
+        git(hosted.root, "push", "-q", "origin", hosted.base + ":refs/heads/feature")
+        validator_update.publish(hosted.binding, hosted.root, made, read=hosted.read, fence=hosted.fence)
+        self.assertEqual(hosted.pulls[-1]["state"], "open")
+        with self.assertRaisesRegex(validator_update.Refused, "authenticated GitHub account"):
+            validator_update.commit(hosted.root, made, dict(login="bad login", id=7))
+
+    def test_nothing_is_read_or_written_unless_the_project_turned_the_setting_on_and_the_copy_is_on_record_as_older(self):
+        hosted = self.hosted
+        cfg = dict(witness=str(hosted.root.parent / "head"))
+        send = Mock(return_value=dict(pr=50, branch="process/validator-aaaaaaaaaaaa", opened=True, closed=[49]))
+        said, seen = [], {}
+        def advance(binding):
+            return validator_update.advance(cfg, binding, seen, release=RELEASE, read=hosted.read, checkout=hosted.checkout,
+                                            fence=hosted.fence, tip=lambda binding: hosted.base, out=said.append, send=send)
+        on = dict(hosted.binding, project=dict(PROJECT, hostedValidator=dict(processUpdates=True)))
+        for name, project in (("absent", PROJECT), ("false", dict(PROJECT, hostedValidator=dict(processUpdates=False))),
+                              ("not a flag", dict(PROJECT, hostedValidator=dict(processUpdates="yes"))), ("no section", dict(PROJECT, hostedValidator=True))):
+            with self.subTest(name):
+                self.assertFalse(validator_update.enabled(dict(project=project)))
+        self.assertIsNone(advance(hosted.binding))
+        self.assertIsNone(advance(on), "the hosted copy is not on record as older")
+        send.assert_not_called()
+        record = defects.folder(cfg) / (hosted_validator.KEY + ".json")
+        record.parent.mkdir(parents=True)
+        record.write_text(json.dumps(dict(key=hosted_validator.KEY, text="older")))
+        self.assertIsNone(advance(hosted.binding), "the setting is off")
+        self.assertEqual((send.call_count, hosted.calls), (0, []))
+        hosted.binding = on
+        self.assertEqual(advance(on)["pr"], 50)
+        self.assertEqual(said, ["Hosted validator update: PR #50 on process/validator-aaaaaaaaaaaa opened; PR #49 of an earlier release "
+                                "closed; it is merged by the project's own review, not by the process"])
+        self.assertIsNone(advance(on), "once for a kit release and default-branch head")
+        self.assertEqual(send.call_count, 1)
+        # a failure is not remembered: the next pass tries again
+        seen.clear()
+        send.side_effect = validator_update.Refused("the validator update branch differs")
+        with self.assertRaises(validator_update.Refused):
+            advance(on)
+        send.side_effect = None
+        self.assertEqual(advance(on)["pr"], 50)
+        # the dry run reads the checkout's own copy of the default branch and writes nothing
+        def export(binding, root):
+            (root / ".github/process-validator").mkdir(parents=True)
+            (root / ".github/process-validator/pr-metadata.py").write_text("old rules\n")
+            return True
+        shown = validator_update.dry_run(on, read=export, tip=lambda binding: hosted.base, release=RELEASE)
+        self.assertEqual(shown[-1], "3 files changed, 4 insertions(+), 1 deletions(-)")
+        self.assertIn("nothing to compare", validator_update.dry_run(on, read=lambda binding, root: False, release=RELEASE)[0])
+
+
+if __name__ == "__main__":
+    unittest.main()

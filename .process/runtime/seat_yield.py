@@ -492,7 +492,7 @@ def resting(state, issue, now):
             # It is not seated to learn that it must still wait: it takes no seat while the files it asked for are
             # not free for it, whoever the refusal named then.
             from .admission import files_free
-            if not files_free(state, issue, wait["files"]):
+            if not files_free(state, issue, wait["files"], now):
                 return True
         if last.get("blockers"):
             return any(holds_files(state, number) for number in last["blockers"])

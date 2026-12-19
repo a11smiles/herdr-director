@@ -283,30 +283,111 @@ def teamed_issues(state):
     return issues
 
 
-def seat_wait_since(state,key,record):
-    """Since when this Task waits for a seat. One that gave its seat up for files waits from when it first asked for
-    them, not from when it yielded: it is seated ahead of whoever began to wait later."""
-    from .admission import gave_seat_for_files
-    wait=state.get("fileWaits",{}).get(str(key)) or {}
-    return min(record["slotWait"],wait["since"]) if wait.get("since") and gave_seat_for_files(state,key) else record["slotWait"]
+NO_ITERATION="9999-12-31"
+WORKING={}      # project -> the day its earliest open iteration starts, from the last board read
+BOARD={}        # project -> {issue: the day its iteration starts}, from the last board read
+OFFERED={}      # project -> when its own selection last ran to its end
+ASKED={}        # (project, issue) -> since when a free seat has been there for this queued Task of a later iteration
+OFFER_WAIT=180
+
+
+def wait_order(record,since,issue):
+    """Where a Task without a seat stands among the others: the earliest iteration first, in it what its owner or a
+    ruling resumed, then whoever has been without a seat longest. A record that names no iteration comes last: the
+    first selection after a release stamps every record the board lists (scope_intake.stamp_iterations)."""
+    return (str(record.get("iterationStart") or NO_ITERATION),not record.get("slotResumed"),since,issue)
+
+
+def earlier_first(state,issue,now=None):
+    """Why a queued Task of a later iteration does not take the free seat yet, or None. The earliest open iteration
+    is offered the seat first, and only the project's own selection knows whether one of its Tasks can start now:
+    the Task waits for one selection to run to its end after the seat came free. A seat is never kept empty for
+    that: after OFFER_WAIT seconds without a selection the Task takes it. An existing pull request is seated by
+    selection itself and waits for nothing here."""
+    record=state.get("tasks",{}).get(str(issue))
+    if not record:
+        return None
+    now=time.time() if now is None else now
+    # What this process read from the board, else what the journal kept from the last process that read it.
+    working=WORKING.get(state.get("project")) or (state.get("boardOrder") or {}).get("working")
+    if working is None or str(record.get("iterationStart") or NO_ITERATION)<=working:
+        # The board's iterations are not known here, or the Task is of the earliest open one.
+        return None
+    at=OFFERED.get(state.get("project"),0)
+    asked=ASKED.setdefault((state.get("project"),issue),now)
+    if at>asked or now-asked>=OFFER_WAIT:
+        return None
+    return "the earliest open iteration is offered the free team slot first"
+
+
+def slot_rows(state):
+    """(order, issue) of every Task and existing pull request that waits for a free team slot. The wait counts from
+    when the seat was given up or the Task was released, never from before: the time a Task spent seated is no wait,
+    so one that yields does not go ahead of one that has had no seat for longer."""
+    from .owner_park import parked
+    rows=[(wait_order(task,task["slotWait"],int(key)),int(key)) for key,task in state.get("tasks",{}).items()
+          if task.get("slotWait") and task.get("stage") not in {"complete","done","owner-decision"}
+          and key not in state.get("landedTasks",{})]
+    # An existing PR its owner resumed waits the same way.
+    rows+=[(wait_order(entry,entry["slotWait"],int(key)),int(key)) for key,entry in state.get("migrationInventory",{}).items()
+           if entry.get("slotWait") and not parked(entry) and key not in state.get("tasks",{})
+           and key not in state.get("landedTasks",{})]
+    return rows
 
 
 def slot_queue(state,now=None):
-    """The Tasks released from a hold or a park that wait for a free team slot, longest wait first. A Task that
-    yielded an idle seat a moment ago is not in the queue yet: the rest of the queue and selection go first."""
-    from .owner_park import parked
+    """The Tasks released from a hold or a park that wait for a free team slot, in the order they take one
+    (wait_order). A Task that yielded an idle seat a moment ago is not in the queue yet: the rest of the queue and
+    selection go first."""
     from .seat_yield import resting
-    now=time.time() if now is None else now
-    rows=[(not task.get("slotResumed"),seat_wait_since(state,key,task),int(key)) for key,task in state.get("tasks",{}).items()
-          if task.get("slotWait") and task.get("stage") not in {"complete","done","owner-decision"}
-          and key not in state.get("landedTasks",{})]
-    # An existing PR its owner resumed waits the same way, and what an owner resumed goes before the rest.
-    rows+=[(not entry.get("slotResumed"),entry["slotWait"],int(key)) for key,entry in state.get("migrationInventory",{}).items()
-           if entry.get("slotWait") and not parked(entry) and key not in state.get("tasks",{})
-           and key not in state.get("landedTasks",{})]
     from .dispatch_wait import unseated
+    now=time.time() if now is None else now
     # A Task whose dispatch the process holds takes no seat until the hold lifts.
-    return [issue for _,_,issue in sorted(rows) if not resting(state,issue,now) and not unseated(state,issue)]
+    return [issue for _,issue in sorted(slot_rows(state)) if not resting(state,issue,now) and not unseated(state,issue)]
+
+
+def waiting_routes(state):
+    """The existing pull requests the repair queue holds that no team has taken yet, in queue order. One that waits
+    for its owner is parked, not queued."""
+    from .owner_park import parked
+    queue=state.get("repairQueue") or {}
+    return [route for route in queue.get("routes",[])
+            if route.get("next")=="verify-existing-pr" and route.get("pulls") and not (route.get("selection") or {}).get("receipt")
+            and str(route["issue"]) not in state.get("tasks",{}) and str(route["issue"]) not in state.get("landedTasks",{})
+            and not parked(state.get("migrationInventory",{}).get(str(route["issue"])))]
+
+
+def route_order(state,issue,now=None):
+    """Where a queued existing pull request stands among the Tasks that wait for a seat: it has had none since the
+    last turn of its work, or since it was first measured when nobody has worked it yet."""
+    from .seat_yield import last_change
+    entry=state.get("migrationInventory",{}).get(str(issue)) or {}
+    since=last_change(state,issue) or entry.get("firstObservedAt") or int(time.time() if now is None else now)
+    return wait_order(entry,since,issue)
+
+
+def seat_line(state,now=None):
+    """Every Task that waits for a team, in the order they are taken: the slot queue and the existing pull requests
+    of the repair queue in one line (wait_order)."""
+    queue=slot_queue(state,now)
+    order=dict((issue,key) for key,issue in slot_rows(state))
+    rows=[(order[issue],issue) for issue in queue]
+    rows+=[(route_order(state,route["issue"],now),route["issue"]) for route in waiting_routes(state) if route["issue"] not in order]
+    return [issue for _,issue in sorted(rows)]
+
+
+def waits_ahead(state,issue,queue):
+    """The Tasks of the slot queue that a Task outside it waits behind. A queued existing pull request waits behind
+    those that stand before it in the line, not behind every Task that gave up a seat after it began to wait. A new
+    Task waits behind the queued Tasks of its own iteration and of earlier ones, never behind a later iteration."""
+    order=dict((number,key) for key,number in slot_rows(state))
+    if any(route["issue"]==issue for route in waiting_routes(state)):
+        mine=route_order(state,issue)
+        return [number for number in queue if order[number]<mine]
+    record=state.get("tasks",{}).get(str(issue)) or state.get("migrationInventory",{}).get(str(issue)) or {}
+    # A Task selection is about to register has no record yet: the board read that selected it placed it.
+    start=record.get("iterationStart") or BOARD.get(state.get("project"),{}).get(issue)
+    return [number for number in queue if not start or order[number][0]<=start]
 
 
 def seat_held(state,issue,terminals=()):
@@ -316,7 +397,16 @@ def seat_held(state,issue,terminals=()):
         return True
     return any(row.get("issue")==issue and row.get("status")!="settled" and row.get("epoch")==state.get("epoch")
                and row.get("stage") not in BESIDE_TEAMS and row.get("planningSubject")!="correction"
+               and not left_behind(state,row,terminals)
                for row in state.get("actions",{}).values())
+
+
+def left_behind(state,action,terminals):
+    """Whether this turn is one its Task left behind when it gave up its seat: the Task waits for a free team slot
+    and no terminal of the turn is open. A released Task holds a seat only by a seated lead or a live worker,
+    whatever its turns say."""
+    task=state.get("tasks",{}).get(str(action.get("issue"))) or {}
+    return bool(task.get("slotWait") and action.get("stage")!="issue-team" and action.get("terminal") not in terminals)
 
 
 def kept_slots(state,occupied,*,lent=True):
@@ -363,23 +453,30 @@ def require_slot(state,occupied,cap,issue=None,*,behalf=None):
         held,numbers=sorted(kept.items())[0]
         return f"Task #{numbers[0]}, which Task #{held} waits on"
     if issue in queue:
+        # A Task never stands in the way of its own lead's return: what it is counted for is the seat it asks for.
+        free=cap-len(set(occupied)-{issue})
         if queue.index(issue)>=free-len(kept):
+            ASKED.pop((state.get("project"),issue),None)
             raise CapacityFull("project issue cap reached: the Task waits for the next free team slot"+
                                (f", after {keeps()}" if kept and queue.index(issue)<free else ""))
+        first=earlier_first(state,issue)
+        if first:
+            raise CapacityFull("project issue cap reached: "+first)
     elif issue is None:
         # A selection with no Task named yet goes ahead while it could seat something: it considers the Tasks a
         # held Task waits on first, and it is what seats a resumed existing PR.
         adopted=[number for number in queue if str(number) not in state.get("tasks",{})]
         if free<=0 or (free-len(queue)<=0 and not kept and not adopted):
             raise CapacityFull("project issue cap reached")
-    elif issue not in occupied and free-len(queue)-len(kept)<=0:
+    elif issue not in occupied and free-len(waits_ahead(state,issue,queue))-len(kept)<=0:
         raise CapacityFull("project issue cap reached"+
-                           (f": the next free team slot is kept for {keeps()}" if kept and free-len(queue)>0 else ""))
+                           (f": the next free team slot is kept for {keeps()}" if kept and free-len(waits_ahead(state,issue,queue))>0 else ""))
 
 
 def occupied_issues(state, terminals):
     from .owner_park import parked
     # A released Task that waits for a slot holds none, exactly like a parked one.
+    recorded=state
     state=dict(state,tasks={key:dict(task,stage="owner-decision") if task.get("slotWait") else task
                             for key,task in state.get("tasks",{}).items()})
     occupied=set(terminals)
@@ -405,6 +502,9 @@ def occupied_issues(state, terminals):
             continue
         task=state.get("tasks",{}).get(str(issue),{})
         if action.get("stage")=="issue-team" and task.get("stage")=="await-split-delivery":
+            continue
+        if action["status"]!="settled" and left_behind(recorded,action,terminals):
+            # A turn left out when its Task gave up its seat: its worker is gone and the Task waits in the queue.
             continue
         unfinished=(bool(task) and task.get("stage") not in
                     {"complete","done","recover-development","await-split-delivery","owner-decision"}

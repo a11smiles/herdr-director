@@ -72,6 +72,32 @@ class ContainerWatch(unittest.TestCase):
         self.assertEqual(sorted(closed), [LEAD, REVIEW])
         self.assertEqual(sum("does not answer" in line for line in said), 1)
 
+    def test_a_developer_whose_container_is_gone_is_settled_in_that_pass_and_never_only_said_to_be(self):
+        dev, kept, held = "4" * 64, "5" * 64, "6" * 64
+        state = journal()
+        turn = lambda key, issue, **more: dict(dict(id=key, issue=issue, stage="development", status="acknowledged", epoch=1,
+                                                    terminal="t" + key[0], reservedAt=100, sendClaimedAt=100, ordinal=1), **more)
+        # #8's developer, #9's which the idle rule had closed without settling it, and #10's which waits on a scope decision
+        state["actions"].update({dev: turn(dev, 8), kept: turn(kept, 9, idleClosed=dict(terminal="t5", reminders=2, at=500, toolOutage=False)),
+                                 held: turn(held, 10, scopeRefusal=dict(files=["a.ts"]))})
+        state["tasks"].update({"8": dict(stage="development", active=dev, slotEpoch=1),
+                               "9": dict(stage="development", active=kept, slotEpoch=1, slotWait=600),
+                               "10": dict(stage="development", active=held, slotEpoch=1)})
+        store = Store(state)
+        _, said, _ = self.passes(store, [[LEAD, REVIEW, dev, kept, held], [LEAD, REVIEW], [LEAD, REVIEW]])
+        rows, tasks = store.state["actions"], store.state["tasks"]
+        for key, issue in ((dev, "8"), (kept, "9")):
+            self.assertEqual((rows[key]["status"], rows[key]["disposition"], rows[key]["idleClosed"]["containerGone"]),
+                             ("settled", "interrupted", True))
+            self.assertEqual((tasks[issue]["stage"], tasks[issue]["active"], tasks[issue]["interruptedWorker"]),
+                             ("recover-development", None, key))
+            self.assertTrue(store.state["workerRefills"][key]["finished"])
+            self.assertTrue(rows[key]["idleClosed"]["toolOutage"])                     # the turn is not counted
+        self.assertEqual((rows[held]["status"], tasks["10"]["active"]), ("acknowledged", held))
+        ended = [line for line in said if "container no longer exists" in line]
+        self.assertEqual(len(ended), 2)
+        self.assertFalse(any(held[:12] in line for line in ended))
+
     def test_a_live_container_a_young_launch_and_a_single_miss_end_nothing(self):
         state = journal()
         state["actions"][REVIEW]["sendClaimedAt"] = 990                         # launched ten seconds before the first pass

@@ -44,22 +44,15 @@ def task_of(state,row):
 
 
 def waiting_routes(state):
-    """The existing pull requests the repair queue holds that no team has taken yet, in queue order. One that waits
-    for its owner is parked, not queued."""
-    from .owner_park import parked
-    queue=state.get("repairQueue") or {}
-    return [route for route in queue.get("routes",[])
-            if route.get("next")=="verify-existing-pr" and route.get("pulls") and not (route.get("selection") or {}).get("receipt")
-            and str(route["issue"]) not in state.get("tasks",{}) and str(route["issue"]) not in state.get("landedTasks",{})
-            and not parked(state.get("migrationInventory",{}).get(str(route["issue"])))]
+    """The existing pull requests the repair queue holds that no team has taken yet (director.waiting_routes)."""
+    from .director import waiting_routes as routes
+    return routes(state)
 
 
 def line_up(state):
-    """The Tasks that wait for a team, in the order they are taken: those released to the next free slot, then the
-    existing pull requests of the repair queue."""
-    from .director import slot_queue
-    first=slot_queue(state)
-    return first+[route["issue"] for route in waiting_routes(state) if route["issue"] not in first]
+    """The Tasks that wait for a team, in the order they are taken (director.seat_line)."""
+    from .director import seat_line
+    return seat_line(state)
 
 
 def queue_reason(state,route,cap=None,seated=()):
@@ -110,8 +103,25 @@ def ready_place(state,issue,pr,head):
 
 def held_note(own):
     """What a defect hold adds to its place: it holds no seat, and what makes the process look at it again."""
+    if own.get("gate") and own.get("process") and "examined" in own:
+        return "; the Governor kept its delivery hold, and its gates are measured again when the kit release or the Task's state changes"
     return ("; held as a process defect with no team seat, examined again when the kit release or the Task's state changes"
             if own.get("defect") else "")
+
+
+REPLACE_WITHIN=600
+
+
+def replacing(state,issue,now):
+    """The seconds since this Task's lead ended as one the team service replaces (its container went, its kit was
+    older than the release, it was interrupted), or None: there is no such lead, it gave its seat up, or the
+    replacement has not come within REPLACE_WITHIN, which is then a Task without a place."""
+    lead=state.get("actions",{}).get(state.get("issueTeams",{}).get(str(issue))) or {}
+    if (lead.get("status")!="settled" or lead.get("disposition")!="interrupted" or lead.get("seatYield")
+            or lead.get("epoch")!=state.get("epoch") or not lead.get("settledAt")):
+        return None
+    since=int(now-lead["settledAt"])
+    return since if 0<=since<REPLACE_WITHIN else None
 
 
 def task_place(state,issue,*,cap=None,seated=None):
@@ -151,6 +161,11 @@ def task_place(state,issue,*,cap=None,seated=None):
             return "process","the process is at "+stage,None
         if issue in seated:
             return "seated","its team is at "+str(stage),None
+        ended=replacing(state,issue,time.time())
+        if ended is not None:
+            # Between the end of a lead and the seating of its replacement the Task has its seat and no lead: that
+            # is the team service's next step, not a Task without a place.
+            return "seated","its lead ended %d minute(s) ago and its replacement is being seated; its team is at %s"%(ended//60,stage),None
         return "none","tracked at %s with no team seated in this epoch"%stage,None
     if entry:
         own=entry.get("ownerDecision") or {}
@@ -412,7 +427,7 @@ class PlaceAudit(OwnerStops):
         except Exception as error:
             print("Place audit pending",type(error).__name__," ".join(str(error).split())[:300],file=sys.stderr,flush=True)
 
-    def sweep(self,*,queue=None,pulls=open_pulls,assign=None,hosted=None):
+    def sweep(self,*,queue=None,pulls=open_pulls,assign=None,hosted=None,update=None):
         from .config import project_binding
         if not self.enabled():
             return
@@ -437,6 +452,16 @@ class PlaceAudit(OwnerStops):
             (hosted or hosted_validator.check)(self.cfg,binding,self.__dict__.setdefault("hostedSeen",{}))
         except Exception as error:
             say("Hosted validator check pending "+type(error).__name__+" "+" ".join(str(error).split())[:200])
+        try:
+            # With the project's setting on, the process opens the pull request that brings the kit's copy there.
+            from . import validator_update
+            def fence():
+                _,live=self.store.read()
+                if not self.enabled() or (live.get("owner") or {}).get("machine")!=self.cfg["machine"] or live["epoch"]!=state["epoch"]:
+                    raise Refused("the validator update belongs to the owning, enabled Director")
+            (update or validator_update.advance)(self.cfg,binding,self.hostedSeen,fence=fence)
+        except Exception as error:
+            say("Hosted validator update pending "+type(error).__name__+" "+" ".join(str(error).split())[:200])
         if not binding["project"].get("tracker"):
             return
         if queue is None:
