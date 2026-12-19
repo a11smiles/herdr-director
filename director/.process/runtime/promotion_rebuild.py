@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 
 from .assembly_source import assembly_inputs,file_digest
@@ -11,6 +12,7 @@ from .assembly_worker import assemble_snapshot
 from .assembly_publish import publish_build,publish_empty,train_metadata
 from .authority import canonical
 from .dispatch import Refused
+from .seat_yield import fault
 from .plans import read_plan,save_bytes
 from .pull_review import review_checkout
 from .train_source import git
@@ -112,6 +114,19 @@ def _drop_step(run):
     return run.observation,dict(run.candidate,**changes)
 
 
+def held_elsewhere(run):
+    """{pull request: train} of the Ready pull requests that ride another open train which outranks this one. A read
+    that fails holds nothing back: the pull request is listed on two drafts for now, and the later draft is rebuilt
+    without it once the earlier one merges (the hourly build assembles from the open Ready inventory only)."""
+    from .train_cleanup import held_by_other_trains
+    try:
+        return (getattr(run,"riders",None) or held_by_other_trains)(run.binding,run.train["pr"],run.observation["branch"])
+    except (Refused,OSError,KeyError,TypeError,ValueError,subprocess.SubprocessError) as error:
+        print("Open train read pending for the promotion rebuild",fault(error),*([str(error)[:300]] if isinstance(error,Refused) else []),
+              file=sys.stderr,flush=True)
+        return {}
+
+
 def _refresh_step(run):
     candidate,storage = run.candidate,run.storage
     run.fence()
@@ -121,7 +136,8 @@ def _refresh_step(run):
     drops = candidate.get("buildDrops",{})
     # A member whose metadata block waits on a role or on a process repair leaves this train and stays Ready.
     held = candidate.get("metadataHeld",{})
-    rows = [r for r in checked["ready"]["candidates"] if (r["pr"],r["head"]) in allowed and
+    elsewhere = held_elsewhere(run)
+    rows = [r for r in checked["ready"]["candidates"] if (r["pr"],r["head"]) in allowed and r["pr"] not in elsewhere and
             drops.get(str(r["pr"]),{}).get("head")!=r["head"] and held.get(str(r["pr"]),{}).get("head")!=r["head"]]
     packet = run.capture(run.binding,run.slot,rows,promotion=run.observation)
     if packet["prs"]!=[dict(pr=r["pr"],head=r["head"]) for r in rows]:

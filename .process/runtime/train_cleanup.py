@@ -160,6 +160,22 @@ def riding(binding,state,*,read=query,retries=3):
     return found
 
 
+def held_by_other_trains(binding,number,branch,*,read=query):
+    """{pull request: train} for each pull request included in another open train that outranks the train being rebuilt
+    (this train's pull request `number`, on `branch`): one already taken out of draft, or the draft of a later slot.
+    A rebuild assembles from the whole Ready inventory, so without this a pull request that became Ready after this
+    train was built, and rides the later draft the hourly build made for it, would also be taken into this one. An
+    earlier draft is left out: it may already be superseded, and the hourly build keeps work off it (riding)."""
+    here=slot_instant(binding["project"]["train"],branch)
+    found={}
+    for node in open_trains(binding,read=read):
+        if node["number"]==number or not (not node["isDraft"] or (here is not None and node["instant"]>here)):
+            continue
+        for member in members(node.get("body")):
+            found.setdefault(member,node["number"])
+    return found
+
+
 def without_riding(observed,held):
     """A train inventory without the pull requests that already ride another train."""
     if not held or "candidates" not in observed:

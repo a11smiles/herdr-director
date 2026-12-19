@@ -135,3 +135,17 @@ class QuietTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class HeldByOtherTrainsTests(unittest.TestCase):
+    def test_a_rebuild_leaves_to_a_later_or_promoted_train_what_that_train_carries(self):
+        pending = pull(671, "train/2026-12-18-0130", 1, 2)
+        later = pull(737, "train/2026-12-18-1330", 2, 3)
+        promoted = pull(700, "train/2026-12-17-1330", 4, draft=False)
+        stale = pull(600, "train/2026-12-17-0130", 5)
+        read = host(pending, later, promoted, stale)
+        self.assertEqual(train_cleanup.held_by_other_trains(BINDING, 671, "train/2026-12-18-0130", read=read), {2: 737, 3: 737, 4: 700})
+        # the later draft yields to nothing that is still only an earlier draft
+        self.assertEqual(train_cleanup.held_by_other_trains(BINDING, 737, "train/2026-12-18-1330", read=read), {4: 700})
+        # a train this one cannot be placed against holds back only the trains already taken out of draft
+        self.assertEqual(train_cleanup.held_by_other_trains(BINDING, 671, "feature/x", read=read), {4: 700})
