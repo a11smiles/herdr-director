@@ -393,6 +393,8 @@ class DeliveryWatch:
                 for key in pending:
                     self.step("Worker refill",lambda key=key:refill(self.director,mailbox(self.cfg,launch["id"]),key,owner,state["epoch"]))
             from .task_recovery import reconcile_task_actions
+            from .dispatch_wait import sweep as dispatch_waits
+            self.step("Dispatch holds",lambda:dispatch_waits(self.director))
             self.step("Task recovery",lambda:reconcile_task_actions(self.director))
             if self.session_timers() and state.get("repairQueue"):
                 from .review_repair import route_existing

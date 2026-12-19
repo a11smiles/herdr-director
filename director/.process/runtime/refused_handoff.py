@@ -136,15 +136,25 @@ def sweep(cfg, store, snapshot, enabled, *, write=None, clock=time.time, observe
     return changed
 
 
+def stops(error):
+    """Whether this refusal of a dispatch stops the Task in the same pass. A plain refusal does, and so does a stage
+    with no turn left, which only the Governor can give. A hold is a named wait (dispatch_wait); a launch that was
+    not delivered, one the process delays and a review whose target moved are tried again by the process itself."""
+    from .dispatch import BudgetExhausted, Refused
+    return type(error) is Refused or isinstance(error, BudgetExhausted)
+
+
 def owed_and_refused(channel, state, lead, packet, error):
-    """Whether the process refused the dispatch that it names as this lead's step. A wait or hold the process ends by
-    itself is its own kind of refusal and is none of this."""
-    from .dispatch import Refused
+    """The stage whose dispatch the process named as this lead's step and then refused, or None. It is the same for a
+    registered Task and for an existing pull request that has none."""
+    from .dispatch import BudgetExhausted
     from .issue_team import team_status
     issue = lead["issue"]
     task = state.get("tasks", {}).get(str(issue))
-    if (type(error) is not Refused or packet.get("operation") != "dispatch-role" or not task
-            or task.get("stage") not in WORK or state.get("issueTeams", {}).get(str(issue)) != lead["id"]
+    entry = state.get("migrationInventory", {}).get(str(issue)) or {}
+    if (not stops(error) or packet.get("operation") != "dispatch-role"
+            or (task.get("stage") not in WORK if task else entry.get("next") != "resume-existing-pr")
+            or state.get("issueTeams", {}).get(str(issue)) != lead["id"]
             or any(row.get("issue") == issue and row.get("status") in OPEN and row.get("stage") not in ("issue-team", "backlog-filing")
                    for row in state["actions"].values())):
         return None
@@ -152,19 +162,34 @@ def owed_and_refused(channel, state, lead, packet, error):
         status = team_status(channel, state, issue)
     except (KeyError, TypeError, ValueError):
         return None
-    if status.get("nextAction") or not status.get("role") or status["role"] != packet.get("role"):
+    step = status.get("nextAction") or {}
+    # A step given as a next action names its role: the dispatch of that role is the step the process asked for.
+    named = not step or step.get("role") == packet.get("role")
+    if isinstance(error, BudgetExhausted):
+        # With no turn left the stage has no step for anyone, whatever the lead was following.
+        named = True
+    if not named or not status.get("role") or status["role"] != packet.get("role"):
         return None
     return status["stage"]
 
 
-def park_dispatch(state, lead, stage, said, now):
+def park_dispatch(state, lead, stage, said, now, *, spent=False):
     """Stop the Task whose owed dispatch the process refuses: the Governor reads the refusal."""
     from .authority import canonical
-    from .stop_rulings import task_stop
+    from .stop_rulings import entry_stop, task_stop
     issue = lead["issue"]
-    task = state["tasks"][str(issue)]
-    reason = (f"the process named dispatching {stage} as the lead's step and refused that dispatch ({said}); "
+    reason = (f"dispatching {stage} was refused because the stage has no turn left ({said}); only a ruling gives it one"
+              if spent else
+              f"the process named dispatching {stage} as the lead's step and refused that dispatch ({said}); "
               "no step is left to the team, which is a defect in the process")
+    row = state["actions"][lead["id"]]
+    if str(issue) not in state.get("tasks", {}):
+        entry = state["migrationInventory"][str(issue)]
+        entry["ownerDecision"] = entry_stop(state, issue, entry, dict(pr=entry["pr"], head=entry["head"], reason=reason,
+                                                                      quiet=True, stage=stage), now)
+        row.update(status="settled", disposition="owner-decision")
+        return
+    task = state["tasks"][str(issue)]
     receipt = hashlib.sha256(canonical([state["project"], issue, "refused-dispatch", stage, said])).hexdigest()
     own = dict(task_stop(state, issue, task, dict(stage=stage, resume=task["stage"], receipt=receipt, reason=reason), now),
                noticed=True)
@@ -176,8 +201,12 @@ def park_dispatch(state, lead, stage, said, now):
 
 
 def stop_refused_dispatch(channel, lead, packet, error, *, clock=time.time, out=None):
-    """In the pass that refused a lead's owed dispatch, stop its Task for a ruling and release the team."""
+    """In the pass that refused a lead's owed dispatch, stop its Task for a ruling and release the team. A hold is
+    recorded as the Task's named wait instead: its seat is freed when the hold has stood five minutes."""
     from .journal import Conflict
+    from .dispatch_wait import note_refusal
+    if packet.get("operation") == "dispatch-role" and note_refusal(channel, lead["issue"], error, clock=clock, out=out):
+        return False
     said = " ".join(str(error).split())[:300]
     for _ in range(8):
         tip, state = channel.store.read()
@@ -187,13 +216,17 @@ def stop_refused_dispatch(channel, lead, packet, error, *, clock=time.time, out=
         stage = owed_and_refused(channel, state, current, packet, error)
         if not stage:
             return False
-        park_dispatch(state, current, stage, said, int(clock()))
+        from .dispatch import BudgetExhausted
+        spent = isinstance(error, BudgetExhausted)
+        park_dispatch(state, current, stage, said, int(clock()), spent=spent)
         try:
             channel.store.append(tip, state)
         except Conflict:
             continue
         (out or (lambda text: print(text, file=sys.stderr, flush=True)))(
-            f"Task #{lead['issue']} stopped for a Governor ruling: the process refused the {stage} dispatch it asked "
-            f"its lead for ({said}); its seat is free. This is a defect in the process")
+            f"Task #{lead['issue']} stopped for a Governor ruling: " +
+            (f"its {stage} stage has no turn left ({said}); its seat is free" if spent else
+             f"the process refused the {stage} dispatch it asked "
+             f"its lead for ({said}); its seat is free. This is a defect in the process"))
         return True
     return False

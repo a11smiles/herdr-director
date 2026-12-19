@@ -113,6 +113,7 @@ def task_place(state,issue,*,cap=None,seated=None):
     from .director import teamed_issues
     from .owner_park import parked
     from .seat_yield import place_note,resting
+    from .dispatch_wait import place_note as held_note,unseated
     key=str(issue)
     seated=teamed_issues(state) if seated is None else seated
     task=state.get("tasks",{}).get(key)
@@ -130,6 +131,8 @@ def task_place(state,issue,*,cap=None,seated=None):
             return "parked","waits for the owner: "+str(own.get("reason") or own.get("question") or "an owner decision"),None
         if released and issue in waiting:
             return "queued","released and waits for a free team slot"+place_note(task),waiting.index(issue)+1
+        if unseated(state,issue):
+            return "held",held_note(task),None
         if resting(state,issue,time.time()):
             return "queued","waits its turn for a team slot"+place_note(task),None
         if stage in {"complete","done"}:
@@ -149,6 +152,8 @@ def task_place(state,issue,*,cap=None,seated=None):
             return "parked","waits for the owner: "+str(own.get("reason") or "an owner decision"),None
         if released and issue in waiting:
             return "queued","resumed and waits for a free team slot"+place_note(entry),waiting.index(issue)+1
+        if unseated(state,issue):
+            return "held",held_note(entry),None
         if resting(state,issue,time.time()):
             return "queued","waits its turn for a team slot"+place_note(entry),None
         if issue in seated:
