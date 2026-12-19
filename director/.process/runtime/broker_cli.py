@@ -390,6 +390,8 @@ def destination(config,store,stage):
                 from .issue_team import attach_stage
                 from .worker_receipts import action_area
                 lead=state["actions"][action["architectRequest"]["lead"]]
+                from .seat_yield import stage_note
+                brief+=stage_note(config,state,action,target.parent/"grant")
                 attach_stage(action_area(config,lead["id"]),target.parent,action["id"],brief)
                 return lead["terminal"]
             if stage in CONVERSATION_STAGES and spec.get("hostedWorker") and "localInference" not in spec:

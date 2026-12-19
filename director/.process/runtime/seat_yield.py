@@ -14,6 +14,7 @@ import re
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 from .journal import Conflict
 
@@ -155,6 +156,27 @@ def draft_scope(cfg, state, issue):
     """The files a successor plan's draft lists beyond the recorded scope decision, read from the drafts of the
     turns that ended with a yielded seat (refused for scope, or handed in and never taken); empty when there are none.
     The Governor can grant them, which is what such a Task has been waiting for."""
+    return yielded_draft(cfg, state, issue)[0]
+
+
+def stage_note(cfg, state, action, grant):
+    """What the brief of a lead's own refinement turn says when the turn before it ended with a yielded seat and
+    left a draft that needs more scope. The draft is put in the grant, so the work is not done a second time."""
+    try:
+        files, text = yielded_draft(cfg, state, action.get("issue")) if action.get("stage") == "refinement" else ([], "")
+        if not files:
+            return ""
+        kept = Path(grant) / "yielded-draft.md"
+        kept.write_text(text)
+        kept.chmod(0o444)
+    except (OSError, KeyError, TypeError, ValueError):
+        return ""
+    return ("\nThe lead before you drafted this plan and lost its seat before the draft was taken: read it in "
+            "/run/process-grant/yielded-draft.md and start from it." + scope_note(cfg, state, action["issue"], files))
+
+
+def yielded_draft(cfg, state, issue):
+    """(files beyond the recorded scope decision, draft text) of the newest such draft, or ([], "")."""
     import json
     from .dispatch import Refused
     from .plans import extract_scope
@@ -162,7 +184,7 @@ def draft_scope(cfg, state, issue):
     from .worker_receipts import action_area
     task = successor_task(state, issue)
     if not task or not cfg or "checkoutRoot" not in cfg:
-        return []
+        return [], ""
     decided = set(task["scopeDecisions"][task["scopeDecision"]]["resources"]["files"])
     for key in reversed(state.get("stages", {}).get(f"{issue}/refinement", [])):
         row = state["actions"].get(key) or {}
@@ -183,8 +205,8 @@ def draft_scope(cfg, state, issue):
             except (OSError, ValueError, KeyError, TypeError, Refused):
                 continue
             if gap:
-                return gap
-    return []
+                return gap, json.loads(raw)["text"]
+    return [], ""
 
 
 def wrote_since(area):
@@ -324,6 +346,9 @@ def place_note(record):
     return f"; {rows[-1]['reason']} (yielded {len(rows)} time{'s' if len(rows) != 1 else ''})"
 
 
+OWN_TURN = re.compile(r"\byour \w[\w-]* assignment [a-f0-9]+ is ready in this session")
+
+
 def brief_note(state, issue, cfg=None):
     """What a new lead is told when the lead before it yielded the seat."""
     rows = record_of(state, issue).get("seatYields") or []
@@ -332,11 +357,11 @@ def brief_note(state, issue, cfg=None):
     return _brief(rows) + scope_note(cfg, state, issue)
 
 
-def scope_note(cfg, state, issue):
+def scope_note(cfg, state, issue, files=None):
     """The scope the last lead's draft needed and the command that admits it, so the new lead does not draft the
     same plan into the same refusal."""
     try:
-        files = draft_scope(cfg, state, issue)
+        files = draft_scope(cfg, state, issue) if files is None else files
     except (OSError, KeyError, TypeError, ValueError):
         files = []
     if not files:
@@ -352,8 +377,13 @@ def _brief(rows):
         return ("\nThe lead before you was stood down because nothing moved this Task while the process held its next "
                 f"step: {rows[-1]['reason'].split(': ', 1)[-1]}. Run process-director resume and take the step it names "
                 "now, if it names one.")
+    step = rows[-1]["reason"].split(": ", 1)[-1]
+    if OWN_TURN.search(step):
+        # Its own assignment ended with its seat: the new lead is not sent to read an assignment that is gone.
+        step = ("an assignment of its own, which ended with its seat and is not yours; the step process-director "
+                "resume names gives you a new one")
     return ("\nThe lead before you was stood down because it left this Task's owed step undone for "
-            f"{IDLE_AFTER // 60} minutes. The step was: {rows[-1]['reason'].split(': ', 1)[-1]}. Run process-director resume "
+            f"{IDLE_AFTER // 60} minutes. The step was: {step}. Run process-director resume "
             "and take the step it names now. If the same step is left undone again, the Task goes to the Governor.")
 
 

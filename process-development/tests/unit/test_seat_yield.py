@@ -295,6 +295,21 @@ class ProcessWaitTests(unittest.TestCase):
         self.assertIn("needs infra/modules/compute/outputs.tf beyond its recorded scope decision", own["reason"])
         packet = stop_rulings.case(dict(project="r"), state, 7, task, own, words=lambda *a: "{}", load=lambda action: {})
         self.assertEqual(packet["options"][0], stop_rulings.GRANT_SCOPE)
+        # The next own turn is briefed with the draft and the command, and the next lead is not sent to the ended turn.
+        task.update(stage="plan")
+        task["seatYields"][-1]["reason"] = seat_yield.reason("your refinement assignment bbbbbbbbbbbb is ready in this session: read x", 900)
+        grant = Path(root.name) / "grant"
+        grant.mkdir()
+        with patch("kit.runtime.plans.extract_scope", return_value=["infra/modules/compute/outputs.tf"]):
+            note = seat_yield.stage_note(cfg, state, dict(issue=7, stage="refinement"), grant)
+            told = seat_yield.brief_note(state, 7, cfg)
+        self.assertEqual((grant / "yielded-draft.md").read_text(), "plan")
+        self.assertIn("/run/process-grant/yielded-draft.md", note)
+        self.assertIn("process-director amend-plan-scope 7 --add infra/modules/compute/outputs.tf --reason", note)
+        self.assertIn("amend-plan-scope 7 --add infra/modules/compute/outputs.tf", told)
+        self.assertNotIn("bbbbbbbbbbbb", told)
+        self.assertIn("ended with its seat and is not yours", told)
+        self.assertEqual(seat_yield.stage_note(cfg, state, dict(issue=7, stage="completion"), grant), "")
 
     def test_a_lead_that_is_refused_its_seat_is_logged_once_until_the_answer_changes(self):
         import contextlib
