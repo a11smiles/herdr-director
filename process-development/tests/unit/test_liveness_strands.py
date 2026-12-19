@@ -45,9 +45,9 @@ class RequirementReviewOfANewWrittenState(unittest.TestCase):
                       assessment=self.report(digest), context=dict(earlier, digest=digest))
         self.said = []
 
-    def report(self, digest):
+    def report(self, digest, **more):
         return save_bytes(self.archive, canonical(dict(
-            digest=digest, questions=[], gaps=[], outcomes=[dict(issue=n, results=["Return the result."]) for n in (32, 601, 619)],
+            more, digest=digest, questions=[], gaps=[], outcomes=[dict(issue=n, results=["Return the result."]) for n in (32, 601, 619)],
             criteria=[dict(criterion=1, expected="The result is returned.", implementation=[dict(task=601, criterion=1)],
                            verification=[dict(task=619, criterion=1)], existing=dict(implementation=[], verification=[]))])))
 
@@ -102,6 +102,33 @@ class RequirementReviewOfANewWrittenState(unittest.TestCase):
         self.context["tasks"][0]["ownerComments"].append(dict(id=3, body="Use the recorded value instead."))
         results, again = self.passes(1)
         self.assertEqual(([found["next"] for found in results], len(again)), (["await-requirement-review"], 1))
+
+    def test_a_reviewed_prerequisite_stands_when_its_producer_is_delivered_and_its_edge_closes_with_it(self):
+        # As it stood for #601: the review named #157's need of #602, #602 was delivered and its edge went with it.
+        (self.root / "read.py").write_text('load("paths.json")\n')
+        git = lambda *args: subprocess.run(["git", "-C", self.root, "-c", "user.name=F", "-c", "user.email=f@example.invalid",
+                                            *args], check=True, capture_output=True, text=True).stdout.strip()
+        git("add", "read.py")
+        git("commit", "-qm", "source")
+        edge = dict(repository="r", number=619, rule="same-parent-peer", state="open")
+        self.context["tasks"][0]["dependencies"] = [edge]
+        proof = dict(consumer=601, producer=619, needs="Implement.", delivers="Implement.", input="paths.json",
+                     source=dict(path="read.py", blob=git("rev-parse", "HEAD:read.py"), quote='load("paths.json")'))
+        digest = self.observe()["digest"]
+        self.seed("a6", digest, 6, assessment=self.report(digest, prerequisites=[proof]))
+        results, sent = self.passes()
+        self.assertEqual(([found["next"] for found in results], sent), (["ready"] * 3, []))
+        self.context["tasks"][0]["dependencies"] = []
+        self.context["tasks"][1]["state"] = "closed"
+        self.context["delivered"] = [619]
+        results, sent = self.passes()
+        self.assertEqual(([found["next"] for found in results], [found["gaps"] for found in results], sent),
+                         (["ready"] * 3, [[]] * 3, []))
+        # An edge that goes while its producer is still to be delivered was removed by a person: that is reviewed.
+        self.context["tasks"][1]["state"] = "open"
+        self.context["delivered"] = []
+        results, sent = self.passes(1)
+        self.assertEqual(([found["next"] for found in results], len(sent)), (["await-requirement-review"], 1))
 
     def test_five_reviews_of_the_present_text_without_a_verdict_end_them_and_ask_the_owner_once(self):
         digest = self.observe()["digest"]
