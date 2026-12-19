@@ -91,11 +91,21 @@ def attended(row):
     return row.get("status") == "acknowledged" and row.get("stage") in ATTENDED
 
 
+def file_wait(state, lead):
+    """The wait of a seat whose dispatch is in the file queue, or None. The process sends that dispatch itself when
+    the files are free, so the step is nobody's meanwhile: the seat is never taken for it as an idle lead's."""
+    from .admission import file_waits
+    wait = next((row for number, row in file_waits(state) if number == lead["issue"]), None)
+    return wait and dict(kind="files", bound=HELD_AFTER, ends=[], step="its dispatch waits for files another Task is editing: "
+                         f"{' '.join(str(wait.get('reason') or '').split())[:200]}; the release of those files ends the wait")
+
+
 def process_wait(channel, state, lead):
     """Why nobody owes this seat a step although no worker is at a turn, as dict(step, kind, bound, ends), or None
     while the wait has a bound of its own.
 
-    kind "held": the process holds the next move, and what ends the wait is named in the step. kind "process": the
+    kind "held": the process holds the next move, and what ends the wait is named in the step. kind "files": the
+    dispatch is in the file queue; no ruling frees files, so it never goes to the Governor. kind "process": the
     Task is at a stage the process carries, which needs no team. kind "owed": the step would be the lead's, and the
     process refuses it."""
     from .issue_team import PROCESS_HELD, team_status
@@ -118,18 +128,23 @@ def process_wait(channel, state, lead):
             why = " ".join(str(step.get("reason") or "").split())
             return dict(kind="held", bound=HELD_AFTER, ends=[], step=f"{named}{': ' + why if why else ''}; the process holds "
                         "this step and a change of the Task's state ends the wait")
-        from .admission import file_waits
-        wait = next((row for number, row in file_waits(state) if number == issue), None)
+        wait = file_wait(state, lead)
         if wait:
-            return dict(kind="held", bound=HELD_AFTER, ends=[], step="its dispatch waits for files another Task is editing: "
-                        f"{' '.join(str(wait.get('reason') or '').split())[:200]}; the release of those files ends the wait")
+            return wait
         if step:
             # A launch the process delays after failed launches: the delay is its bound.
             return None
         stage = status.get("stage")
         if status.get("role") and stage in channel.cfg.get("targets", {}):
-            from .director_channel import dispatch_refusal
-            refused = dispatch_refusal(channel, state, issue, stage)
+            from .admission import FilesHeld
+            from .director_channel import dispatch_error
+            error = dispatch_error(channel, state, issue, stage)
+            refused = error and (" ".join(str(error).split()) or type(error).__name__)
+            if isinstance(error, FilesHeld):
+                # Files another Task edits: the dispatch joins the file queue and the process sends it when they are free.
+                return dict(kind="files", bound=HELD_AFTER, ends=[], queue=(status["role"], error),
+                            step=f"its {stage} dispatch waits for files another Task is editing: {refused[:200]}; the "
+                                 "release of those files ends the wait")
             return refused and dict(kind="owed", bound=IDLE_AFTER, ends=[], step=f"dispatching {stage} is refused: {refused}")
         error = " ".join(str(record_of(state, issue).get("publicationError") or "").split())[:200]
         return dict(kind="process", bound=HELD_AFTER, ends=[],
@@ -297,10 +312,13 @@ def give_up(state, lead, step, now, *, kind="owed", bound=IDLE_AFTER, ends=(), c
     before = record.get("seatYields") or []
     # The same state twice is the cycle, whatever words the step has: a new turn of the same stage reads differently.
     again = bool(before) and before[-1].get("mark") == marked
-    scope = draft_scope(cfg, state, issue) if again and kind not in ("process", "defect") else []
+    scope = draft_scope(cfg, state, issue) if again and kind not in ("process", "defect", "files") else []
     end_turns(state, lead, now, ends)
-    record["seatYields"] = [*before[-4:], dict(at=now, step=key, mark=marked, lead=lead["id"], kind=kind, reason=reason(step, bound))]
-    if kind == "defect" or (again and kind != "process"):
+    row = dict(at=now, step=key, mark=marked, lead=lead["id"], kind=kind, reason=reason(step, bound))
+    if kind == "files":
+        row["blockers"] = sorted({int(number) for number in re.findall(r"task #(\d+)", str(step))})
+    record["seatYields"] = [*before[-4:], row]
+    if kind == "defect" or (again and kind not in ("process", "files")):
         stop(state, issue, record, step, now, scope=scope, defect=kind == "defect")
         lead.update(status="settled", disposition="owner-decision", settledAt=now)
         return "stopped"
@@ -349,6 +367,12 @@ def resting(state, issue, now):
     if not since or record.get("slotWait") != since:
         return False
     last = (record.get("seatYields") or [{}])[-1]
+    if last.get("kind") == "files":
+        # It waits for files: a new lead has nothing to send until a Task that holds them lets go. A refusal that
+        # names no Task is not seated for again and again: it rests until the Task's own state changes.
+        if last.get("blockers"):
+            return any(holds_files(state, number) for number in last["blockers"])
+        return mark(state, issue) == last.get("mark")
     if last.get("kind") in ("held", "process"):
         # The process held the next move: a new lead has nothing to do until the Task's state changes. A stage the
         # process carries needs no team at all; any other such wait is looked at again by a lead after a while.
@@ -358,6 +382,17 @@ def resting(state, issue, now):
             return mark(state, issue) == last.get("mark") or stage in PROCESS_STAGES or stage.startswith("adjudicate")
         return mark(state, issue) == last.get("mark") and now - since < HELD_REST
     return now - since < REST
+
+
+def holds_files(state, number):
+    """Whether this Task still edits: it is neither landed nor released (admission.releases), or a repair of its
+    pull request is out."""
+    from .admission import releases
+    task = state.get("tasks", {}).get(str(number))
+    if task and str(number) not in state.get("landedTasks", {}) and not releases(task):
+        return True
+    return any(row.get("repairPr") and row.get("status") != "settled" and row.get("issue") == number
+               for row in state.get("actions", {}).values())
 
 
 def yields(record):
@@ -399,7 +434,7 @@ def scope_note(cfg, state, issue, files=None):
 
 
 def _brief(rows):
-    if rows[-1].get("kind") in ("held", "process"):
+    if rows[-1].get("kind") in ("held", "process", "files"):
         return ("\nThe lead before you was stood down because nothing moved this Task while the process held its next "
                 f"step: {rows[-1]['reason'].split(': ', 1)[-1]}. Run process-director resume and take the step it names "
                 "now, if it names one.")
@@ -432,8 +467,15 @@ def yield_idle_seat(channel, area, state, lead, *, clock=time.time, observe=None
     if failure:
         found = failed_check(channel, state, lead, failure)
     else:
-        found = dict(kind="owed", bound=IDLE_AFTER, ends=None, step=step) if step else process_wait(channel, state, lead)
+        found = file_wait(state, lead) if step else None
+        found = found or (dict(kind="owed", bound=IDLE_AFTER, ends=None, step=step) if step else process_wait(channel, state, lead))
     if not found:
+        return False
+    if found.get("queue"):
+        # The refusal is put in the file queue, as a lead's own refused dispatch is: the process sends it from there.
+        from .issue_team import queue_file_wait
+        role, held = found["queue"]
+        queue_file_wait(channel, lead, dict(operation="dispatch-role", issue=lead["issue"], role=role), held, clock=clock)
         return False
     step, how = found["step"], dict(bound=found["bound"], ends=found["ends"] or None if found["kind"] == "owed" else found["ends"])
     if observe is None:

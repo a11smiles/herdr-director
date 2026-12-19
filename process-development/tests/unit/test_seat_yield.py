@@ -127,6 +127,39 @@ class SeatYieldTests(unittest.TestCase):
         state["actions"]["w"] = dict(id="w", issue=7, stage="development", status="acknowledged", epoch=1)
         self.assertIsNone(seat_yield.failed_check(self.channel, state, lead, "KeyError at x.py:1"))
 
+    def test_a_dispatch_refused_for_files_joins_the_file_queue_and_never_goes_to_the_governor(self):
+        from kit.runtime.admission import FilesHeld
+        state = self.store.read()[1]
+        lead = state["actions"]["lead"]
+        state["tasks"]["8"] = dict(stage="development")
+        held = FilesHeld("write scope overlaps task #8", ["a.py"])
+        queued = []
+        run = lambda live, now: seat_yield.yield_idle_seat(self.channel, self.area, live, live["actions"]["lead"], clock=lambda: now,
+                                                           observe=lambda *a: IDLE, close=lambda *a: None, waiting=lambda area: False)
+        wait = dict(kind="files", bound=seat_yield.HELD_AFTER, ends=[], queue=("developer", held), step="its development dispatch waits")
+        with patch.object(seat_yield, "idle_step", return_value=None), patch.object(seat_yield, "process_wait", return_value=wait), \
+                patch.object(issue_team, "queue_file_wait", side_effect=lambda channel, lead, packet, error, **more: queued.append(packet["role"])):
+            self.assertFalse(run(state, NOW + 5000))
+        self.assertEqual(queued, ["developer"], "the process queues the dispatch itself, as it does a lead's own refusal")
+        # Once queued, the step the lead would owe is nobody's: the seat waits thirty minutes, then rests while #8 edits.
+        state["fileWaits"] = {"7": dict(lead="lead", role="developer", since=NOW, files=["a.py"], reason=str(held))}
+        self.store.state = copy.deepcopy(state)
+        self.assertEqual(seat_yield.file_wait(state, lead)["kind"], "files")
+        with patch.object(seat_yield, "idle_step", return_value=STEP), patch("kit.runtime.herdr.worker_launch_parent", return_value=None):
+            self.assertFalse(run(state, NOW + 500))
+            self.assertTrue(run(state, NOW + 1900))
+        after = self.store.state
+        row = after["tasks"]["7"]["seatYields"][-1]
+        self.assertEqual((row["kind"], row["blockers"], after["tasks"]["7"]["stage"]), ("files", [8], "plan"))
+        self.assertTrue(seat_yield.resting(after, 7, NOW + 90000), "while #8 holds the files")
+        again = copy.deepcopy(after)
+        again["tasks"]["7"]["seatYields"].append(dict(row, at=NOW + 1))
+        self.assertEqual(seat_yield.give_up(again, dict(lead, status="acknowledged"), "its dispatch waits for files: task #8", NOW + 2, kind="files"),
+                         "yielded", "a second such yield is no case for the Governor")
+        after["tasks"]["8"]["stage"] = "complete"
+        self.assertFalse(seat_yield.holds_files(after, 8))
+        self.assertFalse(seat_yield.resting(after, 7, NOW + 90000))
+
     def test_a_second_yield_at_the_same_step_with_nothing_changed_goes_to_the_governor(self):
         def reseat(state, name):
             task = state["tasks"]["7"]
