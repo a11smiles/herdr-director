@@ -447,3 +447,55 @@ class DefaultBranchMovedUnderAPassedSecurityReview(unittest.TestCase):
             sweep.next_at = 0
             self.assertEqual(run(), [(17, "valid")])
         self.assertEqual(repaired, [17])
+
+
+import test_promotion_steps
+
+
+class MemberMetadataRefusedAtPromotion(test_promotion_steps.StepCase):
+    """A train whose member's block was refused prepared itself afresh every pass, for as long as the member stayed
+    Ready, with nobody owning the block."""
+    STALE = "#9's pr-metadata block is stale at x: missing agent a"
+    OWED = "assessments.risk.level R3 needs a completed security review; securityReview is not-performed"
+    BROKEN = "the pr-metadata block isn't JSON"
+
+    def blocked(self, reason):
+        return dict(next="repair-included-metadata", invalidMetadata=[9], included=[dict(pr=9, head="9"*40)],
+                    blockedMembers=[dict(pr=9, head="9"*40, issue=1, reasons=[reason])])
+
+    def passes(self, reason, count):
+        from kit.runtime import metadata_owners
+        metadata_owners.SAID.clear()
+        rewritten, previous, seen = [], {}, []
+        for _ in range(count):
+            previous = metadata_owners.settle({}, {}, {}, self.blocked(reason), previous,
+                                              repair=lambda cfg, state, binding, member, fence: rewritten.append(member["pr"]) or "invalid")
+            seen.append(previous["next"])
+        return seen, rewritten, previous
+
+    def test_each_refusal_has_an_owner_and_the_member_leaves_the_train_in_bounded_passes(self):
+        import io
+        from contextlib import redirect_stderr
+        said = io.StringIO()
+        with redirect_stderr(said):
+            # the process's own: rewritten on each pass it waits, dropped at the third
+            seen, rewritten, last = self.passes(self.STALE, 3)
+            self.assertEqual((seen, rewritten), (["repair-included-metadata"]*2+["drop-failed-member-checks"], [9, 9]))
+            self.assertEqual({key: last["failedMembers"]["9"][key] for key in ("pr", "issue", "head")}, dict(pr=9, issue=1, head="9"*40))
+            self.assertIn("the process did not repair this in 3 passes", last["failedMembers"]["9"]["message"])
+            self.assertEqual(said.getvalue().count("Train member PR #9 metadata refused"), 1)   # said once
+            # a role's: waited for, never rewritten, dropped at the third
+            seen, rewritten, last = self.passes(self.OWED, 3)
+            self.assertEqual((seen, rewritten), (["repair-included-metadata"]*2+["drop-failed-member-checks"], []))
+            self.assertIn("its security review did not come in 3 passes", last["failedMembers"]["9"]["message"])
+            # nobody's: dropped at once with the reason
+            seen, rewritten, last = self.passes(self.BROKEN, 1)
+            self.assertEqual((seen, rewritten), (["drop-failed-member-checks"], []))
+            self.assertIn("neither the process nor a role repairs this): "+self.BROKEN, last["failedMembers"]["9"]["message"])
+            # the promotion runs the drop in the pass that decides it
+            ran = []
+            run = self.run_for(prepare=unittest.mock.Mock(return_value=self.blocked(self.BROKEN)))
+            with unittest.mock.patch.object(self.service, "step_for", return_value=lambda run, candidate: ran.append(candidate["next"]) or True):
+                self.assertTrue(self.service.prepare_train(run))
+        self.assertEqual(ran, ["drop-failed-member-checks"])
+        self.assertEqual(list(run.preparation["failedMembers"]), ["9"])

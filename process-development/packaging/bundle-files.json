@@ -279,6 +279,7 @@
   "runtime/kit_refresh.py",
   "runtime/machine_capacity.py",
   "runtime/metadata_correction.py",
+  "runtime/metadata_owners.py",
   "runtime/migration.py",
   "runtime/migration_completion.py",
   "runtime/requirement_context.py",

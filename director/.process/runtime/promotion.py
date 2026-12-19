@@ -161,7 +161,7 @@ def prepare_open_train(binding, observation, *, record=read_record, metadata=rev
     levels = ("R0","R1","R2","R3")
     if threshold not in levels:
         raise Refused("invalid project principal risk threshold")
-    principal, blocked = [], []
+    principal, blocked, refused = [], [], []
     for change in value["included"]:
         from .pull_review import tolerate_unassessed
         evidence = tolerate_unassessed(metadata(binding,change["pr"],change["head"]))
@@ -169,6 +169,8 @@ def prepare_open_train(binding, observation, *, record=read_record, metadata=rev
             raise Refused("metadata belongs to another included change")
         if not evidence["current"] or not evidence["valid"]:
             blocked.append(change["pr"])
+            from .metadata_owners import reasons
+            refused.append(dict(pr=change["pr"],head=change["head"],issue=change.get("issue"),reasons=reasons(evidence)))
         risk = evidence["evidence"]["risk"]["floor"]
         if risk not in levels:
             raise Refused("included PR has no verified risk floor")
@@ -184,7 +186,8 @@ def prepare_open_train(binding, observation, *, record=read_record, metadata=rev
     if whole:
         principal.append(whole)
     return dict(next="repair-included-metadata" if blocked else "screen-promotion-inventory",included=members,
-                head=train["head"],base=train["base"],rows=rows,principal=principal,invalidMetadata=blocked)
+                head=train["head"],base=train["base"],rows=rows,principal=principal,invalidMetadata=blocked,
+                **(dict(blockedMembers=refused) if blocked else {}))
 
 
 def promotion_screen(binding,branch,included,lock,storage,*,queue=train_inventory,screen=screen_train):
@@ -641,6 +644,13 @@ class PromotionService:
         run.current = run.saved.get("preparation") or {}
         if self.needs_preparation(run):
             run.preparation = run.seam.prepare(run.binding,run.observation)
+            if run.preparation.get("next")=="repair-included-metadata":
+                # Each refused block has an owner, and the train waits on it for a bounded number of passes.
+                from .metadata_owners import settle
+                def fence():
+                    if not self.enabled():
+                        raise Refused("this broker no longer leads the project")
+                run.preparation = settle(self.cfg,run.state,run.binding,run.preparation,run.current,fence=fence)
         candidate = run.preparation or run.current
         step = self.step_for(candidate["next"])
         if not step and candidate["next"] not in self.SETTLED:
