@@ -89,7 +89,7 @@ def request_code_review(binding,pr,*,run=subprocess.run):
 
 
 def complete_existing(binding, issue, pull, storage, fence, *, measure=review_packet, inspect=inspect_pull,
-                      evidence=task_evidence, status=task_status, write=write_status, checkout=review_checkout):
+                      evidence=task_evidence, status=task_status, write=write_status, checkout=review_checkout, ready=None):
     if not eligible(pull):
         raise Refused("existing handoff needs more verified original evidence")
     head, number = pull["head"], pull["pr"]
@@ -137,6 +137,15 @@ def complete_existing(binding, issue, pull, storage, fence, *, measure=review_pa
     if packet.get("ownerReviewDependencies"):
         failed.append("dependencies")
     receipt = save_bytes(storage,canonical(dict(planGate=pull["planGate"],signedQa=proof,packet=packet)))
+    if failed==["draft"]:
+        # Every other gate is met and no role can mark a pull request ready: the process does, and measures again.
+        from .gate_findings import ready_draft
+        result=dict(failed=failed,head=head)
+        fence()
+        if ready_draft(binding,issue,number,head,result,**({"mark":ready} if ready else {})):
+            return dict(next="resolve-existing-pr-gates",pr=number,head=head,failed=failed,evidence=receipt,markedReady=True)
+        return dict(next="resolve-existing-pr-gates",pr=number,head=head,failed=failed,evidence=receipt,
+                    problems=[result.get("draftRefusal")])
     if failed:
         return dict(next="resolve-existing-pr-gates",pr=number,head=head,failed=failed,evidence=receipt)
     with checkout(binding) as trusted:

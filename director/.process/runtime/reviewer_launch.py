@@ -258,7 +258,9 @@ def delegate_existing_qa(channel,issue,*,expected=None):
                     reason=f"PR #{pr} no longer merges with {binding['branch']}: dispatch development to resolve the "
                            "merge the process prepared in "+", ".join(conflict["files"]))
     checks=inspect_pull(binding,pr,head)
-    if not pull["draft"] and not checks["pendingChecks"] and checks["checkRollup"] in {"FAILURE","ERROR"}:
+    # A draft is verified like any head: nothing waits for a mark no role can set. The process marks the pull request
+    # ready for review once its completion measures every other gate as met (gate_findings.ready_draft).
+    if not checks["pendingChecks"] and checks["checkRollup"] in {"FAILURE","ERROR"}:
         # QA never starts on a head whose hosted checks failed. A test that failed outside the diff is run again, or
         # the PR waits on the debt Task that owns it; any other failure the developer corrects first.
         from .review_repair import outside_ci_failure
@@ -267,7 +269,7 @@ def delegate_existing_qa(channel,issue,*,expected=None):
             return settled
         return dict(next="correct-existing-pr-ci",**identity,checks=checks["checkRollup"],
                     role=cfg["targets"].get("development",{}).get("role"))
-    if pull["draft"] or checks["checkRollup"]!="SUCCESS" or checks["pendingChecks"]:
+    if checks["checkRollup"]!="SUCCESS" or checks["pendingChecks"]:
         return dict(next="await-existing-pr-ci",**identity,checks=checks["checkRollup"],draft=pull["draft"])
     spec=cfg["targets"]["qa"]
     brief=(f"Independently verify Task #{issue} on PR #{pr} at commit {head}. "

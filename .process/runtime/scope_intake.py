@@ -657,7 +657,7 @@ def settle_scan(ctx):
 
 def needs_qa_dispatch(state,issue,inventory):
     delivery=inventory.get("delivery",{})
-    if (not inventory.get("pr") or delivery.get("checks")!="SUCCESS" or delivery.get("draft")
+    if (not inventory.get("pr") or delivery.get("checks")!="SUCCESS"
             or not (delivery.get("missingQa") or delivery.get("qaWithoutExactHead"))):
         return False
     history=state["stages"].get(f"{issue}/qa",[])

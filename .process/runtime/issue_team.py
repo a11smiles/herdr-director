@@ -577,7 +577,7 @@ def ci_wakeup(channel,area):
         pr=inspect_pull(project_binding(channel.cfg["worktree"]),wait["pr"],wait["head"])
     except ReviewTargetChanged:
         return wait["nonce"]
-    if not pr["draft"] and pr["checkRollup"] in {"SUCCESS","FAILURE","ERROR"} and not pr["pendingChecks"]:
+    if pr["checkRollup"] in {"SUCCESS","FAILURE","ERROR"} and not pr["pendingChecks"]:
         return wait["nonce"]
 
 
