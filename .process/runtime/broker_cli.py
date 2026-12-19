@@ -320,6 +320,10 @@ def destination(config,store,stage):
                           +" Change the code so the finding's expected result holds, and commit it.")
             elif "measurement" not in action and "gateEvidence" not in action:
                 brief += DISPUTE_CORRECTION
+        if action.get("carriedWork"):
+            from .scope_amendment import work_brief
+            said,correction=work_brief(config,action,correction)
+            brief+=said
         if action.get("planReturn"):
             from .operational import draft_brief
             said,returned=draft_brief(config,action)

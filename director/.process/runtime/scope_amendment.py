@@ -55,6 +55,83 @@ def asked_files(cfg, state, action, *, read=None):
     return refused_files(action)
 
 
+WORK_SIZE = 1024 * 1024
+WORK_COMMITS = 50
+
+
+def start_of(task, handoff):
+    """The commit this turn started on: the head it was given, else the revision the Task was started from."""
+    return handoff.get("inputHead") or ((task.get("launchAdmission") or {}).get("source") or {}).get("revision")
+
+
+def keep_work(cfg, state, handoff, *, run=subprocess.run):
+    """Keep the commits a refused turn made on top of its start, as a patch in the Task's evidence archive: the turn
+    is ended for a plan scope decision and what it had already corrected is not lost with it. Returns
+    dict(turn, base, head, patch, commits), or None when the turn committed nothing or its checkout cannot be read.
+    The worker's repository is only fetched from, into a private one: no command runs inside it."""
+    import tempfile
+    from pathlib import Path
+    from .plans import save_bytes
+    from .worker_receipts import action_area
+    task = state.get("tasks", {}).get(str(handoff.get("issue"))) or {}
+    base = start_of(task, handoff)
+    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_TERMINAL_PROMPT="0")
+    try:
+        checkout = action_area(cfg, handoff["id"]) / "checkout"
+        if not base or not (checkout / ".git").exists():
+            return None
+        with tempfile.TemporaryDirectory() as private:
+            def git(*args, text=True):
+                done = run(["git", "--no-replace-objects", "-c", "core.hooksPath=/dev/null", "-c", "protocol.file.allow=always",
+                            "-C", private, *args], env=env, capture_output=True, text=text, timeout=120)
+                if done.returncode:
+                    raise ValueError(args[0])
+                return done.stdout
+            git("init", "--template=", "--bare", "--object-format=" + ("sha1" if len(base) == 40 else "sha256"), ".")
+            git("fetch", "--no-tags", "--update-shallow", checkout.resolve(strict=True).as_uri(), "HEAD")
+            head = git("rev-parse", "FETCH_HEAD").strip()
+            if head == base:
+                return None
+            git("merge-base", "--is-ancestor", base, head)
+            commits = [line for line in git("log", "--reverse", "--format=%h %s", f"{base}..{head}").splitlines() if line]
+            patch = git("format-patch", "--stdout", "--no-ext-diff", "--no-textconv", "--binary", f"{base}..{head}", text=False)
+        if not commits or len(commits) > WORK_COMMITS or len(patch) > WORK_SIZE:
+            return None
+        digest = save_bytes(Path(cfg["witness"]).with_suffix(".pr-evidence"), patch)
+        return dict(turn=handoff["id"], base=base, head=head, patch=digest, commits=[line[:200] for line in commits])
+    except (OSError, KeyError, TypeError, ValueError, Refused, subprocess.SubprocessError):
+        return None
+
+
+def carried_work(task, start):
+    """The kept commits of an ended turn that the next development turn starts with: those made on the commit it
+    starts on, or None."""
+    work = task.get("carriedWork") or {}
+    start = start or ((task.get("launchAdmission") or {}).get("source") or {}).get("revision")
+    return dict(work) if work.get("patch") and work.get("base") == start else None
+
+
+def work_brief(cfg, action, correction, *, read=None):
+    """What the developer is told about the commits kept from the turn before it, and its correction packet with
+    them: (text, packet)."""
+    from pathlib import Path
+    from .plans import read_plan
+    work = action["carriedWork"]
+    try:
+        patch = (read or read_plan)(Path(cfg["witness"]).with_suffix(".pr-evidence"), work["patch"]).decode()
+    except (OSError, KeyError, ValueError, Refused):
+        return "", correction
+    packet = dict(correction) if isinstance(correction, dict) else dict(finding=correction) if correction else {}
+    packet["carriedWork"] = dict(base=work["base"], head=work["head"], commits=work["commits"], patch=patch)
+    return ("\nThe developer before you made " + str(len(work["commits"])) + " commit(s) on " + work["base"][:12]
+            + " before its turn was ended for a plan scope decision: " + "; ".join(work["commits"]) + ". They are kept as "
+            "a patch under carriedWork.patch in /run/process-grant/correction.json. Write that text to a file and apply "
+            "it with git am before anything else, so your head carries those commits; what their messages say was "
+            "corrected or answered there (review comments included) is done and is not redone. Then continue with "
+            "what is still owed."), packet
+
+
 def undecided(state, handoff):
     """Whether the lead this plan scope decision was routed to gave up its seat with the decision unmade."""
     lead = state.get("actions", {}).get(state.get("issueTeams", {}).get(str(handoff["issue"]))) or {}
@@ -76,6 +153,9 @@ def park_handoff(cfg, state, handoff, now, *, read=None):
                 finding=found.get("finding") or "", reason=found.get("reason") or "")
     reason = (f"the correction of the development worker {handoff['id'][:12]} needs {', '.join(files)} beyond the approved "
               "plan scope; its lead was told the command that admits them and did not decide")
+    work = keep_work(cfg, state, handoff) if cfg else None
+    if work:
+        task["carriedWork"] = work
     end_handoff(state, handoff, now)
     own = dict(task_stop(state, issue, task, dict(stage="development", resume="development", receipt=handoff["id"],
                                                     reason=reason), now), noticed=True, scope=list(files), scopeHandoff=kept)
@@ -193,9 +273,13 @@ def amend(channel, state, lead, decision, *, clock=time.time, close=None):
             raise Refused("no handoff of this Task waits on a plan scope decision")
         request = successor_request(live, channel.cfg, issue, handoff, decision, lead, broker.read_plan_text, clock=clock)
         now = int(clock())
+        # What the refused turn had already committed goes to the successor's developer.
+        work = keep_work(channel.cfg, live, handoff)
         end_handoff(live, handoff, now)
         result, _ = broker.decide_successor(live, request)
         task = live["tasks"][str(issue)]
+        if work:
+            task["carriedWork"] = work
         task.setdefault("scopeAmendments", []).append(
             dict(decision=result["decision"], files=list(decision["add"]), handoff=handoff["id"], head=handoff.get("head"),
                  lead=lead["id"], at=now))

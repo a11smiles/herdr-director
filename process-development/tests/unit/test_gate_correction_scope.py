@@ -87,6 +87,8 @@ class RefusalTests(unittest.TestCase):
         send.assert_called_once()
         self.assertIn("The process refused your handoff: developer changes exceed the approved plan scope", send.call_args.args[1])
         action = store.state["actions"][ACTION]
+        # stamped when it is recorded: its lead's idle time counts from there (seat_yield.last_change)
+        self.assertEqual(type(action["receiptRefusal"].pop("at")), int)
         self.assertEqual(action["receiptRefusal"], dict(reason=text[len("Refused "):], count=3))
         # the lead is told while the worker's action is still open; a scope refusal is the architect's decision
         store.state.update(tasks={"160": dict(stage="development", active=ACTION)}, issueTeams={"160": "lead"})
