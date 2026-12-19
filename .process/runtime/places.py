@@ -108,6 +108,12 @@ def ready_place(state,issue,pr,head):
     return "none","Ready, and the %s train build neither took it nor recorded why it was left out"%clock,None
 
 
+def held_note(own):
+    """What a defect hold adds to its place: it holds no seat, and what makes the process look at it again."""
+    return ("; held as a process defect with no team seat, examined again when the kit release or the Task's state changes"
+            if own.get("defect") else "")
+
+
 def task_place(state,issue,*,cap=None,seated=None):
     """(place, detail, position) of one Task's open pull request, or ("none", why, None)."""
     from .director import teamed_issues
@@ -126,7 +132,7 @@ def task_place(state,issue,*,cap=None,seated=None):
         own=task.get("ownerDecision") or {}
         if stage=="owner-decision" or (own and parked(task)):
             if own.get("governor") or own.get("process"):
-                return "parked","waits for the process, not the owner: "+str(own.get("reason")),None
+                return "parked","waits for the process, not the owner: "+str(own.get("reason"))+held_note(own),None
             return "parked","waits for the owner: "+str(own.get("reason") or own.get("question") or "an owner decision"),None
         if released and issue in waiting:
             return "queued","released and waits for a free team slot"+place_note(task),waiting.index(issue)+1
@@ -145,7 +151,7 @@ def task_place(state,issue,*,cap=None,seated=None):
         own=entry.get("ownerDecision") or {}
         if parked(entry):
             if own.get("governor"):
-                return "parked","waits for the process, not the owner: "+str(own.get("reason")),None
+                return "parked","waits for the process, not the owner: "+str(own.get("reason"))+held_note(own),None
             return "parked","waits for the owner: "+str(own.get("reason") or "an owner decision"),None
         if released and issue in waiting:
             return "queued","resumed and waits for a free team slot"+place_note(entry),waiting.index(issue)+1

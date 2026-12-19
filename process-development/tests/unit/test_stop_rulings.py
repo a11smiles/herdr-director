@@ -357,6 +357,65 @@ class GrantedTurnTests(unittest.TestCase):
         self.assertNotIn("defect", again)
 
 
+class DefectHoldTests(unittest.TestCase):
+    def test_an_outage_of_the_governor_is_no_case_and_uses_none_of_its_turns(self):
+        from kit.runtime.dispatch import turns_used
+        cfg, store = harness(self, stopped_task())
+
+        def down(case):
+            raise OSError("provider unreachable")
+        now = 20
+        for _ in range(stop_rulings.CASES + 2):
+            now += stop_rulings.RETRY
+            with patch("builtins.print"):
+                stop_rulings.rule(cfg, store, Mock(), evaluate=down, clock=lambda: now)
+        task = store.state["tasks"]["7"]
+        rows = task["governorRulings"]
+        self.assertEqual((len(rows), {row.get("outage") for row in rows}, {row["reason"] for row in rows}),
+                         (stop_rulings.CASES + 2, {True}, {stop_rulings.OUTAGE}))
+        self.assertNotIn("defect", task["ownerDecision"])
+        self.assertFalse(stop_rulings.spent(task, "stop/task/c1/"))
+        self.assertEqual(turns_used(store.state, "7/governor"), 0)
+        seen = ruled(cfg, store, RESUME_TURNS, now=now + stop_rulings.RETRY)
+        self.assertEqual(len(seen), 1, "once the provider answers, the stop is ruled on")
+        self.assertNotEqual(store.state["tasks"]["7"]["stage"], "owner-decision")
+
+    def test_a_defect_hold_is_examined_again_when_the_kit_release_or_the_tasks_state_changes(self):
+        from kit.runtime import kit_refresh, places
+        cfg, store = harness(self, stopped_task())
+        with patch.object(kit_refresh, "manifest", return_value=("kit1", {})):
+            self.assertEqual(len(ruled(cfg, store, HOLD)), 1)
+            own = store.state["tasks"]["7"]["ownerDecision"]
+            self.assertEqual((own["defect"], own["examined"]["kit"]), (True, "kit1"))
+            self.assertEqual(places.held_note(own), "; held as a process defect with no team seat, examined again when the kit "
+                                                    "release or the Task's state changes")
+            self.assertEqual(places.held_note(dict(governor="stop")), "")
+            self.assertEqual(ruled(cfg, store, RESUME_TURNS, now=9000), [], "nothing changed: the hold stands")
+        with patch.object(kit_refresh, "manifest", return_value=("kit2", {})):
+            seen = ruled(cfg, store, HOLD, now=9100)
+            own = store.state["tasks"]["7"]["ownerDecision"]
+            self.assertEqual((len(seen), own["defect"], own["examined"]["kit"]), (1, True, "kit2"))
+            self.assertNotEqual(seen[0]["action"].rsplit("/", 1)[0], "stop/task/c1", "the stop is asked under a new name, within fresh bounds")
+            self.assertEqual(ruled(cfg, store, RESUME_TURNS, now=9200), [])
+            state = store.state
+            state["actions"]["more"] = dict(id="more", issue=7, stage="development", status="settled", disposition="approved", epoch=1)
+            store.state = state
+            self.assertEqual(len(ruled(cfg, store, RESUME_TURNS, now=9300)), 1, "a changed state is examined as well")
+            self.assertNotEqual(store.state["tasks"]["7"]["stage"], "owner-decision")
+        with self.subTest("an existing pull request held as a defect is examined again the same way"):
+            cfg, store = referred_pr(self)
+            with patch.object(kit_refresh, "manifest", return_value=("kit1", {})):
+                ruled(cfg, store, HOLD)
+                own = store.state["migrationInventory"]["7"]["ownerDecision"]
+                self.assertEqual((own["defect"], own["examined"]["kit"]), (True, "kit1"))
+                self.assertEqual(ruled(cfg, store, RESUME_TURNS, now=9000), [])
+            with patch.object(kit_refresh, "manifest", return_value=("kit2", {})):
+                seen = ruled(cfg, store, RESUME_TURNS, now=9100)
+                self.assertEqual(len(seen), 1)
+                self.assertNotIn(HEAD, seen[0]["action"])
+                self.assertNotIn("ownerDecision", store.state["migrationInventory"]["7"])
+
+
 class EvidenceTests(unittest.TestCase):
     def test_the_referred_comment_is_found_by_its_number_or_as_the_only_one_and_closed_with_the_ruling(self):
         cfg, store = referred_pr(self)

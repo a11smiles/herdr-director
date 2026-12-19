@@ -75,11 +75,18 @@ def unstarted(action):
                 and action.get("transport")=="exec-refused" and not action.get("terminal"))
 
 
+def uncounted(action):
+    """A turn that is a turn nowhere: a launch that never started, or a Governor case whose provider did not answer.
+    An outage of the Governor's provider uses up none of the Governor's turns."""
+    return unstarted(action) or bool(action and action.get("stage")=="governor" and action.get("status")=="settled"
+                                     and action.get("failure")=="governor-invocation")
+
+
 def turns_used(state,stage_key):
     """How many turns a stage has had: its recorded actions that reached a worker. This is the one count every
     reader of a stage's budget uses, so a launch that never started is a turn nowhere."""
     actions=state.get("actions",{})
-    return sum(1 for key in state.get("stages",{}).get(stage_key,[]) if not unstarted(actions.get(key)))
+    return sum(1 for key in state.get("stages",{}).get(stage_key,[]) if not uncounted(actions.get(key)))
 
 
 def launch_wait(state,history,now):
@@ -448,7 +455,7 @@ def reserve(state, issue, stage, cause, epoch, *, approved_correction=False, new
     # Each incidental finding has its own turns: a Task that reports many findings never closes filing for the rest.
     used=[key for key in history if state["actions"][key]["cause"]==cause] if backlog else history
     # A launch that failed before its worker started is not a turn: it is tried again after a growing wait.
-    used=[key for key in used if not unstarted(state["actions"][key])]
+    used=[key for key in used if not uncounted(state["actions"][key])]
     launch_wait(state,history,time.time())
     # A turn spent on a finding the process later overturned is given back.
     granted = 0 if backlog else owner_turns(state,issue,stage)+refunded_turns(state,issue,stage)
