@@ -31,6 +31,10 @@ HELD_REST = 1800
 # How long an existing pull request that is verified complete keeps its seat: only the hourly delivery review is left,
 # and that review needs no team.
 FINISHED_AFTER = 120
+# How long a seat is kept for a dispatch that waits for files another Task is editing. Nothing is the lead's to do
+# and the process sends the dispatch itself, so the seat goes to the queue at once; the Task keeps its place in line
+# for the files (admission.file_line) and for a seat (director.slot_queue).
+FILES_AFTER = 120
 # Worker stages whose idle turns idle_worker ends: an acknowledged turn of one of them has its own bound.
 ATTENDED = ("plan", "conformance", "qa", "development", "security")
 STAMPS = ("reservedAt", "sendClaimedAt", "acknowledgedAt", "settledAt")
@@ -142,7 +146,8 @@ def file_wait(state, lead):
     the files are free, so the step is nobody's meanwhile: the seat is never taken for it as an idle lead's."""
     from .admission import file_waits
     wait = next((row for number, row in file_waits(state) if number == lead["issue"]), None)
-    return wait and dict(kind="files", bound=HELD_AFTER, ends=[], step="its dispatch waits for files another Task is editing: "
+    return wait and dict(kind="files", bound=FILES_AFTER, ends=[], since=int(wait.get("since") or 0),
+                         step="its dispatch waits for files another Task is editing: "
                          f"{' '.join(str(wait.get('reason') or '').split())[:200]}; the release of those files ends the wait")
 
 
@@ -188,7 +193,7 @@ def process_wait(channel, state, lead):
             refused = error and (" ".join(str(error).split()) or type(error).__name__)
             if isinstance(error, FilesHeld):
                 # Files another Task edits: the dispatch joins the file queue and the process sends it when they are free.
-                return dict(kind="files", bound=HELD_AFTER, ends=[], queue=(status["role"], error),
+                return dict(kind="files", bound=FILES_AFTER, ends=[], queue=(status["role"], error),
                             step=f"its {stage} dispatch waits for files another Task is editing: {refused[:200]}; the "
                                  "release of those files ends the wait")
             return refused and dict(kind="owed", bound=IDLE_AFTER, ends=[], step=f"dispatching {stage} is refused: {refused}")
@@ -538,7 +543,8 @@ def yield_idle_seat(channel, area, state, lead, *, clock=time.time, observe=None
         seen[lead["id"]] = (marked, now)
     seen.setdefault(lead["id"], (marked, 0))
     # What the lead handed in counts as its activity, also while the process has not taken it up.
-    seen[lead["id"]] = (seen[lead["id"]][0], max(seen[lead["id"]][1], wrote_since(area)))
+    # A wait for files counts from when the dispatch joined the file queue.
+    seen[lead["id"]] = (seen[lead["id"]][0], max(seen[lead["id"]][1], wrote_since(area), found.get("since") or 0))
     since = still_since(lead, observe(lead["id"], worker_launch_parent(state, lead["id"]), channel.cfg["worktree"]))
     if not due(state, lead, step, since, now, seen[lead["id"]][1], **how):
         return False

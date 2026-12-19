@@ -277,6 +277,7 @@ BOOKKEEPING_LIMIT=25
 
 
 LAND_EVERY=600
+LAND_TRIES=4
 
 
 def land_finished(channel,epoch,*,binding=None,queue=None,inspect=None,land=None,out=None):
@@ -307,7 +308,14 @@ def land_finished(channel,epoch,*,binding=None,queue=None,inspect=None,land=None
         if inventory["next"]!="verify-landed-task" or not merged:
             continue
         try:
-            receipt=land(channel.store,channel.cfg["machine"],binding,issue,merged["pr"],merged["head"])
+            for attempt in range(LAND_TRIES):
+                try:
+                    receipt=land(channel.store,channel.cfg["machine"],binding,issue,merged["pr"],merged["head"])
+                    break
+                except Conflict:
+                    # The journal took another revision while the merge was read: the import is made again at once.
+                    if attempt==LAND_TRIES-1:
+                        raise
         except (Refused,Conflict) as error:
             say(f"Task #{issue} not landed yet: {' '.join(str(error).split())[:300] or type(error).__name__}")
             continue

@@ -283,13 +283,21 @@ def teamed_issues(state):
     return issues
 
 
+def seat_wait_since(state,key,record):
+    """Since when this Task waits for a seat. One that gave its seat up for files waits from when it first asked for
+    them, not from when it yielded: it is seated ahead of whoever began to wait later."""
+    from .admission import gave_seat_for_files
+    wait=state.get("fileWaits",{}).get(str(key)) or {}
+    return min(record["slotWait"],wait["since"]) if wait.get("since") and gave_seat_for_files(state,key) else record["slotWait"]
+
+
 def slot_queue(state,now=None):
     """The Tasks released from a hold or a park that wait for a free team slot, longest wait first. A Task that
     yielded an idle seat a moment ago is not in the queue yet: the rest of the queue and selection go first."""
     from .owner_park import parked
     from .seat_yield import resting
     now=time.time() if now is None else now
-    rows=[(not task.get("slotResumed"),task["slotWait"],int(key)) for key,task in state.get("tasks",{}).items()
+    rows=[(not task.get("slotResumed"),seat_wait_since(state,key,task),int(key)) for key,task in state.get("tasks",{}).items()
           if task.get("slotWait") and task.get("stage") not in {"complete","done","owner-decision"}
           and key not in state.get("landedTasks",{})]
     # An existing PR its owner resumed waits the same way, and what an owner resumed goes before the rest.

@@ -50,10 +50,28 @@ def file_waits(state):
     return [(issue,wait) for _,issue,wait in sorted(rows,key=lambda row:row[:2])]
 
 
+def gave_seat_for_files(state,key):
+    """Whether this Task gave its seat up to wait for files and has not been seated since. Its recorded wait keeps
+    its place in line for those files, and its time in the line for a seat."""
+    record=state.get("tasks",{}).get(str(key)) or state.get("migrationInventory",{}).get(str(key)) or {}
+    last=(record.get("seatYields") or [{}])[-1]
+    return bool(record.get("slotWait")) and record.get("slotYielded")==record.get("slotWait") and last.get("kind")=="files"
+
+
+def file_line(state):
+    """Who is in line for files, longest wait first: the seated waits, and the waits of Tasks that gave their seat up
+    for them. Without the second a Task would lose its place by freeing its seat, and whoever asked next would take
+    the files the moment they were released."""
+    seated={issue for issue,_ in file_waits(state)}
+    rows=[(wait.get("since",0),int(key),wait) for key,wait in state.get("fileWaits",{}).items()
+          if int(key) in seated or gave_seat_for_files(state,key)]
+    return [(issue,wait) for _,issue,wait in sorted(rows,key=lambda row:row[:2])]
+
+
 def waiting_ahead(state,issue,files):
     """The Task that asked for some of these files earlier and still waits for them, or None. Files go to whoever
     waited longest, so a launch that overlaps many Tasks is never passed again and again."""
-    for number,wait in file_waits(state):
+    for number,wait in file_line(state):
         if number==int(issue):
             return None
         if set(files).intersection(wait.get("files",[])):

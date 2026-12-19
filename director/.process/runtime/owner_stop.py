@@ -83,12 +83,19 @@ def describe(state,issue,task,last,now):
     receipt=last["id"] if last else hashlib.sha256(canonical([state["project"],issue,"owner-stop",state["epoch"]])).hexdigest()
     if gate:
         # The delivery gate has its own Alert, and a hold the owner chose stays until the owner moves the PR.
-        answered=bool(gate.get("ownerAnswer"))
-        # A gate nobody answered is the process's own to move: it remeasures, corrects, or holds it as its defect.
-        reason=("you kept the delivery hold" if answered else
-                "the process holds its delivery gate and nobody is asked: "+str(gate.get("held") or gate.get("reason")))
-        return dict(stage="completion",resume="completion",receipt=gate.get("digest") or receipt,reason=reason,ask=False,
-                    gate=True,at=now,**({} if answered else {"process":True,"defect":True}))
+        if gate.get("ownerAnswer"):
+            return dict(stage="completion",resume="completion",receipt=gate.get("digest") or receipt,
+                        reason="you kept the delivery hold",ask=False,gate=True,at=now)
+        held=str(gate.get("held") or gate.get("reason"))
+        from .adjudication import GATE_HELD
+        if held.startswith(GATE_HELD[2]):
+            # The Governor already ruled on this gate and kept the hold: it is not asked the same thing again.
+            return dict(stage="completion",resume="completion",receipt=gate.get("digest") or receipt,ask=False,gate=True,at=now,
+                        process=True,reason="the Governor kept the delivery hold and nobody else is asked: "+held)
+        # A gate the process holds with no route left is the Governor's to rule on (stop_rulings): a ruling that
+        # resumes it gives the spent stages turns and has the gates measured again.
+        return dict(stage="completion",resume="verify-task-completion",receipt=gate.get("digest") or receipt,ask=True,at=now,
+                    reason="its delivery gate is held and the process has no route left: "+str(gate.get("held") or gate.get("reason")))
     if not last:
         reason="automatic plan review used all its turns" if stage=="plan" else "no turn is left to continue it"
     elif last.get("disposition")=="referred-to-owner":

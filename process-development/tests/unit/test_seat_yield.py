@@ -141,15 +141,17 @@ class SeatYieldTests(unittest.TestCase):
                 patch.object(issue_team, "queue_file_wait", side_effect=lambda channel, lead, packet, error, **more: queued.append(packet["role"])):
             self.assertFalse(run(state, NOW + 5000))
         self.assertEqual(queued, ["developer"], "the process queues the dispatch itself, as it does a lead's own refusal")
-        # Once queued, the step the lead would owe is nobody's: the seat waits thirty minutes, then rests while #8 edits.
+        # Once queued, the step the lead would owe is nobody's: the seat is free after two minutes, then rests while #8 edits.
         state["fileWaits"] = {"7": dict(lead="lead", role="developer", since=NOW, files=["a.py"], reason=str(held))}
         self.store.state = copy.deepcopy(state)
         self.assertEqual(seat_yield.file_wait(state, lead)["kind"], "files")
         with patch.object(seat_yield, "idle_step", return_value=STEP), patch("kit.runtime.herdr.worker_launch_parent", return_value=None):
-            self.assertFalse(run(state, NOW + 500))
-            self.assertTrue(run(state, NOW + 1900))
+            self.assertFalse(run(state, NOW + 100))
+            self.assertTrue(run(state, NOW + 500))
         after = self.store.state
         row = after["tasks"]["7"]["seatYields"][-1]
+        self.assertEqual(seat_yield.FILES_AFTER, 120)
+        self.assertIn("yielded its seat after 2 idle minutes", row["reason"])
         self.assertEqual((row["kind"], row["blockers"], after["tasks"]["7"]["stage"]), ("files", [8], "plan"))
         self.assertTrue(seat_yield.resting(after, 7, NOW + 90000), "while #8 holds the files")
         again = copy.deepcopy(after)

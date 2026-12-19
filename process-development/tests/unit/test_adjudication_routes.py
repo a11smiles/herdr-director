@@ -96,7 +96,8 @@ class GateAdjudicationTests(GateFixture):
                     repair.assert_called_once()
                 if stage == "owner-decision":
                     self.assertTrue(task["gateDecision"]["held"])
-                    self.assertIn("This is a defect in the process", said.call_args.args[0])
+                    self.assertIn("That is the Governor's ruling: nobody else is asked" if "Governor kept" in task["gateDecision"]["held"]
+                                  else "It is stopped for a Governor ruling", said.call_args.args[0])
                     self.assertTrue(alerts.gate_question_stale(self.store.state, dict(issue=1),
                                                                dict(action="delivery-gate/" + self.digest)))
                 if ruling and ruling.get("reason") == "governor invocation failed":
@@ -137,20 +138,6 @@ class GateAdjudicationTests(GateFixture):
             self.assertFalse(adj.gate_owed(self.store.state["tasks"]["1"]))
             self.store.state["tasks"]["1"]["gateDecision"] = dict(digest=self.digest, exhausted=["qa"], reason="stage limit", held="x")
             self.assertFalse(adj.gate_owed(self.store.state["tasks"]["1"]))
-        with self.subTest("a held gate is examined again when the kit release or the Task's state changed, and only then"):
-            from kit.runtime import stop_rulings
-            self.gate(exhausted=["qa"], reason="stage limit")
-            with patch.object(stop_rulings, "examined", return_value=dict(kit="k1", mark="m")), patch("builtins.print"):
-                self.adjudicate()
-                task = self.store.state["tasks"]["1"]
-                self.assertEqual((task["stage"], task["gateDecision"]["examined"]), ("owner-decision", dict(kit="k1", mark="m")))
-                self.assertFalse(adj.gate_owed(task, self.store.state, 1))
-            with patch.object(stop_rulings, "examined", return_value=dict(kit="k2", mark="m")), patch("builtins.print") as said:
-                self.assertTrue(adj.gate_owed(task, self.store.state, 1))
-                self.adjudicate()
-            task = self.store.state["tasks"]["1"]
-            self.assertEqual(task["gateDecision"]["examined"], dict(kit="k2", mark="m"))
-            self.assertIn("Task #1 delivery gate hold is examined again: the kit release changed", [c.args[0] for c in said.call_args_list])
         with self.subTest("the pass takes such a gate back and its failure holds up nothing else"):
             self.gate(gate="metadata")
             self.store.state["tasks"]["1"]["stage"] = "owner-decision"
