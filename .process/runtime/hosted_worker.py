@@ -608,6 +608,56 @@ def slots_folder(home=None):
         raise RuntimeError("the hosted Claude session folder is not this user's private folder") from None
 
 
+TURNS = "hosted-turns"  # beneath the installed state folder: one day file of turn records per UTC day
+
+
+def turn_records(home=None):
+    """The folder the turns of hosted workers are recorded in for the ledger, or None when this supervisor does not run
+    from an installed kit (a checkout or a test keeps no record, and none is ever kept in the temporary folder)."""
+    home = state_home() if home is None else home
+    return None if home is None else Path(home)/TURNS
+
+
+def note_turn(folder, turn, event, **fields):
+    """Append one line about a hosted turn to the folder's file of the day, for agent-ledger to join a session to its
+    project. A line is one write to a file opened for appending, so no reader sees half of one. Nothing here can
+    stop the turn: a record that cannot be written is only reported."""
+    if folder is None or turn is None:
+        return
+    try:
+        at = time.time()
+        line = json.dumps(dict(fields,schema=1,event=event,turn=turn,at=at),separators=(",",":"))+"\n"
+        descriptor = os.open(private_folder(Path(folder))/(time.strftime("%Y-%m-%d",time.gmtime(at))+".jsonl"),
+                             os.O_WRONLY|os.O_APPEND|os.O_CREAT|getattr(os,"O_NOFOLLOW",0),0o600)
+        try:
+            os.write(descriptor,line.encode())
+        finally:
+            os.close(descriptor)
+    except Exception as error:
+        print("Hosted turn not recorded: "+fault(error),file=sys.stderr,flush=True)
+
+
+def begin_turn(folder, grant, options, harness, cwd):
+    """Record, when a hosted worker turn starts, the project, Task, stage and role it works for and the folder it
+    runs in. Returns the turn's name, or None when nothing is recorded (no folder, or a grant that names no project)."""
+    if folder is None:
+        return None
+    try:
+        assignment = json.loads((Path(grant)/"assignment.json").read_text())
+        project,issue = assignment["project"],assignment.get("issue")
+        if not isinstance(project,str) or not re.fullmatch(r"[^/\s]+/[^/\s]+",project):
+            return None
+        stage = assignment.get("stage") if isinstance(assignment.get("stage"),str) else None
+        role = next((item.split("=",2)[2] for item in options if item.startswith("--env=PROCESS_ROLE=")),None)
+        turn = uuid.uuid4().hex
+        note_turn(folder,turn,"start",project=project,issue=issue if type(issue) is int else None,stage=stage,role=role or None,
+                  harness=harness,cwd=os.path.realpath(cwd),action=assignment.get("cause") if isinstance(assignment.get("cause"),str) else None)
+        return turn
+    except Exception as error:  # the record is only ever for the ledger
+        print("Hosted turn not recorded: "+fault(error),file=sys.stderr,flush=True)
+        return None
+
+
 def process_started(pid, *, run=subprocess.run):
     """When the process started, as ps prints it, or None when it is gone."""
     try:
@@ -780,13 +830,14 @@ def run_headless(cmd, grant, harness, cwd, env):
         return status or metrics.wait()
 
 
-def converse(plan, harness, model, docker, ident, url, grant, tmp, cwd, env, *, log=None):
+def converse(plan, harness, model, docker, ident, url, grant, tmp, cwd, env, *, log=None, on_session=None):
     """Run one interactive worker turn inside its role's conversation for the issue: resume the stored one when it
     can be, start a new one otherwise, and keep what the controller leaves for the next turn. Nothing here can stop
     the turn: every failure to resume or to keep ends in an ordinary fresh controller."""
     def say(text):
         print("Worker conversation: "+text,file=log or sys.stderr,flush=True)
     result = dict(key=plan["key"],resumed=False,reason=None,session=None,sha256=None)
+    named = on_session or (lambda session:None)
     try:
         meta,reason = resumable(plan,env)
     except Exception as error:  # the stored conversation is only ever an optimisation
@@ -806,6 +857,7 @@ def converse(plan, harness, model, docker, ident, url, grant, tmp, cwd, env, *, 
             meta,reason = None,"the stored conversation could not be restored ("+fault(error)+")"
     status = None
     if meta:
+        named(meta["session"])
         say(f"resuming {meta['session']} for {plan['role']} on issue {plan['issue']}")
         cmd = provider_command(harness,model,turn_prompt(plan,meta),docker,ident,endpoint=url,interactive=True)
         status = run_interactive(conversation_arguments(cmd,harness,meta["session"],True),harness,False,grant,tmp,cwd,env,
@@ -819,11 +871,14 @@ def converse(plan, harness, model, docker, ident, url, grant, tmp, cwd, env, *, 
             say(f"starting fresh for {plan['role']} on issue {plan['issue']}: {reason}")
         result.update(reason=reason)
         cmd = provider_command(harness,model,turn_prompt(plan,None),docker,ident,endpoint=url,interactive=True)
-        status = run_interactive(conversation_arguments(cmd,harness,str(uuid.uuid4()),False),harness,False,grant,tmp,cwd,env)
+        fresh = str(uuid.uuid4())
+        named(fresh)
+        status = run_interactive(conversation_arguments(cmd,harness,fresh,False),harness,False,grant,tmp,cwd,env)
     try:
         kept = save_conversation(plan,tmp,cwd,env)
         if kept:
             result.update(session=kept["session"],sha256=kept["sha256"],bytes=kept["bytes"],turns=kept["turns"])
+            named(kept["session"])  # a Codex session is named only once it has run
     except Exception as error:
         say(f"not kept for {plan['role']} on issue {plan['issue']}: {fault(error)}")
     try:
@@ -857,6 +912,8 @@ def supervise(mode, harness, model, grant, image, options):
             (session_slot(slots_folder()) if account is not None else nullcontext(Path(tmp)/"session")) as cwd:
         cleanup["claim"](tmp)
         cwd.mkdir(mode=0o700,exist_ok=True)
+        turns = turn_records()
+        turn = begin_turn(turns,grant,options,harness,cwd) if mode!="director" else None
         cid = Path(tmp)/"cid"
         # Docker keeps stdin open for cat. Losing the host supervisor closes this pipe.
         holder = subprocess.Popen([docker,"run","--cidfile",str(cid),*options,image,"/bin/cat"],
@@ -875,7 +932,8 @@ def supervise(mode, harness, model, grant, image, options):
                     install_director_instructions(harness,cwd,grant)
                 plan = conversation_plan(grant,harness,model) if interactive and not director else None
                 if plan:
-                    return converse(plan,harness,model,docker,ident,url,grant,tmp,cwd,env)
+                    return converse(plan,harness,model,docker,ident,url,grant,tmp,cwd,env,
+                                    on_session=lambda session:note_turn(turns,turn,"session",session=session))
                 cmd = provider_command(harness,model,ASSIGNMENT,docker,ident,endpoint=url,interactive=interactive,director=director)
                 if interactive:
                     return run_interactive(cmd,harness,director,grant,tmp,cwd,env)
@@ -888,6 +946,7 @@ def supervise(mode, harness, model, grant, image, options):
                 pass
             raise
         finally:
+            note_turn(turns,turn,"end")
             release_holder(holder)
             if account is not None:
                 forget_sessions(account,cwd)

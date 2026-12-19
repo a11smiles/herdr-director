@@ -29,6 +29,14 @@ parent's effective agent at any depth; a missing parent or a cycle gives none, a
 `reasoning`, whatever the harness folds together. `activeSeconds` is the sum of the recorded turn, call and tool
 durations; a session-day with none recorded uses the sum of gaps of at most 120 seconds between its events.
 
+A session of a hosted worker (a Claude or Codex the broker launched in a reusable folder, never a checkout) names no
+repository, so a row whose repo would be null takes its project from, in order: the turn the supervisor recorded
+under <state>/hosted-turns/ that names the session; the one project whose recorded turn ran in the session's folder
+when the session began (never the folder alone, since a folder is reused, and none when two projects' turns cover
+it); the conversation store a broker config names for the session (<state>/../brokers/*.json). The row then also
+gets that turn's Task as `task`, and its role and automation where the session's own are unknown. No record, an
+unreadable one, or a doubt leaves the row's repo null.
+
 Incremental: <out-dir>/.index.json keeps each source's size, mtime and parsed sessions, and an unchanged source is
 not read again. An index of another INDEX_VERSION (one an older parser wrote) is discarded, so every source is read. A source last written before --since isn't read. No message, prompt or tool text is copied.
 
@@ -511,6 +519,120 @@ def update_hint(harness, session, new, keep=()):
     write_atomic(path, json.dumps(merge_hint(hint(harness, session), new, keep)) + "\n")
 
 
+def fault(error):
+    """An error in words for a log line: its name and the place it was raised, never the bare name alone."""
+    import traceback
+    frames = traceback.extract_tb(error.__traceback__)
+    place = "%s:%d in %s" % (os.path.basename(frames[-1].filename), frames[-1].lineno, frames[-1].name) if frames else "an unknown place"
+    return "%s at %s" % (type(error).__name__, place)
+
+
+TURN_FILE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}\.jsonl")
+TURN_SLACK = 60  # seconds a transcript's first event may fall outside the turn that made it
+TURN_OPEN = 12 * 3600  # how long a turn that never recorded its end is taken to have run, at most
+HOSTED_HARNESS = {"claude": "claude-code", "codex": "codex"}
+
+
+def hosted_turns(folder=None):
+    """The hosted worker turns the supervisor recorded under <state>/hosted-turns/<day>.jsonl (a `start` line with
+    the project, Task, stage, role and folder, `session` lines naming the harness session, an `end` line), folded
+    by turn: [{project, issue, stage, role, harness, cwd, start, bound, sessions}] where `bound` is when the turn
+    ended, else when the next turn in its folder started, else TURN_OPEN after it began. A file that can't be read
+    or a line that isn't a record is skipped and reported, never fatal."""
+    folder = folder or os.path.join(state_dir(), "hosted-turns")
+    try:
+        names = sorted(name for name in os.listdir(folder) if TURN_FILE.fullmatch(name))
+    except OSError:
+        return []
+    folded = {}
+    for name in names:
+        try:
+            with open(os.path.join(folder, name), encoding="utf-8", errors="replace") as f:
+                for line in f:
+                    record = loads(line)
+                    at = record.get("at") if record else None
+                    if not isinstance(record.get("turn") if record else None, str) or not isinstance(at, (int, float)):
+                        continue
+                    turn = folded.setdefault(record["turn"], {"sessions": [], "end": None, "start": None})
+                    if record.get("event") == "start":
+                        project, cwd = record.get("project"), record.get("cwd")
+                        if isinstance(project, str) and SLUG.fullmatch(project) and isinstance(cwd, str) and cwd:
+                            turn.update(start=at, project=project, cwd=os.path.realpath(cwd), harness=record.get("harness"),
+                                        issue=record.get("issue") if type(record.get("issue")) is int else None,
+                                        stage=record.get("stage") if isinstance(record.get("stage"), str) else None,
+                                        role=record.get("role") if isinstance(record.get("role"), str) else None,
+                                        automation=record.get("automation") if isinstance(record.get("automation"), str) else None)
+                    elif record.get("event") == "session" and isinstance(record.get("session"), str):
+                        turn["sessions"].append(record["session"])
+                    elif record.get("event") == "end":
+                        turn["end"] = at
+        except (OSError, ValueError) as error:
+            print("agent-ledger: hosted turn records %s not read (%s)" % (name, fault(error)), file=sys.stderr)
+    turns = sorted((turn for turn in folded.values() if turn["start"] is not None), key=lambda turn: turn["start"])
+    for turn in turns:
+        later = [other["start"] for other in turns if other["cwd"] == turn["cwd"] and other["start"] > turn["start"]]
+        turn["bound"] = turn["end"] if turn["end"] is not None else min([turn["start"] + TURN_OPEN] + later[:1])
+    return turns
+
+
+def conversation_hints():
+    """{(harness, session): {project, issue, role}} of the sessions the process's conversation stores name: each broker
+    config in <state>/../brokers names its project and its witness, whose `.conversations` folder holds, for each
+    Task and stage, the last session of that conversation (`<Task>-<stage>-<key>/meta.json`). This is how sessions
+    from before turns were recorded are joined to their project; a store keeps only its latest session, so earlier
+    sessions of a conversation that started afresh stay unattributed."""
+    found = {}
+    brokers = os.path.join(os.path.dirname(os.path.abspath(state_dir())), "brokers")
+    try:
+        names = sorted(name for name in os.listdir(brokers) if name.endswith(".json"))
+    except OSError:
+        return found
+    for name in names:
+        try:
+            with open(os.path.join(brokers, name), encoding="utf-8") as f:
+                config = json.load(f)
+            project, witness = config["project"], config["witness"]
+            if not isinstance(project, str) or not SLUG.fullmatch(project) or not isinstance(witness, str):
+                continue
+            targets = config.get("targets") if isinstance(config.get("targets"), dict) else {}
+            store = os.path.splitext(witness)[0] + ".conversations"
+            for folder in sorted(os.listdir(store)):
+                parts = re.fullmatch(r"([0-9]+)-(.+)-[0-9a-f]{16}", folder)
+                try:
+                    with open(os.path.join(store, folder, "meta.json"), encoding="utf-8") as f:
+                        meta = json.load(f)
+                    harness = HOSTED_HARNESS.get(meta.get("harness"))
+                    if parts and harness and isinstance(meta.get("session"), str) and SESSION_ID.fullmatch(meta["session"]):
+                        target = targets.get(parts.group(2))
+                        role = target.get("role") if isinstance(target, dict) else None
+                        found[(harness, meta["session"])] = {"project": project, "issue": int(parts.group(1)),
+                                                             "role": role if isinstance(role, str) else None, "stage": parts.group(2)}
+                except (OSError, ValueError, AttributeError) as error:
+                    print("agent-ledger: conversation %s not read (%s)" % (folder, fault(error)), file=sys.stderr)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+            if not isinstance(error, (FileNotFoundError, NotADirectoryError)):
+                print("agent-ledger: broker config %s not read (%s)" % (name, fault(error)), file=sys.stderr)
+    return found
+
+
+def hosted_hint(harness, session, item, turns, stores):
+    """The project (and Task, stage, role) a session of a hosted worker belongs to, or None. A recorded turn that
+    named the session wins; else the one project whose turn ran in the session's folder when the session began; a
+    folder shared by two projects in that moment, or a session no turn covers, is not guessed; else the
+    conversation store that names the session. The folder alone never decides: slots are reused."""
+    named = [turn for turn in turns if session in turn["sessions"] and HOSTED_HARNESS.get(turn["harness"], harness) == harness]
+    if named:
+        return named[-1]
+    first = min((day["started"] for day in item["days"].values()), default=None)
+    cwd = os.path.realpath(item["cwd"]) if isinstance(item["cwd"], str) and item["cwd"] else None
+    if first is not None and cwd:
+        covering = [turn for turn in turns if turn["cwd"] == cwd and turn["start"] - TURN_SLACK <= first <= turn["bound"] + TURN_SLACK
+                    and HOSTED_HARNESS.get(turn["harness"], harness) == harness]
+        if covering:
+            return covering[-1] if len({turn["project"] for turn in covering}) == 1 else None
+    return stores.get((harness, session))
+
+
 def codex_agents(path=None):
     """The names on project.json's `codex.agents` list, the one list of Codex agents the kit keeps, from
     `path` or the project.json beside this script's folder; [] when the file or the list is missing, so no agent
@@ -626,9 +748,20 @@ def effective_agent(key, merged, seen=()):
 def rows(merged, since, until):
     """The ledger rows of the window, sorted by day, harness and session."""
     host, out = machine(), []
+    unplaced = any(repo_slug(item["repo"], item["cwd"]) is None for item in merged.values())
+    turns, stores = (hosted_turns(), conversation_hints()) if unplaced else ([], {})
     for (harness, session), item in merged.items():
         hints = hint(harness, session)
         role = effective_agent((harness, session), merged)
+        repo = repo_slug(item["repo"], item["cwd"])
+        hosted = None
+        if repo is None:
+            hosted = hosted_hint(harness, session, item, turns, stores)
+            repo = hosted["project"] if hosted else None
+            if hosted and not (isinstance(role, str) and role.strip()):
+                role = hosted.get("role")
+            if hosted and isinstance(hosted.get("automation"), str) and not isinstance(hints.get("automation"), str):
+                hints = {**hints, "automation": hosted["automation"]}
         for name, day in item["days"].items():
             if not since <= name <= until:
                 continue
@@ -642,8 +775,8 @@ def rows(merged, since, until):
                 "harnessVersion": item["version"] or "unknown", "session": session,
                 "parentSession": item["parent"], "agent": agent_name(role), "role": normalize_role(role),
                 "automation": hints.get("automation") if isinstance(hints.get("automation"), str) else None,
-                "cwd": item["cwd"], "repo": repo_slug(item["repo"], item["cwd"]), "branch": item["branch"],
-                "account": item.get("account"),
+                "cwd": item["cwd"], "repo": repo, "branch": item["branch"],
+                "account": item.get("account"), "task": hosted.get("issue") if hosted else None,
                 "models": models, "started": iso(day["started"]), "ended": iso(day["ended"]),
                 "wallSeconds": int(round(day["ended"] - day["started"])), "activeSeconds": int(round(active)),
                 "tokens": dict(day["tokens"]),

@@ -5,6 +5,7 @@ nothing, so the serving broker sweeps: temporary folders the process made that n
 containers that exited, and the working trees of worker turns that are finished. Nothing the process did not make
 is ever touched: a folder is taken only by its name prefix, its owner and its place directly in the user's
 temporary folder."""
+import calendar
 import contextlib
 import fcntl
 import json
@@ -51,6 +52,7 @@ SNAPSHOT="herdr-runtime-"
 HOSTED="process-hosted-"
 TESTS="process-tests-"  # the tree of one run of the kit's own tests
 TEST_IDLE=60*60
+RECORD_DAYS=366  # the ledger keeps its day files for good; a hosted turn's record is only needed to write its rows, and a collection can be asked for a year back
 
 
 def temp_root():
@@ -530,13 +532,38 @@ def sweep_snapshots(folder,*,now=None,dry=False,live=None,measure=size_kb):
     return removed,kept
 
 
-def sweep(cfg,state,*,dry=False,root=None,snapshots=None,hosted=None):
+def sweep_turn_records(folder,*,now=None,dry=False):
+    """Remove the day files of hosted turn records older than RECORD_DAYS. Anything else in the folder, a link, or a
+    file that cannot be removed stays. Returns the day files removed."""
+    now=time.time() if now is None else now
+    removed=[]
+    try:
+        with os.scandir(folder) as entries:
+            names=sorted(entry.name for entry in entries if entry.is_file(follow_symlinks=False))
+    except OSError:
+        return removed
+    for name in names:
+        match=re.fullmatch(r"([0-9]{4})-([0-9]{2})-([0-9]{2})\.jsonl",name)
+        try:
+            day=calendar.timegm((int(match[1]),int(match[2]),int(match[3]),0,0,0)) if match else None
+            if day is None or now-day<RECORD_DAYS*86400:
+                continue
+            if not dry:
+                os.unlink(Path(folder)/name)
+            removed.append(name)
+        except (OSError,OverflowError,ValueError):
+            continue
+    return removed
+
+
+def sweep(cfg,state,*,dry=False,root=None,snapshots=None,hosted=None,records=None):
     """One pass over everything the process may have left. Returns a summary."""
     if snapshots is None and hosted is None and root is None:
         # The snapshots of the installed kit's own processes and the folders of its hosted workers: the account's,
         # whatever HOME this process was given.
         snapshots=installed_home()/"state"/"snapshots"
         hosted=installed_home()/"state"/"hosted"
+        records=installed_home()/"state"/"hosted-turns"
     root=temp_root() if root is None else Path(root)
     archive=Path(cfg["witness"]).parent/"recovered-conversations"
     live,docker=processes(),containers()
@@ -548,6 +575,8 @@ def sweep(cfg,state,*,dry=False,root=None,snapshots=None,hosted=None):
         # A hosted worker's own folder, by the rules it had in the temporary folder: its transcripts are kept first.
         gone,stay=sweep_temp(hosted,archive,dry=dry,live=live,docker=docker)
         removed,kept=removed+gone,kept+stay
+    if records is not None:
+        sweep_turn_records(records,dry=dry)
     turns=[]
     workers=cfg.get("checkoutRoot")
     if workers:
