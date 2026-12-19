@@ -61,7 +61,7 @@ def inspect_container(docker,selection,container,prior):
 
 def granted_container(info,container,cfg,owner_area):
     """The container is the worker image and mounts exactly this receipt's grant read-only."""
-    return (info["Id"]==container and info["Image"]==cfg["workerImage"] and any(
+    return (info["Id"]==container and info["Image"] in {cfg["workerImage"],*cfg.get("retiredWorkerImages",[])} and any(
         m["Destination"]=="/run/process-grant" and Path(m["Source"]).resolve()==(owner_area/"grant").resolve() and not m["RW"]
         for m in info["Mounts"]))
 

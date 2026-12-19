@@ -572,7 +572,8 @@ class ServeServicesTests(unittest.TestCase):
             stack.enter_context(patch("kit.runtime.registration.activate_start_defaults"))
             # These run on their own threads against a real checkout, desktop and temporary folder, which this fixture has none of.
             threaded = [stack.enter_context(patch(name)) for name in (
-                "kit.runtime.owner_stop.OwnerStops", "kit.runtime.tab_names.TabNames", "kit.runtime.temp_cleanup.Sweeper")]
+                "kit.runtime.owner_stop.OwnerStops", "kit.runtime.tab_names.TabNames", "kit.runtime.temp_cleanup.Sweeper",
+                "kit.runtime.worker_tools.WorkerImageWatch")]
             services = broker_cli.ServeServices(rt, Mock())
             services.poll()
             services.close()

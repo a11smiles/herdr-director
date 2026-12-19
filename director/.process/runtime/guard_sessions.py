@@ -27,6 +27,11 @@ def cleanup_candidates(cfg,state,owner,run=subprocess.run):
     return sorted(found)
 
 
+def worker_images(cfg):
+    """The registered worker image and the ones it replaced: a worker that started before a rebuild keeps its image."""
+    return {cfg["workerImage"],*cfg.get("retiredWorkerImages",[])}
+
+
 def measured_container(cfg,receipt,run):
     def docker(*args):
         return run(["docker",*args],timeout=20,capture_output=True,text=True,check=True).stdout
@@ -39,7 +44,7 @@ def measured_container(cfg,receipt,run):
     info,=json.loads(docker("inspect","--type","container",ident))
     labels=info["Config"]["Labels"]
     grant=(action_area(cfg,receipt)/"grant").resolve()
-    if (info["Id"]!=ident or info["Image"]!=cfg["workerImage"] or labels.get("process.worker")!=receipt
+    if (info["Id"]!=ident or info["Image"] not in worker_images(cfg) or labels.get("process.worker")!=receipt
             or labels.get("process.worker.project")!=cfg["project"] or not info["State"]["Running"]
             or not any(m["Destination"]=="/run/process-grant" and m["RW"] is False and
                        Path(m["Source"]).resolve()==grant for m in info["Mounts"])):

@@ -30,7 +30,7 @@ owns.
 
 ## Rules
 
-For an operational probe, follow **Testing a required probe** in the installed `~/.process/guide/worker.md` (mounted as `/run/process-guidance/worker.md` for a managed worker). Exercise the public entry point against the test-owned target. Report each required environment and window. A surviving owned lock in any interrupted run requires investigation. An unobserved window leaves the criterion open. Verify the correction with the original failing assertion on that public operation.
+Run a check that writes beside its files, such as the project's Terraform checks, from a `process-scratch` copy as the worker guide describes: the QA checkout is read-only. For an operational probe, follow **Testing a required probe** in the installed `~/.process/guide/worker.md` (mounted as `/run/process-guidance/worker.md` for a managed worker). Exercise the public entry point against the test-owned target. Report each required environment and window. A surviving owned lock in any interrupted run requires investigation. An unobserved window leaves the criterion open. Verify the correction with the original failing assertion on that public operation.
 
 1. **QA writes its probes first.** Before the developer starts, QA writes
    probe inputs and planned mutants from the criteria alone and hands them

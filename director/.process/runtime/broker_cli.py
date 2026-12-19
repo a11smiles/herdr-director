@@ -757,6 +757,8 @@ class ServeServices:
         self.scheduled_reviews = ScheduledReview(cfg,store,train_enabled,launch=launch_hourly,publish=publish_hourly)
         self.adjudicator = ReviewService(cfg,store,rt.trust,rt.dispatch_on)
         self.release = ReleaseWatch()
+        from .worker_tools import WorkerImageWatch
+        self.worker_image = WorkerImageWatch(cfg,config,reload_exit=RELEASE_RELOAD_EXIT)
         self.context = ContextMeter()
         from .owner_stop import OwnerStops
         self.owner_stops = OwnerStops(cfg,store,rt.dispatch_enabled)
@@ -771,6 +773,7 @@ class ServeServices:
 
     def poll(self):
         self.release.poll()
+        self.worker_image.poll()
         self.collector.poll()
         self.delivery_watch.poll()
         self.director_channel.poll()
@@ -797,6 +800,7 @@ class ServeServices:
         self.promotions.close()
         self.scheduled_reviews.close()
         self.cleanup.close()
+        self.worker_image.close()
 
 
 def _serve(rt, args):
