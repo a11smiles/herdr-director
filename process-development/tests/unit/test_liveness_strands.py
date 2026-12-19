@@ -184,3 +184,56 @@ class LaunchFailedAfterItsSendWasClaimed(unittest.TestCase):
         self.assertEqual(held[:4], [("reserved", "a1")] * 4)
         self.assertEqual(set(held[4:]), {("settled", None)})                 # released at five minutes, for good
         self.assertTrue(unstarted(store.state["actions"]["a1"]))                # no turn is counted
+
+
+K = [letter * 64 for letter in "abcd"]       # three delivery reviews and one security review
+
+
+class SecurityAndDeliveryReviewsThatNeverSettle(unittest.TestCase):
+    """Three delivery reviews and one security review whose workers stopped without a verdict, each in one of the
+    ways a worker stops: idle in a live terminal, terminal finished, terminal gone, container gone."""
+
+    def setUp(self):
+        from kit.runtime.worker_receipts import action_area
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.cfg = dict(machine="m", project="r", worktree=temp.name, checkoutRoot=temp.name, witness=str(Path(temp.name) / "head"))
+        self.store = MemoryStore()
+        self.store.state.update(project="r", owner=dict(machine="m", terminal="director"), epoch=1,
+                                tasks={"9": dict(stage="security", active=K[3])})
+        for key, issue, stage in ((K[0], 7, "delivery-review"), (K[1], 8, "delivery-review"), (K[2], 9, "delivery-review"),
+                                  (K[3], 9, "security")):
+            self.store.state["actions"][key] = dict(id=key, issue=issue, stage=stage, status="acknowledged", epoch=1, ordinal=1,
+                                                    cause="c", terminal="t-" + key[:2], acknowledgedAt=1000)
+            self.store.state["stages"]["%d/%s" % (issue, stage)] = [key]
+            area = action_area(self.cfg, key)
+            (area / "grant").mkdir(parents=True)
+            (area / "outbox").mkdir()
+            (area / "grant/hosted-interactive").touch()
+        self.area = lambda key: action_area(self.cfg, key)
+
+    def out(self, stage="delivery-review"):
+        return sorted(key for key, row in self.store.state["actions"].items() if row["stage"] == stage and row["status"] != "settled")
+
+    def test_each_is_ended_by_the_process_and_its_stage_is_free_again(self):
+        from kit.runtime import container_watch, idle_worker, monitor
+        info = {K[0]: dict(state="live", address="t-" + K[0][:2], status=dict(state="idle"), status_ms=1000_000),
+                K[1]: dict(state="finished", address="t-" + K[1][:2], exit_code=0), K[2]: None}
+        memory, sent, killed = {}, [], []
+        with unittest.mock.patch("kit.runtime.worker_receipts.release_worker_grant", lambda *a, **k: None):
+            for minute in range(1, 21):
+                now = 1000 + 60 * minute
+                idle_worker.attend(self.cfg, self.store, self.area(K[0]), K[0], clock=lambda: now, read=lambda *a: info[K[0]],
+                                   send=lambda terminal, text: sent.append(terminal), run=lambda argv, **k: killed.append(argv[-1]))
+                for key in (K[1], K[2]):
+                    monitor.end_gone_review(self.cfg, self.store, key, lambda: True, memory, read=lambda *a, key=key: info[key],
+                                            clock=lambda: now)
+                if minute == 3:
+                    self.assertEqual(self.out(), [K[0]])          # finished and absent terminals: ended on the second look
+        self.assertEqual((self.out(), sent, killed), ([], ["t-" + K[0][:2]] * 2, ["t-" + K[0][:2]]))
+        rows = self.store.state["actions"]
+        self.assertEqual({rows[key]["disposition"] for key in (K[0], K[1], K[2])}, {"interrupted"})
+        self.assertEqual((rows[K[1]]["idleClosed"]["workerGone"], rows[K[2]]["idleClosed"]["workerGone"]), ("finished", "absent"))
+        # The security review's container is gone: the watch ends its turn and the Task is free for the next one.
+        self.assertEqual(container_watch.end(self.store.state, rows[K[3]], 3000), "turn")
+        self.assertEqual((self.out("security"), self.store.state["tasks"]["9"]["active"]), ([], None))

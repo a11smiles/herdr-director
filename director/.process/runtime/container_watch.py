@@ -17,7 +17,7 @@ from .journal import Conflict
 
 GRACE = 120     # seconds a launch has to bring its container up before its absence counts
 ASK = 8         # seconds Docker has to answer
-ENDED = ("plan", "conformance", "qa", "development")
+ENDED = ("plan", "conformance", "qa", "development", "security", "delivery-review")
 
 
 def listed(cfg, run=subprocess.run):

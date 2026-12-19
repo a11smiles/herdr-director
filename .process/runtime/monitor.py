@@ -252,6 +252,50 @@ def observe_missing_verdict(cfg,store,receipt,enabled,*,read=None,clock=None,pro
     raise Conflict("review terminal readback changed")
 
 
+GONE_REVIEWS=("security","delivery-review")
+
+
+def end_gone_review(cfg,store,receipt,enabled,memory,*,read=None,clock=time.time,wait=120):
+    """End a security or delivery review whose worker terminal finished or no longer exists and left no verdict. It
+    is acted on only when two passes at least `wait` seconds apart find it so. True when the turn was ended."""
+    from .herdr import launch_info
+    from .idle_worker import end_turn
+    from .worker_receipts import action_area
+    _,state=store.read()
+    row=state["actions"][receipt]
+    owner=state.get("owner") or {}
+    def out(live):
+        action=live["actions"][receipt]
+        return (enabled() and owner.get("machine")==cfg["machine"] and live["owner"]==owner and live["epoch"]==action["epoch"]
+                and not live.get("retirement") and action["stage"] in GONE_REVIEWS and action["status"] in {"launched","acknowledged"}
+                and action.get("terminal") and not action.get("architectRequest",{}).get("selfStage"))
+    area=action_area(cfg,receipt)
+    if not out(state) or (area/"outbox/settle.json").exists() or (area/"received-settle").exists():
+        memory.pop(receipt,None)
+        return False
+    info=(read or launch_info)(*terminal_identity(state,receipt),cfg["worktree"])
+    if info and (info.get("address")!=row["terminal"] or info.get("state")!="finished"):
+        memory.pop(receipt,None)
+        return False
+    now=int(clock())
+    first=memory.setdefault(receipt,now)
+    if now-first<wait:
+        return False
+    for _ in range(8):
+        tip,live=store.read()
+        if not out(live):
+            return False
+        end_turn(live,live["actions"][receipt],now,False)
+        live["actions"][receipt]["idleClosed"]["workerGone"]="finished" if info else "absent"
+        try:
+            store.append(tip,live)
+            memory.pop(receipt,None)
+            return True
+        except Conflict:
+            continue
+    raise Conflict("review terminal readback changed")
+
+
 def release_absent_qa(cfg,store,receipt,pending,awaiting,clock):
     """Close an adopted-PR QA turn whose worker terminal no longer exists, so the same evidence can be assigned again."""
     from .worker_receipts import action_area
@@ -307,6 +351,7 @@ class DeliveryWatch:
         self.cfg,self.store,self.enabled,self.send=cfg,store,enabled,send
         self.pool=ThreadPoolExecutor(max_workers=1)
         self.future=None
+        self.gone_reviews={}
         self.next=0
         self.next_cleanup=0
         self.session_timers = session_timers or (lambda: cfg.get("sessionTimersEnabled") is True)
@@ -370,6 +415,13 @@ class DeliveryWatch:
             if row["stage"] in {"plan","conformance","qa"} and row["status"] in {"launched","acknowledged"}:
                 try:
                     observe_missing_verdict(self.cfg,self.store,key,self.enabled)
+                except (ValueError,RuntimeError,OSError,subprocess.SubprocessError) as error:
+                    print("Reviewer readback pending",key,type(error).__name__,file=sys.stderr,flush=True)
+            if row["stage"] in GONE_REVIEWS and row["status"] in {"launched","acknowledged"}:
+                try:
+                    if end_gone_review(self.cfg,self.store,key,self.enabled,self.gone_reviews):
+                        print(f"{row['stage']} of #{row['issue']} ended without a verdict ({key[:12]}): its worker terminal is gone; "
+                              "the stage is free for its next turn",file=sys.stderr,flush=True)
                 except (ValueError,RuntimeError,OSError,subprocess.SubprocessError) as error:
                     print("Reviewer readback pending",key,type(error).__name__,file=sys.stderr,flush=True)
             if row["status"]=="reserved" and row.get("transport")=="send-claimed" and not row.get("terminal"):
