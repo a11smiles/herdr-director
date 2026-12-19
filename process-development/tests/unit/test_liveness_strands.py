@@ -310,3 +310,38 @@ class RulingsThatNeverCome(unittest.TestCase):
                 service.run()
         self.assertEqual(ran, ["branches", "reviews", "convergence", "stops"] * 3)
         self.assertEqual(heard.getvalue().count("Review service step implementation choices pending: KeyError"), 1)
+
+
+class NotReadyWithEveryCriterionPassed(unittest.TestCase):
+    """A finished registered Task whose delivery review said Not Ready with every criterion passed, three times, each
+    after the process measured the named gates again and found them to hold. The hourly review for five hours."""
+
+    def test_the_task_is_stopped_for_the_governor_in_the_first_hour_and_its_seat_is_freed(self):
+        import contextlib
+        import io
+        from types import SimpleNamespace
+        from kit.runtime.scheduled_review import ScheduledReview
+        from kit.runtime.stop_rulings import STOP
+        from test_delivery_review_rerun import AGAIN, CAUSE, HEAD, SLOT, completed
+        state, _ = completed(disposition="revision-required")
+        for number in (1, 2):
+            key = "again%d" % number
+            state["actions"][key] = dict(state["actions"]["r5"], id=key, cause=CAUSE + AGAIN + str(number))
+            state["stages"]["12/delivery-review"].append(key)
+        state["tasks"] = {"12": dict(stage="complete", publication=dict(pr=42, head=HEAD), gateRechecked="again2")}
+        store = SimpleNamespace(read=lambda: ("tip", state), append=lambda tip, new: None)
+        job = ScheduledReview(dict(machine="host", worktree="/nowhere", witness="/nowhere/w"), store, lambda: True)
+        self.addCleanup(job.close)
+        job.launch = job.publish = lambda *a: self.fail("no further review is run and no verdict is published")
+        row, prepared = state["jobs"][SLOT]["candidates"][0], state["jobs"][SLOT]["preparations"]["12"]
+        heard, moved = io.StringIO(), []
+        with contextlib.redirect_stderr(heard):
+            for hour in range(5):
+                moved.append(job.continue_prepared(state, SLOT, state["jobs"][SLOT], row, prepared, (SLOT, 12)))
+        task = state["tasks"]["12"]
+        self.assertEqual(moved, [True, False, False, False, False])
+        self.assertEqual((task["stage"], task["ownerDecision"]["governor"], task["ownerDecision"]["stage"]),
+                         ("owner-decision", STOP, "delivery-review"))
+        self.assertEqual(state["actions"]["lead"]["disposition"], "owner-decision")
+        self.assertEqual(heard.getvalue().count("Task #12 stopped for a Governor ruling: the delivery review of PR #42"), 1)
+        self.assertIn("was run 3 times and the gates its Not Ready named were measured again and hold", heard.getvalue())

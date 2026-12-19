@@ -104,10 +104,11 @@ class DeliveryReviewRerunTests(unittest.TestCase):
         self.assertTrue(extend_review(task_state, 12, "delivery-review", task_state["actions"]["r5"], SLOT))
         self.assertEqual(task_state["tasks"]["12"]["ownerTurns"], {"delivery-review": 1})
 
-    def test_the_hourly_review_launches_the_rerun_itself_and_names_a_defect_once_the_reruns_are_spent(self):
+    def test_the_hourly_review_launches_the_rerun_itself_and_stops_for_the_governor_once_the_reruns_are_spent(self):
         state, entry = completed(disposition="interrupted")
         state["actions"]["r5"].pop("assessment")
-        job = ScheduledReview(dict(machine="host", worktree="/nowhere", witness="/nowhere/w"), SimpleNamespace(), lambda: True)
+        store = SimpleNamespace(read=lambda: ("tip", state), append=lambda tip, new: None)
+        job = ScheduledReview(dict(machine="host", worktree="/nowhere", witness="/nowhere/w"), store, lambda: True)
         self.addCleanup(job.close)
         job.launch, job.publish = Mock(return_value=True), Mock(return_value=True)
         row, prepared = state["jobs"][SLOT]["candidates"][0], state["jobs"][SLOT]["preparations"]["12"]
@@ -124,12 +125,18 @@ class DeliveryReviewRerunTests(unittest.TestCase):
                 state["actions"][key] = dict(state["actions"]["r5"], id=key, cause=CAUSE + AGAIN + str(number))
                 state["stages"]["12/delivery-review"].append(key)
             job.launch.reset_mock()
+            # the Governor is given the stop once; every later hour finds it stopped and says nothing
+            self.assertTrue(job.continue_prepared(state, SLOT, state["jobs"][SLOT], row, prepared, (SLOT, 12)))
             for _ in range(2):
                 self.assertFalse(job.continue_prepared(state, SLOT, state["jobs"][SLOT], row, prepared, (SLOT, 12)))
         job.launch.assert_not_called()
         job.publish.assert_not_called()
         self.assertEqual(len(said), 2)
-        self.assertIn("Task #12 has no admissible next step at delivery-review", said[1])
+        self.assertIn("Task #12 stopped for a Governor ruling: the delivery review of PR #42", said[1])
+        self.assertIn("was run 3 times and it ended without a verdict", said[1])
+        from kit.runtime.stop_rulings import STOP
+        self.assertEqual((entry["ownerDecision"]["governor"], entry["ownerDecision"]["stage"]), (STOP, "delivery-review"))
+        del entry["ownerDecision"]
         # a settled review with a verdict is published as before
         state["actions"]["again2"].update(assessment="z", disposition="approved")
         self.assertTrue(job.continue_prepared(state, SLOT, state["jobs"][SLOT], row, prepared, (SLOT, 12)))
