@@ -147,6 +147,26 @@ def adjudicate_gate(cfg,store,state,issue,authority,evaluate,*,repair=repair_pub
     again=None
     if decision.get("held"):
         return
+    from .gate_findings import measured_before,release
+    kit=release()
+    if measured_before(task,kit):
+        for _ in range(8):
+            tip,fresh=store.read()
+            check_epoch(fresh,state["epoch"])
+            current=fresh["tasks"][str(issue)]
+            if fresh["owner"]!=state["owner"] or current!=task:
+                return
+            current.pop("gateDecision")
+            current.update(stage="verify-task-completion",
+                           gateRemeasured=dict(kit=kit,gate=decision.get("gate"),head=decision.get("head"),at=int(clock())))
+            try:
+                store.append(tip,fresh)
+            except Conflict:
+                continue
+            print(f"Task #{issue} delivery gate is measured again before any decision: {decision['reason'][:200]} was found "
+                  "under an earlier kit release, and nobody is asked or sent on that measurement",file=sys.stderr,flush=True)
+            return
+        raise Conflict("delivery gate adjudication needs reconciliation")
     if exhausted:
         result=dict(route="hold",reason=GATE_HELD[0] if decision["exhausted"] else GATE_FOUND_AGAIN)
     elif process_remeasures(decision):

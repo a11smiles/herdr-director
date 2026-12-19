@@ -1016,6 +1016,9 @@ def receive(cfg, store, action_id, *, enabled=None):
             # A referral for files outside the plan is the lead's plan scope decision, not a stop for the owner.
             from .referral import already_decided,lead_decides,note_scope
             lead_decides(cfg,state,action,packet["request"])
+            # A referral that names the pull request's description and no file is no scope matter at all.
+            from .referral import note_body
+            note_body(cfg,store,state,action,packet["request"])
             already_decided(cfg,state,action,packet["request"])
             note_scope(cfg,store,state,action,packet["request"])
         action = broker.apply(packet["request"],packet["signature"])

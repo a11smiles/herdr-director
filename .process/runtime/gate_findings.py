@@ -34,7 +34,8 @@ OWNERS={
                  "claim outside the current QA report returns to the architect who wrote the description "
                  "(gate_findings.provenance_claims)",
     "metadata":"process: the registered writer fills the block (metadata_assessment), then the correction turn",
-    "delivery-check":"decision: the delivery-gate decision (gate_findings.stalled)",
+    "delivery-check":"decision: the delivery-gate decision (gate_findings.stalled); a line of the description the check "
+                     "faults goes back first to the architect who wrote it (gate_findings.description_returned)",
     "criteria":"decision: the delivery-gate decision (gate_findings.stalled)",
     "reviewed":"decision: the delivery-gate decision (gate_findings.stalled)",
     "qa":"decision: the delivery-gate decision (gate_findings.stalled)",
@@ -322,6 +323,11 @@ def route(binding,state,issue,storage,result,*,measure=failed_checks,rerun=rerun
         owned=provenance_claims(state,issue,storage,result)
         if owned:
             return owned
+    if (result.get("failed")==["delivery-check"] and body_problems(result)
+            and not (task.get("active") or task.get("gateCorrection") or task.get("correction")) and published.get("head")==head):
+        # What the check faults is written in the description: its writer corrects it, and no developer is sent
+        # after a text that no file of the checkout holds.
+        return description_returned(state,issue,storage,result)
     if (not failed or task.get("active") or task.get("gateCorrection") or task.get("correction")
             or published.get("head")!=head or artifact.get("head")!=head):
         return None
@@ -468,6 +474,68 @@ def provenance_claims(state,issue,storage,result,*,load=read_plan):
                 provenanceReturned=earlier+[dict(digest=digest,head=head,sentences=[row["sentence"] for row in rows])])
 
 
+def body_problems(result):
+    """The problems of a failed delivery check when every one of them is about the pull request's description."""
+    problems=[" ".join(str(text).split()) for text in result.get("problems") or []]
+    return problems if problems and all(text.startswith(("the body ","tolerated record gap: the body ")) for text in problems) else []
+
+
+def description_returned(state,issue,storage,result):
+    """The journal changes for a published Task whose delivery check faults only its description: a hash that names
+    no commit of the branch, a Head line that is not the head, a missing line. The architect's handoff wrote that
+    text and gets the faulted lines back as one correction of the completion stage; the head stays as it is. A line
+    faulted again after such a correction is not sent a third time: it goes to the delivery-gate decision."""
+    from .dispatch import exhausted_stages
+    task=state["tasks"][str(issue)]
+    head=result.get("head")
+    problems=body_problems(result)
+    pr=(task.get("publication") or {}).get("pr")
+    finding=dict(gate="delivery-check",issue=issue,pr=pr,head=head,problems=problems,
+                 instruction=f"The delivery check faults the description of PR #{pr}, in text your handoff wrote or carried "
+                             f"over: {'; '.join(problems)[:1500]}. Hand off the description again for the same head "
+                             f"{str(head)[:12]} with each of these corrected: a hash the description names is a commit "
+                             "of this branch (write the commit, not the id of its tree), the Head line is the head, and "
+                             "a line the check misses is there. Change nothing else and keep the current QA report word "
+                             "for word.")
+    digest=save_bytes(storage,canonical(finding))
+    earlier=list(task.get("descriptionReturned",[]))
+    again=[(text,old) for text in problems for old in earlier if text in old["problems"]]
+    closed=exhausted_stages(state,task,issue,("completion",))
+    if again or closed:
+        text,old=again[0] if again else (problems[0],None)
+        reason=(f"the delivery check faulted the same line of the description again after its correction: {text[:300]}; "
+                f"first returned as {old['digest'][:12]} on {str(old['head'])[:12]}" if again else "stage limit")
+        return dict(stage="adjudicate-delivery-gate",gateDecision=dict(
+            gate="delivery-check",head=head,digest=digest,receipt=task.get("prReceipt"),exhausted=closed,reason=reason,
+            kit=release()))
+    return dict(stage="completion",rechecks=dict(task.get("rechecks",{}),completion=digest),
+                descriptionReturned=earlier+[dict(digest=digest,head=head,problems=problems)])
+
+
+def release():
+    """The kit release that runs, which a decision about a measurement of the process's own is made under."""
+    from .stop_rulings import kit_release
+    try:
+        return kit_release()
+    except (OSError,ValueError):
+        return None
+
+
+STOOD=("delivery gates stayed failed: ","the completion check has answered ")
+
+
+def measured_before(task,kit):
+    """Whether a Task's delivery-gate decision rests on a measurement another kit release made: gates that stood
+    failed, or a wait that never ended, found before the release that runs now was installed. The release may
+    measure what the earlier one failed, so the completion check runs again before anybody is asked or sent. Once
+    for each release, head and gate."""
+    decision=task.get("gateDecision") or {}
+    seen=task.get("gateRemeasured") or {}
+    return bool(kit and not decision.get("held") and not decision.get("ownerAnswer")
+                and str(decision.get("reason") or "").startswith(STOOD) and decision.get("kit")!=kit
+                and (seen.get("kit"),seen.get("head"),seen.get("gate"))!=(kit,decision.get("head"),decision.get("gate")))
+
+
 def mark_ready(slug,pr,*,run=subprocess.run):
     """Mark a Task's pull request ready for review, through the process's GitHub writer."""
     reply=run(["gh","pr","ready",str(pr),"--repo",slug],text=True,capture_output=True,stdin=subprocess.DEVNULL,timeout=90)
@@ -533,7 +601,7 @@ def unended(state,issue,storage,result,seen,now):
     seen.pop(str(issue),None)
     return dict(stage="adjudicate-delivery-gate",gateDecision=dict(
         gate=WAITS[name],head=result.get("head"),digest=save_bytes(storage,canonical(packet)),receipt=task.get("prReceipt"),
-        exhausted=[],reason=reason))
+        exhausted=[],reason=reason,kit=release()))
 
 
 def stalled(state,issue,storage,result,seen,now):
@@ -571,6 +639,7 @@ def stalled(state,issue,storage,result,seen,now):
     seen.pop(str(issue),None)
     return dict(stage="adjudicate-delivery-gate",gateDecision=dict(
         gate="+".join(failed),head=result.get("head"),digest=digest,receipt=task.get("prReceipt"),exhausted=[],
+        kit=release(),
         reason="delivery gates stayed failed: "+", ".join(failed)+(" ("+refusal+")" if refusal else "")
                +(f" (the code reviewer gave no review of this head after {asked.get('count')} requests)" if unanswered else "")))
 
@@ -588,6 +657,10 @@ def announce(issue,changes,storage,out=None):
         sent=changes["provenanceReturned"][-1]
         print(f"Task #{issue} returns to its architect: the description fails the provenance check outside the QA report "
               f"in {len(sent['sentences'])} sentence(s): "+"; ".join(text[:160] for text in sent["sentences"]),file=out,flush=True)
+    elif changes.get("stage")=="completion" and changes.get("descriptionReturned"):
+        sent=changes["descriptionReturned"][-1]
+        print(f"Task #{issue} returns to its architect: the delivery check faults only the description, in "
+              f"{len(sent['problems'])} line(s): "+"; ".join(text[:200] for text in sent["problems"]),file=out,flush=True)
     elif changes.get("stage")=="adjudicate-delivery-gate":
         print(f"Task #{issue} delivery gates go to a decision: {changes['gateDecision']['reason']}",file=out,flush=True)
     elif (changes.get("completionCheck") or {}).get("rerun"):
