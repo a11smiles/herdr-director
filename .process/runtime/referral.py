@@ -40,7 +40,7 @@ RECORD = re.compile(r"\b(?:PR|pull request)\b[^/]*\b(?:body|description)\b", re.
 
 def is_path(name):
     """Whether a name a developer listed can be a file of the repository. A pull request's description, an issue or
-    a line of either ("PR #656 body (Head: line)") is none: no plan scope holds it and no scope decision grants it."""
+    a line of either ("PR #12 body (Head: line)") is none: no plan scope holds it and no scope decision grants it."""
     return (isinstance(name, str) and 0 < len(name) <= 300 and not name.startswith(("/", "-")) and ".." not in name.split("/")
             and "\n" not in name and "#" not in name and ":" not in name and not RECORD.search(name))
 
