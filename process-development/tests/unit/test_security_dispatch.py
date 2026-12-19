@@ -144,21 +144,28 @@ class SecurityDispatchTests(unittest.TestCase):
                 with self.subTest(change), self.assertRaisesRegex(Refused, "policy changed after assignment"):
                     self.run_it()
             action["evidence"] = evidence
-            # the pass stands for its head: made on another base, it is published as it is and no review is made again
+            # covered by the train's principal review, the pass stands for its head: made on another base, it is
+            # published as it is and no review is made again
             action["reviewBase"] = "d" * 40
             action["disposition"] = "approved"
             self.delivered.clear()
-            result = self.run_it()
+            with patch("kit.runtime.review_coverage.covered", return_value=True):
+                result = self.run_it()
             self.assertEqual((result["securityReview"]["base"], result["securityReview"]["action"]), ("d" * 40, "sec"))
             self.assertEqual(self.delivered, [])
+            # not covered, it counts only on the base it was made on: the review is made again on this one
+            with patch("kit.runtime.review_coverage.covered", return_value=False), \
+                    patch.object(reviewer_launch, "base_changes", return_value="changes"):
+                self.assertEqual(self.run_it(), {})
+            self.assertEqual(len(self.delivered), 1)
+            packet = json.loads(self.delivered[0][0][9]["packet.json"])
+            self.assertEqual(packet["baseMove"], dict(passedOn="d" * 40, review="sec"))
+            self.delivered.clear()
             # a review that did not pass on another base stands for nothing: the head is reviewed on this one
             action["disposition"] = "revision-required"
             self.assertEqual(self.run_it(), {})
             self.assertEqual(len(self.delivered), 1)
 
-
-if __name__ == "__main__":
-    unittest.main()
 
 
     def lose_lead(self):
@@ -169,18 +176,33 @@ if __name__ == "__main__":
         state["tasks"]["7"].update(stage="verify-task-completion", completionCheck=dict(next="review-task-security", head=HEAD, pr=4))
         state["actions"]["lead"] = dict(id="lead", issue=7, epoch=1, status="settled", disposition="awaits-delivery-review")
         state["actions"]["old"] = dict(id="old", issue=7, stage="security", head=HEAD, reviewBase="e" * 40, status="settled",
-                                       disposition="revision-required", evidence="x")
+                                       disposition="approved", evidence="x")
         state["stages"] = {"7/security": ["old"]}
 
-    def test_a_task_with_no_lead_gets_its_review_from_the_process_and_a_moved_base_is_no_part_of_it(self):
+    def test_a_task_with_no_lead_gets_its_moved_base_review_from_the_process_when_no_principal_review_covers_it(self):
         self.lose_lead()
-        self.assertEqual(self.run_it(), {})
+        with patch.object(reviewer_launch, "base_changes", return_value="changes"), \
+                patch("kit.runtime.review_coverage.covered", return_value=False):
+            self.assertEqual(self.run_it(), {})
         self.assertEqual(len(self.delivered), 1)
         args, _ = self.delivered[0]
         packet = json.loads(args[9]["packet.json"])
-        self.assertEqual(packet["base"], BASE)
-        self.assertNotIn("baseMove", packet)
-        self.assertNotIn("base-changes.txt", args[9])
+        self.assertEqual((packet["base"], packet["baseMove"]["passedOn"]), (BASE, "e" * 40))
+        self.assertEqual(args[9]["base-changes.txt"], b"changes")
+        # the review costs no stage turn
+        from kit.runtime import dispatch
+        self.assertTrue(dispatch.uncounted(dict(baseMove=dict(review="old", base="e" * 40))))
+
+    def test_a_task_the_principal_review_covers_gets_no_moved_base_review_and_keeps_its_pass(self):
+        self.lose_lead()
+        self.store.state["actions"]["old"].update(assessment="a", evidence="x")
+        with patch.object(reviewer_launch, "verify_security"), patch.object(reviewer_launch, "publish_security", return_value=9), \
+                patch.object(reviewer_launch, "read_plan", side_effect=[json.dumps(dict(model="sec-1", harness="codex", blockAtLevel="R2")).encode(),
+                                                                       json.dumps(dict(verdict="pass")).encode()]), \
+                patch("kit.runtime.review_coverage.covered", return_value=True):
+            result = self.run_it()
+        self.assertEqual(self.delivered, [])
+        self.assertEqual((result["securityReview"]["action"], result["securityReview"]["base"]), ("old", "e" * 40))
 
     def test_a_lead_that_is_seated_or_on_its_way_dispatches_it_itself(self):
         self.lose_lead()
@@ -190,3 +212,7 @@ if __name__ == "__main__":
                 self.assertEqual(self.run_it(), {})
                 self.assertEqual(self.delivered, [])
         self.assertTrue(reviewer_launch.no_lead_to_dispatch(dict(epoch=1, issueTeams={}, actions={}), 7))
+
+
+if __name__ == "__main__":
+    unittest.main()

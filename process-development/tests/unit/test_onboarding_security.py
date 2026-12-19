@@ -86,8 +86,8 @@ class OnboardingSecurityTests(unittest.TestCase):
                         "baseRefOid":base,"baseRef":{"target":{"oid":current_base}}},head,
                         {"databaseId":88},{"assessor":receipt["assessor"],"verdict":"pass"},lambda _:task)
                 self.assertTrue(accepted(store.state))
-                # the pass stands for its head whatever the default branch is now
-                self.assertTrue(accepted(store.state,"a"*40))
+                # a PR the principal review does not cover counts the pass only on the base it was made on
+                self.assertFalse(accepted(store.state,"a"*40))
                 self.assertFalse(accepted(store.state,description="Refs #43"))
                 mismatched=copy.deepcopy(store.state)
                 mismatched["jobs"][next(iter(mismatched["jobs"]))]["securityReview"]["issue"]=43

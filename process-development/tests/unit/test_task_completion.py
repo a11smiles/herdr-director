@@ -112,10 +112,11 @@ class TaskCompletionTests(unittest.TestCase):
             ledger,write = Mock(),Mock()
             status = Mock(return_value="In Progress")
             security = dict(verdict="not run")
+            risk = dict(intermediate=security)
             def advance():
                 return complete_task(binding,state,7,storage,storage,Mock(),inspect=Mock(return_value=pull),
                         evidence=Mock(return_value=source),measure=Mock(return_value=packet),ledger=ledger,
-                        metadata=Mock(return_value=dict(current=True,evidence=dict(risk=dict(intermediate=security)))),
+                        metadata=Mock(return_value=dict(current=True,evidence=dict(risk=risk))),
                         checkout=nullcontext,current_status=status,write=write)
             def tick(*_):
                 source["qaRecords"]={"1":dict(evidence=head+" 2 tests passed")}
@@ -141,11 +142,18 @@ class TaskCompletionTests(unittest.TestCase):
             self.assertEqual(advance()["next"],"review-task-security")
             state["tasks"]["7"]["securityReview"]=dict(head=head,base="c"*40,verdict="fail",review=4)
             self.assertEqual(advance()["next"],"review-task-security")
-            # a pass stands for its head whatever the default branch is now; a failure counts on the base it was made on
-            for base in ("c"*40,pull["baseOid"]):
+            # a pass stands for its head whatever the default branch is now when the train's principal review covers the
+            # PR; one it does not cover counts only on the base it was made on. Not stated, it is not covered.
+            for covered,base,expected in ((True,"c"*40,"checks"),(True,pull["baseOid"],"checks"),(False,pull["baseOid"],"checks"),
+                                          (False,"c"*40,"review-task-security"),(None,"c"*40,"review-task-security")):
+                risk.pop("principalCovered",None)
+                if covered is not None:
+                    risk["principalCovered"]=covered
                 state["tasks"]["7"]["securityReview"]=dict(head=head,base=base,verdict="pass")
                 pull["checkRollup"]="FAILURE"
-                self.assertEqual(advance()["failed"],["checks"])
+                result=advance()
+                self.assertEqual(result.get("failed",[result["next"]])[0] if expected=="checks" else result["next"],expected)
+            risk["principalCovered"]=True
             state["tasks"]["7"]["securityReview"]=dict(head="d"*40,base=pull["baseOid"],verdict="pass")
             self.assertEqual(advance()["next"],"review-task-security")       # another head: reviewed again
             state["tasks"]["7"]["securityReview"]=dict(head=head,base=pull["baseOid"],verdict="pass")

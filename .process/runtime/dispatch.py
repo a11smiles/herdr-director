@@ -99,8 +99,7 @@ def uncounted(action):
     a turn the process ended itself when it gave up an idle seat. None of them uses up a turn of its stage."""
     closed=(action or {}).get("idleClosed")
     if (action or {}).get("baseMove"):
-        # A review a journal recorded for a default branch that moved under a head that had passed (the rule that made
-        # one is gone) is no attempt of the stage.
+        # A review owed only because the default branch moved under a head that had passed is no attempt of the stage.
         return True
     return unstarted(action) or bool(action and action.get("status")=="settled" and (
         (action.get("stage")=="governor" and action.get("failure")=="governor-invocation")
@@ -477,7 +476,7 @@ def same_written(first,second):
 
 def reserve(state, issue, stage, cause, epoch, *, approved_correction=False, new_governor_measurement=False,
             verified_delivery_head=False,iteration_key=None,existing_qa=False,train_repair=False,repair_worker=None,qa_repair=False,
-            existing_security=False,process_case=False):
+            existing_security=False,process_case=False,base_move=None):
     check_epoch(state, epoch)
     finding=state.get("incidentalFindings",{}).get(cause) if stage=="backlog-filing" and isinstance(cause,str) else None
     backlog=bool(finding and finding["issue"]==issue and finding["status"]=="awaiting-architect")
@@ -515,13 +514,13 @@ def reserve(state, issue, stage, cause, epoch, *, approved_correction=False, new
         # Five turns bound the review of one written state of a Requirement. A review of an earlier state is no
         # attempt at this one: the process's own filing, correction and notes each write a state that needs a review.
         earlier=stage=="requirement-review" and not same_written(previous["cause"],cause)
-        if (previous["disposition"] == "exhausted" and not earlier
+        if (previous["disposition"] == "exhausted" and not earlier and not base_move
                 and not owner_turns(state,issue,stage)+refunded_turns(state,issue,stage)):
             raise BudgetExhausted("stage limit reached")
         reopen = reopens(state, issue, stage, cause, previous, backlog=backlog, approved_correction=approved_correction,
                          new_governor_measurement=new_governor_measurement, verified_delivery_head=verified_delivery_head,
                          existing_qa=existing_qa, train_repair=train_repair, qa_repair=qa_repair)
-        if previous["disposition"]=="exhausted" and earlier:
+        if (previous["disposition"]=="exhausted" and earlier) or base_move:
             reopen=True
         if previous["disposition"]=="exhausted" and not reopen:
             # The count that parks the work is the count that admits its next turn.
@@ -543,7 +542,7 @@ def reserve(state, issue, stage, cause, epoch, *, approved_correction=False, new
     launch_wait(state,history,time.time())
     # A turn spent on a finding the process later overturned is given back.
     granted = 0 if backlog else owner_turns(state,issue,stage)+refunded_turns(state,issue,stage)
-    if type(available)!=int or not 0<=available<=5 or (len(used)>=available+granted):
+    if type(available)!=int or not 0<=available<=5 or (len(used)>=available+granted and not base_move):
         raise BudgetExhausted("stage limit reached")
     action = {
         "id": action_id,
@@ -554,6 +553,10 @@ def reserve(state, issue, stage, cause, epoch, *, approved_correction=False, new
         "ordinal": 5 - available + len(used) + 1,
         "status": "reserved",
     }
+    if base_move:
+        # One review for each base the default branch moves to under a head that passed: the caller admits one
+        # assignment for a head and base, and this turn is counted against no stage.
+        action["baseMove"] = base_move
     state["actions"][action_id] = action
     state["stages"].setdefault(stage_key, []).append(action_id)
     return action

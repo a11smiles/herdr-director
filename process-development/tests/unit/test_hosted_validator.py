@@ -88,5 +88,34 @@ class SecurityStandsForItsHead(unittest.TestCase):
             self.assertNotIn(b"reviewBase", (kit.parents[1] / name).read_bytes(), name)
 
 
+class PrincipalCoverage(unittest.TestCase):
+    """The one definition of which PRs the train's principal review covers, shared by the kit and the hosted copy."""
+    def test_a_pr_is_covered_only_when_a_known_floor_reaches_a_known_principal_level_and_whatever_is_unknown_is_not(self):
+        import runpy
+        from kit.runtime import review_coverage
+        kit = Path(hosted_validator.__file__).resolve().parents[1] / "scripts/pr-metadata.py"
+        covers = runpy.run_path(str(kit))["principal_covers"]
+        self.assertTrue(covers("R2", {}))                                   # the defaults: R2
+        self.assertFalse(covers("R1", {}))
+        self.assertTrue(covers("R3", {"principalMinLevel": "R3"}))
+        self.assertFalse(covers("R2", {"principalMinLevel": "R3"}))
+        self.assertTrue(covers("R3", None))
+        for floor, security in ((None, {}), ("unknown", {}), ("R1", None)):
+            self.assertFalse(covers(floor, security), (floor, security))
+        self.assertFalse(covers("R3", {"principalMinLevel": "R9"}))
+        self.assertFalse(covers(None, {}))
+        # the kit reads the validator's own answer, and an answer it cannot read is not covered
+        self.assertTrue(review_coverage.from_evidence({"risk": {"principalCovered": True}}))
+        for evidence in ({}, None, {"risk": {}}, {"risk": {"principalCovered": "yes"}}, {"risk": {"principalCovered": False}}):
+            self.assertFalse(review_coverage.from_evidence(evidence))
+        from unittest.mock import Mock
+        run = Mock(return_value=type("R", (), dict(returncode=0, stdout='{"head": "%s", "risk": {"principalCovered": true}}' % ("a" * 40)))())
+        self.assertTrue(review_coverage.covered(dict(root="/r"), 4, "a" * 40, run=run))
+        self.assertFalse(review_coverage.covered(dict(root="/r"), 4, "b" * 40, run=run), "another head's evidence")
+        run.side_effect = OSError("gone")
+        self.assertFalse(review_coverage.covered(dict(root="/r"), 4, "a" * 40, run=run))
+        self.assertFalse(review_coverage.covered(dict(), 4, "a" * 40, run=run), "no checkout to ask")
+
+
 if __name__ == "__main__":
     unittest.main()

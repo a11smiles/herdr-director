@@ -112,21 +112,26 @@ class OrdinaryMetadataWorkflowTests(unittest.TestCase):
         action = dict(pr=1, head=head, stage="security", status="settled", disposition="approved")
         receipt = dict(marker, action="a", review=3, head=head)
         state = {"actions": {"a": action}, "jobs": {"j": {"securityReview": receipt}}}
+        covered = [False]
         def accepts():
-            return check(state, pull, head, {"databaseId": 3}, marker)
+            return check(state, pull, head, {"databaseId": 3}, marker, None, covered[0])
         self.assertFalse(accepts())
         action["reviewBase"] = receipt["base"] = base
         self.assertTrue(accepts())
-        # the default branch moved: the pass stands for the head it reviewed
+        # the default branch moved: a PR the train's principal review covers keeps its pass for the head it reviewed;
+        # any other PR counts the pass only on the base it was made on
         pull["baseRef"]["target"]["oid"] = "c" * 40
+        self.assertFalse(accepts())
+        covered[0] = True
         self.assertTrue(accepts())
         pull["baseRef"]["target"]["oid"] = base
         # a head that changed is another head: its review is owed again
-        self.assertFalse(check(state, pull, "d" * 40, {"databaseId": 3}, marker))
+        self.assertFalse(check(state, pull, "d" * 40, {"databaseId": 3}, marker, None, True))
         # a receipt and its action that disagree about the base they were made on count for nothing
         receipt["base"] = "c" * 40
         self.assertFalse(accepts())
         receipt["base"] = base
+        covered[0] = False
         # an existing PR the process adopted keeps its receipt on its inventory entry
         pull["baseRef"]["target"]["oid"] = base
         state = {"actions": {"a": action}, "migrationInventory": {"412": {"securityReview": receipt}}}

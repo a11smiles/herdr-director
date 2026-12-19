@@ -417,7 +417,63 @@ class DefaultBranchMovedUnderAPassedSecurityReview(unittest.TestCase):
         return dict(project="r", epoch=3, owner=dict(machine="m", terminal="director"), actions=rows,
                     stages={"7/security": list(rows)}, tasks={}, jobs={}, migrationInventory={"7": entry})
 
-    def test_a_moved_base_costs_no_review_and_the_completion_that_waited_on_it_is_measured_again(self):
+    def test_a_pull_request_the_principal_review_does_not_cover_is_measured_again_and_its_review_on_the_new_base_costs_no_turn(self):
+        from kit.runtime import dispatch, migration_completion, task_security
+        with tempfile.TemporaryDirectory() as tmp:
+            witness = Path(tmp)/"head"
+            pull = dict(pr=8, head=self.HEAD, state="OPEN")
+            digest = save_bytes(witness.with_suffix(".scope-evidence"), canonical(dict(inventory=dict(issue=7, pulls=[pull]))))
+            store = MemoryStore()
+            store.state.update(self.state(digest))
+            binding = dict(branch="main", slug="r")
+            migration_completion.MOVED.clear()
+            migration_completion.OPEN.clear()
+            migration_completion.COVERED.clear()
+            measured, opened, afresh = [], [False], []
+            def complete(binding, issue, pull, archive, fence):
+                measured.append(pull["securityReview"]["base"])
+                return dict(next="resolve-existing-pr-gates", pr=8, head=self.HEAD, failed=["security"], evidence="e")
+            def refresh(cfg, store, binding, action, enabled):
+                # the registration measures the delivery on the base as it is now and archives that measurement
+                afresh.append((action["issue"], action["existingPr"], action["inputHead"]))
+                again = save_bytes(witness.with_suffix(".scope-evidence"), canonical(dict(inventory=dict(issue=7, pulls=[pull]), base=self.NEW)))
+                entry = store.state["migrationInventory"]["7"]
+                for name in ("completionCheck", "completionSource"):
+                    entry.pop(name)
+                entry["evidence"] = again
+            run = lambda base: migration_completion.advance_migrations(
+                dict(machine="m", witness=str(witness)), store, binding, store.read()[1], lambda: True, complete=complete,
+                secure=lambda *a, **k: False, live=lambda _: base, opened=lambda binding, pr, head: opened[0], refresh=refresh,
+                covers=lambda *a: False)
+            with unittest.mock.patch("sys.stderr"):
+                run(self.OLD)
+                self.assertEqual((measured, afresh), ([], []))    # the base has not moved: the completion stands
+                run(self.NEW)
+                self.assertEqual((measured, afresh), ([], []))    # a pull request that has merged is left alone
+                migration_completion.MOVED.clear()
+                opened[0] = True
+                migration_completion.OPEN.clear()
+                run(self.NEW)
+                # the archived measurement is of the earlier base: the delivery is registered afresh first
+                self.assertEqual((measured, afresh), ([], [(7, 8, self.HEAD)]))
+                self.assertEqual(store.state["migrationInventory"]["7"]["completionBase"], self.NEW)
+                run(self.NEW)
+                run(self.NEW)
+            self.assertEqual((measured, afresh), ([self.OLD], [(7, 8, self.HEAD)]))   # then measured once, not every pass
+            self.assertFalse(migration_completion.on_base(dict(base=self.OLD), binding, lambda _: self.NEW))
+            self.assertTrue(migration_completion.on_base(dict(base=self.NEW), binding, lambda _: self.NEW))
+            state = store.state
+            self.assertTrue(migration_completion.owed_security(state["migrationInventory"]["7"]))
+            # the stage has had its six turns; the review of the same head on the new base is not one of them
+            packet = dict(issue=7, pr=8, head=self.HEAD, base=self.NEW)
+            action = task_security.admit_adopted_security(state, 7, "security", "security/ev", 3, packet=packet, evidence="ev")
+            self.assertEqual((action["baseMove"], action["reviewBase"]), (dict(review="s6", base=self.OLD), self.NEW))
+            self.assertTrue(dispatch.uncounted(action))
+            # one review for a head and base: a second assignment is refused
+            with self.assertRaises(dispatch.Refused):
+                task_security.admit_adopted_security(state, 7, "security", "security/other", 3, packet=packet, evidence="other")
+
+    def test_a_pull_request_the_principal_review_covers_costs_no_review_for_a_moved_base_and_its_completion_is_measured_again(self):
         from kit.runtime import migration_completion, task_security
         with tempfile.TemporaryDirectory() as tmp:
             witness = Path(tmp)/"head"
@@ -432,7 +488,9 @@ class DefaultBranchMovedUnderAPassedSecurityReview(unittest.TestCase):
                 return dict(next="complete", pr=8, head=self.HEAD, status="Complete")
             run = lambda: migration_completion.advance_migrations(
                 dict(machine="m", witness=str(witness)), store, binding, store.read()[1], lambda: True, complete=complete,
-                secure=lambda *a, **k: False)
+                secure=lambda *a, **k: False, covers=lambda *a: True, live=lambda _: self.NEW,
+                opened=lambda *a: True, refresh=lambda *a: measured.append('refreshed'))
+            migration_completion.COVERED.clear()
             with unittest.mock.patch("sys.stderr"):
                 # a completed delivery whose pass was made on an earlier base is left alone: nothing measures it again
                 run()
@@ -445,11 +503,10 @@ class DefaultBranchMovedUnderAPassedSecurityReview(unittest.TestCase):
             self.assertEqual(measured, [self.OLD])    # measured with the recorded pass, whatever base the default branch is on
             self.assertEqual(store.state["migrationInventory"]["7"]["completionCheck"]["next"], "complete")
             self.assertNotIn("completionBase", store.state["migrationInventory"]["7"])
-            self.assertFalse(hasattr(migration_completion, "on_base"))
+            self.assertEqual(store.state["migrationInventory"]["7"]["securityReview"]["base"], self.OLD)
             # no review is admitted for the unchanged head on the new base while a pass stands for it
             self.assertEqual(task_security.standing(store.state, 7, self.HEAD)["id"], "s6")
             self.assertIsNone(task_security.standing(store.state, 7, "d"*40))
-            self.assertFalse(hasattr(task_security, "passed_before"))
 
     def test_the_pull_request_joins_no_train_and_a_train_that_carries_it_is_assembled_without_it(self):
         import io
@@ -609,7 +666,7 @@ class DefaultBranchMovedUnderAFinishedRegisteredTask(unittest.TestCase):
         return dict(project="o/n", epoch=1, owner=dict(machine="m"), tasks={"7": task}, issueTeams={}, stages={"7/security": ["s1"]},
                     actions=dict(dev=dict(head=self.HEAD), s1=review))
 
-    def advance(self, state, complete, base):
+    def advance(self, state, complete, base, covered=True):
         import io
         import json
         from kit.runtime import task_publication as tp
@@ -619,6 +676,8 @@ class DefaultBranchMovedUnderAFinishedRegisteredTask(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             service = tp.TaskPublication(dict(machine="m", witness=tmp+"/head", worktree=tmp), store, lambda: True)
             self.addCleanup(service.close)
+            service.pull_open = lambda binding, pr, head: True
+            service.covered = lambda binding, pr, head: covered
             with unittest.mock.patch.object(tp, "project_binding", return_value=dict(slug="o/n", branch="main")), \
                     unittest.mock.patch.object(tp.TaskPublication, "_follow_up"), \
                     unittest.mock.patch("kit.runtime.base_merge.default_head", side_effect=lambda binding: base), \
@@ -626,7 +685,7 @@ class DefaultBranchMovedUnderAFinishedRegisteredTask(unittest.TestCase):
                 service.advance(publish=unittest.mock.Mock(), complete=complete)
             return said.getvalue()
 
-    def test_a_moved_base_does_not_send_a_complete_task_back_to_its_completion_check(self):
+    def test_a_moved_base_does_not_send_a_covered_complete_task_back_to_its_completion_check(self):
         state = self.state()
         complete = unittest.mock.Mock(return_value=dict(next="review-task-security", head=self.HEAD, pr=12))
         for base in (self.OLD, self.NEW, "d"*40):
@@ -635,7 +694,7 @@ class DefaultBranchMovedUnderAFinishedRegisteredTask(unittest.TestCase):
             self.assertEqual(state["tasks"]["7"]["stage"], "complete")
             self.assertNotIn("security review", said)
 
-    def test_a_task_an_earlier_rule_sent_back_for_a_review_on_the_new_base_recovers_to_complete(self):
+    def test_a_covered_task_an_earlier_rule_sent_back_for_a_review_on_the_new_base_recovers_to_complete(self):
         owed = dict(next="review-task-security", head=self.HEAD, pr=12)
         done = dict(next="complete", head=self.HEAD, pr=12, status="Ready")
         state = self.state("verify-task-completion", owed)
@@ -649,6 +708,24 @@ class DefaultBranchMovedUnderAFinishedRegisteredTask(unittest.TestCase):
         calls = complete.call_count
         self.advance(state, complete, self.NEW)
         self.assertEqual(complete.call_count, calls)                     # finished again: not measured every pass
+
+    def test_a_task_the_principal_review_does_not_cover_waits_for_the_review_on_the_new_base_at_no_seat_and_no_turn(self):
+        state = self.state()
+        state["tasks"]["7"].pop("completionBase")
+        owed = dict(next="review-task-security", head=self.HEAD, pr=12)
+        complete = unittest.mock.Mock(return_value=owed)
+        said = self.advance(state, complete, self.OLD, covered=False)
+        complete.assert_not_called()                        # the base has not moved: Ready, waiting for its train
+        said = self.advance(state, complete, self.NEW, covered=False)
+        task = state["tasks"]["7"]
+        self.assertEqual((task["stage"], task["completionCheck"], task["completionBase"]), ("verify-task-completion", owed, self.NEW))
+        self.assertIn("its completion waits for the security review on that base", said)
+        self.assertFalse({"gateCorrection", "correction", "ownerDecision"} & set(task))
+        from kit.runtime import dispatch, task_security
+        packet = dict(issue=7, pr=12, head=self.HEAD, base=self.NEW)
+        action = task_security.admit_security(state, 7, "security", "security/e2", 1, packet=packet, evidence="e2")
+        self.assertEqual((action["baseMove"], action["reviewBase"]), (dict(review="s1", base=self.OLD), self.NEW))
+        self.assertTrue(dispatch.uncounted(action))
 
     def test_a_changed_head_owes_its_review_again(self):
         state = self.state("verify-task-completion", dict(next="complete", head=self.HEAD, pr=12, status="Ready"))

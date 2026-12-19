@@ -108,8 +108,8 @@ OWED_SAID = {}
 
 def security_owed(binding,rows,*,run=None,checkout=None):
     """{pull request: reason} for each candidate whose block does not validate on the default branch's head: its risk
-    level needs a security review (a pass stands for its head, whatever the default branch is), or the block is out
-    of compliance in any other way the validator words (no block, a field that says unknown, lines nobody is named for). A train merges nothing out
+    level needs a security review (a pass stands for its head whatever the default branch is when the train's principal
+    review covers the PR, and only on the base it was made on otherwise), or the block is out of compliance in any other way the validator words (no block, a field that says unknown, lines nobody is named for). A train merges nothing out
     of compliance, and its hosted validation would refuse it. The security review is named first when it is owed. A
     validator that cannot be read finds nothing wrong."""
     import subprocess

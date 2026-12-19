@@ -307,6 +307,8 @@ def carry_history(receipt,previous,inventory,pull,state,issue):
         receipt["securityFindings"]=previous["securityFindings"]
     if previous.get("securityReview") and previous["securityReview"].get("head")==receipt.get("head"):
         receipt["securityReview"]=previous["securityReview"]
+    if previous.get("completionBase") and previous.get("head")==receipt.get("head"):
+        receipt["completionBase"]=previous["completionBase"]
     if previous.get("gateRechecked") and previous.get("head")==receipt.get("head"):
         receipt["gateRechecked"]=previous["gateRechecked"]
     if previous.get("ownerTurns"):

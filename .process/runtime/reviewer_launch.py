@@ -472,6 +472,19 @@ def no_lead_to_dispatch(state,issue):
     return not (lead.get("epoch")==state.get("epoch") and lead.get("status") in ("reserved","launched","acknowledged"))
 
 
+def base_changes(root,before,after,head):
+    """What the default branch gained between two of its heads, and which of those files the pull request changes."""
+    try:
+        commits = git(root,"log","--oneline","--no-decorate","-n","200",f"{before}..{after}")
+        gained = [line for line in git(root,"diff","--no-renames","--name-only",before,after,"--").splitlines() if line]
+        own = set(git(root,"diff","--no-renames","--name-only",f"{after}...{head}","--").splitlines())
+    except (Refused,OSError,subprocess.SubprocessError) as error:
+        return f"The default branch moved from {before} to {after}; its changes could not be listed here ({str(error)[:200]})."
+    both = [path for path in gained if path in own]
+    return "\n".join([f"Default branch moved from {before} to {after}.","","Commits gained:",commits or "(none)","",
+                      "Files the pull request also changes:",*(both or ["(none)"]),"","Files gained:",*gained[:2000]])
+
+
 def run_task_security(cfg,store,capacity,enabled,binding,state,issue,storage,fence,*,coaching_slot=None,adopted=None):
     from .task_security import admit_adopted_security,admit_coaching_security
     publication = (adopted if adopted else state["tasks"][str(issue)]["publication"] if coaching_slot is None
@@ -505,9 +518,13 @@ def run_task_security(cfg,store,capacity,enabled,binding,state,issue,storage,fen
         return base
     reviewed_base = fresh()
     from .task_security import assigned,standing
-    # A review that passed this head stands whatever base it was made on: it is published, not made again.
-    existing = ((assigned(state,coaching_slot or issue,head,reviewed_base) or [None])[-1]
-                or standing(state,coaching_slot or issue,head))
+    existing = (assigned(state,coaching_slot or issue,head,reviewed_base) or [None])[-1]
+    if not existing and standing(state,coaching_slot or issue,head):
+        # An approved review of this head on an earlier base stands for it when the train's principal review covers the
+        # PR: it is published as it is. Any other PR owes the review on this base, and the process dispatches it.
+        from .review_coverage import covered
+        if covered(binding,pr,head):
+            existing = standing(state,coaching_slot or issue,head)
     if existing:
         if existing["status"]!="settled":
             return {}
@@ -527,6 +544,11 @@ def run_task_security(cfg,store,capacity,enabled,binding,state,issue,storage,fen
         if base != reviewed_base:
             raise ReviewTargetChanged("intermediate security checkout differs from current PR base")
         patch = review_patch(source["root"],pr,head,base,None,lambda raw:save_bytes(storage,raw))
+        # The head is unchanged and passed on an earlier base: the reviewer is told so, and what the default
+        # branch gained since, so the review is of that difference.
+        from .task_security import passed_before
+        moved = passed_before(state,issue,head,base) if coaching_slot is None else None
+        changes = base_changes(source["root"],moved["base"],base,head) if moved else None
     packet = dict(issue=issue,pr=pr,head=head,base=base,model=model,harness=spec["harness"],patch=patch,blockAtLevel=settings.get("blockAtLevel","R3"))
     if coaching_slot:
         packet["slot"] = coaching_slot
@@ -536,6 +558,8 @@ def run_task_security(cfg,store,capacity,enabled,binding,state,issue,storage,fen
         packet["rechecks"]=prior
     if packet["blockAtLevel"] not in LEVELS:
         raise Refused("unknown intermediate security blocking level")
+    if moved:
+        packet["baseMove"] = dict(passedOn=moved["base"],review=moved["review"])
     evidence = save_bytes(storage,canonical(packet))
     args = (issue,"security","security/"+evidence,state["epoch"])
     def admit(live,*arguments):
@@ -552,6 +576,12 @@ Record each finding with level (R0 through R3), repository-relative path, line a
 the problem and fix. Use the identity in assignment-evidence.json and add findings and verdict. If any finding
 meets blockAtLevel, use fail and revision-required. Otherwise use pass and approved. Submit the report with
 /run/process-grant/process-worker settle followed by the disposition and the JSON report path."""
+    if moved:
+        files["base-changes.txt"] = changes.encode()
+        brief += (" This head is unchanged since it passed this review on base %s (packet.baseMove). Only the default "
+                  "branch moved, to %s. base-changes.txt lists the commits and files the default branch gained and "
+                  "which of them the pull request also changes. Review how those changes meet the pull request's; "
+                  "the pull request's own changes need no second full review."%(moved["base"][:12],base[:12]))
     if prior:
         brief += (" Independently verify each prior blocking finding in packet.rechecks at the assigned head. "
                   "Return rechecks in order with id, fixed and concrete evidence. Include a current blocking "

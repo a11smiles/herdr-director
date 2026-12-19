@@ -93,7 +93,8 @@ def unverifiable(binding, rows, *, journal=None, capable=reads_adopted, standing
     """{pull request: reason} for each Ready candidate that is certain to fail hosted validation: an adopted existing
     pull request whose security review is recorded on its inventory entry, while the hosted validator on the default
     branch does not read that entry; or a pull request whose recorded security pass was made on an earlier default
-    branch head, which the kit counts and an older hosted copy does not. Each stays Ready, is not sent for another
+    branch head, which the kit counts and an older hosted copy does not. A pull request the principal review does not
+    cover never reaches this: the kit's validator owes it the review on that head already and it is not a candidate. Each stays Ready, is not sent for another
     review because the default branch moved, and joins a train once the default branch carries the kit's validator.
     Without the serving broker's journal nothing is held."""
     store = journal or JOURNAL
