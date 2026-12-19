@@ -133,7 +133,7 @@ def riding_trains(binding,state):
         return {}
 
 
-def train_queue(state,binding,read_queue,read_riders=None):
+def train_queue(state,binding,read_queue,read_riders=None,cfg=None):
     """The Ready inventory a train may carry. A Task that waits on a Question is never delivered, so its pull request
     stays out; for the hourly build, so does a pull request already on a train that may still merge."""
     from .question_hold import without_held
@@ -141,6 +141,13 @@ def train_queue(state,binding,read_queue,read_riders=None):
     observed = without_held(state,read_queue(binding, binding["project"]["train"]["readyStatus"]))
     if read_riders and observed.get("candidates"):
         observed = without_riding(observed,read_riders(binding,state))
+    if cfg and isinstance(observed,dict) and observed.get("candidates"):
+        # A block the process could not repair is its open defect: the pull request joins no train until it validates.
+        from .metadata_owners import held,without_held as without_defects
+        try:
+            observed = without_defects(observed,held(cfg))
+        except (OSError,KeyError,TypeError,ValueError):
+            pass
     return observed
 
 
@@ -172,7 +179,7 @@ def collect_job(cfg,store,state,binding,job,slot,now,*,read_queue,read_reviews,r
             if read_reviews is not None:
                 return read_reviews(binding)
             return review_inventory(binding,Path(cfg["witness"]).with_suffix(".review-evidence"))
-        return train_queue(state,binding,read_queue,read_riders if job == "train-build" else None)
+        return train_queue(state,binding,read_queue,read_riders if job == "train-build" else None,cfg)
     return collect_delivery_queue(store,cfg["machine"],state["epoch"],job,slot,load)
 
 

@@ -490,6 +490,14 @@ class MemberMetadataRefusedAtPromotion(test_promotion_steps.StepCase):
         self.assertIn("Process defect: the process could not repair the metadata block of PR #9 at 999999999999 in 3 passes",
                       defects.line(row))
         self.assertIn("stays Ready", row["text"])
+        # while the defect is open the next train build does not take the pull request at that head
+        from kit.runtime import job_cli
+        ready = dict(candidates=[dict(pr=9, head="9"*40, issues=[1]), dict(pr=3, head="3"*40, issues=[2])], excluded=[])
+        queue = job_cli.train_queue(dict(tasks={}), dict(project=dict(train=dict(readyStatus="Ready"))), lambda *_: ready, None, self.cfg)
+        self.assertEqual([row["pr"] for row in queue["candidates"]], [3])
+        self.assertEqual(queue["excluded"], [dict(issue=1, pr=9, head="9"*40, reason="metadata-process-defect")])
+        moved = dict(candidates=[dict(pr=9, head="8"*40, issues=[1])])
+        self.assertEqual(metadata_owners.without_held(moved, metadata_owners.held(self.cfg)), moved)
         with redirect_stderr(said):
             metadata_owners.end_defect(self.cfg, 9)
         self.assertEqual(list(folder.glob("*.json")), [])
@@ -533,3 +541,73 @@ class MemberMetadataRefusedAtPromotion(test_promotion_steps.StepCase):
                 self.assertTrue(self.service.prepare_train(run))
         self.assertEqual(ran, ["drop-failed-member-checks"])
         self.assertEqual(list(run.preparation["failedMembers"]), ["9"])
+
+
+class DefaultBranchMovedUnderAFinishedRegisteredTask(unittest.TestCase):
+    """A registered Task at complete, Ready and waiting for a train, whose security review is on an earlier base: the
+    metadata no longer counted the review and nothing measured the Task again."""
+    HEAD, OLD, NEW = "a"*40, "b"*40, "c"*40
+
+    def state(self):
+        task = dict(stage="complete", active=None, artifact="dev", publication=dict(pr=12, head=self.HEAD), rechecks={},
+                    completionCheck=dict(next="complete", head=self.HEAD, pr=12, status="Ready"),
+                    securityReview=dict(action="s1", verdict="pass", head=self.HEAD, base=self.OLD, issue=7, review=5))
+        review = dict(id="s1", issue=7, stage="security", cause="security/e1", status="settled", ordinal=1,
+                      disposition="approved", head=self.HEAD, reviewBase=self.OLD, pr=12)
+        return dict(project="o/n", epoch=1, owner=dict(machine="m"), tasks={"7": task}, issueTeams={}, stages={"7/security": ["s1"]},
+                    actions=dict(dev=dict(head=self.HEAD), s1=review))
+
+    def test_it_is_measured_again_reviewed_at_no_turn_and_complete_again_without_a_development_turn(self):
+        import io
+        import json
+        from kit.runtime import task_publication as tp, task_security
+        state = self.state()
+        store = unittest.mock.Mock()
+        store.read.side_effect = lambda: ("tip", json.loads(json.dumps(state)))
+        store.append.side_effect = lambda tip, live: state.update(live)
+        owed = dict(next="review-task-security", head=self.HEAD, pr=12)
+        done = dict(next="complete", head=self.HEAD, pr=12, status="Ready")
+        base, opened = [self.OLD], [True]
+        with tempfile.TemporaryDirectory() as tmp:
+            service = tp.TaskPublication(dict(machine="m", witness=tmp+"/head", worktree=tmp), store, lambda: True)
+            self.addCleanup(service.close)
+            service.pull_open = lambda binding, pr, head: opened[0]
+            complete = unittest.mock.Mock(return_value=owed)
+            def advance():
+                with unittest.mock.patch.object(tp, "project_binding", return_value=dict(slug="o/n", branch="main")), \
+                        unittest.mock.patch.object(tp.TaskPublication, "_follow_up"), \
+                        unittest.mock.patch("kit.runtime.migration_completion.base_head", side_effect=lambda binding: base[0]), \
+                        unittest.mock.patch("sys.stderr", io.StringIO()) as said:
+                    service.advance(publish=unittest.mock.Mock(), complete=complete)
+                return said.getvalue()
+            advance()
+            complete.assert_not_called()                        # the base has not moved: Ready, waiting for its train
+            base[0] = self.NEW
+            said = advance()
+            task = state["tasks"]["7"]
+            self.assertEqual((task["stage"], task["completionCheck"], task["completionBase"]), ("verify-task-completion", owed, self.NEW))
+            self.assertIn("its completion waits for the security review on that base", said)
+            # no development turn, no correction: the Task's own completion step owes the review
+            self.assertFalse({"gateCorrection", "correction", "ownerDecision"} & set(task))
+            packet = dict(issue=7, pr=12, head=self.HEAD, base=self.NEW)
+            action = task_security.admit_security(state, 7, "security", "security/e2", 1, packet=packet, evidence="e2")
+            self.assertEqual((action["baseMove"], action["reviewBase"]), (dict(review="s1", base=self.OLD), self.NEW))
+            # the review passes on the new base and is recorded: the completion holds again and the Task is complete
+            action.update(status="settled", disposition="approved")
+            state["tasks"]["7"]["securityReview"] = dict(action=action["id"], verdict="pass", head=self.HEAD, base=self.NEW, issue=7, review=6)
+            complete.return_value = done
+            advance()
+            self.assertEqual((state["tasks"]["7"]["stage"], state["tasks"]["7"]["completionCheck"]), ("complete", done))
+            calls = complete.call_count
+            advance()
+            self.assertEqual(complete.call_count, calls)       # and it is not measured again on this base
+        # a finished Task whose pull request has merged is left alone
+        state = self.state()
+        base[0], opened[0] = self.NEW, False
+        with tempfile.TemporaryDirectory() as tmp:
+            service = tp.TaskPublication(dict(machine="m", witness=tmp+"/head", worktree=tmp), store, lambda: True)
+            self.addCleanup(service.close)
+            service.pull_open = lambda binding, pr, head: opened[0]
+            complete = unittest.mock.Mock(return_value=owed)
+            advance()
+        complete.assert_not_called()

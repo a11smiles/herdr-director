@@ -93,13 +93,34 @@ def raise_defect(cfg, member, lines, passes, *, clock=None):
         except (OSError, ValueError):
             before = {}
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        path.write_text(json.dumps(dict(key=path.stem, step="member metadata", text=words, head=member["head"],
+        path.write_text(json.dumps(dict(key=path.stem, step="member metadata", text=words, head=member["head"], pr=member["pr"],
                                         since=before.get("since") or int((clock or time.time)())), sort_keys=True))
         if before.get("text") == words:
             return
     except (OSError, KeyError, TypeError):
         pass
     print("Process defect: " + words, file=sys.stderr, flush=True)
+
+
+def held(cfg):
+    """{pull request: head} of every block the process has on record as one it could not repair."""
+    from .defects import open_defects
+    return {row["pr"]: row.get("head") for row in open_defects(cfg)
+            if str(row.get("key", "")).startswith("member-metadata-") and type(row.get("pr")) is int}
+
+
+def without_held(observed, defects):
+    """A train inventory without the pull requests whose block is an open process defect at that head: such a pull
+    request stays Ready and joins a train once its block validates."""
+    if not defects or "candidates" not in observed:
+        return observed
+    out = [row for row in observed["candidates"] if defects.get(row["pr"]) == row["head"]]
+    if not out:
+        return observed
+    dropped = [dict(issue=issue, pr=row["pr"], head=row["head"], reason="metadata-process-defect")
+               for row in out for issue in row["issues"]]
+    return dict(observed, candidates=[row for row in observed["candidates"] if row not in out],
+                excluded=[*observed.get("excluded", []), *dropped])
 
 
 def end_defect(cfg, pr):
