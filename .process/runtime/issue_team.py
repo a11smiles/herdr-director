@@ -612,6 +612,11 @@ def owed_step(channel,state,lead):
         # Nothing here is the lead's to do: it is not reminded, and the process says once that the Task cannot move.
         no_admissible_step(issue,status["stage"],None,why=stuck)
         return None
+    if step and step.get("next")=="dispatch-role" and not step.get("reason"):
+        # The project has started the Task: what the lead owes is the development dispatch itself. It is named as
+        # every other dispatch is, with its command, so a reminder says what to run and the process can send it
+        # for an idle lead.
+        step=None
     if step:
         if step.get("next") in PROCESS_HELD or str(step.get("next","")).startswith("await"):
             return None

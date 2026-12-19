@@ -7,8 +7,13 @@ reads them, including the defaults its functions captured. A gate is forced thro
 `dispatch.FORCED`. The sweeps that run are the process's real ones.
 The pass is the broker's whole pass (monitor.DeliveryWatch.advance) and the minute's backlog selection
 (DirectorChannel.scheduled_bootstrap) besides the lead service, the owner stops, the idle workers and the rulings.
-Not rehearsed: a tracker to select from and workers that act. The selection therefore ends at "no eligible Task",
-and a Task's path from selection to Ready is not covered here."""
+A World has no tracker to select from and nobody acts in it: its selection ends at "no eligible Task".
+
+FreshWorld is the other half: a project with one new Task on its board, a team that does its part (the lead sends
+the dispatch the process names, each worker acknowledges and approves) and a host that answers the publication
+(the project's start of the Task, the pull request, the checks). The Task goes from selection to Ready through the real selection,
+admission, settlement and publication code; what the workers produced and what GitHub answered is supplied.
+`stalled_at` stops the team at one stage, so the same path is rehearsed with nobody acting from there."""
 import contextlib
 import copy
 import hashlib
@@ -278,6 +283,174 @@ class World:
             except Exception as error:  # a sweep that raises is a finding of the rehearsal, not its end
                 failed.append((name, "%s: %s" % (type(error).__name__, " ".join(str(error).split())[:160])))
         return failed
+
+
+FRESH = 700
+HEAD = "d" * 40
+PATH = ("selected", "refinement", "plan", "start", "development", "conformance", "qa", "completion", "publish-task-pr",
+        "verify-task-completion", "complete")
+
+
+class FreshWorld(World):
+    """A project whose board holds one new Task, with a team and a host that do their part."""
+
+    def __init__(self, root, *, stop_at=None, checks_after=3):
+        source = json.loads((FIXTURES / "adopted-failed-check.json").read_text())
+        state = dict(project=source["project"], epoch=source["epoch"], owner=source["owner"], actions={}, tasks={},
+                     issueTeams={}, stages={}, scopeIntake=dict(issue=0, since="2026-01-01T00:00:00+00:00", adoptedBacklog=0))
+        super().__init__(state, root)
+        self.start = self.now = 1797600000
+        self.stop_at, self.checks_after, self.checks, self.acts, self.publisher = stop_at, checks_after, [], [], None
+
+    def binding(self, cwd=None):
+        found = super().binding(cwd)
+        found["project"]["tracker"] = dict(statusField="Status", owner="o", number=1)
+        return found
+
+    @contextlib.contextmanager
+    def installed(self):
+        from kit.runtime import director_channel, scope_intake
+        from kit.runtime.plans import save_bytes
+        from kit.runtime.task_publication import TaskPublication
+        row = dict(issue=FRESH, status="Todo", parent=70, item="ITEM_700")
+        task = dict(number=FRESH, title="Fresh", body="## Acceptance criteria\n1. It works.\n- Lane: Standard\n", state="OPEN",
+                    createdAt="2026-12-01T00:00:00Z", updatedAt="2026-12-01T00:00:00Z",
+                    closedByPullRequestsReferences=dict(totalCount=0))
+        register = scope_intake.register_selected
+        def registered(cfg, store, binding, queue, claimed, epoch, enabled, **options):
+            return register(cfg, store, binding, queue, claimed, epoch, enabled,
+                            observe=lambda binding, row: (dict(task), ["It works."]), ready=lambda root, issue: True, **options)
+        kept = {name: getattr(director_channel, name) for name in ("selection_queue", "selected_iteration", "register_selected")}
+        with super().installed():
+            director_channel.selection_queue = lambda *a, **k: dict(iteration="MVP1", issues=[row], existing=[], finished=[], others=[])
+            director_channel.selected_iteration = lambda binding: "MVP1"
+            director_channel.register_selected = registered
+            plan = save_bytes(Path(self.cfg["witness"]).with_suffix(".plans"),
+                              b"## Criterion 1\nIt works.\nRun the check.\n## Scope\n- `src/feature.py`\n")
+            def assessed(action, digest, outcome):
+                if action["stage"] == "refinement":
+                    return dict(plan=plan, resources=dict(sql=False, heavy=False, files=["src/feature.py"]), reviewContract=None)
+                return {}
+            broker = self.channel.broker
+            broker.verify_assessment, broker.verify_head = assessed, (lambda *a: None)
+            def measured(state, issue):
+                # The project's own launch rules: the files are claimed by the real rule, and the board is one the
+                # project starts a Task on before its development may launch.
+                from kit.runtime.admission import check_files
+                files, hot = check_files(self.binding(), state, issue, state["tasks"][str(issue)]["resources"]["files"])
+                return dict(hotFiles=hot, writeFiles=files, policy="launch-rules", requiresStart=True)
+            broker.project_admission = measured
+            self.publisher = TaskPublication(self.cfg, self.store, lambda: True, admission=measured,
+                                             check_start=lambda issue: None)  # the Task is in the selected iteration
+            try:
+                yield self
+            finally:
+                for name, value in kept.items():
+                    setattr(director_channel, name, value)
+                self.publisher.close()
+
+    def sweeps(self):
+        return (*super().sweeps(), ("publication", self.publication))
+
+    def publication(self):
+        """The publication sweep against a host that answers: the start is accepted, the pull request opens, its
+        checks run for a few passes and then pass."""
+        def complete(binding, state, issue, storage, qa_storage, fence):
+            self.checks.append(self.now)
+            if len(self.checks) < self.checks_after:
+                return dict(next="await-task-checks", checks=["ci"], head=HEAD)
+            return dict(next="complete", pr=901, head=HEAD, status="Ready")
+        if self.stage() in ("start", "publish-task-pr", "verify-task-completion") and self.stopped():
+            return
+        self.publisher.advance(publish=lambda *a: dict(merged=False, pr=901, head=HEAD, branch="issue-%d" % FRESH),
+                               materialize=lambda cfg, state, issue: dict(repository="x", revision=HEAD),
+                               complete=complete,
+                               start=lambda binding, state, issue, *rest: dict(plan=state["tasks"][str(issue)]["approvedPlan"],
+                                                                               status="In progress"))
+
+    def stage(self):
+        """Where the Task is on its path: "selected" before its first turn, the stage of its turn out, else its own."""
+        state = self.store.state
+        task = state["tasks"].get(str(FRESH))
+        if not task:
+            return None
+        out = [row["stage"] for row in state["actions"].values() if row["stage"] != "issue-team" and row["status"] != "settled"]
+        if out:
+            return out[0]
+        if (task["stage"] == "development" and (task.get("launchAdmission") or {}).get("requiresStart")
+                and (task.get("started") or {}).get("plan") != task.get("approvedPlan")):
+            return "start"
+        return "selected" if not state["stages"] else task["stage"]
+
+    def stopped(self):
+        return self.stop_at is not None and self.stage() == self.stop_at
+
+    def team_acts(self):
+        """One act of the team in this minute: a worker's acknowledgment or approval, else the dispatch its lead owes.
+        Returns what was done, or None."""
+        from kit.runtime import issue_team
+        _, state = self.store.read()
+        if self.stopped():
+            return None
+        lead = next((row for row in state["actions"].values() if row["stage"] == "issue-team" and row["status"] == "acknowledged"), None)
+        out = [row for row in state["actions"].values() if row["stage"] != "issue-team" and row["status"] in ("reserved", "launched", "acknowledged")]
+        if out:
+            row = out[0]
+            request = dict(schema=1, operation="ack", project=state["project"], issue=row["issue"], stage=row["stage"], cause=row["id"],
+                           epoch=state["epoch"], expires=self.now + 600, target=row.get("terminal"))
+            if row["status"] == "acknowledged":
+                request.update(operation="settle", target="approved")
+                if row["stage"] in ("refinement", "qa", "completion"):
+                    request["assessment"] = hashlib.sha256(("%s %s" % (row["stage"], row["id"])).encode()).hexdigest()
+                if row["stage"] == "development":
+                    request["head"] = HEAD
+            self.channel.broker.admit(request)
+            done = "%s %s" % (request["operation"], row["stage"])
+        elif lead:
+            step = issue_team.owed_step(self.channel, state, lead)
+            found = issue_team.OWED_DISPATCH.match(step or "")
+            if not found:
+                return None
+            packet = dict(operation="dispatch-role", issue=FRESH, role=found.group(4),
+                          nonce=hashlib.sha256(("%s %s" % (step, self.now)).encode()).hexdigest()[:32])
+            issue_team.member_request(self.channel, self.area(lead["id"]), state, lead, packet)
+            done = "dispatch " + found.group(4)
+        else:
+            return None
+        self.acts.append((self.now, done))
+        return done
+
+    def walk(self, minutes=60):
+        """A pass a minute, the team acting after each. Returns (the stages the Task stood at in order, the sweeps
+        that raised)."""
+        trail, failed = [], []
+        for _ in range(minutes):
+            failed += self.step(60)
+            self.team_acts()
+            stage = self.stage()
+            if stage and (not trail or trail[-1] != stage):
+                trail.append(stage)
+            if self.stopped():
+                break
+        return trail, failed
+
+
+def fresh_path(minutes=90):
+    """The fresh Task's path with the team stopping at each stage in turn and nobody acting from there: rows of
+    (stage, result of `rehearse`)."""
+    import tempfile
+    rows = []
+    for stage in PATH[:-1]:
+        with tempfile.TemporaryDirectory() as root:
+            world = FreshWorld(root, stop_at=stage)
+            with world.installed():
+                trail, failed = world.walk()
+                reached = world.stopped()
+                result = rehearse(world, FRESH, minutes=minutes) if reached else None
+                if result:
+                    result["place"] = world.stage()
+                rows.append((stage, result, trail, failed))
+    return rows
 
 
 def seat_state(channel, state, issue, now):

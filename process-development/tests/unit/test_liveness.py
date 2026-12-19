@@ -71,6 +71,58 @@ class WholePass(unittest.TestCase):
         self.assertIn("Docker does not answer", world.heard.getvalue())
 
 
+class FreshPath(unittest.TestCase):
+    """The path a new Task is on, from the board to Ready, which no recorded stall covers."""
+
+    # Where the process itself holds the next step and the rehearsal's host gives it nothing (the publication sweep
+    # does not run at all): the seat is given up and the Task then waits under a named hold or queued, with no
+    # Governor case. A sweep that runs and is refused is another case: the start is stopped after ten minutes
+    # (test_task_publication_flow), and audit item S2 covers publication.
+    WAITS = {"start", "publish-task-pr", "verify-task-completion"}
+
+    def test_a_new_task_goes_from_selection_to_ready_when_its_team_and_the_host_do_their_part(self):
+        import tempfile
+        from liveness_world import FRESH, PATH, FreshWorld, seat_state
+        with tempfile.TemporaryDirectory() as root:
+            world = FreshWorld(root)
+            with world.installed():
+                trail, failed = world.walk(40)
+                _, state = world.store.read()
+                standing = seat_state(world.channel, state, FRESH, world.now)
+        self.assertEqual(failed, [], "no part of the pass raises")
+        self.assertEqual(trail, list(PATH[1:]))
+        task = state["tasks"][str(FRESH)]
+        self.assertEqual((task["stage"], task["completionCheck"]["next"], task["publication"]["pr"], task["started"]["plan"]),
+                         ("complete", "complete", 901, task["approvedPlan"]))
+        # every turn was admitted once and approved, and the lead was stood down when the Task was Ready
+        turns = [(row["stage"], row["ordinal"], row["disposition"]) for row in state["actions"].values() if row["stage"] != "issue-team"]
+        self.assertEqual(turns, [(stage, 1, "approved") for stage in PATH[1:8] if stage != "start"])
+        lead = next(row for row in state["actions"].values() if row["stage"] == "issue-team")
+        self.assertEqual((lead["status"], lead["disposition"]), ("settled", "awaits-delivery-review"))
+        self.assertEqual(standing, (False, "moved: complete"))
+        # after the project started the Task, its development dispatch was named with its command like any other
+        self.assertEqual([done for _, done in world.acts if done.startswith("dispatch")],
+                         ["dispatch %s-role" % stage for stage in PATH[1:8] if stage != "start"])
+        self.assertIn("Selected #%d from MVP1" % FRESH, "\n".join(world.log))
+
+    def test_a_new_task_whose_team_stops_at_any_stage_gives_up_its_seat_and_reaches_an_owner(self):
+        from liveness_world import PATH, fresh_path
+        rows = fresh_path(150)
+        self.assertEqual([stage for stage, _, _, _ in rows], list(PATH[:-1]))
+        for stage, result, trail, failed in rows:
+            with self.subTest(stage):
+                self.assertIsNotNone(result, "the Task never stood at %s: %s" % (stage, trail))
+                self.assertEqual((failed, result["failed"]), ([], {}))
+                self.assertEqual(result["verdict"], "ends", result["trail"])
+                self.assertLessEqual(result["freed"], 45)
+                held, why = result["end"]
+                self.assertFalse(held)
+                if stage in self.WAITS:
+                    self.assertRegex(why, "seat released and queued|named hold: its development dispatch is held")
+                else:
+                    self.assertEqual((why, result["place"]), ("Governor case open", "owner-decision"))
+
+
 class FileQueue(unittest.TestCase):
     def test_two_queued_dispatches_never_wait_on_each_other(self):
         import tempfile
