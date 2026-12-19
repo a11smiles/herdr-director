@@ -117,8 +117,13 @@ def attend(cfg,store,area,action_id,*,enabled=None,clock=time.time,read=launch_i
             from .worker_receipts import notify_worker as send
         send(terminal,reminder(action,outage,(area/"grant/settle-refused.json").is_file()))
         return "reminded"
-    if action.get("idleClosed") or action["stage"] not in ENDED|{"development"}:
+    if action["stage"] not in ENDED|{"development"}:
         return None
+    if action.get("idleClosed"):
+        # The journal already closed this turn and its session still answers: closing the session failed. It is
+        # closed again each pass until it is gone, so the developer's refill can see the exit.
+        run(["hc","kill",terminal],text=True,capture_output=True,timeout=15)
+        return "closed"
     if not update(cfg,store,area,action_id,lambda state,live:end_turn(state,live,now,outage)):
         return None
     # The session is closed after the journal says so: a late settle from it is no longer accepted.

@@ -416,7 +416,11 @@ class PublicationTests(unittest.TestCase):
         self.assertEqual(changes, dict(completionCheck=failed))
         self.assertIn("Task #159 failed gates pending Refused GitHub Project inventory unavailable", err)
         said.assert_not_called()
-        changes, route, stalled, _, _ = self.changes(dict(next="await-task-checks", head=HEAD, checks=["verify"]))
+        waiting = dict(next="await-task-checks", head=HEAD, checks=["verify"])
+        changes, route, stalled, _, _ = self.changes(waiting)
+        self.assertEqual(changes, dict(completionCheck=waiting))
+        stalled.assert_called_once()  # a wait has no ender of its own: the gate pass bounds it (gate_findings.unended)
+        changes, route, stalled, _, _ = self.changes(dict(next="complete", head=HEAD))
         route.assert_not_called()
         stalled.assert_not_called()
 

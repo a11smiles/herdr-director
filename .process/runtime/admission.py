@@ -23,6 +23,9 @@ class FilesHeld(LaunchHeld):
 
 
 RELEASED=frozenset(("complete","done","owner-decision"))
+# Stages the process carries on a head that is already delivered, or that wait on other Tasks: no turn of the Task's
+# own work edits a file there, however long the stage lasts.
+CARRIED=frozenset(("publish-task-pr","verify-task-completion","await-split-delivery","adjudicate-delivery-gate"))
 
 
 def awaits_start(task):
@@ -34,10 +37,11 @@ def awaits_start(task):
 
 
 def releases(task):
-    """Whether this Task edits nothing now: it is complete, parked or held for its owner, waits for a team slot, or
-    waits on its own start. Its file claims hold nobody back meanwhile; it claims them again when development next
+    """Whether this Task edits nothing now: it is complete, parked or held for its owner, waits for a team slot,
+    waits on its own start, or is at a stage the process carries on its delivered head. Its file claims hold nobody back meanwhile; it claims them again when development next
     starts."""
-    return task.get("stage") in RELEASED or bool(task.get("slotWait")) or awaits_start(task)
+    return (task.get("stage") in RELEASED or bool(task.get("slotWait")) or awaits_start(task)
+            or (task.get("stage") in CARRIED and not task.get("active")))
 
 
 def file_waits(state):

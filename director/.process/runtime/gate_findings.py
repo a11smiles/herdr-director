@@ -30,7 +30,9 @@ OWNERS={
               "resolves them once the corrected head is published",
     "mergeable":"development: the process prepares the merge of the default branch (base_merge.route)",
     "security":"development: the failing security review's findings (task_security.security_correction)",
-    "provenance":"qa: the report's failed claims return to the analyst (task_publication.provenance_handoff)",
+    "provenance":"qa: the report's failed claims return to the analyst (task_publication.provenance_handoff); a failed "
+                 "claim outside the current QA report returns to the architect who wrote the description "
+                 "(gate_findings.provenance_claims)",
     "metadata":"process: the registered writer fills the block (metadata_assessment), then the correction turn",
     "delivery-check":"decision: the delivery-gate decision (gate_findings.stalled)",
     "criteria":"decision: the delivery-gate decision (gate_findings.stalled)",
@@ -314,6 +316,12 @@ def route(binding,state,issue,storage,result,*,measure=failed_checks,rerun=rerun
             and ready_draft(binding,issue,published.get("pr"),head,result,mark=ready or mark_ready,done=reran)):
         # Nothing to decide and nothing for a role: the next pass measures the pull request as ready for review.
         return {}
+    if ("provenance" in result.get("failed",[]) and not failed and result.get("evidence")
+            and not (task.get("active") or task.get("gateCorrection") or task.get("correction")) and published.get("head")==head):
+        # A failed claim has an owner at once: nothing waits for the gates to count as stalled.
+        owned=provenance_claims(state,issue,storage,result)
+        if owned:
+            return owned
     if (not failed or task.get("active") or task.get("gateCorrection") or task.get("correction")
             or published.get("head")!=head or artifact.get("head")!=head):
         return None
@@ -411,6 +419,55 @@ def resolve_threads(binding,state,issue,storage,fence,*,read=None,run=subprocess
     return changes
 
 
+def body_place(body,claim):
+    """Where in the pull request description a claim sits: its line and the heading it stands under."""
+    before=body[:max(0,claim.get("start") or 0)].splitlines()
+    heading=next((line.strip() for line in reversed(before) if line.startswith("#")),None)
+    return f"line {claim.get('line')}"+(f", under \"{heading[:80]}\"" if heading else "")
+
+
+def provenance_claims(state,issue,storage,result,*,load=read_plan):
+    """The journal changes for a published Task whose description fails the provenance check outside its current QA
+    report (inside it, the completion already returns the report to the analyst). The architect wrote that part in
+    the handoff: it gets the failed claims back as one correction of the completion stage. A sentence that fails
+    again after such a correction is not sent a third time: it goes to the delivery-gate decision with both
+    attempts named. None when the recorded check names no failed claim."""
+    from .dispatch import exhausted_stages
+    task=state["tasks"][str(issue)]
+    head=result.get("head")
+    try:
+        packet=json.loads(load(storage,result["evidence"]))
+        claims=[row for row in packet["provenance"]["claims"] if row.get("verdict")=="FAILED"]
+        body=str((packet.get("pull") or {}).get("body") or "")
+    except (OSError,ValueError,KeyError,TypeError):
+        return None
+    if not claims:
+        return None
+    rows=[dict(id=row.get("id"),sentence=" ".join(str(row.get("sentence") or "").split()),text=row.get("text"),
+               reason=row.get("reason"),where=body_place(body,row)) for row in claims]
+    listed="; ".join(f"{row['id']} at {row['where']}: \"{row['sentence'][:300]}\" ({row['reason']})" for row in rows)
+    pr=(task.get("publication") or {}).get("pr")
+    finding=dict(gate="provenance",issue=issue,pr=pr,head=head,claims=rows,
+                 instruction=f"The description of PR #{pr} fails the provenance check outside the current QA report, in "
+                             f"text your handoff wrote or carried over: {listed}. Hand off the description again with "
+                             "each of these sentences corrected to what the repository shows, or removed with the "
+                             "superseded text it belongs to. Keep the current QA report word for word.")
+    digest=save_bytes(storage,canonical(finding))
+    earlier=list(task.get("provenanceReturned",[]))
+    again=[(row,old) for row in rows for old in earlier if row["sentence"] in old["sentences"]]
+    closed=exhausted_stages(state,task,issue,("completion",))
+    if again or closed:
+        row,old=again[0] if again else (rows[0],None)
+        reason=(f"the same sentence failed the provenance check again after its correction: \"{row['sentence'][:200]}\" "
+                f"({row['reason']}); first returned as {old['digest'][:12]} on {str(old['head'])[:12]}, failed again as "
+                f"{digest[:12]} on {str(head)[:12]}" if again else "stage limit")
+        return dict(stage="adjudicate-delivery-gate",gateDecision=dict(
+            gate="provenance",head=head,digest=digest,receipt=task.get("prReceipt"),exhausted=closed,reason=reason,
+            **({"attempts":[old["digest"],digest]} if again else {})))
+    return dict(stage="completion",rechecks=dict(task.get("rechecks",{}),completion=digest),
+                provenanceReturned=earlier+[dict(digest=digest,head=head,sentences=[row["sentence"] for row in rows])])
+
+
 def mark_ready(slug,pr,*,run=subprocess.run):
     """Mark a Task's pull request ready for review, through the process's GitHub writer."""
     reply=run(["gh","pr","ready",str(pr),"--repo",slug],text=True,capture_output=True,stdin=subprocess.DEVNULL,timeout=90)
@@ -440,26 +497,71 @@ def ready_draft(binding,issue,pr,head,result,*,mark=mark_ready,done=None,out=Non
     return True
 
 
-def stalled(state,issue,storage,result,seen,now):
-    """The delivery-gate decision for failed gates no step resolves, once they have stood unchanged for
-    STALLED_SECONDS. `seen` remembers when each Task's failed gates were first seen."""
+# What the completion check answers while it waits, and the gate each wait stands for. None of them has an ender of
+# its own: one that stands for WAIT_BOUND on the same head goes to the delivery-gate decision with what it waited for.
+WAITS={"await-task-checks":"checks","reconcile-task-status":"delivery-check","reconcile-task-criteria":"criteria"}
+OWNED=("resolve-task-gates",*WAITS)
+WAIT_BOUND=3600
+
+
+def unended(state,issue,storage,result,seen,now):
+    """The delivery-gate decision for a completion check that has given the same waiting answer on the same head
+    for WAIT_BOUND: hosted checks that never finish or never start, a tracker status the completion cannot write
+    from, criteria that differ from the QA report. Nothing else ends those waits."""
     task=state["tasks"][str(issue)]
-    # A draft is the process's own to mark ready: it is decided only when GitHub refused that write.
-    refusal=result.get("draftRefusal")
-    failed=sorted(name for name in result.get("failed",[]) if name!="draft" or refusal)
-    key=(str(issue),result.get("head"),tuple(failed))
-    if (not failed or task.get("active") or task.get("gateCorrection") or task.get("correction") or task.get("gateDecision")
-            or failed==["reviewed"]):
-        # A head its code reviewer has not reviewed is never decided past: the process asks for the review and
-        # Ready stays held until it arrives (review_threads.ask_review).
+    name=result["next"]
+    key=(str(issue),result.get("head"),name,tuple(sorted(map(str,result.get("checks") or []))),str(result.get("status")))
+    if task.get("active") or task.get("gateCorrection") or task.get("correction") or task.get("gateDecision") or result.get("rerun"):
         seen.pop(str(issue),None)
         return None
     first=seen.get(str(issue))
     if not first or first[0]!=key:
         seen[str(issue)]=(key,now)
         return None
-    if now-first[1]<STALLED_SECONDS:
+    if now-first[1]<WAIT_BOUND:
         return None
+    what={"await-task-checks":"its hosted checks have not finished"+(": "+", ".join(map(str,result.get("checks") or []))
+                              if result.get("checks") else f" (rollup {result.get('rollup')}: no check has reported)"),
+          "reconcile-task-status":f"the tracker status of the Task is {result.get('status')}, from which the completion is not written",
+          "reconcile-task-criteria":"the Task's written criteria differ from the criteria of its QA report"}[name]
+    minutes=int((now-first[1])//60)
+    reason=f"the completion check has answered {name} for {minutes} minutes on this head and nothing ends that wait: {what}"
+    packet=dict(gate="delivery-gates",issue=issue,pr=(task.get("publication") or {}).get("pr"),head=result.get("head"),
+                failed=[WAITS[name]],owners={WAITS[name]:OWNERS.get(WAITS[name],"decision")},waited=name,minutes=minutes,
+                instruction=f"The published pull request cannot be completed: {what}. Correct what that measures within "
+                            "the approved scope.")
+    seen.pop(str(issue),None)
+    return dict(stage="adjudicate-delivery-gate",gateDecision=dict(
+        gate=WAITS[name],head=result.get("head"),digest=save_bytes(storage,canonical(packet)),receipt=task.get("prReceipt"),
+        exhausted=[],reason=reason))
+
+
+def stalled(state,issue,storage,result,seen,now):
+    """The delivery-gate decision for failed gates no step resolves, once they have stood unchanged for
+    STALLED_SECONDS. `seen` remembers when each Task's failed gates were first seen."""
+    if result.get("next") in WAITS:
+        return unended(state,issue,storage,result,seen,now)
+    task=state["tasks"][str(issue)]
+    # A draft is the process's own to mark ready: it is decided only when GitHub refused that write.
+    refusal=result.get("draftRefusal")
+    failed=sorted(name for name in result.get("failed",[]) if name!="draft" or refusal)
+    key=(str(issue),result.get("head"),tuple(failed))
+    asked=task.get("reviewAsked") or {}
+    # A head its code reviewer has not reviewed waits for the review the process asks for, twice
+    # (review_threads.ask_review). Once both requests went unanswered the wait has no ender: it is decided, with that
+    # as its reason, like any other gate that stands.
+    unanswered=failed==["reviewed"] and bool(asked.get("defect")) and asked.get("head")==result.get("head")
+    if (not failed or task.get("active") or task.get("gateCorrection") or task.get("correction") or task.get("gateDecision")
+            or (failed==["reviewed"] and not unanswered)):
+        seen.pop(str(issue),None)
+        return None
+    first=seen.get(str(issue))
+    if not unanswered:
+        if not first or first[0]!=key:
+            seen[str(issue)]=(key,now)
+            return None
+        if now-first[1]<STALLED_SECONDS:
+            return None
     packet=dict(gate="delivery-gates",issue=issue,pr=(task.get("publication") or {}).get("pr"),head=result.get("head"),
                 failed=failed,owners={name:OWNERS.get(name,"decision") for name in failed},
                 evidence=result.get("evidence"),problems=result.get("problems"),**({"draftRefusal":refusal} if refusal else {}),
@@ -469,7 +571,8 @@ def stalled(state,issue,storage,result,seen,now):
     seen.pop(str(issue),None)
     return dict(stage="adjudicate-delivery-gate",gateDecision=dict(
         gate="+".join(failed),head=result.get("head"),digest=digest,receipt=task.get("prReceipt"),exhausted=[],
-        reason="delivery gates stayed failed: "+", ".join(failed)+(" ("+refusal+")" if refusal else "")))
+        reason="delivery gates stayed failed: "+", ".join(failed)+(" ("+refusal+")" if refusal else "")
+               +(f" (the code reviewer gave no review of this head after {asked.get('count')} requests)" if unanswered else "")))
 
 
 def announce(issue,changes,storage,out=None):
@@ -481,6 +584,10 @@ def announce(issue,changes,storage,out=None):
         except (OSError,ValueError):
             packet={}
         print(f"Task #{issue} returns to development: PR #{packet.get('pr')} failed {summary(packet)}",file=out,flush=True)
+    elif changes.get("stage")=="completion" and changes.get("provenanceReturned"):
+        sent=changes["provenanceReturned"][-1]
+        print(f"Task #{issue} returns to its architect: the description fails the provenance check outside the QA report "
+              f"in {len(sent['sentences'])} sentence(s): "+"; ".join(text[:160] for text in sent["sentences"]),file=out,flush=True)
     elif changes.get("stage")=="adjudicate-delivery-gate":
         print(f"Task #{issue} delivery gates go to a decision: {changes['gateDecision']['reason']}",file=out,flush=True)
     elif (changes.get("completionCheck") or {}).get("rerun"):

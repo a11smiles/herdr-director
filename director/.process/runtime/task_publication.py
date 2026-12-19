@@ -799,7 +799,7 @@ class TaskPublication:
             # GitHub reports the published head as unmergeable: when it conflicts with the default branch, the Task
             # returns to its developer with the merge prepared.
             changes.update(self._base_moved(turn) or {})
-        if result["next"]=="resolve-task-gates" and "stage" not in changes:
+        if result["next"] in gate_findings.OWNED and "stage" not in changes:
             # No failed gate is left to an idle lead: each has an owner (gate_findings.OWNERS).
             changes.update(self._gate_findings(turn,result) or {})
         return changes

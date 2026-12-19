@@ -150,13 +150,14 @@ def gates_measured(state, issue):
     """Why a registered Task whose published head the process is measuring needs no team, or None. Its failed
     delivery gates each have an owner outside the team's seat (gate_findings.OWNERS): the process returns the Task to
     a stage with the finding, or decides the gate, and the Task is seated again when a stage needs a worker."""
+    from .gate_findings import OWNED
     task = state.get("tasks", {}).get(str(issue)) or {}
     check, published = task.get("completionCheck") or {}, task.get("publication") or {}
     if (task.get("stage") != "verify-task-completion" or task.get("active") or not published.get("pr")
-            or check.get("head") != published.get("head") or check.get("next") not in ("resolve-task-gates", "await-task-checks")):
+            or check.get("head") != published.get("head") or check.get("next") not in OWNED):
         return None
     what = ("fails " + ", ".join(check.get("failed") or []) if check.get("next") == "resolve-task-gates"
-            else "waits for its hosted checks")
+            else "waits for its hosted checks" if check.get("next") == "await-task-checks" else "answers " + check["next"])
     return (f"PR #{published['pr']} is published on {str(published.get('head'))[:12]} and its completion {what}: the "
             "process owns that, which needs no team")
 
