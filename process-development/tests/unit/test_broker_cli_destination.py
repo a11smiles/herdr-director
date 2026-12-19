@@ -121,7 +121,7 @@ class DestinationTests(unittest.TestCase):
             refinement.state["actions"]["r1"] = dict(status="rejected")
             refinement.send(rejected_sequence=Mock(return_value=list(history)),
                             split_reviews=Mock(return_value=[dict(finding=dict(findings=["early"]))]))
-            for text in ("## Criterion N", "previous \"old\"", "Include resources", "Read proof-evidence.json",
+            for text in ("## Criterion N", "previous \"old\"", "The resources field holds", "Read proof-evidence.json",
                          "Its purpose is red-green", "Read the assigned plan", "review-history.json",
                          "leave out red and green and give unavailable instead", "never reject for the missing run alone"):
                 self.assertIn(text, refinement.brief)

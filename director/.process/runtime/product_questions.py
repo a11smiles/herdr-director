@@ -28,12 +28,36 @@ SECTIONS=(("Question",None),("Why it matters",None),("Options",None),
           ("Context","- Parent: #{parent}\n- Status: Asked"))
 
 
+# How the Governor writes the options of a product Question in its closure: the question, this mark, then each option
+# as it words it, parted by " | ". The body gives them as it wrote them; the process adds no option of its own.
+OPTIONS_MARK=" Options: "
+AS_ASKED="The Governor named no separate options: they are as it wrote them in the question above."
+NO_DEFAULT="\n\nRecommended default: none."
+# The fixed options earlier releases wrote under every Governor-raised Question, whatever it asked.
+FIXED_OPTIONS=("- Yes.\n- No; it becomes separate backlog work.",
+               "- The criterion requires it for this Task.\n- The criterion does not require it for this Task; it becomes "
+               "separate backlog work.")
+
+
+def ruled_question(statement):
+    """(the question, its Options section) of a product Question the Governor raised, from its closure."""
+    text=" ".join(str(statement or "").split())
+    question,_,listed=text.partition(OPTIONS_MARK.strip()+" ") if OPTIONS_MARK.strip() in text else (text,"","")
+    options=[part.strip() for part in listed.split(" | ") if part.strip()]
+    if len(options)<2 or not question.strip():
+        return text,AS_ASKED+NO_DEFAULT
+    return question.strip(),"\n".join(f"{index}. {option}" for index,option in enumerate(options,1))+NO_DEFAULT
+
+
 def complete_body(body,parent,issue=None):
     """The Question body with every section its template requires, in the template's order. A report that carries
     only the question, why it matters and the options (the Governor's, from a stop or a review that did not
     converge) is completed here; a complete body is returned as it is."""
     parts=re.split(r"(?m)^### +(.+?)[ \t]*\n",body or "")
     found=dict(zip((name.strip() for name in parts[1::2]),(text.strip() for text in parts[2::2])))
+    if found.get("Options") in FIXED_OPTIONS:
+        # A Question queued by an earlier release: its fixed options were never the Governor's.
+        found["Options"]=AS_ASKED+NO_DEFAULT
     names=[name for name,_ in SECTIONS]
     if all(found.get(name) for name in names) or not all(found.get(name) for name in names[:3]):
         # Complete already, or not a body this can complete: the writer judges it as written.

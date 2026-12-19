@@ -39,7 +39,8 @@ QUESTION=("Development and the %s review used their turns without converging. Ch
           "build, a real device or an external service) and no written criterion demands that verification; closure "
           "names what to verify in CI or on macOS. "
           +PRODUCT+": the written criterion is genuinely ambiguous about whether the product must do this; closure is "
-          "the question for the product owner. Quote decidingEvidence from one sentence of a finding or criterion "
+          "the question for the product owner, then ' Options: ' and the options you see for the answer in your own "
+          "words, parted by ' | '. Quote decidingEvidence from one sentence of a finding or criterion "
           "that has no quotation mark or line break in it.")
 
 
@@ -136,7 +137,8 @@ def owner_asked(own):
 def owed_ruling(state,issue,task,now):
     """The Governor stop that replaces a park which asked the owner about a turn budget, or None."""
     from .owner_stop import stopping_action
-    if not owner_asked(task.get("ownerDecision")) or task.get("active"):
+    if not owner_asked(task.get("ownerDecision")) or task.get("active") or task["ownerDecision"].get("governorSpent"):
+        # A stop the Governor had no turn left for is the owner's: it is not sent back to the Governor.
         return None
     last=None if task.get("spentStage") else stopping_action(state,issue,task)
     own=ruling_stop(state,issue,task,last,now)
@@ -469,12 +471,12 @@ def dismiss(cfg,state,issue,task,review,row,finding):
 
 def question_report(issue,parent,review,row,finding):
     first=(finding_rows(finding) or [{}])[0]
-    return dict(parent=parent,title=short(f"Task #{issue}: {row['statement']}",200),
-                body=(f"### Question\n{short(row['statement'],3000)}\n\n### Why it matters\nTask #{issue} and its "
+    from .product_questions import ruled_question
+    question,options=ruled_question(short(row["statement"],3000))
+    return dict(parent=parent,title=short(f"Task #{issue}: {question}",200),
+                body=(f"### Question\n{question}\n\n### Why it matters\nTask #{issue} and its "
                       f"{review['stage']} review did not converge on the criterion \"{row['criterion']}\". The review "
-                      f"expects: {short(first.get('expected'),2000)}\n\n### Options\n1. **The criterion requires it for "
-                      "this Task**: Consequence: the Task is corrected to meet it.\n2. **The criterion does not require "
-                      "it for this Task**: Consequence: it becomes separate backlog work.\n\nRecommended default: none."))
+                      f"expects: {short(first.get('expected'),2000)}\n\n### Options\n{options}"))
 
 
 def ask_product(cfg,state,issue,task,review,row,finding,parent,now):

@@ -137,7 +137,29 @@ def launch_wait(state,history,now):
 def refunded_turns(state,issue,stage):
     """Turns of this stage that do not count against its limit: those spent on a finding the process overturned,
     those lost to an outage of the workspace tool and those ended for a Question."""
-    return overturned_turns(state,issue,stage)+outage_turns(state,issue,stage)
+    return overturned_turns(state,issue,stage)+outage_turns(state,issue,stage)+process_fault_turns(state,issue,stage)
+
+
+PROCESS_REPAIR="hold-for-process-repair"
+
+
+def process_fault_turns(state,issue,stage):
+    """Turns of this stage lost to a fault of the process, by the journal's own record: the Governor held their stop
+    for process repair. For a work stage that is a turn whose worker referred it and whose stop was so held: no turn
+    could have moved it. For the Governor it is every such ruling: saying that the process must be repaired is no
+    turn spent on the Task, however often a new release had it look again."""
+    record=state.get("tasks",{}).get(str(issue)) or state.get("migrationInventory",{}).get(str(issue)) or {}
+    held=[str(row.get("case","")) for row in record.get("governorRulings",[]) if row.get("stage")=="stop" and row.get("choice")==PROCESS_REPAIR]
+    if stage=="governor":
+        return len(held)
+    actions=state.get("actions",{})
+    # A rejection of a no-change plan by a review that was not told what such a plan is judged on is recorded on the
+    # Task (operational.note_unruled).
+    noted=set(record.get("processFaultTurns",[]))
+    return sum(1 for key in state.get("stages",{}).get(f"{issue}/{stage}",[])
+               if not uncounted(actions.get(key)) and (key in noted or (
+                   (actions.get(key) or {}).get("disposition")=="referred-to-owner"
+                   and any(case.startswith(f"stop/task/{key}/") for case in held))))
 
 
 def overturned_turns(state,issue,stage):

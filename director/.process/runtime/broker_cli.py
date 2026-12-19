@@ -211,13 +211,14 @@ def destination(config,store,stage):
                       "own ## Criterion N section. State its concrete deliverable, actual prerequisites and observable "
                       "pass or fail result. Define shared operations once and cite them from the applicable criteria. "
                       "For generated inventories identify the source pin, generation step and coverage comparison. List each changed path "
-                      "as a backticked bullet in ## Scope. Submit settle approved <draft.json> with issue, previous, "
-                      f'and text. Use issue {action["issue"]} and previous {json.dumps(action["previousPlan"])}. '
+                      "as a backticked bullet in ## Scope. Submit settle approved <draft.json> with exactly the fields "
+                      +("issue, previous, text and resources" if task.get("resourceAssessment") else "issue, previous and text")
+                      +f'. Use issue {action["issue"]} and previous {json.dumps(action["previousPlan"])}. '
                       "The project's registered independent plan reviewer decides approval.")
             from .operational import DRAFT_NOTE
             brief += DRAFT_NOTE
             if task.get("resourceAssessment"):
-                brief += (" Include resources with the boolean fields sql and heavy, based on the project's "
+                brief += (" The resources field holds the boolean fields sql and heavy, based on the project's "
                           "actual test and implementation requirements. The broker takes file claims from ## Scope.")
         if action.get("plan"):
             brief += "\nRead the assigned plan at /run/process-grant/plan.md."

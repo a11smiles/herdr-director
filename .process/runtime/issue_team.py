@@ -1178,6 +1178,9 @@ def sent_role(status,step):
         return status.get("role")
     if kind=="dispatch-review-of-delivered-head" and named.get("stage")==status.get("stage"):
         return status.get("role")
+    if kind=="dispatch-approved-candidate" and named.get("stage")==status.get("stage"):
+        # The review of a corrected candidate that the adjudication admitted: its stage's own reviewer, nothing to decide.
+        return status.get("role")
     return None
 
 

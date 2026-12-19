@@ -152,6 +152,10 @@ def admitted_stage(state, issue, stage, cause, epoch, capacity=None, require_pla
             # The process granted this permit by its own forward default; no owner or Governor chose it.
             action["reviewAuthorization"]["forward"]=True
     if stage=="plan":
+        from .operational import ROUTE_RULE,declared
+        if declared(state.get("tasks",{}).get(str(issue)) or {},plan) is not None:
+            # Its brief states what a no-change plan is judged on (operational.REVIEW_NOTE).
+            action["routeRule"]=ROUTE_RULE
         from .reviews import open_rejections
         # Only the findings no approval has answered are owed: the same list the reviewer's grant carries.
         reviews=open_rejections(state,issue,"plan",current=action["id"])
@@ -551,8 +555,11 @@ class Broker:
         if shape.reviewing and action.get("plan"):
             if self.verify_finding is None or action["status"] != "acknowledged":
                 raise Refused("authenticated review evidence required")
-            self.verify_finding(state, action, request.get("finding"))
+            rows=self.verify_finding(state, action, request.get("finding"))
             action["finding"] = request["finding"]
+            if isinstance(rows,list) and rows:
+                # The findings' ids and sentences, bounded, stay in the journal with the settlement.
+                action["findingRows"]=rows
         if shape.dev_result:
             self._verify_developer_head(state, action, request)
         if shape.assessment_required:

@@ -126,7 +126,10 @@ class TaskStopTests(unittest.TestCase):
                     state["tasks"]["7"]["ownerDecision"] = stop_rulings.task_stop(state, 7, state["tasks"]["7"], state["tasks"]["7"]["ownerDecision"], 20)
                     held.state = state
                 own = held.state["tasks"]["7"]["ownerDecision"]
-                self.assertEqual((own["defect"], len(held.state["tasks"]["7"]["governorRulings"])), (True, 1))
+                # A hold is the process's defect. A Governor with no turn left is nobody's: the owner is asked.
+                self.assertEqual((own.get("defect"), own.get("ask"), own.get("governorSpent"), own.get("governor"),
+                                  len(held.state["tasks"]["7"]["governorRulings"])),
+                                 (True, False, None, "stop", 1) if "choice" in closing else (None, True, True, None, 1))
                 self.assertIn("held it for process repair" if "choice" in closing else stop_rulings.NO_TURNS, own["reason"])
                 self.assertEqual(ruled(held_cfg, held, RESUME_TURNS, now=20 + 10 * stop_rulings.RETRY), [])
         with self.subTest("a park an earlier release asked the owner about is withdrawn for the Governor"):

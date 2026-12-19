@@ -7,6 +7,7 @@ next turn must do, the referred review comment filed as backlog debt and closed 
 Question. Rulings are bounded; after them the work is held without a team as a process defect. Nobody is asked."""
 import hashlib
 import json
+import re
 import subprocess
 import sys
 import time
@@ -29,7 +30,8 @@ QUESTION=("Work on this %s stopped: %s. Nobody is asked to resume it; choose how
           +DISMISS+": offered only when the developer referred one review comment as right but outside its file "
           "scope; the comment is filed as backlog debt and closed with closure as its reason, and the work goes on. "
           +PRODUCT+": going on needs a product decision the written criteria do not make; closure is the question "
-          "for the product owner. "
+          "for the product owner, then ' Options: ' and the options you see for the answer in your own words, parted by "
+          "' | '. "
           +HOLD+": none of these can move it; closure states what in the process must be repaired. "
           "Quote decidingEvidence from one sentence of the evidence that has no quotation mark or line break in it.")
 
@@ -124,12 +126,36 @@ def refused_step(own):
     return "start" if str(own.get("stopped") or own.get("reason") or "").startswith(START_REFUSED) else None
 
 
+SPENT_STAGE=re.compile(r"dispatching ([a-z-]+) was refused because the stage has no turn left|the ([a-z-]+) turn budget is used up$")
+
+
+def spent_stage(own):
+    """The stage whose spent turns are this stop (refused_handoff.park_dispatch, owner_stop.stop), else None."""
+    found=SPENT_STAGE.match(str(own.get("stopped") or own.get("reason") or ""))
+    return (found[1] or found[2]) if found else None
+
+
+def owner_end(state,issue,task,kept,receipt,asked,stopped,now):
+    """The park of a stop the Governor has no turn left to rule on: its owner is asked, once, with the counts. The
+    stage's turns and the Governor's are both spent, counted without the turns lost to a fault of the process, so
+    nobody in the process can move it and nothing is a defect: more turns, or none, is the owner's to give."""
+    from .dispatch import refunded_turns,turns_used
+    counts=[]
+    for stage in ("refinement","plan","development","conformance","qa","completion","governor"):
+        used=turns_used(state,f"{issue}/{stage}")
+        lost=refunded_turns(state,issue,stage)
+        if used:
+            counts.append(f"{stage} {used-lost}"+(f" ({lost} more lost to a process fault and not counted)" if lost else ""))
+    return dict(kept,receipt=receipt,asked=asked,stopped=stopped,at=now,ask=True,governorSpent=True,
+                reason=f"{stopped}, and {NO_TURNS}. Turns used: {', '.join(counts) or 'none'}")
+
+
 def refused_start(own):
     """Whether this stop is the one a project start that stayed refused left."""
     return refused_step(own)=="start"
 
 
-def reexamine(state,issue,record,now,*,entry=False):
+def reexamine(state,issue,record,now,*,entry=False,declares=None):
     """Open a defect hold again when the kit release or the Task's state changed since it was judged. The stop gets
     a new name, so the Governor is asked afresh within the same bounds. Returns what changed, or None."""
     own=record.get("ownerDecision") or {}
@@ -145,6 +171,20 @@ def reexamine(state,issue,record,now,*,entry=False):
     before=own.get("examined") or {}
     what="the kit release changed" if before.get("kit")!=seen["kit"] else "the Task's state changed"
     step=None if entry else refused_step(own)
+    spent=None if entry or step else spent_stage(own)
+    if not entry:
+        from .operational import note_unruled
+        note_unruled(state,issue,record,declares)
+    if spent:
+        from .dispatch import exhausted_stages
+        if not exhausted_stages(state,record,issue,[spent]):
+            # The stop was a stage with no turn left, and by the count as it is made now the stage has one: the turns
+            # lost to a fault of the process are not counted. The Task goes on from where it stood; no ruling is needed.
+            from .owner_stop import resume
+            resume(state,issue,record,grant=0)
+            record.pop("slotResumed",None)
+            record.update(slotWait=now)
+            return what+f": its {spent} stage has a turn again by the count that leaves out turns lost to a process fault, and no Governor turn is spent on it"
     if step:
         # The refusal was of a step the process runs itself (the project's start, the publication or the completion
         # check): the answer to a changed kit or Task is to run that step again, which no ruling can do. The stop and the old refusal are gone and the Task waits for its start; only
@@ -176,6 +216,8 @@ def task_stop(state,issue,task,own,now):
         # The scope a refused developer handoff asked for stays with its stop until it is decided.
         kept["scope"]=list(own.get("scope") or [])
     ruled=unmoved(state,issue,task,f"stop/task/{asked}/") or closed_case(task,f"stop/task/{asked}/")
+    if ruled and not ruled.get("choice") and ruled.get("reason")==NO_TURNS:
+        return owner_end(state,issue,task,kept,receipt,asked,own.get("stopped") or own["reason"],now)
     over=spent(task,f"stop/task/{asked}/") or bool(ruled)
     told={} if over or not own.get("noticed") else dict(noticed=True)
     return held(dict(kept,receipt=receipt,asked=asked,stopped=own.get("stopped") or own["reason"],at=now,ask=False,governor=STOP,
@@ -230,6 +272,10 @@ def entry_stop(state,issue,entry,own,now):
     kept={key:own[key] for key in ("pr","head","stage","rejection","asked") if key in own}
     stopped=own.get("stopped") or own["reason"]
     ruled=unmoved(state,issue,entry,entry_prefix(own)) or closed_case(entry,entry_prefix(own))
+    if ruled and not ruled.get("choice") and ruled.get("reason")==NO_TURNS:
+        # Nobody in the process can move it: its owner is asked once (owner_park), as for a registered Task.
+        end=owner_end(state,issue,entry,kept,None,own.get("asked"),stopped,now)
+        return {key:value for key,value in end.items() if key not in ("receipt","ask") and value is not None}
     over=spent(entry,entry_prefix(own)) or bool(ruled)
     told={} if over else {key:own[key] for key in ("noticed","quiet") if key in own}
     return held(dict(kept,stopped=stopped,at=now,governor=STOP,**told,**stop_reason(stopped,over,len(rows(entry)),ruled)),state,issue)
@@ -371,6 +417,12 @@ def case(cfg,state,issue,record,own,*,entry=False,words=worker_words,load=None,t
                turns=told,priorRulings=[{key:row[key] for key in ("case","choice","statement","reason") if key in row}
                                         for row in rows(record)])
     options=[RESUME_TURNS,PRODUCT,HOLD]
+    from . import held_gate
+    gate=None if entry else held_gate.facts(cfg,record)
+    if gate:
+        # The stop is a delivery gate the process holds: the Governor reads what the gate measured and why it failed.
+        facts["heldGate"]=gate
+        facts["question"]+=held_gate.QUESTION
     referred=thread(cfg,state,issue,record) if entry else None
     if referred:
         options.insert(1,DISMISS)
@@ -442,12 +494,11 @@ def ruling_row(packet,result,now):
 
 def question_row(cfg,state,issue,parent,row,stopped):
     """Queue the Governor's product Question for filing and return its identity."""
-    report=dict(parent=parent,title=short(f"Task #{issue}: {row['statement']}",200),
-                body=(f"### Question\n{short(row['statement'],3000)}\n\n### Why it matters\nWork on Task #{issue} stopped: "
-                      f"{short(stopped,1500)}. Going on needs this decision.\n\n### Options\n1. **It belongs to Task "
-                      f"#{issue}**: the answer becomes a requirement of this Task. Consequence: the Task goes on with it.\n"
-                      "2. **It does not belong to this Task**: Consequence: it becomes separate backlog work and the Task "
-                      "goes on without it.\n\nRecommended default: none."))
+    from .product_questions import ruled_question
+    question,options=ruled_question(short(row["statement"],3000))
+    report=dict(parent=parent,title=short(f"Task #{issue}: {question}",200),
+                body=(f"### Question\n{question}\n\n### Why it matters\nWork on Task #{issue} stopped: "
+                      f"{short(stopped,1500)}. Going on needs this decision.\n\n### Options\n{options}"))
     digest=save_bytes(Path(cfg["witness"]).with_suffix(".incidental-evidence"),canonical(report))
     identity=hashlib.sha256(canonical([issue,digest])).hexdigest()
     state.setdefault("productQuestions",{}).setdefault(identity,dict(issue=issue,source=SOURCE+row["case"],status="pending",digest=digest))
@@ -622,13 +673,13 @@ def waits(record,clock):
     return bool(done) and not done[-1].get("choice") and clock()-done[-1]["at"]<RETRY
 
 
-def reopen(store,epoch,key,now,entry):
+def reopen(store,epoch,key,now,entry,declares=None):
     """Journal the re-examination of one defect hold and say it."""
     for _ in range(8):
         tip,state=store.read()
         check_epoch(state,epoch)
         record=state.get("migrationInventory" if entry else "tasks",{}).get(key)
-        what=record and reexamine(state,int(key),record,now,entry=entry)
+        what=record and reexamine(state,int(key),record,now,entry=entry,declares=declares)
         if not what:
             return False
         try:
@@ -690,7 +741,7 @@ def decide(cfg,store,state,authority,evaluate,target,packet):
 
 
 def said(key,row):
-    print(f"{key} Governor ruling on its stop: "+(row.get("choice") or "none")+(", "+row["reason"] if row.get("reason") else ""),
+    print(f"{key} Governor ruling on its stop: "+(row.get("choice") or (HOLD+" by default" if row.get("closed") else "none"))+(", "+row["reason"] if row.get("reason") else ""),
           file=sys.stderr,flush=True)
 
 
@@ -704,12 +755,14 @@ def rule(cfg,store,authority,*,evaluate=None,clock=time.time,parent=None,binding
         return
     target=ruling_target(cfg)
     evaluate=evaluate or evaluator(cfg,authority,target)
+    from .operational import stored_declaration
+    declares=stored_declaration(cfg)
     for key,held_record,entry in ([(key,task,False) for key,task in state.get("tasks",{}).items() if task.get("stage")=="owner-decision"]+
                                   [(key,item,True) for key,item in state.get("migrationInventory",{}).items()
                                    if key not in state.get("tasks",{})]):
         # A defect hold waits for a repair: it is looked at again once the kit or the Task's state has changed.
-        if key not in state.get("landedTasks",{}) and reexamine(state,int(key),dict(held_record),int(clock()),entry=entry):
-            reopen(store,state["epoch"],key,int(clock()),entry)
+        if key not in state.get("landedTasks",{}) and reexamine(state,int(key),dict(held_record),int(clock()),entry=entry,declares=declares):
+            reopen(store,state["epoch"],key,int(clock()),entry,declares)
     _,state=store.read()
     for key,task in state.get("tasks",{}).items():
         own=task.get("ownerDecision") or {}

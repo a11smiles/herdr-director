@@ -1,11 +1,15 @@
 """A Governor answer the process refused, on a stop.
 
-The provider answered and a check of the process refused the answer. That is no outage: the stop is asked once more,
-and a second answer refused by the same check on the same stop ends the asking, as a Governor with no turn does."""
+The provider answered and a check of the process refused the answer. That is no outage. A check on the answer itself
+asks the Governor again in the same turn with the field named (governor.invoke); a stop whose answer was refused
+twice by the same check, in one turn or in two, is asked no more: it takes the default of a stop, the hold for process
+repair, and says so. It is never left open with no ruling."""
+
+DEFAULT="it is held for process repair by default"
 
 
 def closing(check):
-    return f"the Governor's answer on this stop was refused twice by the same check ({check})"
+    return f"the Governor's answer on this stop was refused twice by the same check ({check}): {DEFAULT}"
 
 
 def bound(record,packet,result,*,rows=None):
@@ -18,7 +22,7 @@ def bound(record,packet,result,*,rows=None):
     own=[row for row in listed if str(row.get("case","")).startswith(stop)]
     # A stop closed this way and looked at again later (a new kit release, a changed Task) is asked afresh.
     last=max((index for index,row in enumerate(own) if row.get("closed")),default=-1)
-    if any(row.get("refusedAnswer")==check for row in own[last+1:]):
+    if result.get("reasked") or any(row.get("refusedAnswer")==check for row in own[last+1:]):
         return dict(result,reason=closing(check),final=True)
     return result
 

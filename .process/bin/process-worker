@@ -458,7 +458,8 @@ try {
           prior.attribution !== requestToSign.attribution) {
         throw Error("conflicting worker response already exists");
       }
-      if (operation === "rate-limit" && prior.expires < requestToSign.expires - 300) {
+      // The same response signed again after its request ran out replaces it: an expired request is never read.
+      if ((operation === "rate-limit" && prior.expires < requestToSign.expires - 300) || prior.expires <= Math.floor(Date.now()/1000)) {
         fs.renameSync(temp, dest);
       }
     } finally {
