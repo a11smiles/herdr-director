@@ -751,3 +751,45 @@ class ScopeDecisionItsLeadLeftUnmade(unittest.TestCase):
         with self.assertRaises(Refused):
             referral.lead_decides(self.cfg, state, again, dict(target="referred-to-owner"),
                                   read=lambda cfg, key: dict(said, files=["app/other.ts"]))
+
+    def test_what_the_refused_turn_had_committed_is_kept_and_given_to_the_next_developer(self):
+        from kit.runtime import scope_amendment
+        from kit.runtime.plans import read_plan
+        from kit.runtime.worker_receipts import action_area
+        checkout = action_area(self.cfg, self.DEV) / "checkout"
+        git = lambda *args: subprocess.run(["git", "-C", str(checkout), "-c", "user.name=D", "-c", "user.email=d@example.invalid", *args],
+                                           check=True, capture_output=True, text=True).stdout.strip()
+        subprocess.run(["git", "init", "-q", str(checkout)], check=True)
+        git("commit", "--allow-empty", "-qm", "the head the turn was given")
+        base = git("rev-parse", "HEAD")
+        for name, subject in (("gate.test.ts", "test: failing stub"), ("gate.ts", "fix: threads 1-4 corrected")):
+            (checkout / name).write_text(subject + "\n")
+            git("add", name)
+            git("commit", "-qm", subject)
+        head = git("rev-parse", "HEAD")
+        state = self.store.state
+        state["actions"][self.DEV]["inputHead"] = base
+        state["actions"][self.LEAD].update(status="settled", disposition="interrupted", seatYield=dict(step="s", at=self.refused + 60))
+        write = lambda store, snapshot, enabled, key, task, change: change(store.state, store.state["tasks"][key]) or True
+        self.assertTrue(scope_amendment.sweep(self.cfg, self.store, self.store.read()[1], lambda: True, write=write,
+                                              clock=lambda: self.refused + 200, out=self.said.append))
+        task = self.store.state["tasks"]["341"]
+        kept = task["carriedWork"]
+        self.assertEqual((kept["turn"], kept["base"], kept["head"], [line.split(" ", 1)[1] for line in kept["commits"]]),
+                         (self.DEV, base, head, ["test: failing stub", "fix: threads 1-4 corrected"]),
+                         "the commits of the ended turn are recorded with the stop")
+        self.assertIn(b"fix: threads 1-4 corrected", read_plan(Path(self.cfg["witness"]).with_suffix(".pr-evidence"), kept["patch"]))
+        # The next development turn that starts on the same commit is given them; one on another start is not.
+        self.assertIsNone(scope_amendment.carried_work(task, "f" * 40))
+        turn = dict(id="4" * 64, issue=341, stage="development", carriedWork=scope_amendment.carried_work(task, base))
+        said, packet = scope_amendment.work_brief(self.cfg, turn, dict(gate="threads", instruction="Answer thread 5."))
+        self.assertIn("apply it with git am before anything else", said)
+        self.assertIn("fix: threads 1-4 corrected", said)
+        self.assertEqual((packet["gate"], packet["carriedWork"]["head"]), ("threads", head))
+        # The patch applies on the start the next developer is given.
+        fresh = checkout.parent / "fresh"
+        subprocess.run(["git", "clone", "-q", str(checkout), str(fresh)], check=True)
+        subprocess.run(["git", "-C", str(fresh), "reset", "-q", "--hard", base], check=True)
+        subprocess.run(["git", "-C", str(fresh), "-c", "user.name=N", "-c", "user.email=n@example.invalid", "am", "-q"],
+                       input=packet["carriedWork"]["patch"], text=True, check=True, capture_output=True)
+        self.assertEqual(sorted(path.name for path in fresh.iterdir() if path.name != ".git"), ["gate.test.ts", "gate.ts"])

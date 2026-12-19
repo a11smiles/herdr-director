@@ -180,6 +180,12 @@ def admitted_stage(state, issue, stage, cause, epoch, capacity=None, require_pla
             action["dispute"]=task.pop("disputedReview")
             if action["dispute"].get("dismissed"):
                 task.pop("disputeCase",None)
+    if stage=="development" and task.get("carriedWork"):
+        from .scope_amendment import carried_work
+        # Commits a turn ended for a plan scope decision had made on this start go to the developer of this turn.
+        kept=carried_work(task,action.get("inputHead"))
+        if kept:
+            action["carriedWork"]=kept
     requests[key] = action["id"]
     # The dispatch is admitted: whatever held it before holds it no longer.
     task.pop("dispatchWait",None)
