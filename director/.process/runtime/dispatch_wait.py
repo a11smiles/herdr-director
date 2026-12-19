@@ -144,6 +144,23 @@ def verdict(channel, state, issue, wait):
         return error
 
 
+def seat_refusal(channel, state, issue):
+    """Why this issue takes no seat now, or None. The wait is not what refuses: the hold is asked again here, so a
+    hold that lifted since seats the Task at once and one that changed is refused in its present words. A wait from
+    the lead's own admission is dropped, because that admission asks its gates again right after this."""
+    from .broker import CapacityFull
+    wait = standing(state, issue)
+    if not wait or seated_lead(state, issue):
+        return None
+    record = record_of(state, issue)
+    if wait.get("at") != "admission":
+        error = verdict(channel, state, issue, wait)
+        if error is not None and not (isinstance(error, Refused) and not kind(error)):
+            return CapacityFull("the Task takes no seat while the process holds its dispatch: " + " ".join(str(error).split())[:300])
+    record.pop("dispatchWait", None)
+    return None
+
+
 def stand_down(state, lead, now):
     """Free the seat of a Task whose hold outlasted its grace. The Task keeps its stage and every record."""
     from .seat_yield import end_turns

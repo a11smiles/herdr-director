@@ -179,6 +179,8 @@ def admitted_stage(state, issue, stage, cause, epoch, capacity=None, require_pla
             if action["dispute"].get("dismissed"):
                 task.pop("disputeCase",None)
     requests[key] = action["id"]
+    # The dispatch is admitted: whatever held it before holds it no longer.
+    task.pop("dispatchWait",None)
     return action
 
 
