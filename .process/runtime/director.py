@@ -490,6 +490,7 @@ def require_slot(state,occupied,cap,issue=None,*,behalf=None):
 def occupied_issues(state, terminals):
     from .owner_park import parked
     # A released Task that waits for a slot holds none, exactly like a parked one.
+    from .review_wait import process_carried
     recorded=state
     state=dict(state,tasks={key:dict(task,stage="owner-decision") if task.get("slotWait") else task
                             for key,task in state.get("tasks",{}).items()})
@@ -499,7 +500,7 @@ def occupied_issues(state, terminals):
     for key,task in state.get("tasks",{}).items():
         if ("slotEpoch" in task and task["slotEpoch"]==state.get("epoch") and key not in lent and
                 task.get("stage") not in {"complete","done","recover-development","await-split-delivery","owner-decision"}
-                and key not in state.get("landedTasks",{})):
+                and key not in state.get("landedTasks",{}) and not process_carried(recorded,key)):
             occupied.add(int(key))
     for receipt, action in state.get("actions",{}).items():
         terminal=action.get("terminal")
@@ -519,6 +520,9 @@ def occupied_issues(state, terminals):
             continue
         if action["status"]!="settled" and left_behind(recorded,action,terminals):
             # A turn left out when its Task gave up its seat: its worker is gone and the Task waits in the queue.
+            continue
+        if action["status"]=="settled" and terminal not in terminals and process_carried(recorded,str(issue)):
+            # A Task whose lead was stood down and which the process carries holds no seat by a turn that has ended.
             continue
         unfinished=(bool(task) and task.get("stage") not in
                     {"complete","done","recover-development","await-split-delivery","owner-decision"}

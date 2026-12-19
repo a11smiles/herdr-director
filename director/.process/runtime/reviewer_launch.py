@@ -464,6 +464,14 @@ def security_launch_allowed(state,issue):
     return bool(lead and (team_request.get() or {}).get("lead")==lead)
 
 
+def no_lead_to_dispatch(state,issue):
+    """Whether no lead is seated or on its way to dispatch this Task's security review: the process dispatches it. A
+    review owed by a Task that has no lead (stood down while its review waited, or interrupted) is never left until a
+    team seat is free to launch a lead for it."""
+    lead=state.get("actions",{}).get(state.get("issueTeams",{}).get(str(issue))) or {}
+    return not (lead.get("epoch")==state.get("epoch") and lead.get("status") in ("reserved","launched","acknowledged"))
+
+
 def base_changes(root,before,after,head):
     """What the default branch gained between two of its heads, and which of those files the pull request changes."""
     try:
@@ -523,7 +531,7 @@ def run_task_security(cfg,store,capacity,enabled,binding,state,issue,storage,fen
         review = publish_security(binding,existing,report,model,fresh,harness=spec["harness"])
         return dict(securityReview=dict(action=existing["id"],head=head,base=reviewed_base,issue=issue,verdict=report["verdict"],review=review,
                                         assessor=spec["harness"]+":"+model))
-    if coaching_slot is None and not security_launch_allowed(state,issue):
+    if coaching_slot is None and not security_launch_allowed(state,issue) and not (not adopted and no_lead_to_dispatch(state,issue)):
         return {}
     with review_checkout(binding) as source:
         base = git(source["root"],"rev-parse","HEAD")

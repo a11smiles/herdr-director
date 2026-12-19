@@ -150,3 +150,34 @@ class SecurityDispatchTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+    def lose_lead(self):
+        """Task #7 finished, its lead was stood down, and the default branch moved under the head that passed."""
+        token = team_request.set(None)
+        self.addCleanup(team_request.reset, token)
+        state = self.store.state
+        state["tasks"]["7"].update(stage="verify-task-completion", completionCheck=dict(next="review-task-security", head=HEAD, pr=4))
+        state["actions"]["lead"] = dict(id="lead", issue=7, epoch=1, status="settled", disposition="awaits-delivery-review")
+        state["actions"]["old"] = dict(id="old", issue=7, stage="security", head=HEAD, reviewBase="e" * 40, status="settled",
+                                       disposition="approved", evidence="x")
+        state["stages"] = {"7/security": ["old"]}
+
+    def test_a_task_with_no_lead_gets_its_moved_base_review_from_the_process(self):
+        self.lose_lead()
+        with patch.object(reviewer_launch, "base_changes", return_value="changes"):
+            self.assertEqual(self.run_it(), {})
+        self.assertEqual(len(self.delivered), 1)
+        args, _ = self.delivered[0]
+        packet = json.loads(args[9]["packet.json"])
+        self.assertEqual((packet["base"], packet["baseMove"]["passedOn"]), (BASE, "e" * 40))
+        self.assertEqual(args[9]["base-changes.txt"], b"changes")
+
+    def test_a_lead_that_is_seated_or_on_its_way_dispatches_it_itself(self):
+        self.lose_lead()
+        for status in ("reserved", "launched", "acknowledged"):
+            with self.subTest(status):
+                self.store.state["actions"]["lead"].update(status=status, disposition=None)
+                self.assertEqual(self.run_it(), {})
+                self.assertEqual(self.delivered, [])
+        self.assertTrue(reviewer_launch.no_lead_to_dispatch(dict(epoch=1, issueTeams={}, actions={}), 7))

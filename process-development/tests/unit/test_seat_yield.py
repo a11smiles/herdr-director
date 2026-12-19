@@ -413,16 +413,14 @@ class ProcessWaitTests(unittest.TestCase):
                 self.assertEqual(seat_yield.give_up(state, state["actions"].setdefault(name, dict(lead, id=name)), words, NOW, kind="process"), "yielded")
             self.assertEqual((task["stage"], len(task["seatYields"]), "ownerDecision" in task), ("verify-task-completion", 2, False))
             self.assertTrue(seat_yield.resting(state, 7, NOW + 10 * seat_yield.HELD_REST))
-            # its hosted checks finished and the check answers with the security review, which only its lead
-            # dispatches: it is queued for a seat at once, and its place says what it waits for now
+            # its hosted checks finished and the check answers with the security review: with no lead seated, the
+            # process dispatches it, so the Task needs no team and rests where it is
             task.update(publication=dict(pr=700, head="5" * 40), completionCheck=dict(next="await-task-checks", head="5" * 40, checks=["verify"]))
             self.assertTrue(seat_yield.resting(state, 7, NOW + 10), "hosted checks are the process's wait")
             task["completionCheck"] = dict(next="review-task-security", head="5" * 40, pr=700)
-            self.assertFalse(seat_yield.resting(state, 7, NOW + 10))
-            self.assertEqual(seat_yield.place_note(task), "; PR #700 is published on 555555555555, its hosted checks have finished and its "
-                             "completion owes the security review of that head: its lead dispatches it, so it takes the next free team seat")
+            self.assertTrue(seat_yield.resting(state, 7, NOW + 10), "the process dispatches the review: no lead is owed")
             task.update(active="s1")
-            self.assertTrue(seat_yield.resting(state, 7, NOW + 10), "the review is out: nothing is owed by a lead")
+            self.assertTrue(seat_yield.resting(state, 7, NOW + 10), "the review is out")
             for name in ("publication", "completionCheck", "active"):
                 task.pop(name)
             task["stage"] = "complete"
