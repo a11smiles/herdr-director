@@ -547,7 +547,7 @@ def consider_row(ctx,row):
         if not review["ready"]:
             ctx.pending.append(review)
             gaps="; ".join(str(gap.get("reason")) for gap in review.get("gaps",[])[:2])
-            ctx.passes(issue,f"{review.get('next')}"+(f" ({gaps})" if gaps else ""))
+            ctx.passes(issue,f"{review.get('next')}"+(f" ({gaps or review.get('waits')})" if gaps or review.get("waits") else ""))
             return None
     latest=ctx.observe(ctx.binding,row)
     if latest!=(task,criteria):

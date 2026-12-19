@@ -360,8 +360,11 @@ def report(cfg,store,capacity=None,*,read=None):
     rows=places(binding,state,open_pulls(binding,read=read),cap=cap)
     from . import defects
     lasting=defects.open_defects(cfg)
-    return dict(project=binding["slug"],epoch=state.get("epoch"),cap=cap,places=rows,
-                lines=[*(line(row) for row in rows),*(defects.line(row) for row in lasting)],
+    # What the process told the program manager about the size and placement of existing issues: it holds nothing.
+    advised=["Advisory: Requirement #%s, told to the program manager, holds nothing: %s"%(number,"; ".join(row.get("lines",[])))
+             for number,row in sorted(state.get("requirementAdvisories",{}).items(),key=lambda item:int(item[0])) if row.get("lines")]
+    return dict(project=binding["slug"],epoch=state.get("epoch"),cap=cap,places=rows,advisories=advised,
+                lines=[*(line(row) for row in rows),*(defects.line(row) for row in lasting),*advised],
                 defects=[row["pr"] if row["pr"] is not None else "task #%d"%row["issue"] for row in rows if row["defect"]],processDefects=lasting)
 
 

@@ -429,6 +429,12 @@ def stage_turns(state, stage, stage_key, task, *, existing_qa, train_repair, rep
     return available
 
 
+def same_written(first,second):
+    """Whether two Requirement review causes ("requirement/<digest of the written state>[/after/<review>]") name one
+    written state."""
+    return str(first).split("/")[:2]==str(second).split("/")[:2]
+
+
 def reserve(state, issue, stage, cause, epoch, *, approved_correction=False, new_governor_measurement=False,
             verified_delivery_head=False,iteration_key=None,existing_qa=False,train_repair=False,repair_worker=None,qa_repair=False,
             existing_security=False,process_case=False):
@@ -462,11 +468,17 @@ def reserve(state, issue, stage, cause, epoch, *, approved_correction=False, new
         previous = state["actions"][history[-1]]
         if previous["status"] != "settled":
             raise Refused("prior delivery needs reconciliation")
-        if previous["disposition"] == "exhausted" and not owner_turns(state,issue,stage)+refunded_turns(state,issue,stage):
+        # Five turns bound the review of one written state of a Requirement. A review of an earlier state is no
+        # attempt at this one: the process's own filing, correction and notes each write a state that needs a review.
+        earlier=stage=="requirement-review" and not same_written(previous["cause"],cause)
+        if (previous["disposition"] == "exhausted" and not earlier
+                and not owner_turns(state,issue,stage)+refunded_turns(state,issue,stage)):
             raise BudgetExhausted("stage limit reached")
         reopen = reopens(state, issue, stage, cause, previous, backlog=backlog, approved_correction=approved_correction,
                          new_governor_measurement=new_governor_measurement, verified_delivery_head=verified_delivery_head,
                          existing_qa=existing_qa, train_repair=train_repair, qa_repair=qa_repair)
+        if previous["disposition"]=="exhausted" and earlier:
+            reopen=True
         if previous["disposition"]=="exhausted" and not reopen:
             # The count that parks the work is the count that admits its next turn.
             holder=state.get("tasks",{}).get(str(issue)) or state.get("migrationInventory",{}).get(str(issue),{}).get("registration") or {}
@@ -480,6 +492,8 @@ def reserve(state, issue, stage, cause, epoch, *, approved_correction=False, new
                             repair_worker=repair_worker)
     # Each incidental finding has its own turns: a Task that reports many findings never closes filing for the rest.
     used=[key for key in history if state["actions"][key]["cause"]==cause] if backlog else history
+    if stage=="requirement-review":
+        used=[key for key in history if same_written(state["actions"][key]["cause"],cause)]
     # A launch that failed before its worker started is not a turn: it is tried again after a growing wait.
     used=[key for key in used if not uncounted(state["actions"][key])]
     launch_wait(state,history,time.time())

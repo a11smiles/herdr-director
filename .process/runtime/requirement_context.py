@@ -18,6 +18,9 @@ def native(name):
     return runpy.run_path(str(Path(__file__).resolve().parents[1]/"scripts"/name))
 
 
+ADVISORY_MARK="<!-- process-requirement-advisory:"
+
+
 def written_scope(row):
     n=row["number"]
     body=row.get("body") or ""
@@ -63,7 +66,9 @@ def requirement_context(binding,number,*,read=query,size=requirement_size):
         return rows
     def owner_comments(rows):
         return [dict(id=row["id"],body=row["body"],created=row["created_at"],updated=row["updated_at"])
-                for row in rows if owner and row["user"]["login"].casefold()==owner and row["body"].strip()]
+                for row in rows if owner and row["user"]["login"].casefold()==owner and row["body"].strip()
+                # The process's own sizing and placement note is no written state: it asks for no review.
+                and ADVISORY_MARK not in row["body"]]
     def describe(row):
         return dict(written_scope(row),ownerComments=owner_comments(comments(row["number"])))
     def children(n):

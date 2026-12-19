@@ -133,7 +133,9 @@ class RequirementReviewTests(unittest.TestCase):
                 dict(outcome="Read format 13",criteria=[],tasks=[13],supports=[dict(original=1,task=13,criterion=1)])]
         self.report["requirementSplit"]=groups
         result=evaluate(self.ctx,self.report,Mock())
-        self.assertFalse(result["ready"])
+        # Eleven existing Tasks hold nothing back: their number is said to the program manager.
+        self.assertTrue(result["ready"])
+        self.assertEqual([note["owner"] for note in result["notes"]],["program-manager"])
         retained,support=result["requirementSplit"]["siblings"]
         self.assertEqual(retained["originalCriteria"],[1])
         self.assertEqual(len(retained["tasks"]),10)
@@ -249,8 +251,10 @@ class RequirementReviewTests(unittest.TestCase):
         self.ctx["size"]["proposedCount"]=11
         result=evaluate(self.ctx,self.report,Mock())
         self.assertFalse(result["ready"])
-        self.assertEqual([gap["issue"] for gap in result["gaps"]],[2,2])
-        self.assertEqual(result["notes"],[dict(issue=3,reason=INDEPENDENT,outcomes=self.report["outcomes"][1]["results"])])
+        # The missing coverage holds. The size of what already exists is advice to the program manager.
+        self.assertEqual([(gap["issue"],gap["reason"]) for gap in result["gaps"]],[(2,"missing verification coverage")])
+        self.assertEqual(result["notes"],[dict(issue=3,reason=INDEPENDENT,outcomes=self.report["outcomes"][1]["results"]),
+                                          dict(issue=2,reason="Requirement sizing failed (11 Tasks, other iteration [])",owner="program-manager")])
         self.report["criteria"][0]["implementation"]=[dict(task=999,criterion=1)]
         with self.assertRaisesRegex(Refused,"direct Task"):
             evaluate(self.ctx,self.report,Mock())
