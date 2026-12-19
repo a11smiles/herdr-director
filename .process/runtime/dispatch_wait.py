@@ -21,7 +21,7 @@ import time
 
 from .admission import FilesHeld, LaunchHeld
 from .dispatch import Refused
-from .journal import Conflict, turns
+from .journal import Conflict
 
 # How long a hold may stand under a seated lead before the seat is freed. One hold seen twice this far apart was
 # measured twice: the gates keep an answer for as long.
@@ -343,7 +343,7 @@ def note_refusal(channel, issue, error, *, at="dispatch", clock=time.time, out=N
     if not held or (at == "admission" and held != "gate"):
         return bool(held)
     say = out or (lambda text: print(text, file=sys.stderr, flush=True))
-    for _ in turns(channel.store, 4):
+    for _ in range(4):
         tip, state = channel.store.read()
         now = int(clock())
         if not note(state, issue, held, error, now, at=at):

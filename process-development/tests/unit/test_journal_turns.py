@@ -17,7 +17,7 @@ from test_effects import MemoryStore
 # Every loop of the runtime that reads the journal, calls the tracker, Herdr or a container and then writes.
 SLOW_LOOPS = (("alerts", "advance_question"), ("broker_cli", "attach_director"), ("carried_checks", "record_delivered"),
               ("coaching", "prepare_window"), ("coaching_publish", "publish_review"), ("director", "open_session"),
-              ("dispatch_wait", "note_refusal"), ("effects", "reconcile_launch"), ("feature_filing", "run_feature_batch"),
+              ("effects", "reconcile_launch"), ("feature_filing", "run_feature_batch"),
               ("guard_sessions", "reap_worker"), ("herdr", "archive_session"), ("iteration_publication", "record_publication"),
               ("iteration_publication", "recover_observations"), ("monitor", "release_lost_send"),
               ("planning_filing", "run_task_batch"), ("promotion", "reopen_rejected"), ("refill", "recover_evidence"),
@@ -31,11 +31,12 @@ class MovingStore(MemoryStore):
     """A journal another writer of this host moves during every slow call, unless that writer waits on the hold."""
     def __init__(self):
         super().__init__()
-        self.held, self.holds, self.moves = False, 0, 0
+        self.held, self.holds, self.moves, self.limits = False, 0, 0, []
 
     @contextmanager
-    def hold(self):
+    def hold(self, limit=None):
         self.held = True
+        self.limits.append(limit)
         self.holds += 1
         try:
             yield
@@ -50,14 +51,17 @@ class MovingStore(MemoryStore):
 
 
 class TurnsTests(unittest.TestCase):
-    def test_the_first_turn_is_unheld_a_later_one_is_held_and_the_hold_ends_however_the_loop_is_left(self):
-        store = MovingStore()
-        seen = [store.held for _ in turns(store, 3)]
-        self.assertEqual((seen, store.holds, store.held), ([False, True, True], 2, False))
+    def test_the_hold_is_taken_from_the_third_lost_write_said_in_one_line_and_ends_however_the_loop_is_left(self):
+        store, said = MovingStore(), []
+        seen = [store.held for _ in turns(store, 5, out=said.append)]
+        self.assertEqual((seen, store.holds, store.held, store.limits), ([False, False, False, True, True], 2, False, [20, 20]))
+        self.assertEqual(len(said), 2)
+        self.assertRegex(said[0], r"^Journal held for a retry: test_journal_turns\.test_the_hold_is_taken_\w+, try 4 of 5, "
+                                  r"held 0\.0 s$")
 
         def left(how):
-            for turn in turns(store, 8):
-                if turn:
+            for turn in turns(store, 8, out=said.append):
+                if turn >= 3:
                     if how == "raise":
                         raise ValueError("refused")
                     if how == "return":
@@ -68,8 +72,46 @@ class TurnsTests(unittest.TestCase):
         self.assertEqual((left("return"), store.held), (True, False))
         with self.assertRaises(ValueError):
             left("raise")
-        self.assertFalse(store.held)
-        self.assertEqual(list(turns(MemoryStore(), 2)), [0, 1], "a store with no hold takes its turns as before")
+        self.assertEqual((store.held, len(said)), (False, 5))
+        self.assertEqual(list(turns(MemoryStore(), 5)), [0, 1, 2, 3, 4], "a store with no hold takes its turns as before")
+
+        class Unlimited(MovingStore):
+            @contextmanager
+            def hold(self):
+                self.holds += 1
+                yield
+        plain = Unlimited()
+        self.assertEqual((list(turns(plain, 5)), plain.holds), ([0, 1, 2, 3, 4], 0), "a hold that cannot be limited is not taken")
+
+    def test_a_slow_call_that_hangs_under_the_hold_gives_the_journal_back_at_the_limit(self):
+        import threading
+        import time
+        from types import SimpleNamespace
+        from kit.runtime.journal import SignedJournal
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = SimpleNamespace(witness=SimpleNamespace(path=Path(tmp) / "head"))
+            store = SimpleNamespace(hold=lambda limit=None: SignedJournal.hold(journal, limit=limit))
+            said, entered, waited = [], threading.Event(), []
+
+            def hung():
+                for turn in turns(store, 4, held=0.3, out=said.append):
+                    if turn == 3:
+                        entered.set()
+                        time.sleep(1.5)     # the tracker, Herdr or a container does not answer
+
+            def other_writer():
+                entered.wait(5)
+                started = time.monotonic()
+                with SignedJournal.hold(journal):
+                    waited.append(time.monotonic() - started)
+            workers = [threading.Thread(target=hung), threading.Thread(target=other_writer)]
+            for worker in workers:
+                worker.start()
+            for worker in workers:
+                worker.join(10)
+            self.assertTrue(waited and 0.2 <= waited[0] < 1.0, waited)
+            self.assertRegex(said[0], r"held 0\.3 s; the hold was given back at its limit of 0\.3 s with the turn still running, "
+                                      r"which went on unheld$")
 
     def test_every_slow_loop_of_the_runtime_takes_its_turns_under_the_hold(self):
         root = Path(kit.runtime.__file__).parent
@@ -92,7 +134,7 @@ class SlowSiteTests(unittest.TestCase):
         result = complete_create(dict(machine="m"), store, dict(slug="r"), 9, lambda: True, lambda *_: store.slow(31))
         self.assertEqual((result["number"], store.state["pendingTaskCreates"], store.state["createdTasks"]["d" * 64]["number"]),
                          (31, {}, 31))
-        self.assertEqual((store.moves, store.holds), (1, 1), "one turn was lost, the next was held")
+        self.assertEqual((store.moves, store.holds), (3, 1), "three writes were lost, the next turn was held")
 
     def test_a_task_is_reserved_sent_once_and_recorded_in_the_same_run(self):
         with tempfile.TemporaryDirectory() as tmp:

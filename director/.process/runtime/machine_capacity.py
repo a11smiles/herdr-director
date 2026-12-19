@@ -45,10 +45,10 @@ class MachineJournal:
         """The signed journal observed now, for a reader its shared read may not serve."""
         return getattr(self.store, "read_fresh", self.store.read)()
 
-    def hold(self):
+    def hold(self, limit=None):
         """The signed journal's writer hold, for a caller that measures and then appends through this booking."""
         hold = getattr(self.store, "hold", None)
-        return hold() if hold else nullcontext()
+        return (hold(limit=limit) if limit else hold()) if hold else nullcontext()
 
     def _save(self, rows):
         with tempfile.NamedTemporaryFile(mode="w", dir=self.directory, delete=False) as output:
