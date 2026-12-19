@@ -298,21 +298,24 @@ def wait_order(record,since,issue):
     return (str(record.get("iterationStart") or NO_ITERATION),not record.get("slotResumed"),since,issue)
 
 
+def of_later(state,issue):
+    """Whether this registered Task belongs to an iteration after the earliest one that is still open."""
+    record=state.get("tasks",{}).get(str(issue))
+    # What this process read from the board, else what the journal kept from the last process that read it.
+    working=WORKING.get(state.get("project")) or (state.get("boardOrder") or {}).get("working")
+    return bool(record) and working is not None and str(record.get("iterationStart") or NO_ITERATION)>working
+
+
 def earlier_first(state,issue,now=None):
     """Why a queued Task of a later iteration does not take the free seat yet, or None. The earliest open iteration
     is offered the seat first, and only the project's own selection knows whether one of its Tasks can start now:
     the Task waits for one selection to run to its end after the seat came free. A seat is never kept empty for
     that: after OFFER_WAIT seconds without a selection the Task takes it. An existing pull request is seated by
     selection itself and waits for nothing here."""
-    record=state.get("tasks",{}).get(str(issue))
-    if not record:
-        return None
-    now=time.time() if now is None else now
-    # What this process read from the board, else what the journal kept from the last process that read it.
-    working=WORKING.get(state.get("project")) or (state.get("boardOrder") or {}).get("working")
-    if working is None or str(record.get("iterationStart") or NO_ITERATION)<=working:
+    if not of_later(state,issue):
         # The board's iterations are not known here, or the Task is of the earliest open one.
         return None
+    now=time.time() if now is None else now
     at=OFFERED.get(state.get("project"),0)
     asked=ASKED.setdefault((state.get("project"),issue),now)
     if at>asked or now-asked>=OFFER_WAIT:
@@ -447,7 +450,13 @@ def require_slot(state,occupied,cap,issue=None,*,behalf=None):
     blockers={number for numbers in kept_slots(state,set(occupied),lent=False).values() for number in numbers}
     if issue in blockers or behalf in blockers:
         if issue not in occupied and free<=0:
+            ASKED.pop((state.get("project"),issue if issue in blockers else behalf),None)
             raise CapacityFull("project issue cap reached")
+        # A blocker of a later iteration comes before the other later work, never before work of the earliest open
+        # iteration that can start now.
+        first=None if issue in occupied else earlier_first(state,issue if issue in blockers else behalf)
+        if first:
+            raise CapacityFull("project issue cap reached: "+first)
         return
     def keeps():
         held,numbers=sorted(kept.items())[0]
@@ -466,7 +475,10 @@ def require_slot(state,occupied,cap,issue=None,*,behalf=None):
         # A selection with no Task named yet goes ahead while it could seat something: it considers the Tasks a
         # held Task waits on first, and it is what seats a resumed existing PR.
         adopted=[number for number in queue if str(number) not in state.get("tasks",{})]
-        if free<=0 or (free-len(queue)<=0 and not kept and not adopted):
+        # A queued Task of a later iteration does not stand before the earliest open one: selection runs to offer
+        # that iteration the seat.
+        put_off=[number for number in queue if of_later(state,number)]
+        if free<=0 or (free-len(queue)<=0 and not kept and not adopted and not put_off):
             raise CapacityFull("project issue cap reached")
     elif issue not in occupied and free-len(waits_ahead(state,issue,queue))-len(kept)<=0:
         raise CapacityFull("project issue cap reached"+

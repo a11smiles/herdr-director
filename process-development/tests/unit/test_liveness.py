@@ -224,6 +224,23 @@ class EarliestIterationFirst(unittest.TestCase):
                     self.assertEqual(scope_intake.SELECTION_LOG["o/r"][0].split(":")[0], f"Selected #{taken} from " + ("MVP1" if ready else "S2"))
 
 
+    def test_a_released_later_blocker_takes_the_seat_only_when_no_task_of_the_earlier_iteration_can_start(self):
+        import tempfile
+        from kit.runtime import director
+        from liveness_world import FRESH, asks_seat, kept_later_slot, seated
+        for ready, taken in ((True, FRESH), (False, 601)):
+            with self.subTest(ready=ready), tempfile.TemporaryDirectory() as root:
+                director.OFFERED.clear(), director.ASKED.clear()
+                world = kept_later_slot(root, ready=ready, registered=True)
+                with world.installed():
+                    # until the earlier iteration was offered the seat, the blocker is refused it
+                    self.assertIn("the earliest open iteration is offered the free team slot first", asks_seat(world, 601))
+                    world.step(1)
+                    self.assertEqual(asks_seat(world, 601), "project issue cap reached" if ready else None)
+                    world.step(3)
+                    self.assertEqual((seated(world), list(world.store.read()[1]["issueTeams"])), ((1, {taken}), [str(taken)]))
+
+
 class FileQueue(unittest.TestCase):
     def test_two_queued_dispatches_never_wait_on_each_other(self):
         import tempfile

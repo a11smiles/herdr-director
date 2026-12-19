@@ -699,7 +699,7 @@ def selection_log(ctx,result,*,emit=None):
     PASSED[key]=dict(ctx.passed)
     # The project's own selection ran to its end: the earliest open iteration was offered the free seat.
     from . import director
-    director.OFFERED[key]=getattr(ctx,"clock",time.time)()
+    director.OFFERED[key]=time.time()
     if SELECTION_LOG.get(key)!=lines:
         SELECTION_LOG[key]=lines
         for line in lines:
@@ -744,15 +744,30 @@ def needs_qa_dispatch(state,issue,inventory):
             and previous.get("inputHead")!=inventory.get("head"))
 
 
-def register_selected(cfg,store,binding,queue,claimed,epoch,enabled,*,observe=observe_scope,ready=ready_in_checkout,
+def register_selected(cfg,store,binding,queue,claimed,epoch,enabled,**options):
+    """Select the project's next Task. A kept slot that this pass lent is said once the pass ended, with the Task
+    that was selected for it."""
+    lent,result=[],None
+    try:
+        result=select_next(cfg,store,binding,queue,claimed,epoch,enabled,lent=lent,**options)
+        return result
+    finally:
+        taken=(result or {}).get("issue") if (result or {}).get("next") not in {None,"refresh-selection"} else None
+        for number,reason in lent:
+            print(f"Slot kept for #{number} lent to "+(f"#{taken}" if taken is not None else "the next Task selected")
+                  +(f": {reason}" if reason.startswith("#") else f": #{number} is not startable ({reason})"),
+                  file=sys.stderr,flush=True)
+
+
+def select_next(cfg,store,binding,queue,claimed,epoch,enabled,*,observe=observe_scope,ready=ready_in_checkout,
                       inspect=inspect_existing_task,import_merge=import_landed_task,clock=time.time,origin=None,coverage=None,
-                      repair_issue=None,capacity=None,refresh_pr=None,blockers=None,repair=None):
+                      repair_issue=None,capacity=None,refresh_pr=None,blockers=None,repair=None,lent=None):
     hold=holds_backlog(binding)
     cutoff=intake_start(store,cfg["machine"],epoch,enabled,hold_existing=hold)
     _,initial=store.read()
     ctx=_Intake(cfg=cfg,store=store,binding=binding,queue=queue,claimed=claimed,epoch=epoch,enabled=enabled,observe=observe,
                 ready=ready,inspect=inspect,import_merge=import_merge,clock=clock,origin=origin,coverage=coverage,
-                repair_issue=repair_issue,capacity=capacity,refresh_pr=refresh_pr,blockers=blockers,repair=repair,cutoff=cutoff,legacy=[],pending=[],unready=[],
+                repair_issue=repair_issue,capacity=capacity,refresh_pr=refresh_pr,blockers=blockers,repair=repair,cutoff=cutoff,legacy=[],pending=[],unready=[],lent=lent,
                 initial=initial,receipts=initial.get("migrationInventory",{}))
     imported=import_finished_merge(ctx)
     if imported:
@@ -796,7 +811,7 @@ def register_selected(cfg,store,binding,queue,claimed,epoch,enabled,*,observe=ob
         return None
     # A blocker of a later iteration never outranks work of the earliest open one that can start now: it is put off
     # until that work was offered the seat, and its kept slot is lent meanwhile.
-    put_off=[]
+    put_off,registered=[],[]
     ctx.hold_later,ctx.put_off=(behind if own else None),[]
     for number in task_blockers(initial):
         if number in listed and number not in claimed and number not in seen:
@@ -815,16 +830,20 @@ def register_selected(cfg,store,binding,queue,claimed,epoch,enabled,*,observe=ob
             # A registered blocker whose launch is held cannot be seated either: its slot is lent the same way, and
             # is its own again once nothing holds the launch.
             from .director import teamed_issues
+            from .director import of_later
             held=(initial.get("taskRecovery",{}).get(str(number)) or {}).get("admissionHold")
             if held and number not in teamed_issues(initial):
                 lend_slot(ctx,number,"its launch is held: "+held[:160])
+            elif of_later(initial,number) and number not in teamed_issues(initial):
+                # It takes a seat by itself, after the earliest open iteration was offered it.
+                registered.append(number)
             elif not held and str(number) in initial.get("slotLent",{}):
                 lend_slot(ctx,number,None)
-    if put_off:
+    if put_off or registered:
         # The seat is free for the earlier work while it is offered: a later blocker's kept slot is lent from the
         # start of the pass, and is its own again the moment the blocker itself is seated below.
         name=(queue.get("titles") or {}).get(queue.get("iteration")) or "the earliest open iteration"
-        for number in put_off:
+        for number in [*put_off,*registered]:
             if str(number) not in initial.get("slotLent",{}):
                 lend_slot(ctx,number,f"#{number} belongs to a later iteration and {name} is offered the seat first")
     def queued(after):
@@ -862,8 +881,11 @@ def register_selected(cfg,store,binding,queue,claimed,epoch,enabled,*,observe=ob
     result=rows(False)
     if result:
         return selection_log(ctx,result)
-    # Nothing of the earliest open iteration can start now: the later blockers come first among the later work.
+    # Nothing of the earliest open iteration can start now: the later blockers come first among the later work, and
+    # one that asks for a seat by itself is no longer put off.
     ctx.hold_later=None
+    from . import director
+    director.OFFERED[binding.get("slug")]=time.time()
     for number in put_off:
         if number not in seen:
             result=blocker(number)
@@ -909,7 +931,9 @@ def lend_slot(ctx,number,reason,*,out=None):
             ctx.store.append(tip,state)
         except Conflict:
             continue
-        if reason:
+        if reason and out is None and getattr(ctx,"lent",None) is not None:
+            ctx.lent.append((number,reason))
+        elif reason:
             waiting=slot_queue(state)
             print(f"Slot kept for #{number} lent to "+(f"#{waiting[0]}" if waiting else "the next Task selected")
                   +(f": {reason}" if reason.startswith("#") else f": #{number} is not startable ({reason})"),
