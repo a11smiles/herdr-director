@@ -84,6 +84,9 @@ def end_turn(state,action,now,outage):
     spent=last_turn(state,action) and not outage
     action.update(status="settled",disposition="exhausted" if spent else "interrupted",settledAt=now)
     task=state.get("tasks",{}).get(str(action["issue"]))
+    from .workflow import restore_recheck
+    # A recheck the turn took at its reservation was not answered: it is the stage's again.
+    restore_recheck(state,action)
     if task and task.get("active")==action["id"]:
         task["active"]=None
         if spent:

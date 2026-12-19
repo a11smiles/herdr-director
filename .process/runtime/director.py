@@ -296,7 +296,9 @@ def slot_queue(state,now=None):
     rows+=[(not entry.get("slotResumed"),entry["slotWait"],int(key)) for key,entry in state.get("migrationInventory",{}).items()
            if entry.get("slotWait") and not parked(entry) and key not in state.get("tasks",{})
            and key not in state.get("landedTasks",{})]
-    return [issue for _,_,issue in sorted(rows) if not resting(state,issue,now)]
+    from .dispatch_wait import unseated
+    # A Task whose dispatch the process holds takes no seat until the hold lifts.
+    return [issue for _,_,issue in sorted(rows) if not resting(state,issue,now) and not unseated(state,issue)]
 
 
 def seat_held(state,issue,terminals=()):
@@ -340,6 +342,9 @@ def require_slot(state,occupied,cap,issue=None,*,behalf=None):
     from .seat_yield import resting
     if issue is not None and resting(state,issue,time.time()):
         raise CapacityFull("project issue cap reached: the Task yielded an idle seat and the queue and selection go first")
+    from .dispatch_wait import standing,unseated
+    if issue is not None and unseated(state,issue):
+        raise CapacityFull("the Task takes no seat while the process holds its dispatch: "+str(standing(state,issue).get("reason")))
     queue=slot_queue(state)
     free=cap-len(occupied)
     kept=kept_slots(state,set(occupied))

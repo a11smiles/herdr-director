@@ -127,8 +127,8 @@ def process_wait(channel, state, lead):
             return None
         stage = status.get("stage")
         if status.get("role") and stage in channel.cfg.get("targets", {}):
-            from .workflow import stage_refusal
-            refused = stage_refusal(state, issue, stage)
+            from .director_channel import dispatch_refusal
+            refused = dispatch_refusal(channel, state, issue, stage)
             return refused and dict(kind="owed", bound=IDLE_AFTER, ends=[], step=f"dispatching {stage} is refused: {refused}")
         error = " ".join(str(record_of(state, issue).get("publicationError") or "").split())[:200]
         return dict(kind="process", bound=HELD_AFTER, ends=[],

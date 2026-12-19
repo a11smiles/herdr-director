@@ -102,6 +102,67 @@ def request_at(path):
     return packet
 
 
+def bound_stage(state,issue,task):
+    """The stage a dispatch of this Task is bound to: the turn in flight, or the stage the Task is at."""
+    from .workflow import draft_cause
+    stage = state["actions"][task["active"]]["stage"] if task.get("active") else task["stage"]
+    if stage=="recover-development":
+        stage="development"
+    if not task.get("active") and draft_cause(state,issue):
+        stage="refinement"
+    return stage
+
+
+def recorded_stop(state,issue,stage):
+    """Refuse a dispatch while the stage has a recorded stop that no dispatch answers."""
+    guidance=stop_guidance(state,issue)
+    drafting=stage=="refinement" and guidance and guidance["next"]=="submit-corrected-plan"
+    if guidance and not drafting and guidance["next"] not in {"dispatch-approved-candidate","dispatch-verified-correction","recover-development"}:
+        raise ReviewStopped("stage has a recorded stop")
+
+
+def dispatch_error(channel,state,issue,stage,*,strict=False):
+    """The refusal the dispatch a lead would be told to send for this stage faces now, or None.
+
+    It is the check the dispatch itself faces, in the same order: the stage the request is bound to, a recorded
+    stop, the configured target, then the broker's admission with the iteration, Requirement, resource, start,
+    review-permit and budget gates. A registered Task's refinement is checked like every other stage. A channel
+    without a broker admission (and a pull request adopted without a registered Task, whose dispatch is delegated
+    and not admitted here) is judged by the stage rule alone. A gate that cannot be read says nothing and the stage
+    rule answers, unless `strict` asks for the error."""
+    from .workflow import stage_refusal
+    def rule():
+        said=stage_refusal(state,issue,stage)
+        return Refused(said) if said else None
+    task=state.get("tasks",{}).get(str(issue))
+    admission=getattr(getattr(channel,"broker",None),"dispatch_error",None)
+    if not task or task.get("active") or admission is None:
+        return rule()
+    try:
+        if correction_for_head(state,issue,task):
+            # A correction of a rejected head is a different operation from a stage dispatch: the stage rule judges it.
+            return rule()
+        if bound_stage(state,issue,task)!=stage:
+            return rule()
+        recorded_stop(state,issue,stage)
+        if stage not in channel.cfg.get("targets",{}):
+            return Refused("task has no eligible worker stage")
+        return admission(state,issue,stage)
+    except Refused as error:
+        return error
+    except (KeyError,TypeError,ValueError,OSError,subprocess.SubprocessError):
+        if strict:
+            raise
+        # A gate that could not be read says nothing: the step stays owed and the dispatch gives the answer.
+        return rule()
+
+
+def dispatch_refusal(channel,state,issue,stage):
+    """Why the dispatch a lead would be told to send for this stage is refused now, in words, or None."""
+    error=dispatch_error(channel,state,issue,stage)
+    return error and (" ".join(str(error).split()) or type(error).__name__)
+
+
 def bind_dispatch(area, packet, state):
     """Publish one durable stage binding before the broker can reserve a worker turn."""
     issue, nonce = packet["issue"], packet["nonce"]
@@ -109,12 +170,7 @@ def bind_dispatch(area, packet, state):
     task = state.get("tasks",{}).get(str(issue))
     if not task or not task.get("scope_evidence"):
         raise Refused("dispatch requires a registered task with verified scope")
-    from .workflow import draft_cause
-    stage = state["actions"][task["active"]]["stage"] if task.get("active") else task["stage"]
-    if stage=="recover-development":
-        stage="development"
-    if not task.get("active") and draft_cause(state,issue):
-        stage="refinement"
+    stage = bound_stage(state,issue,task)
     intent = {"issue":issue,"epoch":state["epoch"],"stage":stage,"active":task.get("active"),
               "candidate":task.get("candidatePlan"), "artifact":task.get("artifact")}
     correction = correction_for_head(state,issue,task)
@@ -352,7 +408,13 @@ class DirectorChannel:
 
     def assign_team(self,issue,state):
         from .issue_team import assign
-        return assign(self,issue,state)
+        try:
+            return assign(self,issue,state)
+        except Refused as held:
+            # A gate that refuses the lead itself is a named wait: the Task takes no seat until it lifts.
+            from .dispatch_wait import note_refusal
+            note_refusal(self,issue,held,at="admission")
+            raise
 
     def dispatch_member(self,area,packet,state):
         issue=packet["issue"]
@@ -427,10 +489,7 @@ class DirectorChannel:
                 raise Refused("requested role differs from the registered next stage")
         if result is not None:
             return self.recover_delivery(result)
-        guidance=stop_guidance(state,issue)
-        drafting=stage=="refinement" and guidance and guidance["next"]=="submit-corrected-plan"
-        if guidance and not drafting and guidance["next"] not in {"dispatch-approved-candidate","dispatch-verified-correction","recover-development"}:
-            raise ReviewStopped("stage has a recorded stop")
+        recorded_stop(state,issue,stage)
         event=dict(schema=1,project=self.cfg["project"],issue=issue,epoch=state["epoch"],expires=int(time.time())+60)
         if isinstance(stage,tuple):
             event.update(operation=stage[0],receipt=stage[1])
