@@ -171,7 +171,8 @@
       "type": "object",
       "description": "Board used by this project's issue and status operations.",
       "properties": {
-        "iterationTaskCap": {"type": "integer", "minimum": 1},
+        "iterationRequirementCap": {"type": "integer", "minimum": 1, "description": "The most open Requirements and Bugs an agent files into one iteration (kit default 15). Counts open work only; Features and Questions never count. The owner's broker configuration may set it for a project that does not (tracker.iterationRequirementCap there); the product owner may place more by hand."},
+        "iterationTaskCap": {"type": "integer", "minimum": 1, "description": "The most open Tasks an agent files into one iteration (kit default 150), counting the Tasks the new Requirement or Bug will hold. Counts open work only. The owner's broker configuration may set it for a project that does not (tracker.iterationTaskCap there)."},
         "statuses": {
           "description": "An ordered status list, or shared board policy with board-specific capitalization. An empty object selects the shared policy.",
           "oneOf": [

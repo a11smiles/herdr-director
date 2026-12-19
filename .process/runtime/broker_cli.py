@@ -556,7 +556,7 @@ def open_director(cfg, store):
 
 
 _PRINTED = object()
-OPERATIONS = ["apply","state","places","foresee","serve","reconcile","import-merge","link-task","create-task","create-debt","create-requirement","create-question","assess-requirement","task-ready","prepare-iteration","record-direction","consume-review-permit","native-review","review-onboarding","review-task-pr","receive-worker","prepare-start","open-director","govern","native-governor","inventory-due","commission-challenge","commission-enroll"]
+OPERATIONS = ["apply","state","places","foresee","serve","reconcile","import-merge","link-task","create-task","create-debt","create-requirement","create-question","assess-requirement","task-ready","prepare-iteration","record-direction","consume-review-permit","native-review","review-onboarding","review-task-pr","receive-worker","prepare-start","open-director","govern","native-governor","inventory-due","commission-challenge","commission-enroll","rebalance-iterations"]
 
 
 def _parse(argv):
@@ -574,6 +574,10 @@ def _parse(argv):
     parser.add_argument("--job", choices=MANAGED_JOBS)
     parser.add_argument("--since-ms",type=int)
     parser.add_argument("--terminal")
+    parser.add_argument("--chain",action="append",default=[],help="rebalance-iterations: the iterations to pour into, first to last, comma-separated")
+    parser.add_argument("--apply",action="store_true",help="rebalance-iterations: perform the printed plan (the default changes nothing)")
+    parser.add_argument("--requirement-cap",type=int,help="rebalance-iterations: use this limit of open Requirements instead of the project's")
+    parser.add_argument("--task-cap",type=int,help="rebalance-iterations: use this limit of open Tasks instead of the project's")
     parser.add_argument("--config",type=Path,required=True)
     args=parser.parse_args(argv)
     _check_arguments(parser,args)
@@ -611,6 +615,13 @@ def _check_arguments(parser,args):
         parser.error("--parent belongs to Task creation or linking")
     if args.operation == "create-task" and not args.parent:
         parser.error("create-task requires a parent Requirement")
+    rebalance=args.operation=="rebalance-iterations"
+    if rebalance and not args.chain:
+        parser.error("rebalance-iterations requires --chain")
+    if not rebalance and (args.chain or args.apply or args.requirement_cap is not None or args.task_cap is not None):
+        parser.error("--chain, --apply and the caps belong to rebalance-iterations")
+    if any(cap is not None and cap<1 for cap in (args.requirement_cap,args.task_cap)):
+        parser.error("a cap is a whole number of at least 1")
     if (args.job is not None or args.since_ms is not None) and args.operation != "inventory-due":
         parser.error("job selection belongs to inventory-due")
 
@@ -628,12 +639,13 @@ class BrokerRuntime:
     def __init__(self, args):
         self.config=args.config
         self.cfg=cfg=configuration(args.config)
+        self.hand_down_iteration_limits(cfg)
         self.trust=Authority(cfg["allowedSigners"])
         self.journal = Journal(cfg["cache"], cfg["remote"])
         self.witness = ObservedHead(Path(cfg["witness"]))
         self.store = SignedJournal(self.journal, cfg["project"], self.trust, cfg.get("signingKey"), self.witness)
         self.machine_home = Path.home() / ".process" / "state" / "admission"
-        if args.operation not in ("state","foresee"):
+        if args.operation not in ("state","foresee","rebalance-iterations"):
             self.store = MachineJournal(self.store, self.machine_home, cfg["project"], cfg["machine"], self.project_capacity)
         from .worker_identity import bind
         bind(cfg,self.store)
@@ -650,6 +662,18 @@ class BrokerRuntime:
                         restore_handoff=lambda state,archive:restore_retirement(cfg,state,archive),
                         archive_measurement=lambda data:save_bytes(self.measurements,data),
                         load_measurement=lambda digest:json.loads(read_plan(self.measurements,digest)))
+
+    @staticmethod
+    def hand_down_iteration_limits(cfg):
+        """Everything this broker starts places new work by the owner's iteration limits of this project (the
+        `tracker` section of its configuration, runtime/iteration_limits): they travel in the environment, so a helper
+        that cannot read the configuration file sees the same numbers."""
+        from .iteration_limits import ENVIRONMENT,environment_value
+        value=environment_value(cfg)
+        if value is None:
+            os.environ.pop(ENVIRONMENT,None)
+        else:
+            os.environ[ENVIRONMENT]=value
 
     def project_capacity(self):
         cfg=self.cfg
@@ -1114,6 +1138,24 @@ def _create_filing(rt, args):
     return create_task(cfg,store,binding,args.parent,payload,enabled)
 
 
+def _rebalance_iterations(rt, args):
+    """The one-off rebalance of overfull iterations (runtime/iteration_rebalance): a dry run unless --apply."""
+    from .iteration_limits import REQUIREMENTS,TASKS,LimitError,for_project
+    from .iteration_rebalance import claimed_issues,rebalance
+    binding=project_binding(rt.cfg["worktree"])
+    try:
+        caps=for_project(binding)
+    except LimitError as error:
+        raise Refused(error.reason) from None
+    if args.requirement_cap is not None:
+        caps[REQUIREMENTS]=args.requirement_cap
+    if args.task_cap is not None:
+        caps[TASKS]=args.task_cap
+    _,state=rt.store.read()
+    from .tracker import query
+    return rebalance(binding,args.chain,caps,claimed_issues(state),query,apply=args.apply)
+
+
 def _inventory_due(rt, args):
     since = datetime.fromtimestamp(args.since_ms/1000,timezone.utc) if args.since_ms is not None else None
     return collect_due(rt.cfg,rt.store,datetime.now(timezone.utc),job_name=args.job,since=since)
@@ -1235,7 +1277,7 @@ HANDLERS = {"serve":_serve,"prepare-iteration":_prepare_iteration,"assess-requir
             "consume-review-permit":_consume_review_permit,"record-direction":_record_direction,"receive-worker":_receive_worker,
             "import-merge":_import_merge,"native-governor":_native_governor,"link-task":_link_task,
             "create-task":_create_filing,"create-debt":_create_filing,"create-question":_create_filing,"create-requirement":_create_filing,
-            "inventory-due":_inventory_due,"open-director":_open_director,"prepare-start":_prepare_start,"reconcile":_reconcile,
+            "inventory-due":_inventory_due,"rebalance-iterations":_rebalance_iterations,"open-director":_open_director,"prepare-start":_prepare_start,"reconcile":_reconcile,
             "commission-challenge":_commission_challenge,"state":_state,"places":_places,"foresee":_foresee,"govern":_govern,"commission-enroll":_commission_enroll,
             "apply":_apply}
 

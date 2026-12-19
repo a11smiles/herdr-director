@@ -102,6 +102,7 @@
   },
   "tracker": {
     "kind": "github-project",
+    "iterationRequirementCap": 15,
     "iterationTaskCap": 150,
     "statusField": "Status",
     "iterationField": "Iteration",

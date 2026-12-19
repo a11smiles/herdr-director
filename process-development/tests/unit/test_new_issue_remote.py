@@ -89,34 +89,36 @@ class NewIssueRemoteTests(unittest.TestCase):
 
     def test_capacity_placement_names_each_iteration_considered_with_its_count(self):
         room, offset = self.n["with_room"], self.n["at_offset"]
-        counts = lambda: {"MVP3": 150, "MVP4": 149}
-        self.assertEqual(room("what", 0, self.ordered, 1, 150, lambda: {}),
-                         ("MVP1", "what (MVP1 0/150; 1 Task): MVP1"))
-        title, rule = room("what", 2, self.ordered, 2, 150, counts)
-        self.assertEqual((title, rule), ("MVP5", "what (MVP3 150/150 full, MVP4 149/150 full, MVP5 0/150; 2 Tasks): MVP5"))
-        none, rule = room("what", 2, self.ordered[:4], 2, 150, counts)
+        caps, held = self.n["Caps"](15, 150), self.n["Held"]
+        counts = lambda: {"MVP3": held(15, 150), "MVP4": held(3, 149)}
+        self.assertEqual(room("what", 0, self.ordered, 1, caps, lambda: {}),
+                         ("MVP1", "what (MVP1 Requirements 0/15, Tasks 0/150; 1 Task): MVP1"))
+        title, rule = room("what", 2, self.ordered, 2, caps, counts)
+        self.assertEqual((title, rule), ("MVP5", "what (MVP3 Requirements 15/15, Tasks 150/150 full, MVP4 Requirements 3/15, "
+                                                 "Tasks 149/150 full, MVP5 Requirements 0/15, Tasks 0/150; 2 Tasks): MVP5"))
+        none, rule = room("what", 2, self.ordered[:4], 2, caps, counts)
         self.assertEqual((none, rule.endswith("2 Tasks): backlog, no iteration at or after it has room")), (None, True))
-        self.assertEqual(room("what", 9, self.ordered, 1, 150, lambda: self.fail("no read")),
+        self.assertEqual(room("what", 9, self.ordered, 1, caps, lambda: self.fail("no read")),
                          (None, "what: no iteration is left to consider: backlog"))
-        self.assertEqual(offset("Bug", 2, self.ordered, DAY, 1, 150, counts)[0], "MVP4")
-        self.assertEqual(offset("Bug", 9, self.ordered, DAY, 1, 150, lambda: self.fail("no read")),
+        self.assertEqual(offset("Bug", 2, self.ordered, DAY, 1, caps, counts)[0], "MVP4")
+        self.assertEqual(offset("Bug", 9, self.ordered, DAY, 1, caps, lambda: self.fail("no read")),
                          (None, "current (MVP1) + 9 is past the last defined iteration (MVP5): backlog"))
         with self.assertRaisesRegex(self.Refusal, "2027-06-01 is in no iteration"):
-            offset("Bug", 1, self.ordered, datetime.date(2027, 6, 1), 1, 150, counts)
+            offset("Bug", 1, self.ordered, datetime.date(2027, 6, 1), 1, caps, counts)
 
     def test_a_requirement_follows_its_features_iteration_unless_that_is_not_after_the_current_one(self):
         follow, parent = self.n["follow_feature"], self.n["Parent"]
-        none = lambda: {}
-        self.assertEqual(follow(parent(9, "Feature", None), self.ordered, DAY, 1, 150, none),
+        none, caps = lambda: {}, self.n["Caps"](15, 150)
+        self.assertEqual(follow(parent(9, "Feature", None), self.ordered, DAY, 1, caps, none),
                          (None, "Requirement of Feature #9, which has no iteration: backlog"))
-        title, rule = follow(parent(9, "Feature", "MVP4"), self.ordered, DAY, 1, 150, none)
+        title, rule = follow(parent(9, "Feature", "MVP4"), self.ordered, DAY, 1, caps, none)
         self.assertEqual(title, "MVP4")
-        self.assertIn("Feature's iteration MVP4 (MVP4 0/150; 1 Task): MVP4", rule)
-        title, rule = follow(parent(9, "Feature", "MVP1"), self.ordered, DAY, 1, 150, none)
+        self.assertIn("Feature's iteration MVP4 (MVP4 Requirements 0/15, Tasks 0/150; 1 Task): MVP4", rule)
+        title, rule = follow(parent(9, "Feature", "MVP1"), self.ordered, DAY, 1, caps, none)
         self.assertEqual(title, "MVP2")
         self.assertIn("MVP1 is not after the current one: current (MVP1) + 1", rule)
         with self.assertRaisesRegex(self.status.Failure, "no iteration 'Nope'"):
-            follow(parent(9, "Feature", "Nope"), self.ordered, DAY, 1, 150, none)
+            follow(parent(9, "Feature", "Nope"), self.ordered, DAY, 1, caps, none)
         self.assertEqual(self.n["furthest_iteration"]([None, "MVP2", "MVP4", "MVP3"], self.ordered), "MVP4")
         self.assertIsNone(self.n["furthest_iteration"]([None], self.ordered))
 
@@ -135,23 +137,29 @@ class NewIssueRemoteTests(unittest.TestCase):
             self.n["iteration_ids"](field, "X")
         self.assertIsInstance(self.n["today"](), datetime.date)
 
-    def test_task_counts_read_every_page_and_count_only_typed_tasks_with_an_iteration(self):
-        counts, pages = self.n["task_counts"], []
-        node = lambda kind, title: {"iteration": {"title": title} if title else None, "content": {"issueType": {"name": kind}} if kind else None}
+    def test_open_counts_read_every_page_and_count_only_open_requirements_bugs_and_tasks_with_an_iteration(self):
+        counts, pages, held = self.n["open_counts"], [], self.n["Held"]
+        def node(kind, title, state="OPEN", status="Todo"):
+            return {"iteration": {"title": title} if title else None, "status": {"name": status} if status else None,
+                    "content": {"issueType": {"name": kind}, "state": state} if kind else {"state": state}}
         def gh(*args):
             pages.append(args)
             return answers.pop(0)
         page = lambda nodes, more=False, cursor=None: {"data": {"organization": {"projectV2": {"items": {
             "nodes": nodes, "pageInfo": {"hasNextPage": more, "endCursor": cursor}}}}}}
-        answers = [page([node("Task", "MVP1"), node("Bug", "MVP1"), node("Task", None), node(None, "MVP1"), node("Task", "MVP2")], True, "c"),
-                   page([node("Task", "MVP1"), {"iteration": {"title": "MVP9"}, "content": None}])]
-        with patch.object(self.status, "gh", gh):
-            self.assertEqual(counts(), {"MVP1": 2, "MVP2": 1})
+        answers = [page([node("Task", "MVP1"), node("Bug", "MVP1"), node("Task", None), node(None, "MVP1"), node("Task", "MVP2"),
+                         node("Feature", "MVP1"), node("Question", "MVP1", status="Asked"), node("Requirement", "MVP2")], True, "c"),
+                   page([node("Task", "MVP1"), {"iteration": {"title": "MVP9"}, "status": None, "content": None},
+                         node("Requirement", "MVP1", state="CLOSED"), node("Task", "MVP1", status="DONE"),
+                         node("Requirement", "MVP1", status="Merged"), node("Task", "MVP2", state="CLOSED", status="In Progress")])]
+        with patch.object(self.status, "gh", gh), patch.dict(self.n, done_status=lambda: "Done"):
+            self.assertEqual(counts(), {"MVP1": held(2, 2), "MVP2": held(1, 1)})
         self.assertEqual(len(pages), 2)
         self.assertNotIn("after=c", pages[0])
         self.assertIn("after=c", pages[1])
         answers[:] = [page([], True, "")]
-        with patch.object(self.status, "gh", gh), self.assertRaisesRegex(self.status.Failure, "no cursor"):
+        with patch.object(self.status, "gh", gh), patch.dict(self.n, done_status=lambda: "Done"), \
+                self.assertRaisesRegex(self.status.Failure, "no cursor"):
             counts()
 
     def test_read_back_reports_every_field_and_compare_names_each_difference_in_field_order(self):

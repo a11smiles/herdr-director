@@ -199,6 +199,10 @@ def issue_grant(cfg, action, argv, *, base=None, plan=None, criteria=(), correct
     pos = argv.index(cfg["workerImage"])
     spec = cfg.get("targets",{}).get(assigned_stage,{})
     role = ["--env=PROCESS_ROLE="+spec["role"]] if spec.get("role") else []
+    from .iteration_limits import ENVIRONMENT,environment_value
+    limits = environment_value(cfg)
+    if limits:
+        role.append("--env="+ENVIRONMENT+"="+limits)
     command = argv[pos+1:pos+2]
     if command and command[0] in {"claude","codex","copilot"}:
         shutil.copy2(Path(__file__).resolve().parents[1]/"scripts/coaching-events.js", grant/"coaching-events.js")

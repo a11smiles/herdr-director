@@ -30,7 +30,7 @@ Everything below is read from `project.json` at the default branch (or the machi
 | Which statuses are open for dispatch | `tracker.openStatuses` | `boardPolicy.openStatuses` |
 | Board owner, number, status and iteration fields, done status | `tracker.owner`, `tracker.number`, `tracker.statusField`, `tracker.iterationField`, `tracker.doneStatus` | Owner of `repository.slug`; fields `Status`, `Iteration` |
 | Question issue type and statuses | `tracker.questions` | `Question`; `Asked`, `Resolved` |
-| Iteration task cap | `tracker.iterationTaskCap` | 150 |
+| Iteration limits of open work an agent may file into one iteration | `tracker.iterationRequirementCap` (open Requirements and Bugs), `tracker.iterationTaskCap` (open Tasks). Either may also be set per project by the machine's owner in the broker configuration (`~/.process/brokers/<id>.json`) as `"tracker": {"iterationRequirementCap": N, "iterationTaskCap": N}`; the project file's own value wins, then the broker configuration, then the default | 15 Requirements, 150 Tasks. Only open work counts (not closed, not Done); Features and Questions never do; a Bug counts as a Requirement |
 | Issue labels | `labels.type`, `labels.question` | `enhancement`, `bug`, `debt`, `documentation`, `question` |
 | Baseline bug and task filing | `baselineBugs.bugKind`, `taskKind`, `taskLane`, `status`, `taskBudgetMinutes` | `Bug`, `Task`, `Standard`, `Todo`, 60 |
 | Extra owner duties and roles | `owners` | none |

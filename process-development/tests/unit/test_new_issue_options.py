@@ -88,7 +88,7 @@ class NewIssueOptionTests(unittest.TestCase):
         self.assertEqual(n["check_tasks"]("Requirement", self.found()), 1)
         self.assertIsNone(n["check_tasks"]("Feature", self.found()))
         self.assertEqual(n["check_cap"]("Feature", self.found()), (None, None))
-        self.assertEqual(n["check_cap"]("Requirement", self.found(tasks=["3"])), (3, 150))
+        self.assertEqual(n["check_cap"]("Requirement", self.found(tasks=["3"])), (3, n["Caps"](15, 150)))
 
     def test_the_iteration_task_cap_is_an_integer_of_at_least_one_declared_by_the_schema(self):
         cap = self.n["task_cap"]
@@ -102,9 +102,10 @@ class NewIssueOptionTests(unittest.TestCase):
             self.assertEqual(cap(value({"iterationTaskCap": 5.0}), str(schema)), 5)
             for tracker_value, message in (({"iterationTaskCap": 1}, "below the schema's minimum rule of 2"),
                                            ({"iterationTaskCap": "5"}, "not an integer"), ({"iterationTaskCap": True}, "not an integer"),
-                                           ({"iterationTaskCap": 2.5}, "not an integer"), ({}, "is missing from"), ("x", "is missing from")):
+                                           ({"iterationTaskCap": 2.5}, "not an integer"), ):
                 with self.subTest(message=message), self.assertRaisesRegex(self.Refusal, message):
                     cap(value(tracker_value), str(schema))
+            self.assertEqual((cap(value({}), str(schema)), cap(value("x"), str(schema))), (150, 150))
             with self.assertRaisesRegex(self.Refusal, "can't be read"):
                 cap(str(Path(tmp) / "absent.json"), str(schema))
             schema.write_text(json.dumps({"properties": {}}))

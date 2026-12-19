@@ -13,7 +13,7 @@ iteration is computed, never supplied: any `--iteration*` option, in any case, i
 rule that only a Task of a Requirement under work is placed in the current iteration.
 The current iteration is the one of the project's Iteration field whose dates contain today (the machine's local
 calendar date; its start day is inside, its end day is not); a date in none is refused naming it, before the create,
-whenever a rule needs the current iteration. iteration_for(kind, labels, parent, ordered, day, counts, cap, tasks) reads
+whenever a rule needs the current iteration. iteration_for(kind, labels, parent, ordered, day, counts, caps, tasks) reads
 nothing and returns (the iteration title or None for the backlog, the rule); its rules, first match wins: a Task or
 Question takes its Parent's iteration, whatever the parent's kind (the backlog when it has none), never refused for
 capacity, except that when the parent's iteration is the current one a Task whose parent is not a Requirement is
@@ -23,15 +23,20 @@ assigns it an iteration); a Bug goes to current + 2; a Requirement labeled `stre
 (even with `debt`); one labeled `debt` goes to current + 3; one whose parent is a Feature goes to the Feature's
 iteration when it is after the current one, else to current + 1 (nothing but a Task of a Requirement is added to the current
 iteration), and to the backlog when the Feature has none; any other
-Requirement (a general application one) goes to current + 2. The capacity rule applies to every Bug and Requirement: the
-cap (`tracker.iterationTaskCap` of .process/project.json, checked against project.schema.json by task_cap before
-anything is created: required, an integer, at least 1) is the per-iteration Task cap, counted as all Tasks assigned to
-the iteration, open and closed, read once from project 2's items at placement time when an iteration is considered
-(a failed read is exit 3); the issue goes to the first iteration at or after its target with room for all its Tasks
-(count + Tasks within the cap, else the iteration is full), else to the backlog; the rule prints each iteration
-considered with its count and the cap and the Task count; a Task or Question is never refused for capacity (no count is
-read). `--tasks <n>` is the Tasks the Requirement or Bug will hold (a plain positive integer, once, default 1; refused
-for a Feature, Task or Question), and more than the cap is refused naming both numbers. `--tasks` is the caller's
+Requirement (a general application one) goes to current + 2. The capacity rule applies to every Bug and Requirement
+(every agent filing path ends in this script, so none can place around it): two caps of OPEN work, the Requirement cap
+(`tracker.iterationRequirementCap`, kit default 15; a Bug counts as a Requirement) and the Task cap
+(`tracker.iterationTaskCap`, kit default 150), each the project file's own value, else the owner's broker configuration
+on this machine (`"tracker": {...}` of ~/.process/brokers/<id>.json, passed to everything a serving broker starts in
+PROCESS_ITERATION_LIMITS), else the kit's default, and each checked against project.schema.json by iteration_caps
+before anything is created: an integer, at least 1. They are counted as the open Requirements and Bugs and the open
+Tasks assigned to the iteration, one that is neither closed nor in the done status (tracker.doneStatus, any case); a
+Feature, a Question and finished work never count. The counts are read once from project 2's items at placement time
+when an iteration is considered (a failed read is exit 3); the issue goes to the first iteration at or after its
+target where open Requirements + 1 is within the Requirement cap and open Tasks + its Tasks is within the Task cap
+(else the iteration is full), else to the backlog; the rule prints each iteration considered with both counts and both
+caps and the Task count; a Task or Question is never refused for capacity (no count is read). `--tasks <n>` is the Tasks the Requirement or Bug will hold (a plain positive integer, once, default 1; refused
+for a Feature, Task or Question), and more than the Task cap is refused naming both numbers. `--tasks` is the caller's
 count; later Tasks inherit the Requirement's iteration whether or not they fit, so the cap is planning margin, not a
 guarantee. The issue's own labels govern, never its parent's or grandparent's. An offset
 past the last defined iteration, completed ones counted, goes to the backlog and the rule says so. A Requirement or
@@ -179,9 +184,21 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from train_project import effective_project
 # python3 -I leaves this folder off sys.path.
+import importlib.util  # noqa: E402
 import edit_issue  # noqa: E402  (link)
 import set_status  # noqa: E402  (gh, Failure, REFUSALS, REPOSITORY, status_ids, set_status and reported)
 import state  # noqa: E402  (read_source and UsageError)
+
+def load_limits():
+    """runtime/iteration_limits.py, loaded by its path (a script imports no package): the one place that says where an
+    iteration limit comes from."""
+    found = importlib.util.spec_from_file_location("iteration_limits", Path(__file__).resolve().parents[1] / "runtime/iteration_limits.py")
+    module = importlib.util.module_from_spec(found)
+    found.loader.exec_module(module)
+    return module
+
+
+limits = load_limits()
 
 if __name__ == "__main__":  # an importer (baseline-bugs.py, the tests) keeps its own signals
     set_status.install_interrupt("new-issue")
@@ -264,6 +281,9 @@ ITERATION_QUERY = """query($owner: String!, $number: Int!, $iterationField: Stri
 }""" % (set_status.OWNER_FIELD, ITERATION_SELECTION)
 CAPPED = ("Requirement", "Bug")  # the kinds the capacity rule places; a Task or Question is never refused for capacity
 CAP_KEY = "tracker.iterationTaskCap"  # the per-iteration Task cap, in .process/project.json
+REQUIREMENT_CAP_KEY = "tracker.iterationRequirementCap"  # the per-iteration cap of open Requirements and Bugs
+Caps = collections.namedtuple("Caps", "requirements tasks")  # the two limits an iteration holds, of open work
+Held = collections.namedtuple("Held", "requirements tasks")  # the open Requirements (and Bugs) and open Tasks of one iteration
 TASKS = re.compile(r"[1-9][0-9]{0,8}")
 TASK_LIMIT = 10  # the most Tasks an agent files under one Requirement or Bug; the product owner may add more by hand
 NO_ROOM = "backlog, no iteration at or after it has room"
@@ -294,11 +314,12 @@ SUB_ISSUES_QUERY = """query($owner: String!, $name: String!, $number: Int!, $aft
     } }
   } }
 }""" % (PROJECT_OWNER_SELECTION, PROJECT_OWNER_SELECTION)
-TASK_COUNT_QUERY = """query($owner: String!, $number: Int!, $iterationField: String!, $after: String) {
+TASK_COUNT_QUERY = """query($owner: String!, $number: Int!, $iterationField: String!, $statusField: String!, $after: String) {
   %s(login: $owner) { projectV2(number: $number) {
     items(first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes {
       iteration: fieldValueByName(name: $iterationField) { ... on ProjectV2ItemFieldIterationValue { title } }
-      content { ... on Issue { issueType { name } } }
+      status: fieldValueByName(name: $statusField) { ... on ProjectV2ItemFieldSingleSelectValue { name } }
+      content { ... on Issue { state issueType { name } } }
     } }
   } }
 }""" % set_status.OWNER_FIELD
@@ -651,26 +672,52 @@ def integer(value):
     return int(value) if isinstance(value, float) and value.is_integer() else None
 
 
-def task_cap(project_path, schema_path):
-    """The per-iteration Task cap: tracker.iterationTaskCap of the project file, checked against the rules the schema
-    file declares for it (required always; its type, which must be integer; its minimum, at least 1). A violation or an
-    unreadable file is a Refusal naming the key and the rule. No JSON Schema validator is a dependency, so the rules
-    that section declares are applied here."""
-    project, schema = effective_project(read_json(project_path)), read_json(schema_path)
-    rules = lookup(schema, "properties", "tracker", "properties", "iterationTaskCap")
+def cap_of(key, project_path, schema_path, environ=None, home=None):
+    """The per-iteration limit `tracker.<key>` (iterationTaskCap or iterationRequirementCap), checked against the rules
+    the schema file declares for it (its type, which must be integer; its minimum, at least 1). It is the project
+    file's own value when that names the key, else the owner's broker configuration for this project (handed down in
+    PROCESS_ITERATION_LIMITS by a serving broker, else read from ~/.process/brokers/<id>.json), else the kit's default
+    (config.json, which effective_project merges in). A violation or an unreadable file is a Refusal naming the key and the rule. No
+    JSON Schema validator is a dependency, so the rules that section declares are applied here."""
+    where = "tracker." + key
+    raw = read_json(project_path)
+    project, schema = effective_project(raw), read_json(schema_path)
+    rules = lookup(schema, "properties", "tracker", "properties", key)
     if not isinstance(rules, dict):
-        raise Refusal("%s has no rules in %s: the schema must define it" % (CAP_KEY, schema_path))
-    tracker = lookup(project, "tracker")
-    if not isinstance(tracker, dict) or "iterationTaskCap" not in tracker:
-        raise Refusal("%s is missing from %s (the schema's required rule)" % (CAP_KEY, project_path))
-    value = tracker["iterationTaskCap"]
+        raise Refusal("%s has no rules in %s: the schema must define it" % (where, schema_path))
+    own = lookup(raw, "tracker")
+    if isinstance(own, dict) and key in own:
+        source, value = project_path, own[key]
+    else:
+        slug = lookup(project, "repository", "slug") or set_status.REPOSITORY
+        try:
+            machine = limits.machine_limits(slug, environ, home) if slug else limits.from_environment(environ)
+        except limits.LimitError as error:
+            raise Refusal(error.reason)
+        tracker = lookup(project, "tracker")
+        if key in machine:
+            source, value = "the broker configuration of this machine", machine[key]
+        elif isinstance(tracker, dict) and key in tracker:
+            source, value = project_path, tracker[key]
+        else:
+            source, value = "the kit's config.json", limits.kit_defaults(KIT)[key]
     cap = integer(value) if rules.get("type") == "integer" else None
     if cap is None:
-        raise Refusal("%s is %r in %s, not an integer (the schema's type rule)" % (CAP_KEY, value, project_path))
+        raise Refusal("%s is %r in %s, not an integer (the schema's type rule)" % (where, value, source))
     if cap < rules.get("minimum", 1):
-        raise Refusal("%s is %d in %s, below the schema's minimum rule of %s"
-                      % (CAP_KEY, cap, project_path, rules.get("minimum", 1)))
+        raise Refusal("%s is %d in %s, below the schema's minimum rule of %s" % (where, cap, source, rules.get("minimum", 1)))
     return cap
+
+
+def task_cap(project_path, schema_path, environ=None, home=None):
+    """The per-iteration cap of open Tasks (tracker.iterationTaskCap; see cap_of)."""
+    return cap_of(limits.TASKS, project_path, schema_path, environ, home)
+
+
+def iteration_caps(project_path, schema_path, environ=None, home=None):
+    """The Caps of an iteration: open Requirements and Bugs, open Tasks (see cap_of)."""
+    return Caps(cap_of(limits.REQUIREMENTS, project_path, schema_path, environ, home),
+                task_cap(project_path, schema_path, environ, home))
 
 
 def check_cap(kind, found):
@@ -681,9 +728,9 @@ def check_cap(kind, found):
         raise Refusal("split the %s before filing: %d proposed Tasks exceed the limit of %d" % (kind, tasks, TASK_LIMIT))
     if kind not in CAPPED:
         return tasks, None
-    cap = task_cap(set_status.PROJECT_FILE, KIT / "policy/project.schema.json")
-    if tasks > cap:
-        raise Refusal("--tasks %d is more than the cap of %d Tasks an iteration holds (%s)" % (tasks, cap, CAP_KEY))
+    cap = iteration_caps(set_status.PROJECT_FILE, KIT / "policy/project.schema.json")
+    if tasks > cap.tasks:
+        raise Refusal("--tasks %d is more than the cap of %d Tasks an iteration holds (%s)" % (tasks, cap.tasks, CAP_KEY))
     return tasks, cap
 
 
@@ -786,18 +833,22 @@ def validate_remote(spec):
 
 
 def with_room(what, start, ordered, tasks, cap, counts):
-    """(the title of the first iteration from index `start` of `ordered` whose Task count plus `tasks` is within `cap`,
-    the rule `<what> (<each iteration considered as <title> <count>/<cap>, with " full" when it lacks room>; <n>
-    Task[s]): <title>`); none with room is (None, the rule saying so): the backlog. A `start` past the last iteration
-    is the backlog with no count read; otherwise counts() is read once."""
+    """(the title of the first iteration from index `start` of `ordered` that has room for one more Requirement or Bug
+    and for `tasks` more Tasks: its open Requirements plus one within `cap.requirements` and its open Tasks plus
+    `tasks` within `cap.tasks`, the rule `<what> (<each iteration considered as <title> Requirements <open>/<cap>,
+    Tasks <open>/<cap>, with " full" when it lacks room>; <n> Task[s]): <title>`); none with room is (None, the rule
+    saying so): the backlog. A `start` past the last iteration is the backlog with no count read; otherwise counts() is
+    read once and gives {title: Held}."""
     if start >= len(ordered):
         return None, "%s: no iteration is left to consider: backlog" % what
     held, considered = counts(), []
     words = "%d Task%s" % (tasks, "" if tasks == 1 else "s")
     for each in ordered[start:]:
-        title, count = each["title"], held.get(each["title"], 0)
-        considered.append("%s %d/%d%s" % (title, count, cap, "" if count + tasks <= cap else " full"))
-        if count + tasks <= cap:
+        title, have = each["title"], held.get(each["title"], Held(0, 0))
+        room = have.requirements + 1 <= cap.requirements and have.tasks + tasks <= cap.tasks
+        considered.append("%s Requirements %d/%d, Tasks %d/%d%s" % (
+            title, have.requirements, cap.requirements, have.tasks, cap.tasks, "" if room else " full"))
+        if room:
             return title, "%s (%s; %s): %s" % (what, ", ".join(considered), words, title)
     return None, "%s (%s; %s): %s" % (what, ", ".join(considered), words, NO_ROOM)
 
@@ -837,22 +888,39 @@ def follow_feature(feature, ordered, day, tasks, cap, counts):
     return with_room(what, start, ordered, tasks, cap, counts)
 
 
-def task_counts():
-    """{iteration title: the Tasks assigned to it, open and closed} from one paged read of project 2's items (100 a
-    page, every page; never gh project item-list). An item counts when it is an issue of type Task and has an
-    Iteration; a draft, a pull request, an issue of any other type or none and an item with no Iteration do not. A
+def done_status():
+    """The Status that finishes an issue on the board: tracker.doneStatus of the project (default Done)."""
+    tracker = lookup(effective_project(read_json(set_status.PROJECT_FILE)), "tracker")
+    name = tracker.get("doneStatus") if isinstance(tracker, dict) else None
+    return name if isinstance(name, str) and name else "Done"
+
+
+def is_open(node, done):
+    """Whether a project item is open work: an issue that is not closed and whose Status is not the done status (read
+    without regard to case)."""
+    content = node["content"] or {}
+    status = (node["status"] or {}).get("name")
+    return content.get("state") != "CLOSED" and not (isinstance(status, str) and status.casefold() == done.casefold())
+
+
+def open_counts():
+    """{iteration title: Held(open Requirements and Bugs, open Tasks)} from one paged read of project 2's items (100 a
+    page, every page; never gh project item-list). An item counts when it is an open issue (is_open) of type
+    Requirement or Bug (a Bug is a Requirement for the cap) or Task and has an Iteration; closed and done work, a Feature,
+    a Question, a draft, a pull request, an issue of any other type or none and an item with no Iteration do not. A
     failed read is a Failure."""
-    counts, after = collections.Counter(), None
+    requirements, tasks, after, done = collections.Counter(), collections.Counter(), None, done_status()
     while True:
         args = ["api", "graphql", "-f", "query=" + TASK_COUNT_QUERY, "-f", "owner=" + set_status.OWNER,
-                "-F", "number=" + set_status.PROJECT, "-f", "iterationField=" + set_status.ITERATION_FIELD
-                ] + ([] if after is None else ["-f", "after=" + after])
+                "-F", "number=" + set_status.PROJECT, "-f", "iterationField=" + set_status.ITERATION_FIELD,
+                "-f", "statusField=" + set_status.STATUS_FIELD] + ([] if after is None else ["-f", "after=" + after])
         page = set_status.gh(*args)["data"][set_status.OWNER_FIELD]["projectV2"]["items"]
         for node in page["nodes"]:
-            if (node["content"] or {}).get("issueType") == {"name": "Task"} and node["iteration"] is not None:
-                counts[node["iteration"]["title"]] += 1
+            kind = ((node["content"] or {}).get("issueType") or {}).get("name")
+            if kind in ("Requirement", "Bug", "Task") and node["iteration"] is not None and is_open(node, done):
+                (tasks if kind == "Task" else requirements)[node["iteration"]["title"]] += 1
         if not page["pageInfo"]["hasNextPage"]:
-            return dict(counts)
+            return {title: Held(requirements[title], tasks[title]) for title in {*requirements, *tasks}}
         after = page["pageInfo"]["endCursor"]
         if not after:
             raise set_status.Failure("the project's items have another page but no cursor to read it with")
@@ -868,8 +936,8 @@ def furthest_iteration(requirements, ordered):
 def iteration_for(kind, labels, parent, ordered, day, counts, cap, tasks):
     """(the iteration title the new issue gets or None for the backlog, the rule that gave it): a pure function of the
     kind, the issue's own labels, its Parent (or None), the project's iterations ordered by start date, with `day`
-    today, `counts`, the function that reads {iteration title: Tasks} (called once, only when an iteration is
-    considered), the cap and the Tasks the Requirement or Bug holds (None for the other kinds). It reads nothing else:
+    today, `counts`, the function that reads {iteration title: Held} (called once, only when an iteration is
+    considered), the Caps and the Tasks the Requirement or Bug holds (None for the other kinds). It reads nothing else:
     the parent and the iterations are read first. The rules, first match wins: a Task or Question takes its parent's
     iteration and is never refused for capacity, but a parent's iteration that is the current one (is_current) is a
     Refusal naming the rule for a Task whose parent is not a Requirement (a Question follows its parent); a Bug and each
@@ -1244,7 +1312,7 @@ def plan_iteration(spec, parent):
     field = iteration_field()
     needs_field = not (spec.kind == "Feature" or (spec.kind in ("Task", "Question") and parent.iteration is None))
     ordered = iterations(field) if needs_field else []
-    iteration, rule = iteration_for(spec.kind, spec.labels, parent, ordered, today(), task_counts, spec.cap, spec.tasks)
+    iteration, rule = iteration_for(spec.kind, spec.labels, parent, ordered, today(), open_counts, spec.cap, spec.tasks)
     follows = spec.kind == "Requirement" and parent.kind == "Feature" and iteration is not None
     return Plan(iteration, rule, None if iteration is None else iteration_ids(field, iteration), ordered,
                 Follow(parent.number, parent.iteration, ordered, field) if follows else None)

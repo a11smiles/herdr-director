@@ -1,28 +1,35 @@
-"""Measure iteration room in the project's configured unit, one assigned Task per slot."""
+"""Measure iteration room in the project's configured unit, one open assigned Task per slot (a closed or Done Task holds none)."""
 import re
 from graphlib import CycleError,TopologicalSorter
 
 from .dispatch import Refused
+from .iteration_limits import TASKS,LimitError,for_project
 from .requirement_size import collection
 
 
-CAPACITY="""query($project:ID!,$field:String!,$after:String){node(id:$project){... on ProjectV2{
+CAPACITY="""query($project:ID!,$field:String!,$status:String!,$after:String){node(id:$project){... on ProjectV2{
   id schedule:field(name:$field){... on ProjectV2IterationField{configuration{
     iterations{id duration} completedIterations{id duration}}}}
   items(first:100,after:$after){totalCount pageInfo{hasNextPage endCursor} nodes{
     id iteration:fieldValueByName(name:$field){... on ProjectV2ItemFieldIterationValue{iterationId}}
-    content{__typename ... on Issue{number repository{nameWithOwner} issueType{name}}}}}}}}"""
+    status:fieldValueByName(name:$status){... on ProjectV2ItemFieldSingleSelectValue{name}}
+    content{__typename ... on Issue{number state repository{nameWithOwner} issueType{name}}}}}}}}"""
 
 
 def iteration_capacity(binding,iteration,tasks,read):
     tracker=binding["project"]["tracker"]
-    limit=tracker["iterationTaskCap"]
+    try:
+        limit=for_project(binding)[TASKS]
+    except LimitError as error:
+        raise Refused(error.reason) from None
     if type(limit)!=int or limit<1:
         raise Refused("invalid registered iteration Task cap")
+    done=str(tracker.get("doneStatus","Done")).casefold()
     project=read(["project","view",str(tracker["number"]),"--owner",tracker["owner"],"--format","json"])["id"]
     durations=set()
     def page(after=None):
-        args=["api","graphql","-f","query="+CAPACITY,"-f","project="+project,"-f","field="+tracker["iterationField"]]
+        args=["api","graphql","-f","query="+CAPACITY,"-f","project="+project,"-f","field="+tracker["iterationField"],
+              "-f","status="+tracker["statusField"]]
         response=read(args+(["-f","after="+after] if after else []))
         node=(response.get("data") or {}).get("node") or {}
         if response.get("errors") or node.get("id")!=project:
@@ -35,19 +42,23 @@ def iteration_capacity(binding,iteration,tasks,read):
         if len(durations)!=1:
             raise Refused("iteration duration changed during capacity measurement")
         return node["items"]
-    assigned=set()
+    assigned,finished_keys=set(),set()
     for row in collection(page(),page):
         if (row["iteration"] or {}).get("iterationId")!=iteration:
             continue
         issue=row["content"]
         if issue is None:
             raise Refused("unreadable item in iteration capacity inventory")
+        finished=issue.get("state")=="CLOSED" or str((row.get("status") or {}).get("name") or "").casefold()==done
         if issue["__typename"]=="Issue" and (issue["issueType"] or {}).get("name")=="Task":
             key=(issue["repository"]["nameWithOwner"].casefold(),issue["number"])
+            if finished:
+                finished_keys.add(key)
+                continue
             if key in assigned:
                 raise Refused("duplicate Task in iteration capacity inventory")
             assigned.add(key)
-    additional=sorted(n for n in tasks if (binding["slug"].casefold(),n) not in assigned)
+    additional=sorted(n for n in tasks if (binding["slug"].casefold(),n) not in assigned|finished_keys)
     room=max(0,limit-len(assigned))
     return dict(iteration=iteration,durationDays=durations.pop(),limit=limit,assigned=len(assigned),availableSlots=room,
                 additionalTasks=additional,fits=len(additional)<=room)

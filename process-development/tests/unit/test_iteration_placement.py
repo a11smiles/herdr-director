@@ -23,15 +23,17 @@ class IterationPlacementTests(unittest.TestCase):
 
     def place(self, kind, labels, held=None, parent=None, tasks=1):
         return self.native["iteration_for"](kind, labels, parent or self.parent, self.ordered, DAY,
-                                            lambda: held or {}, 150, tasks)[0]
+                                            lambda: held or {}, self.native["Caps"](15, 150), tasks)[0]
 
     def test_debt_requirement_is_placed_three_ahead_and_security_one_ahead_never_in_the_current_iteration(self):
         self.assertEqual(self.place("Requirement", ["debt"]), "MVP4")
         self.assertEqual(self.place("Requirement", ["debt", "stream:security"]), "MVP2")
 
     def test_a_full_iteration_rolls_a_debt_requirement_forward_and_no_room_means_the_backlog(self):
-        self.assertEqual(self.place("Requirement", ["debt"], {"MVP4": 150}), "MVP5")
-        self.assertIsNone(self.place("Requirement", ["debt"], {"MVP4": 150, "MVP5": 150, "MVP6": 150, "MVP7": 150}))
+        held = self.native["Held"]
+        self.assertEqual(self.place("Requirement", ["debt"], {"MVP4": held(2, 150)}), "MVP5")
+        self.assertEqual(self.place("Requirement", ["debt"], {"MVP4": held(15, 3)}), "MVP5")
+        self.assertIsNone(self.place("Requirement", ["debt"], {t: held(15, 150) for t in ("MVP4", "MVP5", "MVP6", "MVP7")}))
 
     def test_a_debt_task_inherits_its_requirements_placement_whatever_the_source_iteration(self):
         requirement = self.native["Parent"](901, "Requirement", "MVP4")

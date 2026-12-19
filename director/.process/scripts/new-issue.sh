@@ -19,11 +19,14 @@
 # current + 3 (stream:security wins), one whose parent is a Feature to the Feature's iteration when it is after the
 # current one (else current + 1; the backlog when the Feature has none), any other to current + 2.
 # A result that is past the last defined iteration goes to the backlog.
-# Capacity applies to every Bug and Requirement: an iteration holds the cap (`tracker.iterationTaskCap` in
-# .process/project.json, checked against project.schema.json) in Tasks (open and closed, read at placement time); the
-# issue goes to the first iteration at or after its target with room for all its Tasks (--tasks <n>, default 1,
-# refused above the cap), else the backlog, printing each count (e.g. MVP3 3/3 full, MVP4 0/3; 1 Task). --tasks is
-# the caller's count, so the cap is planning margin, not a guarantee.
+# Capacity applies to every Bug and Requirement: an iteration holds the Requirement cap (`tracker.iterationRequirementCap`,
+# kit default 15) in open Requirements and Bugs and the Task cap (`tracker.iterationTaskCap`, kit default 150) in open
+# Tasks, each the project's own value in .process/project.json, else the owner's broker configuration on this machine
+# (`"tracker": {"iterationRequirementCap": N, "iterationTaskCap": N}` in ~/.process/brokers/<id>.json), else the kit's
+# default. Only open work counts (not closed and not Done); a Feature or Question never does. The issue goes to the
+# first iteration at or after its target with room for itself and all its Tasks (--tasks <n>, default 1, refused above
+# the Task cap), else the backlog, printing each count (e.g. MVP3 Requirements 15/15, Tasks 3/150 full). --tasks is
+# the caller's count, so the cap is planning margin, not a guarantee; the product owner may place more by hand.
 # A Task or Question is never refused for capacity.
 # A Feature follows its furthest Requirement: its Iteration is set to the latest of its Requirements' after each is
 # placed, decided from a fresh read of the Feature and repeated (at most 3 reads) while it or its furthest Requirement

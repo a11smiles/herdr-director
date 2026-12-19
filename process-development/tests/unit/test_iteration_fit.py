@@ -1,18 +1,24 @@
+import hashlib
+import json
+import os
+from pathlib import Path
+import tempfile
 import unittest
+from unittest.mock import patch
 
+from kit.runtime.iteration_limits import ENVIRONMENT
 from kit.runtime.iteration_fit import iteration_capacity,task_budget,dependency_fit
 from kit.runtime.dispatch import Refused
 
 
 class IterationFitTests(unittest.TestCase):
-    def test_capacity_counts_open_and_closed_tasks_across_the_board_without_charging_existing_members_twice(self):
-        binding=dict(slug="o/r",project=dict(tracker=dict(owner="o",number=2,iterationField="Sprint",iterationTaskCap=3)))
-        def item(i,kind,iteration,repo="o/r"):
-            return dict(id=f"I{i}",iteration=dict(iterationId=iteration),
-                        content=dict(__typename="Issue",number=i,repository=dict(nameWithOwner=repo),issueType=dict(name=kind)))
+    def test_capacity_counts_open_tasks_only_across_the_board_without_charging_existing_members_twice(self):
+        binding=dict(slug="o/r",project=dict(tracker=dict(owner="o",number=2,iterationField="Sprint",statusField="Status",
+                                                          doneStatus="Done",iterationTaskCap=3)))
+        def item(i,kind,iteration,repo="o/r",state="OPEN",status=None):
+            return dict(id=f"I{i}",iteration=dict(iterationId=iteration),status=dict(name=status) if status else None,
+                        content=dict(__typename="Issue",number=i,state=state,repository=dict(nameWithOwner=repo),issueType=dict(name=kind)))
         rows=[item(1,"Task","a"),item(2,"Task","a","other/repo"),item(3,"Requirement","a"),item(4,"Task","b")]
-        rows[0]["content"]["state"]="OPEN"
-        rows[1]["content"]["state"]="CLOSED"
         def read(args):
             if args[0]=="project":
                 return dict(id="P")
@@ -24,12 +30,35 @@ class IterationFitTests(unittest.TestCase):
             return iteration_capacity(binding,"a",tasks,read)
         result=measure([1,4])
         self.assertEqual((result["assigned"],result["availableSlots"],result["additionalTasks"],result["fits"]),(2,1,[4],True))
-        self.assertFalse(measure([1,4,5])["fits"])
+        self.assertFalse(measure([1,4,5,6])["fits"])
         rows.append(item(5,"Task","a"))
         self.assertTrue(measure([1])["fits"])
+        rows.append(item(6,"Task","a",state="CLOSED"))
+        rows.append(item(7,"Task","a",status="done"))
+        closed=measure([1,6,7])
+        self.assertEqual((closed["assigned"],closed["additionalTasks"],closed["fits"]),(3,[],True))
         rows.append(rows[0])
         with self.assertRaisesRegex(Refused,"inventory"):
             measure([1])
+
+    def test_capacity_takes_the_owners_machine_limit_when_the_project_names_none(self):
+        binding=dict(slug="o/r",project=dict(tracker=dict(owner="o",number=2,iterationField="Sprint",statusField="Status",
+                                                          iterationTaskCap=150)))
+        def read(args):
+            if args[0]=="project":
+                return dict(id="P")
+            schedule=dict(configuration=dict(iterations=[dict(id="a",duration=2)],completedIterations=[]))
+            return dict(data=dict(node=dict(id="P",schedule=schedule,items=dict(totalCount=0,nodes=[],
+                             pageInfo=dict(hasNextPage=False,endCursor=None)))))
+        with tempfile.TemporaryDirectory() as home:
+            brokers=Path(home)/".process/brokers"
+            brokers.mkdir(parents=True)
+            (brokers/(hashlib.sha256(b"o/r").hexdigest()+".json")).write_text(json.dumps(dict(tracker=dict(iterationTaskCap=7))))
+            with patch.dict(os.environ,HOME=home):
+                os.environ.pop(ENVIRONMENT,None)
+                self.assertEqual(iteration_capacity(binding,"a",[1],read)["limit"],7)
+                with patch.dict(os.environ,{ENVIRONMENT:'{"iterationTaskCap":9}'}):
+                    self.assertEqual(iteration_capacity(binding,"a",[1],read)["limit"],9)
 
     def test_budget_distinguishes_measured_total_from_an_explicit_unmeasured_activity(self):
         self.assertEqual(task_budget(["- Budget: 90 minutes (writing 50, QA 25, delivery 15)"])["minutes"],90)
@@ -57,7 +86,7 @@ class IterationFitTests(unittest.TestCase):
 
     def test_capacity_refuses_an_unverifiable_cap_inventory_duration_or_member(self):
         def binding(cap=3):
-            return dict(slug="o/r",project=dict(tracker=dict(owner="o",number=2,iterationField="Sprint",iterationTaskCap=cap)))
+            return dict(slug="o/r",project=dict(tracker=dict(owner="o",number=2,iterationField="Sprint",statusField="Status",iterationTaskCap=cap)))
         def task(i,item_id=None,repo="o/r"):
             return dict(id=item_id or f"I{i}",iteration=dict(iterationId="a"),
                         content=dict(__typename="Issue",number=i,repository=dict(nameWithOwner=repo),issueType=dict(name="Task")))
