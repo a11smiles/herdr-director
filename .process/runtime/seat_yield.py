@@ -48,8 +48,10 @@ def record_of(state, issue):
 def last_change(state, issue):
     """When a turn of this issue was last reserved, sent, acknowledged or settled."""
     from .dispatch import unstarted
-    return max((int(row.get(stamp) or 0) for row in state.get("actions", {}).values()
-                if row.get("issue") == issue and not unstarted(row) for stamp in STAMPS), default=0)
+    rows = [row for row in state.get("actions", {}).values() if row.get("issue") == issue and not unstarted(row)]
+    # A handoff the process refused became its lead's step when the refusal was recorded, not when its worker began.
+    return max([int(row.get(stamp) or 0) for row in rows for stamp in STAMPS]
+               + [int((row.get("receiptRefusal") or {}).get("at") or 0) for row in rows], default=0)
 
 
 def own_turns(state, lead):
@@ -377,6 +379,14 @@ def give_up(state, lead, step, now, *, kind="owed", bound=IDLE_AFTER, ends=(), c
     it out of the process's hands. Returns "yielded" or "stopped"."""
     issue = lead["issue"]
     record = record_of(state, issue)
+    if kind == "owed" and str(issue) in state.get("tasks", {}):
+        from .scope_amendment import park_handoff, refused_handoff
+        handoff = refused_handoff(state, issue)
+        if handoff and record.get("active") == handoff["id"]:
+            # A plan scope decision its lead left unmade is not yielded with: the Governor's scope kind decides it.
+            park_handoff(cfg, state, handoff, now)
+            lead.update(status="settled", disposition="owner-decision", settledAt=now)
+            return "scope"
     key = step_key(step)
     marked = mark(state, issue)
     before = record.get("seatYields") or []
@@ -580,6 +590,11 @@ def yield_idle_seat(channel, area, state, lead, *, clock=time.time, observe=None
     if done == "stopped" and found["kind"] == "defect":
         say(f"Task #{lead['issue']} is held as a process defect and its seat is free: {' '.join(str(step).split())[:300]}. "
             "This is a defect in the process")
+    elif done == "scope":
+        own = live["tasks"][str(lead["issue"])]["ownerDecision"]
+        say(f"Task #{lead['issue']} stopped for a Governor ruling: its lead {lead['id'][:12]} left the plan scope decision "
+            f"on {', '.join(own['scope'])} unmade for {found['bound'] // 60} idle minutes; the Governor can grant the "
+            "scope; its seat is free and the stage is not given again meanwhile")
     elif done == "stopped":
         say(f"Task #{lead['issue']} yielded its seat twice at the same step with nothing changed: the Governor rules on it "
             f"and its seat is free. The step: {' '.join(str(step).split())[:200]}")

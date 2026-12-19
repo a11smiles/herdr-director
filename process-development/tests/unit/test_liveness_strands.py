@@ -845,3 +845,125 @@ class CorrectionResumedAfterItsDeveloperReferredIt(unittest.TestCase):
         owner_stop.resume(state, 31, task, grant=1)
         third = dispatch_development(state)
         self.assertEqual((third["status"], third["id"] in (stopped["id"], sent[0]["id"])), ("reserved", False))
+
+
+class ScopeDecisionItsLeadLeftUnmade(unittest.TestCase):
+    """Task #341 as it stood: a developer's correction needed files outside the plan, the process refused its handoff
+    as the lead's plan scope decision, and the lead's fifteen idle minutes were counted from the developer's start. The
+    seat yielded a minute after the step became the lead's, the lead was never told, the decision was unmade, and the
+    stage was to be given to another developer who would meet the same refusal."""
+
+    LEAD, DEV, PLAN_TEXT = "1" * 64, "2" * 64, "# Plan\n## Criterion 1\nIt works. Build it.\n## Scope\n- `app/gate.ts`\n"
+    FILES = ["app/offline/queue.ts", "app/offline/sync.ts", "app/offline/db.test.ts"]
+    START = 100_000
+
+    def setUp(self):
+        import json
+        from kit.runtime.scope_amendment import MARK
+        from kit.runtime.worker_receipts import action_area
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name)
+        self.cfg = dict(machine="m", project="r", worktree="/w", checkoutRoot=str(root), witness=str(root / "head"),
+                        governorEvidence=str(root / "evidence"), targets=dict(convergence=dict(harness="claude", model="opus")))
+        plan = save_bytes(root / "head.plans", self.PLAN_TEXT.encode())
+        # The refusal's wording was cut inside the last path; the developer's referral names every file.
+        cut = MARK + ", ".join(self.FILES)[:-9]
+        refused = self.START + 900
+        lead = dict(id=self.LEAD, issue=341, stage="issue-team", status="acknowledged", epoch=1, terminal="t2", acknowledgedAt=50)
+        dev = dict(id=self.DEV, issue=341, stage="development", status="acknowledged", epoch=1, terminal="t3", plan=plan,
+                   ordinal=1, reservedAt=self.START - 60, acknowledgedAt=self.START, head="h" * 40,
+                   receiptRefusal=dict(reason=cut, count=3, at=refused),
+                   scopeRefusal=dict(reason=cut, files=[name.strip() for name in cut[len(MARK):].split(", ")]))
+        self.store = MemoryStore()
+        self.store.state.update(
+            project="r", epoch=1, owner=dict(machine="m", terminal="d"), actions={self.LEAD: lead, self.DEV: dev},
+            issueTeams={"341": self.LEAD}, stages={"341/development": [self.DEV]}, landedTasks={},
+            tasks={"341": dict(stage="development", active=self.DEV, approvedPlan=plan, criteria=["It works."], slotEpoch=1,
+                               resources=dict(files=["app/gate.ts"], sql=False, heavy=False))})
+        area = action_area(self.cfg, self.DEV) / "outbox"
+        area.mkdir(parents=True)
+        (area / "referral.json").write_text(json.dumps({"class": "scope", "files": self.FILES, "reason": "Thread 5 is right."}))
+        self.lead_area = root / "lead"
+        (self.lead_area / "outbox").mkdir(parents=True)
+        (self.lead_area / "grant/team-replies").mkdir(parents=True)
+        self.channel = __import__("types").SimpleNamespace(cfg=self.cfg, enabled=lambda: True, store=self.store)
+        self.refused, self.said = refused, []
+
+    def minute(self, now):
+        from kit.runtime import seat_yield
+        state = self.store.read()[1]
+        lead = state["actions"][self.LEAD]
+        idle = dict(state="live", address="t2", status=dict(state="idle"), status_ms=(self.START - 30) * 1000)
+        with unittest.mock.patch("kit.runtime.herdr.worker_launch_parent", return_value=None):
+            return seat_yield.yield_idle_seat(self.channel, self.lead_area, state, lead, clock=lambda: now,
+                                              observe=lambda *a: idle, close=lambda *a: None, out=self.said.append)
+
+    def govern(self, choice, now):
+        import json
+        from kit.runtime import stop_rulings
+        seen = []
+
+        def evaluate(case):
+            seen.append(dict(json.loads(case["evidence"]), options=case["options"]))
+            return dict(ruling=dict(case, actor="claude-governor", model="opus", indeterminate=False, choice=choice,
+                                    criterion=case["criteria"][0], nextActor="developer", closure="The criteria need them."),
+                        signature="signed")
+
+        build = lambda *args, **more: stop_rulings.case(*args, **dict(more, words=lambda cfg, key: "{}", load=lambda action: {}))
+        with unittest.mock.patch("builtins.print"):
+            stop_rulings.rule(self.cfg, self.store, unittest.mock.Mock(), evaluate=evaluate, clock=lambda: now, build=build)
+        return seen
+
+    def test_the_lead_has_its_own_fifteen_minutes_and_then_the_governor_decides_the_scope(self):
+        from kit.runtime import container_watch, seat_yield
+        state = self.store.read()[1]
+        step = seat_yield.idle_step(self.channel, state, state["actions"][self.LEAD])
+        self.assertIn("process-director amend-plan-scope 341 --add app/offline/queue.ts", step, "the step names the command and files")
+        self.assertIsNone(container_watch.end(state, state["actions"][self.DEV], self.refused + 60),
+                          "the stage is not given again while the decision is open")
+        # The developer worked fifteen minutes before its handoff was refused: none of that is the lead's idle time.
+        for now in range(self.refused + 60, self.refused + 900, 60):
+            self.assertFalse(self.minute(now), "the seat is not given up before the lead had its bound")
+        self.assertTrue(self.minute(self.refused + 900))
+        state = self.store.read()[1]
+        task, own = state["tasks"]["341"], state["tasks"]["341"]["ownerDecision"]
+        self.assertEqual((task["stage"], task["active"], task.get("seatYields"), own["scope"]),
+                         ("owner-decision", None, None, self.FILES), "the decision is not yielded with: it goes to the Governor")
+        self.assertEqual([(state["actions"][key]["status"], state["actions"][key]["disposition"]) for key in (self.DEV, self.LEAD)],
+                         [("settled", "interrupted"), ("settled", "owner-decision")])
+        self.assertIn("the Governor can grant the scope", self.said[0])
+        seen = self.govern("grant-plan-scope", self.refused + 1000)
+        self.assertEqual((seen[0]["options"][0], seen[0]["scopeRequest"]["files"], seen[0]["scopeRequest"]["reason"]),
+                         ("grant-plan-scope", self.FILES, "Thread 5 is right."))
+        task = self.store.read()[1]["tasks"]["341"]
+        self.assertEqual((task["stage"], "ownerDecision" in task, "approvedPlan" in task, task["resources"]["files"]),
+                         ("plan", False, False, sorted(["app/gate.ts", *self.FILES])), "the Task is at plan for its successor")
+        self.assertEqual((task["scopeAmendments"][0]["files"], task["scopeAmendments"][0]["handoff"]), (self.FILES, self.DEV))
+
+    def test_a_lead_that_already_gave_up_its_seat_leaves_the_decision_to_the_governor_and_a_ruling_without_the_files_ends_it(self):
+        from kit.runtime import referral, scope_amendment
+        from kit.runtime.dispatch import Refused
+        state = self.store.state
+        state["actions"][self.LEAD].update(status="settled", disposition="interrupted", seatYield=dict(step="s", at=self.refused + 60))
+        state["actions"][self.DEV]["idleClosed"] = dict(at=self.refused + 100, containerGone=True, terminal="t3", reminders=0)
+        state["tasks"]["341"].update(slotWait=self.refused + 60, slotYielded=self.refused + 60)
+        write = lambda store, snapshot, enabled, key, task, change: change(store.state, store.state["tasks"][key]) or True
+        self.assertTrue(scope_amendment.sweep(self.cfg, self.store, self.store.read()[1], lambda: True, write=write,
+                                              clock=lambda: self.refused + 200, out=self.said.append))
+        task = self.store.state["tasks"]["341"]
+        self.assertEqual((task["stage"], task["ownerDecision"]["scope"], self.store.state["actions"][self.DEV]["status"]),
+                         ("owner-decision", self.FILES, "settled"))
+        self.assertIn("the stage is not given again meanwhile", self.said[0])
+        self.govern("resume-with-turns", self.refused + 300)
+        task = self.store.read()[1]["tasks"]["341"]
+        self.assertEqual((task["stage"], task["scopeDeclined"]), ("development", sorted(self.FILES)))
+        # The next developer that refers the same files is not sent to a lead again: its referral goes through.
+        state = self.store.read()[1]
+        again = dict(id="3" * 64, issue=341, stage="development", status="acknowledged", epoch=1, plan=task["approvedPlan"])
+        state["tasks"]["341"]["active"] = again["id"]
+        said = {"class": "scope", "files": self.FILES, "reason": "Still thread 5."}
+        referral.lead_decides(self.cfg, state, again, dict(target="referred-to-owner"), read=lambda cfg, key: said)
+        with self.assertRaises(Refused):
+            referral.lead_decides(self.cfg, state, again, dict(target="referred-to-owner"),
+                                  read=lambda cfg, key: dict(said, files=["app/other.ts"]))

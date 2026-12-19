@@ -43,6 +43,81 @@ def refused_files(action):
     return [name.strip() for name in reason[reason.index(MARK) + len(MARK):].split(", ") if name.strip()]
 
 
+def asked_files(cfg, state, action, *, read=None):
+    """The files this refused handoff needs beyond its plan, from the developer's own referral where it wrote one:
+    the refusal's wording is cut to a length and can end inside a path."""
+    from .referral import classify, written
+    task = state.get("tasks", {}).get(str(action.get("issue"))) or {}
+    said = (read or written)(cfg, action["id"]) if cfg else None
+    found = classify(said, (task.get("resources") or {}).get("files") or []) if said is not None else None
+    if found and found["class"] == "scope" and found["files"]:
+        return list(found["files"])
+    return refused_files(action)
+
+
+def undecided(state, handoff):
+    """Whether the lead this plan scope decision was routed to gave up its seat with the decision unmade."""
+    lead = state.get("actions", {}).get(state.get("issueTeams", {}).get(str(handoff["issue"]))) or {}
+    return bool(lead.get("status") == "settled" and lead.get("disposition") == "interrupted" and lead.get("seatYield"))
+
+
+def park_handoff(cfg, state, handoff, now, *, read=None):
+    """Send the plan scope decision of a refused developer handoff to the Governor, whose scope kind can grant the
+    files: the lead it was routed to did not decide within its bound. The refused turn ends without being counted,
+    as it does when the lead decides, and the stage is not given to another developer before the decision exists."""
+    from .referral import classify, written
+    from .stop_rulings import task_stop
+    issue = handoff["issue"]
+    task = state["tasks"][str(issue)]
+    files = asked_files(cfg, state, handoff, read=read)
+    said = (read or written)(cfg, handoff["id"]) if cfg else None
+    found = classify(said) if said is not None else {}
+    kept = dict(id=handoff["id"], plan=handoff.get("plan"), head=handoff.get("head"),
+                finding=found.get("finding") or "", reason=found.get("reason") or "")
+    reason = (f"the correction of the development worker {handoff['id'][:12]} needs {', '.join(files)} beyond the approved "
+              "plan scope; its lead was told the command that admits them and did not decide")
+    end_handoff(state, handoff, now)
+    own = dict(task_stop(state, issue, task, dict(stage="development", resume="development", receipt=handoff["id"],
+                                                    reason=reason), now), noticed=True, scope=list(files), scopeHandoff=kept)
+    if own.get("defect"):
+        own.pop("noticed")
+    task.update(stage="owner-decision", ownerDecision=own, active=None)
+    lead = state["actions"].get(state.get("issueTeams", {}).get(str(issue)))
+    if lead and lead.get("epoch") == state.get("epoch") and lead.get("status") != "settled":
+        lead.update(status="settled", disposition="owner-decision", settledAt=now)
+    return files
+
+
+def grant_handoff(cfg, state, issue, own, statement, source, now, *, text=None, verify=None, **who):
+    """Record the plan scope decision the Governor granted for a refused developer handoff, as the lead's own
+    command would have: the approved plan's criteria unchanged, its files and the granted ones. The Task is at
+    `plan` for its successor afterwards."""
+    from pathlib import Path
+    from .broker import record_successor
+    from .plans import extract_scope, read_plan
+    task = state["tasks"][str(issue)]
+    kept = own["scopeHandoff"]
+    if len(task.get("scopeAmendments", [])) >= LIMIT:
+        raise Refused(f"the plan scope of Task #{issue} was already widened {LIMIT} times")
+    if not task.get("approvedPlan") or task.get("approvedPlan") != kept.get("plan"):
+        raise Refused("the refused handoff did not work to the Task's approved plan")
+    text = text or (lambda digest: read_plan(Path(cfg["witness"]).with_suffix(".plans"), digest).decode())
+    if verify is None and cfg.get("automaticSources"):
+        from .config import project_binding
+        from .scope_intake import check_registration_target
+        verify = lambda number, observed, criteria: check_registration_target(project_binding(cfg["worktree"]), number,
+                                                                              observed, criteria)
+    files = sorted({*extract_scope(text(task["approvedPlan"]), task["criteria"]), *own["scope"], *carried(state, issue)})
+    resources = task.get("resources") or {}
+    request = dict(issue=issue, epoch=state["epoch"], approved=task["approvedPlan"], criteria=list(task["criteria"]),
+                   resources=dict(files=files, sql=bool(resources.get("sql")), heavy=bool(resources.get("heavy"))),
+                   source=source, reason=" ".join(str(statement).split())[:4000] or "the criteria need these files")
+    result, _ = record_successor(state, request, machine=cfg["machine"], read_plan_text=text, check_registration=verify)
+    task.setdefault("scopeAmendments", []).append(
+        dict(decision=result["decision"], files=list(own["scope"]), handoff=kept["id"], head=kept.get("head"), at=now, **who))
+    return result["decision"]
+
+
 def read_decision(area, digest):
     """The decision file the lead's command wrote beside its request: {"add": [paths], "reason": text} or
     {"revert": true, "reason": text}."""
@@ -334,12 +409,29 @@ def park_draft(state, lead, turn, files, now):
 
 
 def sweep(cfg, store, snapshot, enabled, *, write=None, clock=time.time, observe=None, out=None):
-    """Stop every Task whose lead leaves a scope refusal of its successor draft undecided."""
+    """Stop every Task whose lead leaves a scope refusal of its successor draft undecided, and every Task whose lead
+    gave up its seat with a developer handoff's plan scope decision unmade."""
     from .herdr import launch_info, worker_launch_parent
     from .idle_worker import idle_since
     from .owner_stop import _write
     changed = False
+    say = out or (lambda text: print(text, file=sys.stderr, flush=True))
     for key, task in snapshot.get("tasks", {}).items():
+        handoff = refused_handoff(snapshot, int(key)) if task.get("stage") == "development" else None
+        if handoff and task.get("active") == handoff["id"] and undecided(snapshot, handoff):
+            now, named = int(clock()), []
+
+            def decide(state, live, handoff=handoff, now=now, named=named):
+                row = refused_handoff(state, handoff["issue"])
+                if row and row["id"] == handoff["id"] and live.get("active") == row["id"] and undecided(state, row):
+                    named[:] = park_handoff(cfg, state, row, now)
+
+            if (write or _write)(store, snapshot, enabled, key, task, decide) and named:
+                changed = True
+                say(f"Task #{key} stopped for a Governor ruling: the correction of its development worker "
+                    f"{handoff['id'][:12]} needs {', '.join(named)} beyond the approved plan scope and its lead gave up "
+                    "its seat without deciding; the Governor can grant the scope; the stage is not given again meanwhile")
+            continue
         lead = snapshot["actions"].get(snapshot.get("issueTeams", {}).get(key)) or {}
         now = int(clock())
         try:
@@ -360,7 +452,7 @@ def sweep(cfg, store, snapshot, enabled, *, write=None, clock=time.time, observe
 
         if (write or _write)(store, snapshot, enabled, key, task, change):
             changed = True
-            (out or (lambda text: print(text, file=sys.stderr, flush=True)))(
+            say(
                 f"Task #{key} stopped for a Governor ruling: its successor plan needs {', '.join(files)} beyond the "
                 "recorded scope decision and its lead did not decide; the Governor can grant the scope; its seat is free")
     return changed
