@@ -8,6 +8,7 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import tempfile
 import time
 from .authority import Authority
@@ -806,6 +807,39 @@ class ServeServices:
         self.worker_image.close()
 
 
+RELOAD_WAIT = 30
+
+
+def in_flight(services):
+    """The services that have a step running on their own thread, by name."""
+    names = []
+    for name, service in sorted(vars(services).items()):
+        future = getattr(service, "future", None)
+        if future is not None and hasattr(future, "done") and not future.done():
+            names.append(name)
+    return names
+
+
+def restart_on_release(services, *, wait=RELOAD_WAIT, out=None, leave=os._exit):
+    """Close the services for a restart on a new release without waiting for a long step to end. Every close waits
+    for the step its service has in flight, and a Governor case, a train build or a matrix can take many minutes:
+    the broker would dispatch nothing for that long on every install. The steps in flight are named, waited for a
+    bounded time, and then left: each is fenced by the journal and the locks its children hold, and the new broker
+    takes it up again as it does after any stop."""
+    say = out or (lambda text: print(text, file=sys.stderr, flush=True))
+    busy = in_flight(services)
+    if busy:
+        say(f"Restart on the new release waits up to {int(wait)} seconds for the steps in flight: {', '.join(busy)}")
+    closing = threading.Thread(target=services.close, name="release-close", daemon=True)
+    closing.start()
+    closing.join(wait)
+    if closing.is_alive():
+        still = in_flight(services) or busy
+        say(f"Restart on the new release goes ahead with {', '.join(still)} still at work: each step is fenced by the "
+            "journal and the new broker takes it up again")
+        leave(RELEASE_RELOAD_EXIT)
+
+
 def _serve(rt, args):
     # The serving loop's services read the journal every second each; they share one remote read.
     for signed in (rt.store,getattr(rt.store,"store",None)):
@@ -817,7 +851,16 @@ def _serve(rt, args):
     with AgentChannel(rt.cfg["agentSocket"], broker.apply, poll=services.poll) as channel:
         try:
             channel.serve_forever()
-        finally:
+        except SystemExit as stop:
+            if stop.code != RELEASE_RELOAD_EXIT:
+                services.close()
+                raise
+            restart_on_release(services)
+            raise
+        except BaseException:
+            services.close()
+            raise
+        else:
             services.close()
     return _PRINTED
 
