@@ -98,9 +98,12 @@ def task_stop(state,issue,task,own,now):
 
 
 def ran(state,issue):
-    """How many turns of the issue's own work have settled: what tells one state of a stop from the next."""
+    """How many turns of the issue's own work have settled: what tells one state of a stop from the next. A turn
+    that is a turn nowhere (dispatch.uncounted: never started, or ended by the process with a yielded seat) is none
+    here either."""
+    from .dispatch import uncounted
     return sum(1 for row in state.get("actions",{}).values()
-               if row.get("issue")==issue and row.get("stage") in STAGES and row.get("status")=="settled")
+               if row.get("issue")==issue and row.get("stage") in STAGES and row.get("status")=="settled" and not uncounted(row))
 
 
 def unmoved(state,issue,record,stop):

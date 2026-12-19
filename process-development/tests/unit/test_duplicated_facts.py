@@ -128,8 +128,7 @@ ROWS = {
     "D1 a review receipt exists": ("agree", d1, None),
     "D2 what the lead may dispatch": ("agree", d2, None),
     "D3 a stage's budget is spent": ("agree", d3, None),
-    "D4 a turn is not a turn": ("differ", d4, "FINDING: stop_rulings.ran counts a turn ended by a seat yield that dispatch.uncounted "
-                                "and seat_yield.mark leave out, so a yield alone makes a stopped Task look changed"),
+    "D4 a turn is not a turn": ("agree", d4, None),
     "D5 someone else holds the next move": ("unfed", None, "the five readers answer for different owners (the lead's step, the seat, "
                                             "a refused hand-off, a park, the delivery review); no single input is one question to all"),
     "D6 the stage an existing PR needs": ("unfed", None, "team_status and needed_stage read measured pull-request state through "
