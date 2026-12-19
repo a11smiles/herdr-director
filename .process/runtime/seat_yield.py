@@ -5,8 +5,10 @@ stood down. The Task keeps its stage and every record, and goes to the back of t
 queue and selection have the seat first; the Task is seated again in its turn with a new lead that is told the step.
 A Task that yields twice at the same step with nothing changed between goes to the Governor instead of cycling.
 
-A seat is kept while a worker's turn is out, the lead is working, the lead waits on the broker's answer, or the
-process holds the next move (an await step, a file another Task edits, a launch the process delays)."""
+A seat is kept while a worker is at its turn, the lead is working, or the lead waits on the broker's answer. When the
+process holds the next move (an await step, a file another Task edits, a stage the process carries, a turn that was
+launched and returned nothing) the wait is bounded at thirty minutes without a change: then the seat yields as well,
+and the Task stays out of the queue until its state changes. A launch the process delays is bounded by that delay."""
 import hashlib
 import re
 import subprocess
@@ -21,6 +23,12 @@ IDLE_AFTER = 900
 LEAD_STILL = 60
 # How long a yielded Task leaves the seat to the queue and to selection before it may take one again.
 REST = 300
+# How long the process may hold the next move with nothing changed before the seat yields, and how long such a Task
+# then stays out of the queue while its state is still the same.
+HELD_AFTER = 1800
+HELD_REST = 1800
+# Worker stages whose idle turns idle_worker ends: an acknowledged turn of one of them has its own bound.
+ATTENDED = ("plan", "conformance", "qa", "development")
 STAMPS = ("reservedAt", "sendClaimedAt", "acknowledgedAt", "settledAt")
 
 
@@ -66,10 +74,74 @@ def held_elsewhere(state, lead):
                       for review in state.get("taskPRReviewAttempts", {}).values())
 
 
-def end_own_turns(state, lead, now):
-    """End the stage turns the lead carried itself as not delivered, so the next lead is given the stage again."""
+def turns_out(state, lead):
+    """The turns of this seat's Task that are out with somebody other than the lead. Work beside the teams (a
+    delivery review, a Governor case) holds no seat and is not among them."""
+    from .director import BESIDE_TEAMS
+    own = {row["id"] for row in own_turns(state, lead)}
+    return [row for row in state.get("actions", {}).values()
+            if row.get("issue") == lead["issue"] and row.get("epoch") == state.get("epoch") and row.get("id") != lead["id"]
+            and row.get("id") not in own and row.get("status") in ("reserved", "launched", "acknowledged")
+            and row.get("stage") not in BESIDE_TEAMS and not row.get("receiptRefusal")]
+
+
+def attended(row):
+    """Whether a worker has this turn and idle_worker ends it if the worker stops."""
+    return row.get("status") == "acknowledged" and row.get("stage") in ATTENDED
+
+
+def process_wait(channel, state, lead):
+    """Why nobody owes this seat a step although no worker is at a turn, as dict(step, kind, bound, ends), or None
+    while the wait has a bound of its own.
+
+    kind "held": the process holds the next move, and what ends the wait is named in the step. kind "process": the
+    Task is at a stage the process carries, which needs no team. kind "owed": the step would be the lead's, and the
+    process refuses it."""
+    from .issue_team import PROCESS_HELD, team_status
+    issue = lead["issue"]
+    try:
+        out = turns_out(state, lead)
+        if out:
+            if any(attended(row) for row in out):
+                return None
+            row = out[0]
+            return dict(kind="held", bound=HELD_AFTER, ends=sorted(item["id"] for item in out),
+                        step=f"the {row['stage']} turn {row['id'][:12]} is {row['status']} and has returned nothing; "
+                             "a worker that acknowledges it or a result ends the wait")
+        if any(review.get("running") and review.get("issue") == issue for review in state.get("taskPRReviewAttempts", {}).values()):
+            return None
+        status = team_status(channel, state, issue)
+        step = status.get("nextAction") or {}
+        named = str(step.get("next") or "")
+        if named in PROCESS_HELD or named.startswith("await"):
+            why = " ".join(str(step.get("reason") or "").split())
+            return dict(kind="held", bound=HELD_AFTER, ends=[], step=f"{named}{': ' + why if why else ''}; the process holds "
+                        "this step and a change of the Task's state ends the wait")
+        from .admission import file_waits
+        wait = next((row for number, row in file_waits(state) if number == issue), None)
+        if wait:
+            return dict(kind="held", bound=HELD_AFTER, ends=[], step="its dispatch waits for files another Task is editing: "
+                        f"{' '.join(str(wait.get('reason') or '').split())[:200]}; the release of those files ends the wait")
+        if step:
+            # A launch the process delays after failed launches: the delay is its bound.
+            return None
+        stage = status.get("stage")
+        if status.get("role") and stage in channel.cfg.get("targets", {}):
+            from .workflow import stage_refusal
+            refused = stage_refusal(state, issue, stage)
+            return refused and dict(kind="owed", bound=IDLE_AFTER, ends=[], step=f"dispatching {stage} is refused: {refused}")
+        error = " ".join(str(record_of(state, issue).get("publicationError") or "").split())[:200]
+        return dict(kind="process", bound=HELD_AFTER, ends=[],
+                    step=f"the process is at {stage} and has not moved it{': ' + error if error else ''}")
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def end_turns(state, lead, now, ends=()):
+    """End the stage turns the lead carried itself, and the turns that returned nothing, as not delivered, so the
+    next lead is given the stage again."""
     task = state.get("tasks", {}).get(str(lead["issue"])) or {}
-    for row in own_turns(state, lead):
+    for row in [*own_turns(state, lead), *(row for row in turns_out(state, lead) if row["id"] in ends)]:
         row.update(status="settled", disposition="interrupted", settledAt=now,
                    idleClosed=dict(terminal=row.get("terminal"), reminders=0, at=now, toolOutage=False, seatYielded=True))
         if task.get("active") == row["id"]:
@@ -99,13 +171,19 @@ def still_since(lead, info):
     return int(info.get("status_ms") or 0) // 1000
 
 
-def due(state, lead, step, since, now, changed=0):
-    """Whether this seat yields now. `changed` is when the broker last saw the Task's state differ."""
-    if not step or since is None or now - since < LEAD_STILL or held_elsewhere(state, lead):
+def due(state, lead, step, since, now, changed=0, *, bound=IDLE_AFTER, ends=None):
+    """Whether this seat yields now. `changed` is when the broker last saw the Task's state differ. `ends` names
+    the turns that returned nothing, when those are what the seat waits on."""
+    if not step or since is None or now - since < LEAD_STILL:
+        return False
+    if ends is None and held_elsewhere(state, lead):
+        return False
+    if ends is not None and (sorted(row["id"] for row in turns_out(state, lead)) != sorted(ends)
+                             or any(attended(row) for row in turns_out(state, lead))):
         return False
     if any("releasedAt" not in hold for hold in lead.get("rateHolds", {}).values()):
         return False
-    return now - max(last_change(state, lead["issue"]), changed) >= IDLE_AFTER
+    return now - max(last_change(state, lead["issue"]), changed) >= bound
 
 
 def step_key(step):
@@ -113,22 +191,23 @@ def step_key(step):
     return hashlib.sha256(re.sub(r"[0-9a-f]{12,}", "#", " ".join(str(step).split())).encode()).hexdigest()[:16]
 
 
-def reason(step):
-    return f"yielded its seat after {IDLE_AFTER // 60} idle minutes: {' '.join(str(step).split())[:300]}"
+def reason(step, bound=IDLE_AFTER):
+    return f"yielded its seat after {bound // 60} idle minutes: {' '.join(str(step).split())[:300]}"
 
 
-def give_up(state, lead, step, now):
+def give_up(state, lead, step, now, *, kind="owed", bound=IDLE_AFTER, ends=()):
     """Stand the lead down and queue its Task behind the rest, or stop it for the Governor on the second yield at the
-    same step with nothing changed. Returns "yielded" or "stopped"."""
+    same step with nothing changed. A Task at a stage the process carries is never stopped here: a stop would take
+    it out of the process's hands. Returns "yielded" or "stopped"."""
     issue = lead["issue"]
     record = record_of(state, issue)
     key = step_key(step)
     marked = mark(state, issue)
     before = record.get("seatYields") or []
     again = bool(before) and (before[-1].get("step"), before[-1].get("mark")) == (key, marked)
-    end_own_turns(state, lead, now)
-    record["seatYields"] = [*before[-4:], dict(at=now, step=key, mark=marked, lead=lead["id"], reason=reason(step))]
-    if again:
+    end_turns(state, lead, now, ends)
+    record["seatYields"] = [*before[-4:], dict(at=now, step=key, mark=marked, lead=lead["id"], kind=kind, reason=reason(step, bound))]
+    if again and kind != "process":
         stop(state, issue, record, step, now)
         lead.update(status="settled", disposition="owner-decision", settledAt=now)
         return "stopped"
@@ -157,8 +236,20 @@ def stop(state, issue, record, step, now):
 
 def resting(state, issue, now):
     """Whether this Task yielded its seat a moment ago: the queue and selection have the seat first."""
-    since = record_of(state, issue).get("slotYielded")
-    return bool(since) and record_of(state, issue).get("slotWait") == since and now - since < REST
+    record = record_of(state, issue)
+    since = record.get("slotYielded")
+    if not since or record.get("slotWait") != since:
+        return False
+    last = (record.get("seatYields") or [{}])[-1]
+    if last.get("kind") in ("held", "process"):
+        # The process held the next move: a new lead has nothing to do until the Task's state changes. A stage the
+        # process carries needs no team at all; any other such wait is looked at again by a lead after a while.
+        if last["kind"] == "process":
+            from .review_wait import PROCESS_STAGES
+            stage = str(record.get("stage") or "")
+            return mark(state, issue) == last.get("mark") or stage in PROCESS_STAGES or stage.startswith("adjudicate")
+        return mark(state, issue) == last.get("mark") and now - since < HELD_REST
+    return now - since < REST
 
 
 def yields(record):
@@ -178,6 +269,10 @@ def brief_note(state, issue):
     rows = record_of(state, issue).get("seatYields") or []
     if not rows:
         return ""
+    if rows[-1].get("kind") in ("held", "process"):
+        return ("\nThe lead before you was stood down because nothing moved this Task while the process held its next "
+                f"step: {rows[-1]['reason'].split(': ', 1)[-1]}. Run process-director resume and take the step it names "
+                "now, if it names one.")
     return ("\nThe lead before you was stood down because it left this Task's owed step undone for "
             f"{IDLE_AFTER // 60} minutes. The step was: {rows[-1]['reason'].split(': ', 1)[-1]}. Run process-director resume "
             "and take the step it names now. If the same step is left undone again, the Task goes to the Governor.")
@@ -192,8 +287,10 @@ def yield_idle_seat(channel, area, state, lead, *, clock=time.time, observe=None
     if waiting(area):
         return False
     step = idle_step(channel, state, lead)
-    if not step:
+    found = dict(kind="owed", bound=IDLE_AFTER, ends=None, step=step) if step else process_wait(channel, state, lead)
+    if not found:
         return False
+    step, how = found["step"], dict(bound=found["bound"], ends=found["ends"] or None if found["kind"] == "owed" else found["ends"])
     if observe is None:
         from .herdr import launch_info as observe
     from .herdr import worker_launch_parent
@@ -205,15 +302,15 @@ def yield_idle_seat(channel, area, state, lead, *, clock=time.time, observe=None
         seen[lead["id"]] = (marked, now)
     seen.setdefault(lead["id"], (marked, 0))
     since = still_since(lead, observe(lead["id"], worker_launch_parent(state, lead["id"]), channel.cfg["worktree"]))
-    if not due(state, lead, step, since, now, seen[lead["id"]][1]):
+    if not due(state, lead, step, since, now, seen[lead["id"]][1], **how):
         return False
     tip, live = channel.store.read()
     current = live["actions"].get(lead["id"], {})
     if (live["epoch"] != state["epoch"] or live.get("owner") != state.get("owner") or current.get("status") != "acknowledged"
             or live.get("issueTeams", {}).get(str(lead["issue"])) != lead["id"]
-            or not due(live, current, step, since, now, seen[lead["id"]][1])):
+            or not due(live, current, step, since, now, seen[lead["id"]][1], **how)):
         return False
-    done = give_up(live, current, step, now)
+    done = give_up(live, current, step, now, kind=found["kind"], bound=found["bound"], ends=found["ends"] or ())
     try:
         channel.store.append(tip, live)
     except Conflict:
@@ -224,8 +321,9 @@ def yield_idle_seat(channel, area, state, lead, *, clock=time.time, observe=None
         say(f"Task #{lead['issue']} yielded its seat twice at the same step with nothing changed: the Governor rules on it "
             f"and its seat is free. The step: {' '.join(str(step).split())[:200]}")
     else:
-        say(f"Task #{lead['issue']} {reason(step)[:260]}. Its lead {lead['id'][:12]} is stood down, the Task keeps its "
-            "stage and waits at the back of the slot queue")
+        say(f"Task #{lead['issue']} {reason(step, found['bound'])[:260]}. Its lead {lead['id'][:12]} is stood down, the Task "
+            "keeps its stage and " + ("waits at the back of the slot queue" if found["kind"] == "owed" else
+                                      "takes a seat again when its state changes"))
     try:
         if close is None:
             from .owner_stop import close_lead as close

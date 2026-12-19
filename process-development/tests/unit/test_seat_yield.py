@@ -167,5 +167,113 @@ class SeatYieldTests(unittest.TestCase):
             self.assertEqual((entry["ownerDecision"]["governor"], entry["ownerDecision"]["stage"], entry["ownerDecision"]["pr"]), ("stop", "qa", 81))
 
 
+class ProcessWaitTests(unittest.TestCase):
+    """Each state in which nobody owes a step has a bound, after which the seat yields."""
+
+    def setUp(self):
+        self.state = seated()
+        self.lead = self.state["actions"]["lead"]
+        self.channel = SimpleNamespace(cfg=dict(worktree="/w", targets=dict(plan={}, development={})), enabled=lambda: True)
+
+    def wait(self, status, refused=None):
+        with patch("kit.runtime.issue_team.team_status", return_value=dict(dict(stage="plan", role="reviewer", nextAction=None), **status)), \
+                patch("kit.runtime.workflow.stage_refusal", return_value=refused):
+            return seat_yield.process_wait(self.channel, self.state, self.lead)
+
+    def test_every_state_without_an_owed_step_is_a_bounded_wait_or_a_refused_step(self):
+        kinds = lambda found: found and (found["kind"], found["bound"], found["ends"])
+        self.assertIsNone(self.wait({}), "the lead owes the dispatch: that is the reminder's and the idle rule's case")
+        self.assertEqual(kinds(self.wait({}, refused="this head and plan already have a review receipt")), ("owed", seat_yield.IDLE_AFTER, []))
+        held = self.wait(dict(nextAction=dict(next="await-task-start", reason="the start gate")))
+        self.assertEqual(kinds(held), ("held", seat_yield.HELD_AFTER, []))
+        self.assertIn("await-task-start: the start gate; the process holds this step", held["step"])
+        self.assertEqual(self.wait(dict(nextAction=dict(next="route-owner-decision")))["kind"], "held")
+        self.assertIsNone(self.wait(dict(nextAction=dict(next="dispatch-development"))), "a delayed launch has its own bound")
+        self.state["tasks"]["7"]["publicationError"] = "task branch was changed by another writer"
+        carried = self.wait(dict(stage="publish-task-pr", role=None))
+        self.assertEqual((carried["kind"], carried["step"]), ("process", "the process is at publish-task-pr and has not moved it: "
+                                                               "task branch was changed by another writer"))
+        self.state["fileWaits"] = {"7": dict(lead="lead", since=5, reason="src/a.ts is held by #9")}
+        self.assertIn("waits for files another Task is editing: src/a.ts is held by #9", self.wait({})["step"])
+        self.state.pop("fileWaits")
+        self.state["actions"]["sec"] = dict(id="s" * 64, issue=7, stage="security", status="launched", epoch=1, reservedAt=NOW - 4000)
+        stale = self.wait({})
+        self.assertEqual((stale["kind"], stale["ends"]), ("held", ["s" * 64]))
+        self.assertIn("the security turn ssssssssssss is launched and has returned nothing", stale["step"])
+        self.state["actions"]["dev"] = dict(id="d" * 64, issue=7, stage="development", status="acknowledged", epoch=1)
+        self.assertIsNone(self.wait({}), "a worker at its turn is ended by the idle-worker rule if it stops")
+        self.state["actions"]["dev"]["stage"] = "governor"
+        self.assertEqual(self.wait({})["ends"], ["s" * 64], "work beside the teams holds no seat")
+        self.state["actions"].pop("dev")
+        self.state["actions"].pop("sec")
+        self.state["taskPRReviewAttempts"] = dict(a=dict(issue=7, running=True))
+        self.assertIsNone(self.wait({}))
+
+    def test_a_wait_the_process_held_past_its_bound_frees_the_seat_until_the_state_changes(self):
+        state, lead = self.state, self.lead
+        state["actions"]["s" * 64] = dict(id="s" * 64, issue=7, stage="security", status="launched", epoch=1, reservedAt=NOW - 1000)
+        step = "the security turn is launched and has returned nothing"
+        since = NOW - 100
+        self.assertFalse(seat_yield.due(state, lead, step, since, NOW), "the turn is out for the fifteen-minute rule")
+        self.assertFalse(seat_yield.due(state, lead, step, since, NOW, bound=seat_yield.HELD_AFTER, ends=["s" * 64]))
+        later = NOW - 1000 + seat_yield.HELD_AFTER
+        self.assertTrue(seat_yield.due(state, lead, step, later - 100, later, bound=seat_yield.HELD_AFTER, ends=["s" * 64]))
+        self.assertFalse(seat_yield.due(state, lead, step, later - 100, later, bound=seat_yield.HELD_AFTER, ends=[]), "another turn came out since")
+        self.assertEqual(seat_yield.give_up(state, lead, step, later, kind="held", bound=seat_yield.HELD_AFTER, ends=["s" * 64]), "yielded")
+        task, turn = state["tasks"]["7"], state["actions"]["s" * 64]
+        self.assertEqual((turn["status"], turn["disposition"], turn["idleClosed"]["seatYielded"]), ("settled", "interrupted", True))
+        self.assertEqual(task["seatYields"][-1]["reason"], "yielded its seat after 30 idle minutes: " + step)
+        self.assertTrue(seat_yield.resting(state, 7, later + seat_yield.REST), "no lead has anything to do while nothing changed")
+        self.assertFalse(seat_yield.resting(state, 7, later + seat_yield.HELD_REST), "then a lead looks at it again")
+        task["correction"] = "c" * 64
+        self.assertFalse(seat_yield.resting(state, 7, later + 10), "a change of state ends the rest at once")
+        self.assertIn("while the process held its next step", seat_yield.brief_note(state, 7))
+        with self.subTest("a stage the process carries is never stopped and needs no team until it leaves that stage"):
+            state = seated()
+            lead, task = state["actions"]["lead"], state["tasks"]["7"]
+            task["stage"] = "verify-task-completion"
+            words = "the process is at verify-task-completion and has not moved it"
+            for name in ("lead", "lead2"):
+                self.assertEqual(seat_yield.give_up(state, state["actions"].setdefault(name, dict(lead, id=name)), words, NOW, kind="process"), "yielded")
+            self.assertEqual((task["stage"], len(task["seatYields"]), "ownerDecision" in task), ("verify-task-completion", 2, False))
+            self.assertTrue(seat_yield.resting(state, 7, NOW + 10 * seat_yield.HELD_REST))
+            task["stage"] = "complete"
+            self.assertTrue(seat_yield.resting(state, 7, NOW + 10), "a finished Task waits for its review without a lead")
+            task["stage"] = "development"
+            self.assertFalse(seat_yield.resting(state, 7, NOW + 10))
+        with self.subTest("a pull request that is measured again keeps what its yields recorded"):
+            from kit.runtime.scope_intake import carry_history
+            previous = dict(head="h", seatYields=[dict(step="x", mark="y", at=5, reason="r")], slotWait=5, slotYielded=5)
+            receipt = dict(head="h")
+            carry_history(receipt, previous, dict(next="measure"), {}, state, 7)
+            self.assertEqual((receipt["seatYields"], receipt["slotWait"], receipt["slotYielded"]), (previous["seatYields"], 5, 5))
+
+    def test_a_lead_that_is_refused_its_seat_is_logged_once_until_the_answer_changes(self):
+        import contextlib
+        import io
+        from concurrent.futures import Future
+        from kit.runtime import issue_team
+
+        def failed(text):
+            job = Future()
+            job.set_exception(CapacityFull(text))
+            return job
+        channel = SimpleNamespace(store=SimpleNamespace(read=lambda: (0, None)), mailbox_jobs={})
+        log = io.StringIO()
+        with contextlib.redirect_stderr(log):
+            for text in ("the queue goes first", "the queue goes first", "project issue cap reached"):
+                channel.mailbox_jobs["lead"] = failed(text)
+                issue_team.service(channel)
+            done = Future()
+            done.set_result(None)
+            channel.mailbox_jobs["lead"] = done
+            issue_team.service(channel)
+            channel.mailbox_jobs["lead"] = failed("the queue goes first")
+            issue_team.service(channel)
+        self.assertEqual(log.getvalue().splitlines(), ["Issue architect mailbox lead CapacityFull the queue goes first",
+                                                       "Issue architect mailbox lead CapacityFull project issue cap reached",
+                                                       "Issue architect mailbox lead CapacityFull the queue goes first"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -917,9 +917,15 @@ def service(channel):
     _,state=channel.store.read()
     for key,job in list(channel.mailbox_jobs.items()):
         if job.done():
+            # The same outcome of the same lead is said once, not on every pass.
+            said=channel.__dict__.setdefault("mailboxSaid",{})
             if job.exception():
-                print("Issue architect mailbox",key,type(job.exception()).__name__,
-                      str(job.exception()) if isinstance(job.exception(),(Refused,Conflict)) else "",file=sys.stderr,flush=True)
+                text=(type(job.exception()).__name__,str(job.exception()) if isinstance(job.exception(),(Refused,Conflict)) else "")
+                if said.get(key)!=text:
+                    said[key]=text
+                    print("Issue architect mailbox",key,*text,file=sys.stderr,flush=True)
+            else:
+                said.pop(key,None)
             del channel.mailbox_jobs[key]
     for key in (state or {}).get("issueTeams",{}).values():
         lead=state["actions"][key]
