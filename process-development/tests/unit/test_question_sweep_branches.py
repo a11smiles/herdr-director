@@ -170,14 +170,14 @@ class SweepRecoveryTests(unittest.TestCase):
     def test_an_answered_question_gets_its_analyst_while_every_team_slot_is_in_use(self):
         """The live case: three Tasks held the project's three slots, so the analyst of two answered Questions was
         refused a slot on every pass and the owner's answers were never applied."""
-        from kit.runtime.director import occupied_issues, require_slot
-        from kit.runtime.broker import CapacityFull
+        from kit.runtime.director import occupied_issues
+        from kit.runtime.broker import CapacityFull, require_capacity
         self.prepare()
         answered = lambda *a, **k: dict(items=[dict(issue=2)])
         self.store.state["tasks"] = {str(n): dict(slotEpoch=1, stage="qa") for n in (350, 352, 433)}
         seats = lambda: (3, ())
         with self.assertRaisesRegex(CapacityFull, "project issue cap reached"):  # what a new Task is told on this board
-            require_slot(self.store.state, occupied_issues(self.store.state, ()), 3, 2)
+            require_capacity(self.store.state, seats, 2)
         made = dict(id="n" * 64, issue=2, stage="question-sweep", status="launched", epoch=1, cause="question/x")
         with patch.object(sweep, "review_checkout", return_value=nullcontext(dict(root=self.tmp.name))), \
                 patch.object(sweep, "git", return_value="a" * 40), patch.object(sweep, "deliver") as deliver, \
