@@ -190,8 +190,10 @@ def check_publication(director,slot,enabled):
         security = job.get("securityReview")
         archive = Path(cfg["witness"]).with_suffix(".coaching-evidence")
         storage = Path(cfg["witness"]).with_suffix(".pr-evidence")
+        from .review_coverage import from_evidence
+        stands = bool(security) and security.get("verdict")=="pass" and from_evidence(observed["evidence"])
         if requires_security and (not security or security.get("head")!=head
-                                  or (security.get("verdict")!="pass" and (not security.get("base") or security["base"]!=pull.get("baseOid")))):
+                                  or (not stands and (not security.get("base") or security["base"]!=pull.get("baseOid")))):
             result = run_task_security(cfg,store,director.broker.capacity,enabled,binding,state,None,storage,fence,
                                        coaching_slot=slot)
             if result:

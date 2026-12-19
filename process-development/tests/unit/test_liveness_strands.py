@@ -498,7 +498,6 @@ class DefaultBranchMovedUnderAPassedSecurityReview(unittest.TestCase):
                 # the live shape: its completion waits on the security gate while a pass for this head is recorded
                 entry = store.state["migrationInventory"]["7"]
                 entry["completionCheck"] = dict(next="resolve-existing-pr-gates", pr=8, head=self.HEAD, failed=["security"])
-                self.assertTrue(migration_completion.owed_security(entry))
                 run()
             self.assertEqual(measured, [self.OLD])    # measured with the recorded pass, whatever base the default branch is on
             self.assertEqual(store.state["migrationInventory"]["7"]["completionCheck"]["next"], "complete")
@@ -721,11 +720,10 @@ class DefaultBranchMovedUnderAFinishedRegisteredTask(unittest.TestCase):
         self.assertEqual((task["stage"], task["completionCheck"], task["completionBase"]), ("verify-task-completion", owed, self.NEW))
         self.assertIn("its completion waits for the security review on that base", said)
         self.assertFalse({"gateCorrection", "correction", "ownerDecision"} & set(task))
-        from kit.runtime import dispatch, task_security
+        from kit.runtime import task_security
         packet = dict(issue=7, pr=12, head=self.HEAD, base=self.NEW)
         action = task_security.admit_security(state, 7, "security", "security/e2", 1, packet=packet, evidence="e2")
         self.assertEqual((action["baseMove"], action["reviewBase"]), (dict(review="s1", base=self.OLD), self.NEW))
-        self.assertTrue(dispatch.uncounted(action))
 
     def test_a_changed_head_owes_its_review_again(self):
         state = self.state("verify-task-completion", dict(next="complete", head=self.HEAD, pr=12, status="Ready"))

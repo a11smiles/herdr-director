@@ -16,7 +16,8 @@ from .dispatch import Refused,check_epoch
 from .config import project_binding, registered_program
 from .journal import Conflict
 from .manual_merge import import_landed_task
-from .migration_completion import advance_migrations
+from .migration_completion import advance_migrations,pull_open
+from .review_coverage import covered as covered_by_principal
 from .metadata_correction import BLOCK,architect_identity,editable_finding,merge_correction,verify_correction
 from .plans import read_plan,save_bytes
 from .pull_review import TASK,review_checkout,task_evidence
@@ -411,6 +412,8 @@ class TaskPublication:
         self.held,self.merges,self.drops,self.paced = {},{},{},{}
         self.reruns,self.stalled = set(),{}
         self.threads_at = {}
+        self.open_pulls,self.pull_open = {},pull_open
+        self.coverage,self.covered = {},covered_by_principal
 
     def advance(self,*,publish=publish_task,materialize=source_for,complete=complete_task,start=start_task):
         if not self.enabled():
@@ -433,6 +436,7 @@ class TaskPublication:
                 from .metadata_assessment import assess_task
                 complete = partial(complete_task,assess=partial(assess_task,self.cfg))
             funcs = dict(publish=publish,materialize=materialize,complete=complete,start=start)
+            base = {}
             for key,task in state.get("tasks",{}).items():
                 starting = (task["stage"]=="development" and not task.get("active")
                             and (task.get("launchAdmission") or {}).get("requiresStart")
@@ -444,6 +448,11 @@ class TaskPublication:
                 # rationale the sweep found ungrounded, has its gates and metadata measured once more.
                 returned = (not starting and not dropped and task["stage"]=="complete" and not task.get("active")
                             and (returned_gate(state,key,task) or (self.metadata and key in self.metadata.flagged)))
+                # The default branch moved past the base this finished head's security review was made on. The
+                # pull request's metadata no longer counts that review, so its completion is measured once more.
+                moved = (not starting and not dropped and key not in state.get("landedTasks",{})
+                         and self._review_base_moved(binding,task,base))
+                returned = returned or moved
                 if (not starting and not dropped and not parked and not returned and key not in state.get("landedTasks",{})
                         and review_threads.before_security(task) and review_threads.owed_registered(state,key,task)):
                     # Unresolved comments on the head whose security review is owed: answered first, by its developer.
@@ -462,7 +471,7 @@ class TaskPublication:
                 if self.metadata:
                     self.metadata.flagged.discard(key)
                 turn = _Turn(binding=binding,state=state,key=key,task=task,issue=int(key),witness=witness,starting=starting,
-                             parked=parked,returned=returned,
+                             parked=parked,returned=returned,moved=moved,
                              funcs=funcs,fence=self._fence(state,key,task),measured_tip=None)
                 if dropped:
                     # A train left this finished Task out for a conflict: once its head conflicts with the default
@@ -728,10 +737,52 @@ class TaskPublication:
             verdict = returned_gate(turn.state,turn.key,turn.task)
             if verdict:
                 changes["gateRechecked"] = verdict
+            if getattr(turn,"moved",None):
+                # Measured once for a base. A review owed on the new base is the Task's completion step again: its
+                # team dispatches the security review and nothing returns to development.
+                changes["completionBase"] = turn.moved
+                if (changes.get("completionCheck") or {}).get("next")=="review-task-security" and "stage" not in changes:
+                    changes["stage"] = "verify-task-completion"
+                    print(f"Task #{turn.key}: the security review of PR #{turn.task['publication']['pr']} at "
+                          f"{str(turn.task['publication']['head'])[:12]} was made on base "
+                          f"{turn.task['securityReview']['base'][:12]} and the default branch is now {turn.moved[:12]}; "
+                          "its completion waits for the security review on that base (the train's principal review does not cover it)",file=sys.stderr,flush=True)
             return changes
         if turn.task["stage"]=="verify-task-completion":
             return self._completion_changes(turn)
         return self._publish_changes(turn)
+
+    def _review_base_moved(self,binding,task,seen):
+        """The default branch's head, when this finished Task's passed security review was made on an earlier one and
+        its completion has not been measured on this one. The head is read once in a pass, and only when asked."""
+        passed,published = task.get("securityReview") or {},task.get("publication") or {}
+        if (task.get("stage")!="complete" or task.get("active") or not passed.get("base") or passed.get("verdict")!="pass"
+                or not published.get("pr") or passed.get("head")!=published.get("head")):
+            return None
+        if "head" not in seen:
+            from .migration_completion import base_head
+            try:
+                seen["head"] = base_head(binding)
+            except (Refused,OSError,ValueError,RuntimeError,subprocess.SubprocessError):
+                seen["head"] = None
+        live = seen["head"]
+        if not live or live in (passed["base"],task.get("completionBase")):
+            return None
+        # A pull request that has merged or closed has no review to make again: a finished Task stays in the journal
+        # after its train lands. What the host said is kept, so it is asked once for a pull request and head.
+        mark = (published["pr"],published["head"])
+        if mark not in self.open_pulls:
+            try:
+                self.open_pulls[mark] = self.pull_open(binding,*mark)
+            except (Refused,OSError,KeyError,TypeError,ValueError,RuntimeError,subprocess.SubprocessError):
+                return None
+        if not self.open_pulls[mark]:
+            return None
+        # A PR the train's principal review covers keeps its pass for the head whatever the base: nothing to measure.
+        # One it does not cover owes the review on the new base. What cannot be read is not covered.
+        if mark not in self.coverage:
+            self.coverage[mark] = self.covered(binding,*mark)
+        return None if self.coverage[mark] else live
 
     def _parked_changes(self,turn):
         """Route the failed gates of a Task left outside the completion check, from its recorded check."""

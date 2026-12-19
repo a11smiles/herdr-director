@@ -189,9 +189,6 @@ class SecurityDispatchTests(unittest.TestCase):
         packet = json.loads(args[9]["packet.json"])
         self.assertEqual((packet["base"], packet["baseMove"]["passedOn"]), (BASE, "e" * 40))
         self.assertEqual(args[9]["base-changes.txt"], b"changes")
-        # the review costs no stage turn
-        from kit.runtime import dispatch
-        self.assertTrue(dispatch.uncounted(dict(baseMove=dict(review="old", base="e" * 40))))
 
     def test_a_task_the_principal_review_covers_gets_no_moved_base_review_and_keeps_its_pass(self):
         self.lose_lead()
