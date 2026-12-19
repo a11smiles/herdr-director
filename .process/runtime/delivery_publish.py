@@ -30,9 +30,14 @@ def route_rejected_delivery(state,receipt,assessment,storage):
     published=task.get("publication") or {}
     if (task.get("stage")=="complete" and not task.get("active") and published.get("pr")==receipt["pr"]
             and published.get("head")!=receipt["head"] and not task.get("gateDecision")):
-        # The review judged the pull request's head as it is now, and that is not the head the process published:
-        # another writer moved the branch. No stage of the Task owns that head and its finding is nobody's to
-        # correct, so it is decided: the Task does not stay finished under a Not Ready nobody acts on.
+        if any(row.get("issue")==receipt["issue"] and row.get("head")==receipt["head"] and row.get("stage")!="delivery-review"
+               for row in state.get("actions",{}).values()):
+            # A late verdict on a head an earlier turn of this Task delivered: the published head has its own review.
+            return
+        # The review judged the pull request's head as it is now, and that is not the head the process published
+        # nor one any turn of this Task delivered: another writer moved the branch. No stage of the Task owns that
+        # head and its finding is nobody's to correct, so it is decided: the Task does not stay finished under a
+        # Not Ready nobody acts on.
         digest=save_bytes(storage,canonical(dict(gate="delivery-review",receipt=receipt,assessment=assessment,
                                                  published=published.get("head"))))
         task.update(stage="adjudicate-delivery-gate",gateDecision=dict(
