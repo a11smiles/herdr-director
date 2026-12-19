@@ -279,9 +279,13 @@ function costByLineChart(M) {
   const keys = ["lic", "gh", "tok", "hum", "cmp", "ena"];
   const cols = M.trend.map((b) => ({ label: bucketLabel(b), segs: keys.map((k, i) => ({ v: b.costs?.[k] || 0, color: PALETTE[i], name: names[k] })) }));
   const any = cols.some((c) => c.segs.some((x) => x.v > 0));
+  const pct = (x) => `${Math.round(x * 1000) / 10}%`;
+  const acct = (M.scope?.accounts ?? []).map((r) => `${r.name}: ${money(r.cost)} · this project ${pct(r.share)} · charged ${money(r.charged)}${r.note ? ` (${r.note})` : ""}`);
+  const unattr = (M.scope?.unattributed ?? []).map((u) => `${u.name} ${compact(u.tokens)} tokens`);
+  const accountText = acct.length ? `\nBy account (a plan's cost is shared by tokens used): ${acct.join("; ")}.${unattr.length ? ` Not attributed to a project, charged to none: ${unattr.join(", ")}.` : ""}` : "";
   return frame("roi-cbl", "Cost by line", null, keys.map((k, i) => [names[k], PALETTE[i], "box"]),
     any ? stackedBars("roi-cbl-b", cols, money) : muted("Set your plans in Cost inputs."), null,
-    `Plans: your subscriptions, spread over time. GitHub: what GitHub billed your organizations, day by day (${ghBreakdown(M)}). Overages: months you entered. Your time: Questions, merges by hand and prompts × minutes, plus oversight hours from the first PR on (${M.cur.events?.merge ?? 0} merges by hand; ${M.cur.events?.mergeAutomated ?? 0} automated, not counted). Enablement: tooling PRs spread over their life.`);
+    `Plans: your subscriptions, spread over time. GitHub: what GitHub billed your organizations, day by day (${ghBreakdown(M)}). Overages: months you entered. Your time: Questions, merges by hand and prompts × minutes, plus oversight hours from the first PR on (${M.cur.events?.merge ?? 0} merges by hand; ${M.cur.events?.mergeAutomated ?? 0} automated, not counted). Enablement: tooling PRs spread over their life.${accountText}`);
 }
 
 const CI_KINDS = [["task", "Task PRs", PALETTE[0]], ["train", "Trains", PALETTE[2]], ["other", "Main, Dependabot, other", OTHER]];

@@ -473,12 +473,13 @@ function tokensByModel(line) {
 /**
  * Overages (C_tok cash) in [pStart, pEnd). A number is a flat monthly figure, apportioned. A list holds dated
  * entries, {month: "YYYY-MM", provider, amount} (or {date, amount}): each month's amount is spread over that
- * month's days and counted for the days that fall in the period. Returns { total, byProvider }.
+ * month's days and counted for the days that fall in the period. An entry may name its `account` (see ACCOUNTS).
+ * Returns { total, byProvider, byAccount } (byAccount: "" holds what names no account).
  */
 export function overagesInPeriod(overages, pStart, pEnd) {
   const days = (pEnd - pStart) / DAY;
-  if (typeof overages === "number") return { total: apportion(overages, days), byProvider: overages ? { all: apportion(overages, days) } : {} };
-  const byProvider = {};
+  if (typeof overages === "number") return { total: apportion(overages, days), byProvider: overages ? { all: apportion(overages, days) } : {}, byAccount: overages ? { "": apportion(overages, days) } : {} };
+  const byProvider = {}, byAccount = {};
   let total = 0;
   for (const o of Array.isArray(overages) ? overages : []) {
     const amount = Number(o.amount) || 0;
@@ -493,8 +494,10 @@ export function overagesInPeriod(overages, pStart, pEnd) {
     total += part;
     const k = o.provider || "other";
     byProvider[k] = (byProvider[k] ?? 0) + part;
+    const a = typeof o.account === "string" ? o.account : "";
+    byAccount[a] = (byAccount[a] ?? 0) + part;
   }
-  return { total, byProvider };
+  return { total, byProvider, byAccount };
 }
 
 /** Default minutes of the owner's time per event, for C_hum (activity-based, §2.1 and §7.3). */
@@ -515,14 +518,152 @@ export function humanCost(conf, events, days, oversightDays = days) {
   return { hours, cost: rate * hours, rate, rows, weeklyHours: weekly * oversightDays / 7, oversightDays };
 }
 
+// ---------- accounts: one subscription's cost, shared by usage between the projects that use it ----------
+// An account is a plan you pay for: the default Claude account ("claude"), each Claude identity ("claude:<key>"),
+// Codex ("codex") and Copilot ("copilot"). A plan line, an overage or the compute line names the account it
+// belongs to; one that names none (the lines written before accounts existed) stays whole in every project's cost,
+// as it always did, until it is assigned. An assigned line is charged to a project by that project's share of the
+// account's tokens in the period: its tokens ÷ every token the account used, including other repositories' and
+// sessions that belong to no project. Usage that belongs to no tracked project is never charged to one.
+
+/** compute's account when it is deliberately tied to none: it stays whole, like an unassigned line. */
+export const NOT_TIED = "none";
+export const DEFAULT_ACCOUNT = "claude";
+
+/** The accounts a cost line can belong to: [{ key, name }], from the configured Claude identities. */
+export function accountList(identities = []) {
+  return [{ key: DEFAULT_ACCOUNT, name: "Claude · default account" },
+    ...(identities ?? []).filter((i) => i?.key).map((i) => ({ key: `claude:${i.key}`, name: `Claude · ${i.name || i.key}` })),
+    { key: "codex", name: "Codex" }, { key: "copilot", name: "Copilot" }];
+}
+
+/** An account's display name; an account no longer configured (an identity removed) keeps a readable name. */
+export function accountName(key, names = []) {
+  return (names ?? []).find((a) => a.key === key)?.name ?? (String(key).startsWith("claude:") ? `Claude · ${String(key).slice(7)}` : String(key));
+}
+
+/** A config folder in one comparable form: under the home folder as "~/…", no trailing slash. */
+export function normalizeDir(dir, home) {
+  let d = String(dir ?? "").trim().replace(/\/+$/, "");
+  const h = String(home ?? "").replace(/\/+$/, "");
+  if (h && (d === h || d.startsWith(`${h}/`))) d = `~${d.slice(h.length)}`;
+  return d;
+}
+
+/**
+ * A function from a ledger row to the account that ran it, or null when that can't be told. Codex and Copilot rows
+ * are those harnesses' accounts. A Claude row's `account` (the config folder its transcript came from; written by
+ * the collector) is matched to the default folder (~/.claude) or an identity's configDir; a row without one (older
+ * rows) takes the identity its repository is configured with (repoIdentity(repo): a key, null for the default
+ * account, undefined for a repository not configured), and a row with neither belongs to no account.
+ */
+export function accountResolver({ identities = [], repoIdentity = () => undefined, home = "" } = {}) {
+  const dirs = new Map(identities.filter((i) => i?.key && i.configDir).map((i) => [normalizeDir(String(i.configDir).replace(/^~(?=\/|$)/, home), home), `claude:${i.key}`]));
+  dirs.set("~/.claude", DEFAULT_ACCOUNT);
+  return (row) => {
+    if (row?.harness === "codex") return "codex";
+    if (row?.harness === "copilot-cli") return "copilot";
+    if (row?.harness !== "claude-code") return null;
+    if (typeof row.account === "string" && row.account) return dirs.get(normalizeDir(row.account, home)) ?? null;
+    const id = row.repo ? repoIdentity(row.repo) : undefined;
+    if (id === undefined) return null;
+    return id ? `claude:${id}` : DEFAULT_ACCOUNT;
+  };
+}
+
+/**
+ * Gives a row that names no repository the one it ran in, when its folder says so without guessing: a Herdr worktree
+ * (`~/.herdr/worktrees/<folder>/…`, whose git remote can't be read once the worktree is removed) belongs to the one
+ * repository whose clone folder is named <folder>. folders: [{ repo, names }]. A name two repositories share, or none,
+ * leaves the row as it was. Returns new rows; the input is untouched.
+ */
+export function resolveRepos(rows, folders) {
+  const byName = new Map();
+  for (const f of folders ?? []) for (const n of f.names ?? []) byName.set(n, byName.has(n) && byName.get(n) !== f.repo ? null : f.repo);
+  return (rows ?? []).map((r) => {
+    if (r.repo || typeof r.cwd !== "string") return r;
+    const m = /\/\.herdr\/worktrees\/([^/]+)\//.exec(r.cwd);
+    const repo = m ? byName.get(m[1]) : null;
+    return repo ? { ...r, repo, repoFrom: "worktree" } : r;
+  });
+}
+
+/** The account a legacy cost line (one that names none) belongs to: Codex and ChatGPT lines to Codex, Copilot lines to
+ *  Copilot, anything else, Claude or not recognised, to the default Claude account. */
+export function legacyAccount(name) {
+  const n = String(name ?? "");
+  return /codex|chatgpt|openai/i.test(n) ? "codex" : /copilot/i.test(n) ? "copilot" : DEFAULT_ACCOUNT;
+}
+
+/**
+ * The roi settings with every cost line given its account. Config written before accounts has global plan lines,
+ * overages and compute with none: each is the default Claude account's (a Codex or Copilot line, by its name or
+ * provider, is that harness's account). A line that names an account keeps it; "none" for compute keeps it unsplit.
+ * Returns new objects: the config is never rewritten by reading it; the per-account shape is saved with Cost inputs.
+ */
+export function withAccounts(roi) {
+  const out = { ...roi };
+  out.licenses = (Array.isArray(roi.licenses) ? roi.licenses : []).map((l) => (typeof l.account === "string" && l.account ? l : { ...l, account: legacyAccount(l.name) }));
+  if (Array.isArray(roi.overages)) out.overages = roi.overages.map((o) => (typeof o.account === "string" && o.account ? o : { ...o, account: legacyAccount(o.provider) }));
+  else if (Number(roi.overages)) out.overagesAccount = typeof roi.overagesAccount === "string" && roi.overagesAccount ? roi.overagesAccount : DEFAULT_ACCOUNT; // a flat monthly figure
+  out.computeAccount = typeof roi.computeAccount === "string" && roi.computeAccount ? roi.computeAccount : DEFAULT_ACCOUNT;
+  return out;
+}
+
+/**
+ * What an account-assigned cost line costs one project. plans, overages and compute are { account: amount } for
+ * the period (an account "" is not an account: skipped). allRows is every ledger row of the period (any repository,
+ * and sessions with none), mineRows this project's; tokens are counted as the rest of ROI counts them. Per account:
+ * share = project tokens ÷ account tokens (0 when the account had no tokens: nothing is charged, never a division
+ * by zero), charged = cost × share. `shares` ({ account: fraction }) replaces the computed shares, so a trend
+ * bucket can be charged at its period's share. Returns { rows, charged: { plans, overages, compute }, unattributed }:
+ * unattributed is each account's tokens from sessions that belong to no project, charged to none.
+ */
+export function splitByAccount({ plans = {}, overages = {}, compute = {}, names = [], allRows = [], mineRows = [], accountOf: resolver, shares = null }) {
+  const accountOf = resolver ?? (() => null);
+  const count = (rows, only) => {
+    const out = {};
+    for (const r of rows) { const a = accountOf(r); if (a && (!only || only(r))) out[a] = (out[a] ?? 0) + tokTotal(r.tokens); }
+    return out;
+  };
+  const all = count(allRows), mine = count(mineRows), none = count(allRows, (r) => !r.repo);
+  const keys = [];
+  for (const m of [plans, overages, compute]) for (const [k, v] of Object.entries(m)) if (k && Number(v) && !keys.includes(k)) keys.push(k);
+  const rank = (k) => { const i = (names ?? []).findIndex((a) => a.key === k); return i < 0 ? 1e9 : i; };
+  keys.sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
+  const charged = { plans: 0, overages: 0, compute: 0 };
+  const rows = keys.map((account) => {
+    const p = plans[account] ?? 0, o = overages[account] ?? 0, c = compute[account] ?? 0;
+    const tokens = all[account] ?? 0, own = mine[account] ?? 0;
+    const share = shares ? (shares[account] ?? 0) : tokens > 0 ? own / tokens : 0;
+    charged.plans += p * share; charged.overages += o * share; charged.compute += c * share;
+    return { account, name: accountName(account, names), plans: p, overages: o, compute: c, cost: p + o + c, tokens, mine: own, unattributed: none[account] ?? 0,
+      share, charged: (p + o + c) * share, note: tokens > 0 ? null : "no usage in the period: nothing charged" };
+  });
+  const unattributed = Object.entries(none).filter(([, t]) => t > 0).map(([account, tokens]) => ({ account, name: accountName(account, names), tokens }))
+    .sort((a, b) => rank(a.account) - rank(b.account) || a.account.localeCompare(b.account));
+  return { rows, charged, unattributed };
+}
+
 /** The period's cost components before enablement is moved out (accrual), from config. */
-function directCosts(conf, pStart, pEnd, O, ledgerLines, events, github, activityFrom) {
+function directCosts(conf, pStart, pEnd, O, ledgerLines, events, github, activityFrom, usage) {
   const days = (pEnd - pStart) / DAY;
   const notes = [];
-  const lic = sum(conf.licenses ?? [], (l) => apportion(l.monthly, days));
-  const cmp = apportion(conf.computeMonthly, days);
   const over = overagesInPeriod(conf.overages, pStart, pEnd);
-  const tok = over.total;
+  if (typeof conf.overages === "number" && conf.overagesAccount && over.total) over.byAccount = { [conf.overagesAccount]: over.total };
+  // Plans, overages and compute that belong to an account are charged by usage (splitByAccount); the rest stays whole.
+  const plansBy = {};
+  for (const l of conf.licenses ?? []) { const a = typeof l.account === "string" ? l.account : ""; plansBy[a] = (plansBy[a] ?? 0) + apportion(l.monthly, days); }
+  const computeAccount = typeof conf.computeAccount === "string" && conf.computeAccount !== NOT_TIED ? conf.computeAccount : "";
+  const computeAll = apportion(conf.computeMonthly, days);
+  const sharing = typeof usage?.accountOf === "function"; // without a way to tell a row's account nothing can be split: every line stays whole
+  if (!sharing) { plansBy[""] = sum(Object.values(plansBy)); for (const k of Object.keys(plansBy)) if (k) delete plansBy[k]; }
+  const overBy = sharing ? over.byAccount ?? {} : { "": over.total };
+  const split = splitByAccount({ plans: plansBy, overages: overBy, compute: computeAccount && sharing ? { [computeAccount]: computeAll } : {}, names: conf.accounts,
+    allRows: usage?.allRows ?? ledgerLines, mineRows: ledgerLines, accountOf: usage?.accountOf, shares: usage?.shares });
+  const whole = { plans: plansBy[""] ?? 0, overages: overBy[""] ?? 0, compute: computeAccount && sharing ? 0 : computeAll };
+  const lic = whole.plans + split.charged.plans, cmp = whole.compute + split.charged.compute;
+  const tok = whole.overages + split.charged.overages;
   let hum = 0, humBasis = null, human = null;
   if (conf.loadedRate > 0 && conf.humanHoursMonthly > 0) { hum = conf.loadedRate * apportion(conf.humanHoursMonthly, days); humBasis = "monthly"; }
   else if (conf.loadedRate > 0) {
@@ -532,7 +673,7 @@ function directCosts(conf, pStart, pEnd, O, ledgerLines, events, github, activit
   }
   else notes.push("hum");
   const ghc = githubCost(github?.items, github?.repos ?? [], pStart, pEnd);
-  return { tok, hum, cmp, lic, gh: ghc.total, ghByProduct: ghc.byProduct, ghOrgWide: ghc.orgWide, humBasis, human, overages: over, notes, premiumRequests: sum(ledgerLines, (l) => l.cost?.premiumRequests), credits: sum(ledgerLines, (l) => l.cost?.credits) };
+  return { tok, hum, cmp, lic, whole, accounts: split.rows, unattributed: split.unattributed, gh: ghc.total, ghByProduct: ghc.byProduct, ghOrgWide: ghc.orgWide, humBasis, human, overages: over, notes, premiumRequests: sum(ledgerLines, (l) => l.cost?.premiumRequests), credits: sum(ledgerLines, (l) => l.cost?.credits) };
 }
 
 /**
@@ -603,7 +744,7 @@ export function flowTimes(settled, pStart, pEnd) {
  * Everything for one period [pStart, pEnd). data: { prs (task PRs), trains, evidence (by repo), ledger }.
  * Returns figures plus the per-PR rows the charts use.
  */
-export function periodFigures(data, conf, pStart, pEnd, now) {
+export function periodFigures(data, conf, pStart, pEnd, now, shares = null) {
   const days = (pEnd - pStart) / DAY;
   const inP = (t) => t != null && t >= pStart && t < pEnd;
   const trainsOf = data.trainsOf ?? (() => []);
@@ -627,7 +768,9 @@ export function periodFigures(data, conf, pStart, pEnd, now) {
     if (!inPm(p.mergedAt) || p.isTrain || trainsOf(p).some((m) => m.role !== "left" && m.t.mergedAt)) continue;
     if (data.batchMerge?.(p.mergedAt)) events.mergeAutomated += 1; else events.merge += 1;
   }
-  const direct = directCosts(conf, pStart, pEnd, acc.O, ledger, events, data.github, data.activityFrom);
+  const inWindow = (l) => { const t = Date.parse(l.day); return t >= pStart - DAY / 2 && t < pEnd; };
+  const allRows = data.allLedger ? data.allLedger.filter(inWindow) : ledger;
+  const direct = directCosts(conf, pStart, pEnd, acc.O, ledger, events, data.github, data.activityFrom, { allRows, accountOf: data.accountOf, shares });
   const directTotal = direct.tok + direct.hum + direct.cmp + direct.lic + direct.gh;
   const ledgerActive = sum(ledger, (l) => l.activeSeconds);
   const metaActive = sum(prs, (p) => metaWork(p.meta).active);
@@ -841,7 +984,7 @@ export function scopeToRepo(input, repo) {
   const mine = (x) => sameRepo(x.repo, repo);
   const ledger = input.ledger ?? [];
   const kept = ledgerOfRepo(ledger, repo);
-  return { ...input, repo,
+  return { ...input, repo, allLedger: ledger,
     prs: (input.prs ?? []).filter(mine), trains: (input.trains ?? []).filter(mine), questions: (input.questions ?? []).filter(mine),
     evidence: Object.fromEntries(Object.entries(input.evidence ?? {}).filter(([r]) => sameRepo(r, repo))),
     ledger: kept,
@@ -859,7 +1002,8 @@ export function scopeToRepo(input, repo) {
 export function unsplitCosts(fig) {
   const d = fig.direct ?? {}, out = [];
   const add = (key, label, amount) => { if (amount > 0) out.push({ key, label, amount }); };
-  add("lic", "Plans", d.lic); add("tok", "Overages", d.tok); add("cmp", "Compute", d.cmp);
+  const w = d.whole ?? { plans: d.lic, overages: d.tok, compute: d.cmp }; // what no account owns: carried whole
+  add("lic", "Plans not assigned to an account", w.plans); add("tok", "Overages not assigned to an account", w.overages); add("cmp", "Compute not tied to an account", w.compute);
   if (d.humBasis === "monthly") add("hum", "Your time (monthly hours)", d.hum);
   else if (d.human) {
     add("oversight", "Your weekly oversight hours", d.human.rate * d.human.weeklyHours);
@@ -904,6 +1048,7 @@ export function buildRoi(input) {
   const starts = [...(input.prs ?? []), ...(input.trains ?? [])].map((p) => p.createdAt).filter(Number.isFinite);
   const oversightFrom = Date.parse(conf.oversightFrom ?? "");
   data.activityFrom = Number.isFinite(oversightFrom) ? oversightFrom : starts.length ? Math.min(...starts) : null;
+  data.allLedger = input.allLedger ?? null; data.accountOf = input.accountOf ?? null;
   data.batchMerge = batchMerges([...(input.prs ?? []), ...(input.trains ?? [])].map((p) => p.mergedAt));
   // Each PR is settled once and reused by the period, the previous period and every trend bucket.
   const evFor = Object.fromEntries(Object.entries(input.evidence ?? {}).map(([repo, list]) => [repo, indexEvidence(list)]));
@@ -915,9 +1060,10 @@ export function buildRoi(input) {
   };
 
   const cur = periodFigures(data, conf, pStart, pEnd, now);
+  const shares = Object.fromEntries((cur.direct.accounts ?? []).map((r) => [r.account, r.share])); // the period's shares, for each trend bucket
   // The trend: the same figures per bucket (day or week), for the charts.
   const trend = buckets(pStart, pEnd).map((b) => {
-    const f = periodFigures(data, conf, b.start, b.end, now);
+    const f = periodFigures(data, conf, b.start, b.end, now, shares);
     return { start: b.start, size: b.size, U: f.U, R: f.R, A: f.A, O: f.O, costs: f.costs, total: f.total, cash: f.cash, aiPaid: f.aiPaid, apiEq: f.apiEq, ci: { task: f.ci.byKind.task.minutes, train: f.ci.byKind.train.minutes, other: f.ci.byKind.other.minutes, covered: f.ci.covered }, lead: f.flow.lead.median };
   });
   const prev = periodFigures(data, conf, pStart - periodDays * DAY, pStart, now);
@@ -971,7 +1117,7 @@ export function buildRoi(input) {
   if (cur.counts.pending > 0) warnings.push({ kind: "pending", text: `${cur.counts.pending} merged PR${cur.counts.pending === 1 ? " is" : "s are"} under ${conf.stabilizationDays} days old: counted as accepted provisionally until a revert or bug says otherwise.` });
 
   // One project's report: what it was filtered to, and what it carries whole because it names no repository.
-  const scope = input.repo ? { repo: input.repo, unsplit: unsplitCosts(cur), ledger: input.ledgerScope, inferenceShared: inference.length > 0 } : null;
+  const scope = input.repo ? { repo: input.repo, unsplit: unsplitCosts(cur), accounts: cur.direct.accounts, unattributed: cur.direct.unattributed, ledger: input.ledgerScope, inferenceShared: inference.length > 0 } : null;
 
   return { trend, repo: input.repo ?? null, scope,
     now, periodDays, pStart, pEnd, conf, cur, prev, U0, N, Nprev, dN,

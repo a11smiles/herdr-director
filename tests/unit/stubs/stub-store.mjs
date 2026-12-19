@@ -33,3 +33,5 @@ export const RUNS = createRuns({ gh: async () => '{"workflow_runs":[],"jobs":[]}
 export const billedRepos = () => [];
 // The project picked in a view's pane: T.picked (a repository), else the first one with a project.
 export const pickedProject = () => { const ps = cfg().projects ?? []; return ps.find((p) => p.repo === T.picked) ?? ps[0] ?? null; };
+export const identities = () => cfg().identities ?? [];
+export const repoEntries = () => cfg().repos ?? [];

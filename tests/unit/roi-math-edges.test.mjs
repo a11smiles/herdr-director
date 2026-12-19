@@ -70,12 +70,12 @@ test("parseTrainBody handles an empty body, a 'none' left-out line and a table o
 
 test("overagesInPeriod apportions numbers, months and dates and ignores bad entries", () => {
   const pS = Date.UTC(2026, 0, 1), pE = Date.UTC(2026, 1, 1);
-  assert.deepEqual(M.overagesInPeriod(0, pS, pE), { total: 0, byProvider: {} });
+  assert.deepEqual(M.overagesInPeriod(0, pS, pE), { total: 0, byProvider: {}, byAccount: {} });
   assert.equal(Math.round(M.overagesInPeriod(30.4375, pS, pE).byProvider.all), 31);
   const r = M.overagesInPeriod([{ amount: 31, month: "2026-01", provider: "x" }, { amount: 5, date: "2026-01-15" }, { amount: 9, date: "nope" }, { amount: 0 }, { amount: 4, month: "2025-01" }, { amount: "q" }], pS, pE);
   assert.deepEqual(r.byProvider, { x: 31, other: 5 });
   assert.equal(r.total, 36);
-  assert.deepEqual(M.overagesInPeriod("junk", pS, pE), { total: 0, byProvider: {} });
+  assert.deepEqual(M.overagesInPeriod("junk", pS, pE), { total: 0, byProvider: {}, byAccount: {} });
 });
 
 test("humanCost uses default minutes, overrides and the weekly oversight figure", () => {

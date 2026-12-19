@@ -5,8 +5,10 @@ import { h_flex, v_flex, InputState, TextareaState, Textarea } from "gpui-base";
 import { theme, props, closeOverlay, run } from "herdr";
 import { button, muted } from "../lib/ui.js";
 import { cfg, toastError } from "../lib/store.js";
-import { roiConf, saveRoiConf, configPath } from "../lib/roi.js";
+import { roiConf, saveRoiConf, configPath, roiModel } from "../lib/roi.js";
+import { NOT_TIED, accountName } from "../lib/roi-math.js";
 import { label, field, choice } from "./dialogs.js";
+import { money } from "./roi.js";
 
 const close = () => { const id = props()?.overlay; if (id) closeOverlay(id); };
 const numOrNull = (s, what) => {
@@ -29,6 +31,12 @@ const parseLicenses = (s) => lines(s).map((l) => {
   if (i < 0) throw new Error(`Licenses: "${l}" needs "name = monthly"`);
   return { name: l.slice(0, i).trim(), monthly: numOrNull(l.slice(i + 1), `Licenses: ${l}`) ?? 0 };
 });
+// One box per account holds its plans ("name = monthly") and its overages ("YYYY-MM provider = amount"); moving a
+// line to another box moves it to that account.
+const isOverage = (l) => /^\d{4}-\d{2}\s/.test(l);
+const fmtAccount = (c, key) => [fmtLicenses((c.licenses ?? []).filter((l) => l.account === key)),
+  fmtOverages((Array.isArray(c.overages) ? c.overages : []).filter((o) => o.account === key))].filter(Boolean).join("\n");
+const percent = (x) => `${Math.round(x * 1000) / 10}%`;
 const fmtPrices = (p) => Object.entries(p ?? {}).map(([m, v]) => `${m} = ${v.input ?? ""} / ${v.cachedInput ?? ""} / ${v.output ?? ""}`).join("\n");
 const parsePrices = (s) => Object.fromEntries(lines(s).map((l) => {
   const i = l.indexOf("=");
@@ -71,10 +79,11 @@ export const roiSettings = {
     const c = roiConf();
     const inp = (placeholder, value) => InputState.new({ placeholder, value: value == null ? "" : String(value) });
     const area = (placeholder, value, rows = 3) => { const a = TextareaState.new({ placeholder, rows }); a.set_value(value ?? ""); return a; };
-    this.rs = { busy: false, error: null, advanced: false, attribution: c.costAttribution === "tokens" ? "tokens" : "active", overageText: typeof c.overages === "number" ? String(c.overages || "") : "" };
+    const keys = [...c.accounts.map((a) => a.key), ...[...(c.licenses ?? []), ...(Array.isArray(c.overages) ? c.overages : [])].map((x) => x.account).filter((k) => k && !c.accounts.some((a) => a.key === k))];
+    this.accountKeys = [...new Set(keys)];
+    this.rs = { compute: c.computeAccount ?? "claude", busy: false, error: null, advanced: false, attribution: c.costAttribution === "tokens" ? "tokens" : "active", overageText: typeof c.overages === "number" ? String(c.overages || "") : "" };
     this.f = {
-      licenses: area("Claude Max = 200\nCopilot Business = 19", fmtLicenses(c.licenses)),
-      overages: area("2026-11 Claude = 45\n2026-11 Codex credits = 20", Array.isArray(c.overages) ? fmtOverages(c.overages) : (c.overages ? `${new Date().toISOString().slice(0, 7)} other = ${c.overages}` : "")),
+      ...Object.fromEntries(this.accountKeys.map((k, i) => [`acct${i}`, area("Claude Max = 200\n2026-11 Claude = 45", fmtAccount(c, k) + (k === "claude" && !Array.isArray(c.overages) && c.overages ? `${fmtAccount(c, k) ? "\n" : ""}${new Date().toISOString().slice(0, 7)} other = ${c.overages}` : ""), 3)])),
       computeMonthly: inp("0", c.computeMonthly),
       loadedRate: inp("100", c.loadedRate),
       humanMinutes: area("question = 10\nmerge = 5\ntrain = 0\nalert = 2", fmtMinutes(c.humanMinutes), 4),
@@ -85,19 +94,29 @@ export const roiSettings = {
     };
   },
 
+  collectAccounts() {
+    const licenses = [], overages = [];
+    this.accountKeys.forEach((account, i) => {
+      const text = this.f[`acct${i}`].value();
+      licenses.push(...parseLicenses(lines(text).filter((l) => !isOverage(l)).join("\n")).map((l) => ({ ...l, account })));
+      overages.push(...parseOverages(lines(text).filter(isOverage).join("\n")).map((o) => ({ ...o, account })));
+    });
+    return { licenses, overages };
+  },
+
   collect() {
     const f = this.f;
     const v = (k) => f[k].value();
     const labels = v("enablementLabels").split(",").map((x) => x.trim().toLowerCase()).filter(Boolean);
     const patch = {
-      licenses: parseLicenses(v("licenses")),
+      ...this.collectAccounts(),
+      computeAccount: this.rs.compute,
       computeMonthly: numOrNull(v("computeMonthly"), "Compute") ?? 0,
       loadedRate: numOrNull(v("loadedRate"), "Loaded rate"),
       humanMinutes: parseMinutes(v("humanMinutes")),
       oversightHoursWeekly: numOrNull(v("oversightHoursWeekly"), "Oversight hours a week") ?? 0,
       // The sampled-hours inputs are retired: the owner's time is counted from events now.
       humanHoursMonthly: null, humanHoursPerOutcome: null, humanHoursNote: "",
-      overages: parseOverages(v("overages")),
       stabilizationDays: numOrNull(v("stabilizationDays"), "Stabilization days") ?? undefined,
       enablementLifeDays: numOrNull(v("enablementLifeDays"), "Enablement life") ?? undefined,
       enablementLabels: labels.length ? labels : undefined,
@@ -136,9 +155,16 @@ export const roiSettings = {
       .child(v_flex().id("rs-body").flex_1().min_h(0).overflow_y_scrollbar().px(24).py(16).gap(12)
         .child(muted("Four things drive the numbers: what you pay for plans, any overages, compute, and your hourly rate. Hover a (?) for details.", 12.5))
         .child(sect("What you pay", null))
-        .child(many("Plans and seats: name = $ a month", "licenses", "e.g. Claude Max = 200", "C_lic. Each subscription or seat you pay for, one per line, with its monthly price. Used for every month, spread over the period. On subscriptions your token use costs nothing extra, so this is where most of the cash is."))
-        .child(many("Overages: YYYY-MM provider = $", "overages", "Only months you were billed extra; leave other months out.", "C_tok cash. Anything billed beyond your plans, entered for the month it was billed, e.g. \"2026-11 Claude = 45\" or \"2026-11 Codex credits = 20\". A month counts only for the days of it that fall in the period, so a month with no line costs $0."))
+        .children(this.accountKeys.map((key, i) => {
+          const row = roiModel()?.scope?.accounts?.find((a) => a.account === key);
+          return many(`${accountName(key, roiConf().accounts)}: plans (name = $ a month) and overages (YYYY-MM provider = $)`, `acct${i}`,
+            row ? `This period ${money(row.cost)} · this project uses ${percent(row.share)} · charged ${money(row.charged)}${row.note ? ` · ${row.note}` : ""}` : null,
+            "C_lic and C_tok cash. What you pay for this account: each plan or seat with its monthly price, and any month billed beyond it (e.g. \"2026-11 Claude = 45\"), one per line. Every project pays the share of this account's tokens its sessions used in the period.");
+        }))
         .child(one("Compute, $ a month", "computeMonthly", "GitHub Actions minutes, runners, re-runs.", null, "C_cmp. What CI and other build compute costs you each month. Leave 0 if it's free or covered elsewhere. Local model hardware and power go under Local models below, not here."))
+        .child(v_flex().gap(6).child(head("Compute belongs to", "The account whose usage splits the compute cost between projects, or none to charge it whole to every project."))
+          .child(h_flex().gap(6).flex_wrap()
+            .children([...this.accountKeys.map((k) => [k, accountName(k, roiConf().accounts)]), [NOT_TIED, "Not tied to an account"]].map(([k, n]) => choice(`rs-cmp-${k}`, n, rs.compute === k, (_e, cx) => { rs.compute = k; cx.notify(); })))))
         .child(sect("Your time", "Counted from what you do (Questions, merges, prompts), never from agent runtime."))
         .child(h_flex().gap(12).flex_wrap().items_start()
           .child(one("Your loaded rate, $ an hour", "loadedRate", "Salary or billing rate plus overhead.", null, "What an hour of your time is worth to the business: salary or billing rate plus overhead. Every minute below is charged at this rate."))

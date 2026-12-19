@@ -196,10 +196,12 @@ roi.R.model = build(30, { inference, ledger }, { apiEquivalent: {} }); render(ro
 setCfg({ repos: [] }); const s0 = render(roiSettings, "settings, empty config"); console.log("     collect:", JSON.stringify(s0.collect()).slice(0, 200));
 setCfg({ repos: [], roi: full }); const s1 = render(roiSettings, "settings, full config");
 const back = s1.collect();
-const same = ["licenses", "overages", "computeMonthly", "loadedRate", "oversightHoursWeekly", "humanMinutes"].filter((k) => JSON.stringify(back[k]) !== JSON.stringify(full[k]));
-console.log(same.length ? "FAIL settings round trip differs: " + same.map((k) => k + " " + JSON.stringify(back[k]) + " vs " + JSON.stringify(full[k])).join("; ") : "ok   settings round trip (every edited key survives)");
+// Lines written before accounts come back with the account they were read as (Claude lines the default account, Copilot its own).
+const expected = { ...full, licenses: M.withAccounts(full).licenses, overages: M.withAccounts(full).overages };
+const same = ["licenses", "overages", "computeMonthly", "loadedRate", "oversightHoursWeekly", "humanMinutes"].filter((k) => JSON.stringify(back[k]) !== JSON.stringify(expected[k]));
+console.log(same.length ? "FAIL settings round trip differs: " + same.map((k) => k + " " + JSON.stringify(back[k]) + " vs " + JSON.stringify(expected[k])).join("; ") : "ok   settings round trip (every edited key survives)");
 if (same.length) failures++;
-s1.f.licenses.set_value("Bad line"); try { s1.collect(); console.log("FAIL bad license accepted"); failures++; } catch (e) { console.log("ok   bad license refused: " + e.message); }
+s1.f.acct0.set_value("Bad line"); try { s1.collect(); console.log("FAIL bad license accepted"); failures++; } catch (e) { console.log("ok   bad license refused: " + e.message); }
 // The Machines page's local-inference panel: every button is clicked with its own cx, and Set up helpers and
 // Check machine must then reach the machine (a call to the helper through exec).
 {

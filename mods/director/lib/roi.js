@@ -14,8 +14,8 @@
 // between them, each PR and issue is parsed once and reused until GitHub's copy changes, and a read
 // that never finished is started again.
 import { readTextFile, writeTextFile, machines, home, appHome, exec, checking } from "herdr";
-import { S, cfg, bump, expandPath, editConfig, allItems, requests, GH, BILL, RUNS, billedRepos, pickedProject } from "./store.js";
-import { buildRoi, parseBlock, parseVerdicts, parseTrainBody, evidenceOf, isoDay, DAY, sameRepo, ledgerOfRepo } from "./roi-math.js";
+import { S, cfg, bump, expandPath, editConfig, allItems, requests, GH, BILL, RUNS, billedRepos, pickedProject, identities, repoEntries } from "./store.js";
+import { buildRoi, withAccounts, accountList, accountResolver, resolveRepos, parseBlock, parseVerdicts, parseTrainBody, evidenceOf, isoDay, DAY, sameRepo, ledgerOfRepo } from "./roi-math.js";
 import { pick } from "./nav.js";
 import * as fs from "fs/promises";
 import { sameStatus, statusIn } from "./status.js";
@@ -66,7 +66,8 @@ export const ROI_DEFAULTS = {
 
 /** The roi settings with defaults filled in. */
 export function roiConf() {
-  const c = { ...ROI_DEFAULTS, ...(cfg().roi ?? {}) };
+  const c = withAccounts({ ...ROI_DEFAULTS, ...(cfg().roi ?? {}) });
+  c.accounts = accountList(identities());
   c.enablementLabels = (Array.isArray(c.enablementLabels) ? c.enablementLabels : ROI_DEFAULTS.enablementLabels).map((l) => String(l).toLowerCase());
   c.trainChecks = { ...ROI_DEFAULTS.trainChecks, ...(c.trainChecks ?? {}) };
   c.apiEquivalent = { ...DEFAULT_PRICES, ...(c.apiEquivalent ?? {}) };
@@ -406,11 +407,15 @@ export function rebuild(reason = "") {
   try {
     if (!repo) R.model = null; // no repository has a project: nothing is tracked
     else {
-      const ledger = allLines("ledger", since); // every repository's rows: the model keeps this one's and counts the rest
+      const entries = repoEntries();
+      const folders = entries.map((r) => ({ repo: r.repo, names: Object.values(r.machines ?? {}).map((m) => String(m.clone ?? "").replace(/\/+$/, "").split("/").pop()).filter(Boolean) }));
+      const ledger = resolveRepos(allLines("ledger", since), folders); // every repository's rows: the model keeps this one's and counts the rest
       const inference = allLines("inference", since);
       const earliestDay = [...ledgerOfRepo(ledger, repo).map((l) => l.day), ...inference.map((l) => String(l.at ?? "").slice(0, 10))].filter(Boolean).sort()[0];
       const billed = billedRepos().filter((r) => sameRepo(r, repo));
-      R.model = buildRoi({ now: Date.now(), periodDays: P, conf: roiConf(), repo, prs: withComplete(g.prs), trains: g.trains, evidence: g.evidence, ledger, inference,
+      const byRepo = (r) => entries.find((e) => String(e.repo).toLowerCase() === String(r).toLowerCase());
+      const accountOf = accountResolver({ identities: identities(), home: home(), repoIdentity: (r) => { const e = byRepo(r); return e ? e.identity ?? null : undefined; } });
+      R.model = buildRoi({ now: Date.now(), periodDays: P, conf: roiConf(), repo, accountOf, prs: withComplete(g.prs), trains: g.trains, evidence: g.evidence, ledger, inference,
         questions: g.questions ?? [], alerts: EV.data?.alerts ?? [], github: githubBilling(repo), ci: { runs: RUNS.runs(billed), ...RUNS.coverage(billed) },
         earliest: earliestDay ? Date.parse(earliestDay) : null });
     }

@@ -571,3 +571,71 @@ test("the comparison can be split by risk level, each split costed on the same b
 
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);
+
+// ---------- accounts: a subscription's cost shared by usage ----------
+const row = (harness, repo, tokens, extra = {}) => ({ harness, repo, day: "2026-12-10", tokens: { input: tokens }, ...extra });
+const ids = [{ key: "missional", configDir: "~/.claude-missional" }];
+const idOf = { "a/multi": null, "a/glory": "missional" };
+const accountOf = M.accountResolver({ identities: ids, home: "/h", repoIdentity: (r) => idOf[r] });
+const split = (o) => M.splitByAccount({ names: M.accountList(ids), accountOf, ...o });
+
+test("accounts: two projects share an account 60/40 by tokens", () => {
+  const rows = [row("claude-code", "a/multi", 60), row("claude-code", "a/other", 40)];
+  const a = split({ plans: { claude: 200 }, allRows: rows, mineRows: [rows[0]] }), b = split({ plans: { claude: 200 }, allRows: rows, mineRows: [rows[1]] });
+  near(a.rows[0].share, 0.6, 1e-9); near(a.rows[0].charged, 120, 1e-9); near(b.rows[0].charged, 80, 1e-9);
+  near(a.charged.plans + b.charged.plans, 200, 1e-9);
+});
+test("accounts: a project using two accounts pays each by its own share", () => {
+  const rows = [row("claude-code", "a/multi", 50), row("claude-code", "a/glory", 50), row("claude-code", "a/glory", 50, { account: "~/.claude-missional" }), row("codex", "a/multi", 10)];
+  const s = split({ plans: { claude: 100, codex: 20 }, overages: { "claude:missional": 40 }, allRows: rows, mineRows: [rows[0], rows[3]] });
+  const by = Object.fromEntries(s.rows.map((r) => [r.account, r]));
+  near(by.claude.charged, 100, 1e-9); near(by.codex.charged, 20, 1e-9); near(by["claude:missional"].charged, 0, 1e-9);
+  near(s.charged.plans, 120, 1e-9); near(s.charged.overages, 0, 1e-9);
+});
+test("accounts: an account used only by an untracked repo charges the project nothing", () => {
+  const rows = [row("claude-code", "a/stranger", 500, { account: "~/.claude-missional" })];
+  const s = split({ plans: { "claude:missional": 90 }, allRows: rows, mineRows: [] });
+  assert.equal(s.rows[0].charged, 0); assert.equal(s.rows[0].tokens, 500);
+});
+test("accounts: a zero-usage account charges nothing and says so; no division by zero", () => {
+  const s = split({ plans: { codex: 50 }, allRows: [], mineRows: [] });
+  assert.equal(s.rows[0].charged, 0); assert.ok(Number.isFinite(s.rows[0].share)); assert.match(s.rows[0].note, /no usage/);
+});
+test("accounts: sessions of no project are reported per account and charged to none", () => {
+  const rows = [row("claude-code", null, 70, { account: "~/.claude" }), row("claude-code", "a/multi", 30)];
+  const s = split({ plans: { claude: 100 }, allRows: rows, mineRows: [rows[1]] });
+  near(s.rows[0].charged, 30, 1e-9); assert.deepEqual(s.unattributed.map((u) => [u.account, u.tokens]), [["claude", 70]]);
+});
+test("accounts: a row's explicit account wins over its repository's identity; an unknown folder belongs to none", () => {
+  assert.equal(accountOf(row("claude-code", "a/multi", 1, { account: "/h/.claude-missional" })), "claude:missional");
+  assert.equal(accountOf(row("claude-code", "a/glory", 1)), "claude:missional");
+  assert.equal(accountOf(row("claude-code", "a/multi", 1)), "claude");
+  assert.equal(accountOf(row("claude-code", "a/x", 1, { account: "~/.claude-other" })), null);
+  assert.equal(accountOf(row("claude-code", null, 1)), null);
+  assert.equal(accountOf(row("copilot-cli", null, 1)), "copilot");
+});
+test("accounts: lines with no account stay whole (as before accounts)", () => {
+  const f = M.periodFigures({ prs: [], allPrs: [], trains: [], evidence: {}, ledger: [row("claude-code", "a/multi", 5)] }, { stabilizationDays: 28, enablementLabels: [], licenses: [{ name: "Max", monthly: 200 }], computeMonthly: 30 }, 0, 30 * 86400000, 30 * 86400000);
+  near(f.direct.lic, 200 * 30 / M.MONTH_DAYS, 1e-6); near(f.direct.cmp, 30 * 30 / M.MONTH_DAYS, 1e-6);
+});
+test("accounts: existing global lines read as the default Claude account's (Codex and Copilot by name), without rewriting the config", () => {
+  const roi = { licenses: [{ name: "Claude Max", monthly: 200 }, { name: "ChatGPT Pro 200", monthly: 200 }, { name: "Copilot", monthly: 0 }, { name: "Seat", monthly: 5, account: "claude:missional" }],
+    overages: [{ month: "2026-11", provider: "Claude", amount: 4600 }, { month: "2026-11", provider: "Codex Credits", amount: 1619.8 }], computeMonthly: 10 };
+  const before = JSON.stringify(roi), c = M.withAccounts(roi);
+  assert.deepEqual(c.licenses.map((l) => l.account), ["claude", "codex", "copilot", "claude:missional"]);
+  assert.deepEqual(c.overages.map((o) => o.account), ["claude", "codex"]);
+  assert.equal(c.computeAccount, "claude"); assert.equal(JSON.stringify(roi), before);
+  assert.equal(M.withAccounts({ ...roi, computeAccount: "none" }).computeAccount, "none");
+  assert.equal(M.withAccounts({ overages: 40 }).overagesAccount, "claude");
+});
+test("accounts: with default assignment, multipli pays its token share of the default account and Missional starts at zero cost", () => {
+  const rows = [row("claude-code", "a/multi", 60), row("claude-code", "a/other", 40)];
+  const conf = M.withAccounts({ stabilizationDays: 28, enablementLabels: [], licenses: [{ name: "Claude Max", monthly: 200 }], computeMonthly: 0, overages: [] });
+  const f = M.periodFigures({ prs: [], allPrs: [], trains: [], evidence: {}, ledger: [rows[0]], allLedger: rows, accountOf }, conf, 0, M.MONTH_DAYS * 86400000, M.MONTH_DAYS * 86400000);
+  near(f.direct.lic, 120, 1e-6); assert.deepEqual(f.direct.accounts.map((r) => r.account), ["claude"]);
+});
+test("accounts: a Herdr worktree row with no repo takes the one repository whose clone folder is named in its path", () => {
+  const folders = [{ repo: "a/multi", names: ["multi"] }, { repo: "a/x", names: ["dup"] }, { repo: "a/y", names: ["dup"] }];
+  const r = M.resolveRepos([{ repo: null, cwd: "/Users/u/.herdr/worktrees/multi/123-x" }, { repo: null, cwd: "/Users/u/.herdr/worktrees/dup/1" }, { repo: null, cwd: "/tmp/process-hosted-claude/slot-1/session" }], folders);
+  assert.deepEqual(r.map((x) => x.repo), ["a/multi", null, null]);
+});
