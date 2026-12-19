@@ -20,6 +20,7 @@ from .plans import read_plan,save_bytes
 from .review_repair import RepairCriteriaMissing
 from .tracker import STARTABLE,query,ready_in_checkout,task_readiness
 from .workflow import begin_task
+from .seat_yield import fault
 
 
 SCOPE = """query($item:ID!,$status:String!,$iteration:String!){
@@ -480,7 +481,7 @@ def unready_gaps(ctx,issue):
     try:
         return task_readiness(ctx.binding["root"],issue)["gaps"]
     except Exception as error:
-        return [dict(issue=issue,reason=str(error) or type(error).__name__)]
+        return [dict(issue=issue,reason=str(error) or fault(error))]
 
 
 def consider_row(ctx,row):

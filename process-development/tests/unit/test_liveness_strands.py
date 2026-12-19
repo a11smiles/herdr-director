@@ -1388,3 +1388,34 @@ class ReceiptOfAFinishedRepair(unittest.TestCase):
             heads = iter(["a" * 40, "c" * 40])
             with self.assertRaisesRegex(Refused, "readback"):
                 review_repair.publish_repair(binding, action, lambda b, i: dict(pulls=[row(next(heads))]), lambda *a: None, wait=lambda s: None)
+
+
+class NoBareExceptionNameIsAReason(unittest.TestCase):
+    """A log line or a recorded reason that is only an exception's name tells nobody the cause. Every place the
+    runtime puts an error into words goes through seat_yield.fault."""
+
+    def test_the_runtime_names_an_error_only_through_fault_and_fault_names_the_key_and_the_place(self):
+        from kit.runtime import seat_yield
+        from kit.runtime.dispatch import Refused
+        runtime = Path(seat_yield.__file__).parent
+        found = []
+        for path in sorted(runtime.glob("*.py")):
+            text = path.read_text()
+            if path.name == "seat_yield.py":
+                start = text.index("def fault(error):")
+                text = text[:start] + text[text.index("\ndef ", start + 5):]
+            found += [f"{path.name}:{number}" for number, line in enumerate(text.splitlines(), 1)
+                      if re.search(r"type\([^()]*(\(\))?\)\.__name__|__class__\.__name__", line)]
+        self.assertEqual(found, [], "an exception is put into words with fault(error), never with its bare type name")
+
+        def lookup():
+            return dict(pr=454)["head"]
+        for raised, wanted in ((lookup, r"^KeyError 'head' at test_liveness_strands\.py:\d+ in lookup$"),
+                               (lambda: [][3], r"^IndexError list index out of range at test_liveness_strands\.py:\d+ in <lambda>$"),
+                               (lambda: int("worker words"), r"^ValueError at test_liveness_strands\.py:\d+ in <lambda>$")):
+            try:
+                raised()
+            except Exception as error:
+                self.assertRegex(seat_yield.fault(error), wanted)
+        # A refusal is the process's own answer: its caller prints its words beside the name.
+        self.assertEqual(seat_yield.fault(Refused("no seat")), "Refused")

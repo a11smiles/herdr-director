@@ -15,6 +15,7 @@ from .job_cli import review_inventory
 from .jobs import finish_review_inventory
 from .plans import read_plan, save_bytes
 from .pull_review import review_inputs,review_packet,ReviewTargetChanged,ReviewEvidenceChanged,ReviewChecksPending
+from .seat_yield import fault
 
 
 # Every step a review candidate's preparation can stand at, and what takes it on. The last three end the
@@ -272,7 +273,7 @@ class ScheduledReview:
                 progressed = self.future.result()
             except Exception as error:
                 # A refusal is worded by the process itself and names the cause. Other errors may carry private detail.
-                print("Hourly review preparation pending",type(error).__name__,
+                print("Hourly review preparation pending",fault(error),
                       *([str(error)[:400]] if isinstance(error,Refused) else []),file=sys.stderr,flush=True)
                 progressed = False
             self.future = None

@@ -11,6 +11,7 @@ import re
 import subprocess
 import sys
 import time
+from .seat_yield import fault
 
 
 class IdentityUnavailable(ValueError):
@@ -112,7 +113,7 @@ def resolve(cfg,store=None,*,run=subprocess.run,check=signed_in):
         seen=director_environment(cfg,store,run=run)
         if seen is None:
             say(f"Claude identity for {cfg.get('project')} unknown: the Herdr Director configuration cannot be read "
-                f"({type(error).__name__}) and the Director terminal does not show one; workers keep their environment")
+                f"({fault(error)}) and the Director terminal does not show one; workers keep their environment")
             return None
         key,folder=seen
         source="the Director terminal's environment"

@@ -208,7 +208,7 @@ def process_wait(channel, state, lead):
             from .admission import FilesHeld
             from .director_channel import dispatch_error
             error = dispatch_error(channel, state, issue, stage)
-            refused = error and (" ".join(str(error).split()) or type(error).__name__)
+            refused = error and (" ".join(str(error).split()) or fault(error))
             if isinstance(error, FilesHeld):
                 # Files another Task edits: the dispatch joins the file queue and the process sends it when they are free.
                 return dict(kind="files", bound=FILES_AFTER, ends=[], queue=(status["role"], error),
@@ -311,10 +311,15 @@ def wrote_since(area):
 
 
 def fault(error):
-    """An error of the process in words, with what it missed and its place: `KeyError 'head' at issue_team.py:612 in
-    owed_step`. Only a missing key or index is named, since that is the program's own name for what it looked up;
-    the text of any other error is left out, as it may repeat what a worker or a remote wrote."""
+    """An error in words for a log line or a recorded reason: never an exception's bare name. A fault of the process
+    is named with what it missed and its place, `KeyError 'head' at issue_team.py:612 in owed_step`. Only a missing
+    key or index is named, since that is the program's own name for what it looked up; the text of any other error
+    is left out here, as it may repeat what a worker or a remote wrote. A refusal or a journal conflict is the
+    process's own answer, worded where it is raised: it is named alone and its caller adds those words."""
     import traceback
+    from .dispatch import Refused
+    if isinstance(error, (Refused, Conflict)):
+        return type(error).__name__
     frames = traceback.extract_tb(error.__traceback__)
     frames = [frame for frame in frames if "/runtime/" in frame.filename] or frames
     place = f"{Path(frames[-1].filename).name}:{frames[-1].lineno} in {frames[-1].name}" if frames else "an unknown place"

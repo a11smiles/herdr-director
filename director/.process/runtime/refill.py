@@ -18,6 +18,7 @@ from .interrupted_work import capture
 from .blockers import dependency_graph
 from .config import project_binding
 from .authority import canonical
+from .seat_yield import fault
 
 
 def legacy_signal(area):
@@ -201,7 +202,7 @@ def refresh_dependencies(channel,receipt,owner,epoch,*,clock=time.time,observe=N
     try:
         graph=(observe or dependency_graph)(binding,refill["issue"])
     except (OSError,ValueError,RuntimeError,subprocess.SubprocessError) as error:
-        graph=dict(issue=refill["issue"],unknown=type(error).__name__,leaves=[],cycles=[],edges={})
+        graph=dict(issue=refill["issue"],unknown=fault(error),leaves=[],cycles=[],edges={})
     evidence=hashlib.sha256(canonical(graph)).hexdigest()
     interval=channel.cfg.get("acknowledgmentDeadlineSeconds") or 1800
     unchanged=prior.get("evidence")==evidence and prior.get("missingWorker")==missing

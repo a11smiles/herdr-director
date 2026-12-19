@@ -60,6 +60,7 @@ from .directions import effective
 from .monitor import DeliveryWatch
 from .refill import legacy_signal
 from .interrupted_work import deliver as deliver_interrupted_work,verify as verify_interrupted_work
+from .seat_yield import fault
 
 
 # What every developer needs before the first check: the worker's limits and that nobody is watching its terminal.
@@ -422,7 +423,7 @@ def destination(config,store,stage):
                                           head=action.get("inputHead") or source["revision"],
                                           turns=earlier_turns(state,action))
                 except (OSError,ValueError,KeyError,TypeError) as error:
-                    print("Worker conversation not described",action["id"],type(error).__name__,file=sys.stderr,flush=True)
+                    print("Worker conversation not described",action["id"],fault(error),file=sys.stderr,flush=True)
             worker=governed_command(spec,worker,config["workerImage"],target.parent/"grant")
             from .tab_names import worker_name
             call=helper(worker_launch_parent(state,action["id"]),worker_name(spec["role"],action["issue"],action["id"],"task-"+action["id"][:20]),

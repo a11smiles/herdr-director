@@ -31,6 +31,7 @@ from .skills import herdr_guidance
 from .scope_intake import register_selected, open_blockers
 from .governor import read_case
 from .bootstrap import continue_queue,first_action,launched_issue,released_hold,still_at_capacity
+from .seat_yield import fault
 
 
 def mailbox(cfg, receipt):
@@ -160,7 +161,7 @@ def dispatch_error(channel,state,issue,stage,*,strict=False):
 def dispatch_refusal(channel,state,issue,stage):
     """Why the dispatch a lead would be told to send for this stage is refused now, in words, or None."""
     error=dispatch_error(channel,state,issue,stage)
-    return error and (" ".join(str(error).split()) or type(error).__name__)
+    return error and (" ".join(str(error).split()) or fault(error))
 
 
 def bind_dispatch(area, packet, state):
@@ -254,8 +255,8 @@ def seat_failure(error):
     it says when the launch itself failed."""
     text=" ".join(str(error).split())[:300]
     if isinstance(error,Refused):
-        return text or type(error).__name__
-    return "its team could not be launched: "+type(error).__name__+(" "+text if text else "")
+        return text or fault(error)
+    return "its team could not be launched: "+fault(error)+(" "+text if text else "")
 
 
 def past_conflicts(step,*,tries=4,said=None,what="Selection step"):
@@ -317,7 +318,7 @@ def land_finished(channel,epoch,*,binding=None,queue=None,inspect=None,land=None
                     if attempt==LAND_TRIES-1:
                         raise
         except (Refused,Conflict) as error:
-            say(f"Task #{issue} not landed yet: {' '.join(str(error).split())[:300] or type(error).__name__}")
+            say(f"Task #{issue} not landed yet: {' '.join(str(error).split())[:300] or fault(error)}")
             continue
         say(f"Task #{issue} landed: PR #{merged['pr']} merged and its tracker status is {receipt.get('status')}; "
             "recorded while every team seat is taken")
@@ -419,7 +420,7 @@ class DirectorChannel:
             self.land_future=None
             error=future.exception()
             if error:
-                print("Landing of merged Tasks pending",type(error).__name__," ".join(str(error).split())[:300],
+                print("Landing of merged Tasks pending",fault(error)," ".join(str(error).split())[:300],
                       file=sys.stderr,flush=True)
         if now<self.__dict__.get("land_at",0):
             return
@@ -433,7 +434,7 @@ class DirectorChannel:
             cap,live=self.broker.capacity()
             return f"every team seat is taken ({cap}): "+"; ".join(seat_holders(state,live))
         except (Refused,OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError) as error:
-            return "every team seat is taken, and who holds them could not be read ("+type(error).__name__+")"
+            return "every team seat is taken, and who holds them could not be read ("+fault(error)+")"
 
     def say_no_selection(self,reason,*,out=None):
         """Say once per change why the minute pass selects nothing, so a pass that does not run is never silent."""
@@ -899,18 +900,18 @@ class DirectorChannel:
         from .issue_team import service
         if self.cfg.get("checkoutRoot") and (self.team_future is None or self.team_future.done()):
             if self.team_future and self.team_future.exception():
-                print("Issue mailbox polling failed",type(self.team_future.exception()).__name__,where(self.team_future.exception()),file=sys.stderr,flush=True)
+                print("Issue mailbox polling failed",fault(self.team_future.exception()),where(self.team_future.exception()),file=sys.stderr,flush=True)
             self.team_future=self.team_pool.submit(service,self)
         try:
             self.scheduled_bootstrap(time.time())
         except (Refused,RuntimeError,OSError,ValueError,KeyError,subprocess.SubprocessError) as error:
-            print("Director bootstrap observation pending",type(error).__name__,where(error),file=sys.stderr,flush=True)
+            print("Director bootstrap observation pending",fault(error),where(error),file=sys.stderr,flush=True)
         parent = Path(self.cfg["witness"]).parent
         for area in parent.glob(self.prefix + "*"):
             try:
                 self.process(area)
             except (OSError, ValueError, KeyError, TypeError, RuntimeError, subprocess.SubprocessError) as error:
-                words=("Director request pending",type(error).__name__,where(error))
+                words=("Director request pending",fault(error),where(error))
                 if words!=getattr(self,"request_words",None):
                     # The same failure is met on every pass: it is said once, with what it says.
                     self.request_words=words

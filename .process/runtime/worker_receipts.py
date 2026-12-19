@@ -30,6 +30,7 @@ from .task_security import verify_security
 from .task_source import materialize_source
 from .incidental import retain_worker_report
 from .update import export_worker_payload
+from .seat_yield import fault
 
 
 def action_area(cfg, action):
@@ -1104,7 +1105,7 @@ class ReceiptCollector:
                 # Any other error is a fault of the process: it is named with what it missed and where, so the
                 # line is never an exception's bare name.
                 from .seat_yield import fault
-                text = (" ".join([type(error).__name__, str(error)[:4000 if SCOPE_MARK in str(error) else 400]])
+                text = (" ".join([fault(error), str(error)[:4000 if SCOPE_MARK in str(error) else 400]])
                         if isinstance(error, Refused) else fault(error))
                 for line in note_receipt_refusal(self.cfg, self.store, self.__dict__.setdefault("refused", {}), action_id, text):
                     print(line, file=sys.stderr, flush=True)
@@ -1116,7 +1117,7 @@ class ReceiptCollector:
                     if moved:
                         print("Idle worker", action_id, moved, file=sys.stderr, flush=True)
                 except (OSError, RuntimeError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
-                    print("Idle worker check pending", action_id, type(error).__name__, file=sys.stderr, flush=True)
+                    print("Idle worker check pending", action_id, fault(error), file=sys.stderr, flush=True)
             complete=True
             for report in (area/"outbox").glob("*.json"):
                 if not re.fullmatch(r"(incidental|product-question|rate-limit)-[a-f0-9]{64}\.json",report.name):
@@ -1133,6 +1134,6 @@ class ReceiptCollector:
                     marker.touch(mode=0o600)
                 except (OSError,RuntimeError,ValueError,KeyError,TypeError,subprocess.SubprocessError) as error:
                     complete=False
-                    print("Worker report pending",action_id,type(error).__name__,file=sys.stderr,flush=True)
+                    print("Worker report pending",action_id,fault(error),file=sys.stderr,flush=True)
             if complete and settled.exists():
                 (area/"received-reports").touch(mode=0o600)

@@ -10,6 +10,7 @@ import time
 
 from .dispatch import Refused
 from .owner_stop import OwnerStops
+from .seat_yield import fault
 
 BRANCH=re.compile(r"issue-(\d+)(?:-|$)")
 PROCESS_STAGES=frozenset({"publish-task-pr","verify-task-completion","parked","returned"})
@@ -358,7 +359,7 @@ def keep_lanes(root,targets,done,*,assign=None,log=None):
         try:
             wrote=assign(root,issue)
         except (OSError,ValueError) as error:
-            (log or print)("Lane check pending for Task #%d: %s"%(issue,str(error)[:200] or type(error).__name__))
+            (log or print)("Lane check pending for Task #%d: %s"%(issue,str(error)[:200] or fault(error)))
             continue
         done.add(issue)
         if wrote:
@@ -410,7 +411,7 @@ class PlaceAudit(OwnerStops):
         try:
             self.work()
         except Exception as error:
-            print("Place audit pending",type(error).__name__," ".join(str(error).split())[:300],file=sys.stderr,flush=True)
+            print("Place audit pending",fault(error)," ".join(str(error).split())[:300],file=sys.stderr,flush=True)
 
     def sweep(self,*,queue=None,pulls=open_pulls,assign=None,hosted=None):
         from .config import project_binding
@@ -436,7 +437,7 @@ class PlaceAudit(OwnerStops):
             from . import hosted_validator
             (hosted or hosted_validator.check)(self.cfg,binding,self.__dict__.setdefault("hostedSeen",{}))
         except Exception as error:
-            say("Hosted validator check pending "+type(error).__name__+" "+" ".join(str(error).split())[:200])
+            say("Hosted validator check pending "+fault(error)+" "+" ".join(str(error).split())[:200])
         if not binding["project"].get("tracker"):
             return
         if queue is None:

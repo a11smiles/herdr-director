@@ -19,6 +19,7 @@ from .task_source import validate_source
 from .authority import canonical
 from .plans import extract_scope,review_contract
 from .probe_evidence import probe_contracts,proof_assignment
+from .seat_yield import fault
 
 
 class CapacityFull(Refused):
@@ -438,7 +439,7 @@ class Broker:
         task=state.get("tasks",{}).get(str(issue),{})
         mark=hashlib.sha256(json.dumps([task,state["stages"].get(f"{issue}/{stage}",[])],sort_keys=True,default=str).encode()).hexdigest()
         error=self.dispatch_error(state,issue,stage)
-        return error and (" ".join(str(error).split()) or type(error).__name__)
+        return error and (" ".join(str(error).split()) or fault(error))
 
     def dispatch_error(self,state,issue,stage):
         """The refusal itself, so a caller can tell a hold from a refusal that is none."""

@@ -19,6 +19,7 @@ from .hosted_worker import governed_command
 from .inference import provision
 from .worker import worker_argv
 from .worker_receipts import action_area,granted_launch,issue_grant
+from .seat_yield import fault
 
 
 def intake_blocks_member(state,issue):
@@ -971,7 +972,7 @@ def service(channel):
                 from .seat_yield import fault
                 failed=job.exception()
                 # A refusal is worded by the process; any other error is named with what it missed and where.
-                text=(type(failed).__name__,str(failed)) if isinstance(failed,(Refused,Conflict)) else (fault(failed),"")
+                text=(fault(failed),str(failed)) if isinstance(failed,(Refused,Conflict)) else (fault(failed),"")
                 if said.get(key)!=text:
                     said[key]=text
                     print("Issue architect mailbox",key,*text,file=sys.stderr,flush=True)
@@ -1316,17 +1317,14 @@ def failed_request(channel,lead,packet,error):
     journal moved, a command or the network failed) is tried again on the next passes before it is answered."""
     import traceback
     from .refused_handoff import stop_refused_dispatch
-    frames=[frame for frame in traceback.extract_tb(error.__traceback__) if "/runtime/" in frame.filename] or \
-           traceback.extract_tb(error.__traceback__)
-    place=f"{Path(frames[-1].filename).name}:{frames[-1].lineno}" if frames else "an unknown place"
-    name=type(error).__name__
+    name=fault(error)
     tries=channel.__dict__.setdefault("requestFailures",{})
     key=(lead["id"],packet["nonce"])
     tries[key]=tries.get(key,0)+1
     if isinstance(error,(Conflict,OSError,subprocess.SubprocessError)) and tries[key]<TRANSIENT_TRIES:
         raise error
     tries.pop(key,None)
-    said=f"the process failed on this request with {name} at {place}"
+    said=f"the process failed on this request with {name}"
     print(f"Lead request of #{lead['issue']} ({packet.get('operation')} {packet.get('role') or ''}) answered as refused: {said}: "
           f"{' '.join(str(error).split())[:200]}. This is a defect in the process",file=sys.stderr,flush=True)
     try:

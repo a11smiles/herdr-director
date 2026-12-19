@@ -18,6 +18,7 @@ from .authority import canonical
 from .dispatch import BudgetExhausted,Refused,check_epoch,refunded_turns,turns_used
 from .journal import Conflict
 from .plans import read_plan,save_bytes
+from .seat_yield import fault
 
 REVIEWS=("conformance","qa")
 RULINGS=2      # rulings per Task and review stage
@@ -622,7 +623,7 @@ def rule(cfg,store,authority,*,evaluate=None,clock=time.time,parent=None,packet=
                 print(f"Task #{key} Governor ruling on its {row['stage']} finding: "
                       +(row.get("choice") or "none, "+row["reason"]),file=sys.stderr,flush=True)
         except (OSError,KeyError,TypeError,ValueError,RuntimeError,subprocess.SubprocessError) as error:
-            print(f"Task #{key} Governor ruling pending: {type(error).__name__}: {' '.join(str(error).split())[:300]}",
+            print(f"Task #{key} Governor ruling pending: {fault(error)}: {' '.join(str(error).split())[:300]}",
                   file=sys.stderr,flush=True)
 
 

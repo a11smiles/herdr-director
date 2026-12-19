@@ -15,6 +15,7 @@ from pathlib import Path
 
 from .dispatch import Refused
 from .plans import read_plan
+from .seat_yield import fault
 
 
 LEVELS=("R0","R1","R2","R3")
@@ -360,7 +361,7 @@ def assess_task(cfg,state,issue,binding,pr,head,measurement,body,fence,*,write=w
     try:
         assess,notes=recorded(cfg,state,issue,head,measurement["evidence"])
     except (OSError,KeyError,TypeError,ValueError) as error:
-        log("PR #%d metadata not written from the recorded verdicts: %s"%(pr,str(error)[:300] or type(error).__name__))
+        log("PR #%d metadata not written from the recorded verdicts: %s"%(pr,str(error)[:300] or fault(error)))
         return False
     named=outside(notes)
     task=state.get("tasks",{}).get(str(issue)) or {}
@@ -375,7 +376,7 @@ def assess_task(cfg,state,issue,binding,pr,head,measurement,body,fence,*,write=w
         fence()
         write(binding,pr,head,assess)
     except (Refused,OSError,subprocess.SubprocessError) as error:
-        log("PR #%d metadata not written from the recorded verdicts: %s"%(pr,str(error)[:300] or type(error).__name__))
+        log("PR #%d metadata not written from the recorded verdicts: %s"%(pr,str(error)[:300] or fault(error)))
         return False
     log("PR #%d metadata written from the recorded verdicts%s"%(pr,": "+"; ".join(notes) if notes else ""))
     return True
@@ -647,7 +648,7 @@ class MetadataSweep:
                         self.checked[(pr,head)]=self.clock()-self.every+UNREAD_SECONDS
                         say("PR #%d metadata not read, tried again in %d minutes: %s"%(pr,UNREAD_SECONDS//60,str(error)[:400]))
                     else:
-                        say("PR #%d metadata invalid: %s"%(pr,str(error)[:200] or type(error).__name__))
+                        say("PR #%d metadata invalid: %s"%(pr,str(error)[:200] or fault(error)))
                 if outcome in ("valid","repaired") and not is_train:
                     from .metadata_owners import end_defect
                     end_defect(self.cfg,pr)

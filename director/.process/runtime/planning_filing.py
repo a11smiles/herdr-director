@@ -9,6 +9,7 @@ from .plans import read_plan
 from .issue_ownership import check_ownership
 from .requirement_context import native
 from .task_links import owned_state,requirement_lock
+from .seat_yield import fault
 
 
 class FilingScopeChanged(Refused):
@@ -170,7 +171,7 @@ def file_proposed(cfg,store,binding,parent,verdict,enabled,*,run=None,out=None,c
         with requirement_lock(cfg,f"planning-{parent}"):
             return run_task_batch(cfg,store,binding,parent,receipt,enabled,placed=True,out=out,**adapters)
     except (Refused,Conflict,OSError,KeyError,TypeError,ValueError,subprocess.SubprocessError) as error:
-        said=str(error) or type(error).__name__
+        said=str(error) or fault(error)
         if said!=reason:
             print(f"Requirement #{parent}: the Tasks proposed for its unowned criteria are not filed yet: {said}",file=out,flush=True)
         UNFILED[key]=(said,now)

@@ -13,6 +13,7 @@ import subprocess
 import sys
 import threading
 import time
+from .seat_yield import fault
 
 
 SPACE=re.compile(r"issue-([0-9a-f]{32})-([0-9]+)")
@@ -154,4 +155,4 @@ class TabNames:
         try:
             self.work(self.project)
         except Exception as error:
-            print("Tab names pending",type(error).__name__,file=sys.stderr,flush=True)
+            print("Tab names pending",fault(error),file=sys.stderr,flush=True)

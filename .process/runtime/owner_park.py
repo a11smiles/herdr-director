@@ -7,6 +7,7 @@ import time
 
 from .dispatch import Refused,check_epoch,exhausted_stages,refunded_turns,turns_used
 from .journal import Conflict
+from .seat_yield import fault
 
 
 MARK="<!-- process-owner-decision pr=%d head=%s -->"
@@ -366,5 +367,5 @@ def park_exhausted(cfg,store,binding,snapshot,enabled,*,post=post_notice,head=li
                     lead.update(status="settled",disposition="owner-decision")
             changed|=_write(store,snapshot,enabled,key,entry,park)
         except (OSError,KeyError,TypeError,ValueError,RuntimeError,subprocess.SubprocessError) as error:
-            print(f"Existing Task #{key} owner decision pending: {type(error).__name__}: {error}",file=sys.stderr,flush=True)
+            print(f"Existing Task #{key} owner decision pending: {fault(error)}: {error}",file=sys.stderr,flush=True)
     return changed

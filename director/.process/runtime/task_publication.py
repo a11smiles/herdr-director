@@ -29,6 +29,7 @@ from .task_links import link_task, requirement_lock
 from .task_create import complete_create
 from .train_source import git
 from .worker_receipts import verify_pr_handoff,source_for
+from .seat_yield import fault
 
 
 # How long the project may refuse the start of an approved plan for one reason before the Task is stopped.
@@ -486,7 +487,7 @@ class TaskPublication:
                     except Exception as error:
                         # Native project commands can supply their own refusal types. One task cannot starve its peers.
                         detail = save_bytes(witness.with_suffix(".pr-evidence"),str(error).encode())
-                        changes = dict(publicationError=dict(stage=task["stage"],error=type(error).__name__,detail=detail))
+                        changes = dict(publicationError=dict(stage=task["stage"],error=fault(error),detail=detail))
                         if starting:
                             # A start is tried again every pass. Its refusal is said, and one that stands is stopped.
                             before = task.get("publicationError") or {}
@@ -561,7 +562,7 @@ class TaskPublication:
                           f"#{published['pr']} closed by the answering head {pushed[:12]}",file=sys.stderr,flush=True)
                     return self._record(turn,changes)
         except Exception as error:
-            text=type(error).__name__+" "+" ".join(str(error).split())[:300]
+            text=fault(error)+" "+" ".join(str(error).split())[:300]
             said=self.held.get("comments/"+key)
             if not said or said[0]!=text or time.monotonic()-said[1]>=300:
                 self.held["comments/"+key]=(text,time.monotonic())
@@ -598,7 +599,7 @@ class TaskPublication:
                 self.paced.pop(name)
             return True
         counter = counter or Repeated(self.cfg,kind+"-"+key,step)
-        text = type(error).__name__+" "+" ".join(str(error).split())[:300]
+        text = fault(error)+" "+" ".join(str(error).split())[:300]
         fresh,pace = counter.failed(text)
         self.paced[name] = (counter,time.monotonic()+pace)
         if fresh:
@@ -712,7 +713,7 @@ class TaskPublication:
         now = time.monotonic()
         if not said or said[0]!=text or now-said[1]>=300:
             self.held[key] = (text,now)
-            print(f"Task #{key} {what} at {stage}:",type(error).__name__,text[:500],file=sys.stderr,flush=True)
+            print(f"Task #{key} {what} at {stage}:",fault(error),text[:500],file=sys.stderr,flush=True)
         return text
 
     def _changes(self,turn):
@@ -817,7 +818,7 @@ class TaskPublication:
                 self.threads_at.pop((task.get("publication") or {}).get("pr"),None)
                 return closed
         except (Refused,OSError,KeyError,TypeError,ValueError,subprocess.SubprocessError) as error:
-            print(f"Task #{turn.key} review threads not resolved",type(error).__name__,str(error)[:200],file=sys.stderr,flush=True)
+            print(f"Task #{turn.key} review threads not resolved",fault(error),str(error)[:200],file=sys.stderr,flush=True)
         if result.get("next")=="resolve-task-gates" and "reviewed" in result.get("failed",[]):
             # Nobody owns a head its code reviewer has not reviewed: the process asks, asks once more, then says so.
             from .migration_completion import request_code_review
@@ -864,7 +865,7 @@ class TaskPublication:
             if changes is None and stall:
                 changes = gate_findings.stalled(turn.state,turn.issue,storage,result,self.stalled,time.monotonic())
         except Exception as error:
-            text = type(error).__name__+" "+" ".join(str(error).split())[:300]
+            text = fault(error)+" "+" ".join(str(error).split())[:300]
             said = self.held.get("gates/"+turn.key)
             if not said or said[0]!=text or time.monotonic()-said[1]>=300:
                 self.held["gates/"+turn.key] = (text,time.monotonic())
@@ -934,7 +935,7 @@ class TaskPublication:
             # Every pass reads the unresolved review comments of every open pull request the process owns.
             review_threads.observe(self.store,binding,self.store.read()[1],self.enabled,self.threads_at)
         except Exception as error:
-            print("Review comments not read:",type(error).__name__,str(error)[:200],file=sys.stderr,flush=True)
+            print("Review comments not read:",fault(error),str(error)[:200],file=sys.stderr,flush=True)
         advance_migrations(self.cfg,self.store,binding,self.store.read()[1],self.enabled)
         from .owner_park import park_exhausted
         park_exhausted(self.cfg,self.store,binding,self.store.read()[1],self.enabled)
@@ -944,7 +945,7 @@ class TaskPublication:
             try:
                 self.metadata.run(binding,self.store.read()[1])
             except Exception as error:  # A sweep that cannot run never holds publication back.
-                print("PR metadata sweep:",type(error).__name__,str(error)[:200],file=sys.stderr,flush=True)
+                print("PR metadata sweep:",fault(error),str(error)[:200],file=sys.stderr,flush=True)
         for parent,child in state.get("pendingTaskLinks",{}).items():
             link_task(self.cfg,self.store,binding,int(parent),child,self.enabled)
         for parent in state.get("pendingTaskCreates",{}):
@@ -962,7 +963,7 @@ class TaskPublication:
             try:
                 self.future.result()
             except Exception as error:
-                print("Task publication pending",type(error).__name__," ".join(str(error).split())[:300],file=sys.stderr,flush=True)
+                print("Task publication pending",fault(error)," ".join(str(error).split())[:300],file=sys.stderr,flush=True)
         self.next_at = time.monotonic()+15
         self.future = self.pool.submit(self.advance)
 

@@ -23,6 +23,7 @@ from .promotion import observe_train, stamp_promotion
 from .promotion_matrix import matrix_image, snapshot_matrix
 from .train_source import train_source, confirm_train_refs
 from .tracker import query, selection_queue, status_queue
+from .seat_yield import fault
 
 
 def review_inventory(binding,archive=None):
@@ -128,7 +129,7 @@ def riding_trains(binding,state):
     try:
         return riding(binding,state)
     except (Refused,OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError) as error:
-        print("Open train read pending",type(error).__name__,*([str(error)[:300]] if isinstance(error,Refused) else []),
+        print("Open train read pending",fault(error),*([str(error)[:300]] if isinstance(error,Refused) else []),
               file=sys.stderr,flush=True)
         return {}
 
