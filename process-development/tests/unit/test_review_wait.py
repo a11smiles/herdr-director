@@ -82,6 +82,26 @@ class CallBackTests(unittest.TestCase):
                                 "Task #160 was returned to qa by its review: it takes the next free seat ahead of new work"])
 
 
+class YieldedLeadTests(unittest.TestCase):
+    def test_a_lead_that_gave_up_its_seat_while_the_head_was_measured_is_stood_down_when_the_task_finishes(self):
+        # The seat is given up two minutes into the hosted checks (seat_yield.gates_measured): the Task that then
+        # finishes still receives its verdict, and a Not Ready calls a team back, as with a lead that stayed.
+        state = finished(status="settled", disposition="interrupted", seatYield=dict(step="s", at=5))
+        state["tasks"]["160"].update(slotWait=5, slotYielded=5)
+        said = []
+        self.assertTrue(review_wait.sweep(Journal(state), state, lambda: True, write=write, out=said.append))
+        self.assertEqual(state["actions"]["lead"]["disposition"], review_wait.STOOD_DOWN)
+        self.assertNotIn("slotWait", state["tasks"]["160"])
+        issue_team.record_team_verdict(state, 160, dict(action="v", pr=586, head="h"), approved=False)
+        self.assertEqual(state["actions"]["lead"]["reviewVerdict"]["action"], "v")
+        state["tasks"]["160"]["stage"] = "development"
+        self.assertTrue(review_wait.sweep(Journal(state), state, lambda: True, write=write, clock=lambda: 9, out=said.append))
+        self.assertEqual((state["tasks"]["160"]["slotWait"], state["actions"]["lead"]["disposition"]), (9, "interrupted"))
+        # a lead interrupted any other way is not this case
+        other = finished(status="settled", disposition="interrupted")
+        self.assertFalse(review_wait.waits_for_review(other, "160", other["tasks"]["160"]))
+
+
 class PassTests(unittest.TestCase):
     def test_recording_a_landed_merge_is_bookkeeping_and_a_seating_answer_is_not(self):
         self.assertTrue(bookkeeping(dict(next="imported-merge", issue=412)))
