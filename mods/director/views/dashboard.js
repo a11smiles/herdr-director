@@ -2,9 +2,9 @@
 import { dateOnly, addDays, rangeLabel } from "../lib/dates.js";
 import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { theme, agents, machines } from "herdr";
+import { theme, machines } from "herdr";
 import { glyph, panel, pill, bar, page, ghColor, pctColor, STATUS_LABEL, chip, shortDate, clock, resetText, ago, gpuDetail } from "../lib/ui.js";
-import { S, cfg, sessionList, requests, allItems, ctxOf, statusColor, machineName, machineRealName, workSessions, sessionLabel } from "../lib/store.js";
+import { S, cfg, sessionList, requests, allItems, ctxOf, statusColor, machineName, machineRealName, workSessions, participantCount, sessionLabel } from "../lib/store.js";
 import { serversOn, statusOf } from "../lib/inference.js";
 import { go, openSession, setPick } from "../lib/nav.js";
 import { sameStatus, statusIn } from "../lib/status.js";
@@ -98,7 +98,7 @@ export function usageRows() {
 export const dashboard = {
   render() {
     const t = theme();
-    const ss = workSessions(), ag = agents(), reqs = requests();
+    const ss = workSessions(), reqs = requests();
     const count = (st) => ss.filter((s) => s.status === st).length;
     const ms = machines();
     const qs = cfg().statuses.question;
@@ -107,7 +107,7 @@ export const dashboard = {
     const tiles = h_flex().gap(12).flex_wrap()
       .child(tile("t-sessions", "Sessions", ss.length, h_flex().gap(10).flex_wrap().text_size(12).text_color(t.muted)
         .children(["working", "blocked", "idle", "done"].map((st) => h_flex().gap(5).items_center().child(glyph(st, 9)).child(`${count(st)} ${st}`)))))
-      .child(tile("t-agents", "Agents", ag.length + ss.reduce((n, s) => n + s.kids.length, 0), div().text_size(12).text_color(t.muted).child("Primary and sub-agents across all sessions")))
+      .child(tile("t-agents", "Agents", participantCount(ss), div().text_size(12).text_color(t.muted).child("Primary and sub-agents across all sessions")))
       .child(tile("t-requests", "Blocked on you", reqs.length, div().text_size(12).text_color(t.muted).child(
         reqs.length ? [...new Set(reqs.map((r) => r.kind ?? "unspecified"))].map((k) => `${reqs.filter((r) => (r.kind ?? "unspecified") === k).length} ${k}`).join(" · ") : "Nothing waiting"), true))
       .child(tile("t-machines", "Machines", `${ms.filter((m) => m.layout !== "unavailable").length}/${ms.length}`, div().text_size(12).text_color(t.muted).child("connected")));

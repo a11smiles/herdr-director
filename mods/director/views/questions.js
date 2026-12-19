@@ -5,7 +5,7 @@ import { h_flex, v_flex, TextareaState, Textarea, TextView } from "gpui-base";
 import { theme } from "herdr";
 import { pill, chip, button, page, panel, muted, ago, empty } from "../lib/ui.js";
 import { cfg, allItems, statusColor, answerQuestion, setStatus, loadSpec, specOf, threadOf, syncThreads, toastError, configured } from "../lib/store.js";
-import { isListed, isAwaiting, pendingFollowUp, shownBody } from "../lib/questions.js";
+import { isListed, isAwaiting, pendingFollowUp, shownBody, authorLabel } from "../lib/questions.js";
 import { pick, setPick, openRepos } from "../lib/nav.js";
 import { iterationsOf, fmtRange } from "./dashboard.js";
 import { sameStatus } from "../lib/status.js";
@@ -88,8 +88,8 @@ export const questions = {
             const now = m === follow;
             return v_flex().id(`qc-${key}-${m.id}`).gap(6).p(10).rounded(8).bg(t.canvas).border(1).border_color(now ? t.accent : t.border)
               .child(h_flex().gap(8).items_center()
-                .child(div().text_size(12).font_semibold().text_color(now ? t.foreground : t.muted).child(now ? "Asked now" : m.author))
-                .when(now, (e2) => e2.child(div().text_size(12).text_color(t.muted).child(m.author)))
+                .child(div().text_size(12).font_semibold().text_color(now ? t.foreground : t.muted).child(now ? "Asked now" : authorLabel(m)))
+                .when(now, (e2) => e2.child(div().text_size(12).text_color(t.muted).child(authorLabel(m))))
                 .child(div().text_size(11.5).text_color(t.dim).child(ago(m.at))))
               .child(div().text_size(13).child(TextView.markdown(`qm-${key}-${m.id}`, shownBody(m) || "_Empty comment._")));
           }))

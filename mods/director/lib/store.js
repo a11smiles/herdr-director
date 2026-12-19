@@ -957,6 +957,9 @@ export function sessionList() {
  *  the sessions list and counts unless you ask to see terminals. */
 export const isPlainTerminal = (s) => s.agents.length === 0 && s.kids.length === 0 && !s.issue;
 export const workSessions = () => sessionList().filter((s) => !isPlainTerminal(s));
+/** Every agent in the sessions: their own agents plus the live child terminals running as agents. The status bar, the
+ *  dashboard tile and the session cards all count this way, so they agree. */
+export const participantCount = (sessions = workSessions()) => sessions.reduce((n, s) => n + s.agents.length + s.kids.length, 0);
 
 /** How a session reads in lists: "#123 Fix login" for an issue, else its name (repo or folder). */
 export const sessionLabel = (s) => (s.issue ? `#${s.issue} ${s.title}` : s.title || s.space?.name || "Session");

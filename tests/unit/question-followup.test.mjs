@@ -165,3 +165,14 @@ test("reading conversations asks only for Asked and Answered Questions whose iss
     assert.equal(threadOf(REPO, 2), null, "a Resolved Question's conversation is dropped");
   } finally { delete globalThis.__exec; }
 });
+
+test("a comment carrying the process's marker is labelled Process, the owner's keeps their login", (t) => {
+  setup(t, [item(695, "Asked")], { 695: [OWNER("a", 10), FOLLOW("b", 20)] });
+  setPick("q.sel", `${REPO}#695`);
+  const view = Object.create(questions); view.init();
+  const all = texts(draw(view));
+  assert.ok(all.includes("owner"), "the owner's answer keeps the login");
+  assert.ok(all.filter((x) => x === "Process").length >= 1, "the follow-up reads Process");
+  assert.equal(Q.authorLabel(FOLLOW("b", 20)), "Process");
+  assert.equal(Q.authorLabel(OWNER("a", 10)), "owner");
+});

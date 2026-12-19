@@ -26,7 +26,7 @@ const mkcx = (what) => {
   return c;
 };
 const cx = mkcx("render");
-let failures = 0, renders = 0;
+let failures = 0, renders = 0, lastTree = null;
 function render(view, name, P = null, mode = null) {
   reset();
   if (P) H.setShared("director.roi.period", P); if (mode) H.setShared("director.roi.localMode", mode);
@@ -37,6 +37,7 @@ function render(view, name, P = null, mode = null) {
   view.init?.call(self, rcx);
   const t0 = performance.now();
   const tree = view.render.call(self, rcx);
+  lastTree = tree;
   const ms = performance.now() - t0;
   rcx.dead = true; // what a click handler must not use
   const seen = new Map(); let clicks = 0;
@@ -503,11 +504,30 @@ s1.f.acct0.set_value("Bad line"); try { s1.collect(); console.log("FAIL bad lice
   store.S.specs = { "o/app#1": { body: "Original", at: Date.now() }, "o/app#2": { body: "Original", at: Date.now() } };
   navMod.setPick("q.filter", "open"); navMod.setPick("q.project", "all"); navMod.setPick("q.sel", "o/app#1");
   render(questions, "questions: a follow-up is the current question");
+  const qt = []; walk(lastTree, (st) => { for (const k of st.kids) if (typeof k === "string") qt.push(k); });
+  const okQ = qt.includes("Process") && qt.includes("me");
+  console.log((okQ ? "ok   " : "FAIL ") + "questions: the follow-up reads Process, the owner's answer keeps the login");
+  if (!okQ) failures++;
   navMod.setPick("q.sel", "o/app#2");
   render(questions, "questions: answered after its follow-up");
   navMod.go("questions");
   render(nav, "questions left panel");
   render(rail, "rail with the awaiting count");
+}
+// Status bar total: one agent plus one live child terminal in a session is two agents, the same as the dashboard tile.
+{
+  const { status } = await import(new URL("../../mods/director/views/chrome.js", import.meta.url).href);
+  const { dashboard } = await import(new URL("../../mods/director/views/dashboard.js", import.meta.url).href);
+  H.sessionData.spaces = [{ id: "sa", name: "a", branch: null, folder: "/tmp/a", machine: null, status: "working", tabs: [] }];
+  H.sessionData.agents = [{ address: "ta", space: "sa", pane_name: "claude", program: { name: "claude", key: "claude", agent: true }, status: "working" }];
+  H.sessionData.terminals = [{ address: "tk", state: "live", parent: "ta", name: "helper", program: { name: "node" }, labels: { "herdr.space": "sa", "process.action": "x", "herdr.tab": "t1" } }];
+  const textOf = (tree) => { const out = []; walk(tree, (st) => { for (const k of st.kids) if (typeof k === "string") out.push(k); }); return out.join(" | "); };
+  render(status, "status bar with one session");
+  const bar = textOf(status.render(cx)), tile = textOf(dashboard.render.call(Object.create(null), cx));
+  const okS = bar.includes("1 session · 2 agents") && /AGENTS \| 2 \|/.test(tile);
+  console.log((okS ? "ok   " : "FAIL ") + "status bar and dashboard tile both count 2 agents");
+  if (!okS) failures++;
+  H.sessionData.spaces = []; H.sessionData.agents = []; H.sessionData.terminals = [];
 }
 await new Promise((r) => setTimeout(r, 50));
 console.log("\n" + renders + " renders, " + failures + " failures");

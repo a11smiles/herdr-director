@@ -1,9 +1,9 @@
 // The window chrome: the left rail, the top bar and the status bar.
 import { div } from "gpui-kit";
 import { h_flex, v_flex, InputState, Input, Popup } from "gpui-base";
-import { theme, window, agents, machines, openOverlay, setShared, shared } from "herdr";
+import { theme, window, machines, openOverlay, setShared, shared } from "herdr";
 import { icon, glyph, button, ghColor, windowName, resetShort } from "../lib/ui.js";
-import { S, requests, allItems, cfg, workSessions, forceGithubSync } from "../lib/store.js";
+import { S, requests, allItems, cfg, workSessions, participantCount, forceGithubSync } from "../lib/store.js";
 import { VIEWS, currentView, go } from "../lib/nav.js";
 import { jumpResults, JUMP_MIN } from "../lib/jump.js";
 import { failures } from "../lib/automations.js";
@@ -107,7 +107,7 @@ export const status = {
   render() {
     const t = theme();
     const ms = machines(), up = ms.filter((m) => m.layout !== "unavailable").length;
-    const ss = workSessions(), ag = agents();
+    const ss = workSessions(), nAgents = participantCount(ss);
     const blocked = requests().length;
     const usage = S.usage.filter((u) => !u.identity && !u.error && !u.missing && !u.stale).slice(0, 4);
     const synced = S.last.github ? Math.round((Date.now() - S.last.github) / 60000) : null;
@@ -116,7 +116,7 @@ export const status = {
     return h_flex().size_full().px(12).gap(16).items_center().border_t(1).border_color(t.border)
       .text_size(11.5).text_color(t.muted).overflow_hidden()
       .child(item(div().size(7).rounded_full().bg(t.working), `${up} machine${up === 1 ? "" : "s"} connected`))
-      .child(item(`${ss.length} sessions · ${ag.length} agents`))
+      .child(item(`${ss.length} session${ss.length === 1 ? "" : "s"} · ${nAgents} agent${nAgents === 1 ? "" : "s"}`))
       .when(blocked > 0, (el) => el.child(item(glyph("blocked", 8), div().text_color(t.blocked).child(`${blocked} blocked on you`))))
       .child(div().flex_1())
       // One provider after another, split by a thin bar in the meter-track gray.

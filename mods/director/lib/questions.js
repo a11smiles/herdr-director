@@ -24,6 +24,8 @@ export function compactComments(nodes) {
 }
 
 /** A comment's text as shown: the process's hidden marker removed. */
+/** Who a comment reads as: the process posts through the owner's GitHub account, so its marker, not the login, says it is the process's. */
+export const authorLabel = (c) => (PROCESS_MARK.test(String(c?.body ?? "")) ? "Process" : c?.author);
 export const shownBody = (c) => String(c?.body ?? "").replace(PROCESS_MARK, "").trim();
 
 /**
