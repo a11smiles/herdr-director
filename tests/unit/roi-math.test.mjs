@@ -706,6 +706,12 @@ test("accounts: a Herdr worktree row with no repo takes the one repository whose
     for (const from of ["2026-13", "nov", "", null, 5, "2026-1", "2026-11-01"]) near(lic({ name: "P", monthly: 200, from }).lic, whole, 1e-6);
     near(lic({ name: "P", monthly: 200, from: "2025-01" }).lic, whole, 1e-6);
   });
+  test("plan from: an amount typed for a month before Since is charged; other earlier months stay free", () => {
+    const l = { monthly: 200, from: "2026-11", months: { "2026-09": 50 } };
+    near(M.planCost(l, Date.UTC(2026, 8, 1), Date.UTC(2026, 9, 1)), 50, 1e-9);
+    near(M.planCost(l, Date.UTC(2026, 9, 1), Date.UTC(2026, 10, 1)), 0, 1e-9);
+    near(M.planCost(l, Date.UTC(2026, 10, 1), Date.UTC(2026, 11, 1)), 200, 1e-9);
+  });
   test("plan from: the per-account split uses the reduced amount", () => {
     const f = M.periodFigures({ prs: [], allPrs: [], trains: [], evidence: {}, ledger: [{ ...row("claude-code", "a/multi", 60), day: "2026-12-10" }], allLedger: [{ ...row("claude-code", "a/multi", 60), day: "2026-12-10" }, { ...row("claude-code", "a/other", 40), day: "2026-12-10" }], accountOf },
       M.withAccounts({ stabilizationDays: 28, enablementLabels: [], licenses: [{ name: "Claude Max", monthly: 200, from: "2026-11" }], computeMonthly: 0, overages: [] }), pStart, pEnd, 90 * 86400000);

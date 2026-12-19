@@ -221,6 +221,31 @@ if (same.length) failures++;
   try { s1.collect(); console.log("FAIL bad since accepted"); failures++; } catch { console.log("ok   bad since refused"); }
   s1.subs.claude.pop();
 }
+{
+  // Months before Since show a muted "–" instead of the grey default, follow Since while it is edited, and a typed amount there is saved.
+  const row = s1.subs.claude[0], ms = s1.months, cur = ms[ms.length - 1];
+  const ph = (m) => (s1.beforeSince(row, m) ? s1.cellState(row, m) === row.off[m] : false);
+  const orig = row.from.value();
+  row.from.set_value(cur);
+  const early = ms.slice(0, -1), a1 = early.every(ph) && !ph(cur);
+  row.from.set_value("");
+  const a2 = ms.every((m) => !ph(m));
+  row.from.set_value(cur); row.cells[ms[0]].set_value("");
+  s1.cellState(row, ms[0]).set_value("33");
+  const saved = s1.collect().licenses.find((l) => l.name === "Claude Max");
+  const a3 = saved.months[ms[0]] === 33;
+  row.from.set_value(ms[0]); const a4 = s1.cellState(row, ms[0]) === row.cells[ms[0]] && row.cells[ms[0]].value() === "33";
+  row.from.set_value(orig);
+  const curM = ms[ms.length - 1];
+  setCfg({ repos: [], roi: { ...full, licenses: full.licenses.map((l, n) => (n ? l : { ...l, from: curM, months: undefined })) } });
+  render(roiSettings, "settings, since in the current month");
+  const muted = []; walk(lastTree, (st) => { if (/^rs-cell-0-0-/.test(st.id ?? "") && st.calls.some(([n]) => n === "opacity")) muted.push(st.id); });
+  const a5 = muted.length === ms.length - 1 && !muted.some((x) => x.endsWith(curM));
+  setCfg({ repos: [], roi: full });
+  const ok = a1 && a2 && a3 && a4 && a5;
+  console.log(ok ? "ok   months before Since: muted dash placeholder, follows Since, typed amount kept" : "FAIL months before Since " + JSON.stringify([a1, a2, a3, a4, a5, muted]));
+  if (!ok) failures++;
+}
 s1.f.acct0.set_value("Bad line"); try { s1.collect(); console.log("FAIL bad license accepted"); failures++; } catch (e) { console.log("ok   bad license refused: " + e.message); }
 // The Machines page's local-inference panel: every button is clicked with its own cx, and Set up helpers and
 // Check machine must then reach the machine (a call to the helper through exec).

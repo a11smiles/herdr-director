@@ -85,9 +85,22 @@ export const roiSettings = {
     this.subs = {}; // account -> rows { name, monthly, from, cells: { month: InputState }, extra: months outside the grid }
     this.newSub = (l = {}) => {
       const own = planMonths(l.months), extra = {}, cells = {};
-      for (const m of this.months) cells[m] = InputState.new({ placeholder: l.monthly != null ? String(l.monthly) : "", value: m in own ? String(own[m]) : "" });
+      const off = {}; // the same cell drawn with a muted "–" placeholder, shown instead while the month is before Since (a placeholder cannot be changed once made)
+      for (const m of this.months) {
+        cells[m] = InputState.new({ placeholder: l.monthly != null ? String(l.monthly) : "", value: m in own ? String(own[m]) : "" });
+        off[m] = InputState.new({ placeholder: "–", value: "" });
+      }
       for (const [k, v] of Object.entries(own)) if (!this.months.includes(k)) extra[k] = v;
-      return { name: inp("Claude Max", l.name), monthly: inp("200", l.monthly), from: inp("YYYY-MM", l.from), cells, extra };
+      return { name: inp("Claude Max", l.name), monthly: inp("200", l.monthly), from: inp("YYYY-MM", l.from), cells, off, extra };
+    };
+    // A month is not charged by default when it is before the row's Since (an invalid or empty Since charges every month). An amount typed
+    // into such a cell is still charged (planCost): only the grey default is withheld.
+    this.beforeSince = (r, m) => { const f = r.from.value().trim(); return MONTH_RE.test(f) && m < f; };
+    // The state to draw for a month cell: the default-placeholder one, or the "–" one before Since. A typed amount moves with it.
+    this.cellState = (r, m) => {
+      const a = this.beforeSince(r, m) ? r.off[m] : r.cells[m], b = a === r.cells[m] ? r.off[m] : r.cells[m];
+      if (b.value() !== "") { a.set_value(b.value()); b.set_value(""); }
+      return a;
     };
     for (const k of this.accountKeys) this.subs[k] = (c.licenses ?? []).filter((l) => l.account === k).map((l) => this.newSub(l));
     this.rs = { compute: c.computeAccount ?? "claude", busy: false, error: null, advanced: false, attribution: c.costAttribution === "tokens" ? "tokens" : "active", overageText: typeof c.overages === "number" ? String(c.overages || "") : "" };
@@ -108,7 +121,7 @@ export const roiSettings = {
     this.accountKeys.forEach((account, i) => {
       for (const r of this.subs[account]) {
         const name = r.name.value().trim(), mv = r.monthly.value().trim(), from = r.from.value().trim();
-        const cells = Object.entries(r.cells).map(([m, st]) => [m, st.value().trim()]).filter(([, v]) => v !== "");
+        const cells = Object.keys(r.cells).map((m) => [m, this.cellState(r, m).value().trim()]).filter(([, v]) => v !== "");
         if (!name && !mv && !from && !cells.length && !Object.keys(r.extra).length) continue; // an empty row is not a subscription
         if (!name) throw new Error("Subscriptions: a row needs a name");
         if (from && !MONTH_RE.test(from)) throw new Error(`Subscriptions: ${name}: "since" needs YYYY-MM`);
@@ -161,7 +174,7 @@ export const roiSettings = {
         .child(v_flex().gap(2).flex_1().min_w(120).child(div().text_size(10.5).text_color(t.dim).child("Subscription")).child(field(r.name, 28)))
         .child(v_flex().gap(2).child(div().text_size(10.5).text_color(t.dim).child("Default $ / month")).child(small(r.monthly, 110)))
         .child(v_flex().gap(2).child(div().text_size(10.5).text_color(t.dim).child("Since")).child(small(r.from, 90))))
-      .child(h_flex().gap(6).flex_wrap().children(this.months.map((m) => v_flex().gap(2).child(div().text_size(10.5).text_color(t.dim).child(m)).child(small(r.cells[m], 76)))));
+      .child(h_flex().gap(6).flex_wrap().children(this.months.map((m) => { const st = this.cellState(r, m), before = this.beforeSince(r, m) && st.value() === ""; return v_flex().id(`rs-cell-${id}-${m}`).gap(2).child(div().text_size(10.5).text_color(t.dim).child(m)).child(small(st, 76)).when(before, (el) => el.opacity(0.55)); })));
     const save = (_e, hcx) => {
       if (rs.busy) return;
       let patch;
