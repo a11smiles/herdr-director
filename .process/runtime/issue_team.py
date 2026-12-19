@@ -1201,6 +1201,37 @@ def send_waiting_dispatch(channel,area,state,lead):
     return True
 
 
+TRANSIENT_TRIES=3
+
+
+def failed_request(channel,lead,packet,error):
+    """Answer a lead request the process itself failed on. Unanswered, it would stay first in the lead's queue and
+    switch off the reminder, the owed dispatch and the idle seat rule for that lead. An error that may pass (the
+    journal moved, a command or the network failed) is tried again on the next passes before it is answered."""
+    import traceback
+    from .refused_handoff import stop_refused_dispatch
+    frames=[frame for frame in traceback.extract_tb(error.__traceback__) if "/runtime/" in frame.filename] or \
+           traceback.extract_tb(error.__traceback__)
+    place=f"{Path(frames[-1].filename).name}:{frames[-1].lineno}" if frames else "an unknown place"
+    name=type(error).__name__
+    tries=channel.__dict__.setdefault("requestFailures",{})
+    key=(lead["id"],packet["nonce"])
+    tries[key]=tries.get(key,0)+1
+    if isinstance(error,(Conflict,OSError,subprocess.SubprocessError)) and tries[key]<TRANSIENT_TRIES:
+        raise error
+    tries.pop(key,None)
+    said=f"the process failed on this request with {name} at {place}"
+    print(f"Lead request of #{lead['issue']} ({packet.get('operation')} {packet.get('role') or ''}) answered as refused: {said}: "
+          f"{' '.join(str(error).split())[:200]}. This is a defect in the process",file=sys.stderr,flush=True)
+    try:
+        stop_refused_dispatch(channel,lead,packet,Refused(said))
+    except (OSError,KeyError,TypeError,ValueError,RuntimeError):
+        pass
+    return dict(nonce=packet["nonce"],accepted=False,
+                stop=dict(issue=lead["issue"],reason=f"{said}. Nothing in your request is wrong and sending it again changes "
+                          "nothing: the process stops the Task for a ruling or gives up the seat by itself."))
+
+
 def service_request(channel,area,state,lead):
     from .director_channel import request_at
     from .worker_receipts import publish_grant_reply
@@ -1238,6 +1269,8 @@ def service_request(channel,area,state,lead):
         _,live=channel.store.read()
         reply=dict(nonce=packet["nonce"],accepted=False,
                    stop=stop_guidance(live,lead["issue"]) or dict(reason=str(error)))
+    except Exception as error:
+        reply=failed_request(channel,lead,packet,error)
     publish_grant_reply(path,reply)
     if request.name!="request":
         request.unlink(missing_ok=True)
