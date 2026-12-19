@@ -1689,6 +1689,123 @@ class ScopeAGovernorGrantedAnExistingPullRequest(unittest.TestCase):
         self.assertEqual(asked, [dict(route="owner", reason="3 scope decisions were already made for this pull request")])
 
 
+class DescriptionLineTheDeliveryCheckFaulted(unittest.TestCase):
+    """Task #340 as it stood: the delivery check of an earlier release faulted a hash in the description of PR #656
+    (a tree id). The gates stood failed, a developer was sent on that measurement after a release that accepts the
+    hash was installed, and it referred "PR #656 body (Head: line)" as a file outside its plan. The process refused
+    the handoff three times as a plan scope decision about a text no checkout holds."""
+
+    HEAD = "1" * 40
+    PROBLEM = "the body names e5dc156ae7d3eeccc60083371b30a1791004e94b, which isn't a commit in this repository"
+    SAID = {"class": "scope", "files": ["PR #656 body (Head: line)"],
+            "reason": "The PR body is not a file in the checkout or the plan scope."}
+
+    def test_a_referral_that_names_the_description_ends_the_turn_and_the_published_head_is_measured_again(self):
+        from kit.runtime import referral
+        from kit.runtime.dispatch import acknowledge, new_state
+        from kit.runtime.workflow import finish_stage
+        from test_owner_stop import HEAD, delivered
+        store = MemoryStore()
+        state = store.state
+        state.update(new_state("project"))
+        state["epoch"] = 1
+        task = delivered(state)
+        digest = "d" * 64
+        task.update(stage="development", correction=digest, gateCorrection=dict(digest=digest, head=HEAD), active=None,
+                    publication=dict(pr=656, head=HEAD), resources=dict(files=["packages/domain/src/formSave.ts"]))
+        turn = dispatch_development(state)
+        acknowledge(state, turn["id"], 1, "t2")
+        turn["scopeRefusal"] = dict(files=list(self.SAID["files"]), reason="an earlier release refused it for plan scope")
+        request = dict(target="referred-to-owner")
+        read = lambda cfg, ident: self.SAID
+        self.assertEqual(referral.classify(self.SAID, ["packages/domain/src/formSave.ts"])["class"], "other")
+        self.assertEqual(referral.classify(dict(self.SAID, files=["apps/web/lib/x.ts", "PR #656 body"]))["files"], ["apps/web/lib/x.ts"])
+        referral.lead_decides({}, state, turn, request, read=read)  # no plan scope refusal
+        referral.note_body({}, store, state, turn, request, read=read)
+        state = store.state
+        turn, task = state["actions"][turn["id"]], state["tasks"]["31"]
+        self.assertEqual((turn["bodyReferral"]["named"], "scopeRefusal" in turn), (["PR #656 body (Head: line)"], False))
+        finish_stage(state, 31, turn["id"], 1, "referred-to-owner")
+        self.assertEqual((task["stage"], task["correction"], task.get("gateCorrection"), task["active"], task["bodyReferred"]["head"]),
+                         ("verify-task-completion", None, None, None, HEAD))
+        self.assertNotIn("ownerDecision", task)
+        # had its lead's bound passed under the earlier release, the Task stood stopped for a scope ruling: lifted
+        from kit.runtime import scope_amendment
+        stopped = MemoryStore()
+        stopped.state.update(deepcopy(state))
+        parked = stopped.state["tasks"]["31"]
+        parked.update(stage="owner-decision", correction=digest, gateCorrection=dict(digest=digest, head=HEAD),
+                      ownerDecision=dict(governor="stop", scope=list(self.SAID["files"]), scopeHandoff=dict(id=turn["id"])))
+        stopped.state["owner"] = dict(machine="m", terminal="d")
+        said = []
+        self.assertTrue(scope_amendment.lift_no_file_stops({}, stopped, deepcopy(stopped.state), lambda: True, out=said.append))
+        parked = stopped.state["tasks"]["31"]
+        self.assertEqual((parked["stage"], "ownerDecision" in parked, parked.get("gateCorrection")), ("verify-task-completion", False, None))
+        self.assertIn("names the description of its pull request and no file", said[0])
+        self.assertIsNone(scope_amendment.refused_handoff(
+            dict(epoch=1, actions=dict(x=dict(issue=31, epoch=1, status="acknowledged", scopeRefusal=dict(files=list(self.SAID["files"]), reason="r")))), 31))
+        # a referral that also needs a real file stays the lead's plan scope decision
+        other = dict(turn, id="9" * 64, status="acknowledged")
+        task.update(active=other["id"], approvedPlan=other.get("plan"))
+        with self.assertRaisesRegex(Exception, "plan scope: apps/web/lib/x.ts$"):
+            referral.lead_decides({}, state, other, request, read=lambda cfg, ident: dict(self.SAID, files=["apps/web/lib/x.ts", "PR #656 body"]))
+
+    def test_a_faulted_description_goes_back_to_its_architect_once_and_no_developer_is_sent(self):
+        from kit.runtime import gate_findings
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        storage = Path(temp.name) / "head.pr-evidence"
+        task = dict(stage="verify-task-completion", active=None, artifact="dev", prReceipt="handoff",
+                    publication=dict(pr=656, head=self.HEAD), ownerTurns={})
+        state = dict(project="r", epoch=1, tasks={"340": task}, actions=dict(dev=dict(head=self.HEAD)), stages={})
+        result = dict(next="resolve-task-gates", pr=656, head=self.HEAD, failed=["delivery-check"], problems=[self.PROBLEM])
+        changes = gate_findings.route(dict(slug="o/r"), state, 340, storage, result, reran=set())
+        self.assertEqual((changes["stage"], changes["descriptionReturned"][0]["problems"], "gateCorrection" in changes),
+                         ("completion", [self.PROBLEM], False))
+        import json
+        packet = json.loads(gate_findings.read_plan(storage, changes["rechecks"]["completion"]))
+        self.assertIn("write the commit, not the id of its tree", packet["instruction"])
+        self.assertIn(self.PROBLEM, packet["instruction"])
+        task.update(changes, stage="verify-task-completion")
+        # faulted again after the architect's correction: decided, with both attempts named, never a third return
+        again = gate_findings.route(dict(slug="o/r"), state, 340, storage, result, reran=set())
+        self.assertEqual((again["stage"], again["gateDecision"]["gate"]), ("adjudicate-delivery-gate", "delivery-check"))
+        self.assertIn("again after its correction", again["gateDecision"]["reason"])
+        # a fault that is not in the description is not the architect's: it stands and is decided as before
+        commit = dict(result, problems=[self.PROBLEM, "commit 1bf53127 has no Refs #340 line"])
+        task.pop("descriptionReturned")
+        self.assertIsNone(gate_findings.route(dict(slug="o/r"), state, 340, storage, commit, reran=set()))
+
+    def test_a_decision_an_earlier_release_measured_is_measured_again_before_anybody_is_asked_or_sent(self):
+        from kit.runtime import adjudication, gate_findings
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name)
+        cfg = dict(machine="m", project="r", witness=str(root / "head"), governorEvidence=str(root / "evidence"))
+        digest = save_bytes(root / "head.pr-evidence", b"delivery gates stayed failed: delivery-check")
+        decision = dict(gate="delivery-check", head=self.HEAD, digest=digest, receipt="e" * 64, exhausted=[],
+                        reason="delivery gates stayed failed: delivery-check", kit="old")
+        store = MemoryStore()
+        store.state.update(project="r", epoch=1, owner=dict(machine="m", terminal="d"), actions={}, stages={},
+                           tasks={"340": dict(stage="adjudicate-delivery-gate", active=None, criteria=["It works."],
+                                              publication=dict(pr=656, head=self.HEAD), gateDecision=decision)})
+        asked = unittest.mock.Mock(side_effect=AssertionError("the Governor is asked on an old measurement"))
+        with unittest.mock.patch.object(gate_findings, "release", return_value="new"), contextlib.redirect_stderr(io.StringIO()) as said:
+            adjudication.adjudicate_gate(cfg, store, deepcopy(store.state), 340, None, asked)
+            task = store.state["tasks"]["340"]
+            self.assertEqual((task["stage"], "gateDecision" in task, task["gateRemeasured"]["kit"]), ("verify-task-completion", False, "new"))
+            self.assertIn("measured again before any decision", said.getvalue())
+            # it fails again under this release: that decision is this release's own and is not measured a third time
+            task.update(stage="adjudicate-delivery-gate", gateDecision=dict(decision, kit="new"))
+            self.assertFalse(gate_findings.measured_before(task, "new"))
+            # a decision recorded before releases were named counts as an earlier one, once for this head and gate
+            task["gateDecision"].pop("kit")
+            self.assertFalse(gate_findings.measured_before(task, "new"))
+            task.pop("gateRemeasured")
+            self.assertTrue(gate_findings.measured_before(task, "new"))
+            self.assertFalse(gate_findings.measured_before(dict(task, gateDecision=dict(decision, reason="stage limit")), "new"))
+
+
 def json_of(packet):
     import json
     return json.loads(packet["evidence"])

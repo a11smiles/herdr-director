@@ -22,9 +22,52 @@ SIZE = 16384
 
 def refused_handoff(state, issue):
     """The open worker turn of this Task whose handoff the process keeps refusing for plan scope, or None."""
+    from .referral import is_path
     return next((row for row in state.get("actions", {}).values()
                  if row.get("issue") == issue and row.get("epoch") == state.get("epoch") and row.get("status") != "settled"
-                 and (row.get("scopeRefusal") or MARK in (row.get("receiptRefusal") or {}).get("reason", ""))), None)
+                 and (row.get("scopeRefusal") or MARK in (row.get("receiptRefusal") or {}).get("reason", ""))
+                 # A refusal an earlier release recorded for a pull request's description names no file: there is
+                 # no scope to decide, and the handoff settles as what it is (referral.note_body).
+                 and any(is_path(name) for name in refused_files(row))), None)
+
+
+def no_file_stop(task):
+    """Whether a published Task is stopped for a plan scope decision about something that is no file: the
+    description of its pull request, which an earlier release took for one."""
+    from .referral import is_path
+    own = task.get("ownerDecision") or {}
+    return bool(task.get("stage") == "owner-decision" and own.get("scopeHandoff") and own.get("scope")
+                and not any(is_path(name) for name in own["scope"]) and (task.get("publication") or {}).get("pr")
+                and not task.get("active") and not own.get("ownerAnswer"))
+
+
+def lift_no_file_stops(cfg, store, snapshot, enabled, *, write=None, out=None):
+    """Return every such Task to its completion check: the published head is measured again, and a line of the
+    description the check still faults goes back to its writer (gate_findings.description_returned). No ruling and
+    no Alert is spent on a scope that holds no file."""
+    from .owner_stop import _write
+    say = out or (lambda text: print(text, file=sys.stderr, flush=True))
+    changed = False
+    for key, task in snapshot.get("tasks", {}).items():
+        if not no_file_stop(task):
+            continue
+        named = list(task["ownerDecision"]["scope"])
+
+        def lift(state, live):
+            if not no_file_stop(live):
+                return
+            own = live.pop("ownerDecision")
+            if live.get("correction"):
+                live.setdefault("resolved", []).append(live["correction"])
+            live.pop("gateCorrection", None)
+            live.update(stage="verify-task-completion", correction=None,
+                        bodyReferred=dict(receipt=own["scopeHandoff"].get("id"), head=live["publication"].get("head"), named=named))
+
+        if (write or _write)(store, snapshot, enabled, key, task, lift):
+            changed = True
+            say(f"Task #{key} is no plan scope decision: {', '.join(named)[:300]} names the description of its pull "
+                "request and no file. Its stop is lifted and the published head is measured again")
+    return changed
 
 
 def carried(state, issue):
@@ -587,6 +630,7 @@ def sweep(cfg, store, snapshot, enabled, *, write=None, clock=time.time, observe
     from .owner_stop import _write
     say = out or (lambda text: print(text, file=sys.stderr, flush=True))
     changed = keep_ended(cfg, store, snapshot, enabled, write=write, out=out)
+    changed = lift_no_file_stops(cfg, store, snapshot if not changed else store.read()[1], enabled, write=write, out=out) or changed
     if changed:
         snapshot = store.read()[1]
     for key, task in snapshot.get("tasks", {}).items():

@@ -35,14 +35,63 @@ def covered(name, scope):
     return any(name == entry or name.startswith(entry.rstrip("/") + "/") for entry in scope)
 
 
+RECORD = re.compile(r"\b(?:PR|pull request)\b[^/]*\b(?:body|description)\b", re.I)
+
+
+def is_path(name):
+    """Whether a name a developer listed can be a file of the repository. A pull request's description, an issue or
+    a line of either ("PR #656 body (Head: line)") is none: no plan scope holds it and no scope decision grants it."""
+    return (isinstance(name, str) and 0 < len(name) <= 300 and not name.startswith(("/", "-")) and ".." not in name.split("/")
+            and "\n" not in name and "#" not in name and ":" not in name and not RECORD.search(name))
+
+
 def clean(names, scope=()):
     """The relative file paths among `names` that the scope does not already cover, in order, bounded."""
     found = []
     for name in names if isinstance(names, list) else []:
-        if (isinstance(name, str) and 0 < len(name) <= 300 and not name.startswith(("/", "-")) and ".." not in name.split("/")
-                and "\n" not in name and name not in found and not covered(name, scope)):
+        if is_path(name) and name not in found and not covered(name, scope):
             found.append(name)
     return found[:MAX_FILES]
+
+
+def names_record(said):
+    """The entries of a referral's file list that name the pull request's description instead of a file."""
+    listed = said.get("files") or said.get("requestedScope") if isinstance(said, dict) else None
+    return [" ".join(name.split())[:200] for name in listed if isinstance(name, str) and RECORD.search(name)][:MAX_FILES] \
+        if isinstance(listed, list) else []
+
+
+def note_body(cfg, store, state, action, request, *, read=None):
+    """Record on a registered Task's development turn that its referral asks for a correction of the published pull
+    request's description and for no file. The description is the handoff's and the process's own record: the turn
+    ends, and the completion check measures the pull request again and returns a faulted line to its writer
+    (workflow.finish_stage, gate_findings.description_returned). Nobody decides a plan scope for it."""
+    from .journal import Conflict
+    task = state.get("tasks", {}).get(str(action.get("issue")))
+    if (not task or action.get("stage") != "development" or request.get("target") != "referred-to-owner"
+            or action.get("status") != "acknowledged" or action.get("repairPr") or action.get("existingPr")
+            or task.get("active") != action.get("id") or not (task.get("publication") or {}).get("pr")
+            or action.get("bodyReferral")):
+        return
+    said = (read or written)(cfg, action["id"])
+    named = names_record(said)
+    if not named or classify(said, (task.get("resources") or {}).get("files") or [])["class"] == "scope":
+        return
+    row = dict(named=named, reason=" ".join(str(said.get("reason") or said.get("finding") or "").split())[:3000])
+    for _ in range(8):
+        tip, live = store.read()
+        turn = live.get("actions", {}).get(action["id"]) or {}
+        if turn.get("status") != "acknowledged":
+            return
+        turn["bodyReferral"] = row
+        # What an earlier release recorded as a plan scope refusal of this handoff named no file.
+        if not [name for name in (turn.get("scopeRefusal") or {}).get("files") or [] if is_path(name)]:
+            turn.pop("scopeRefusal", None)
+        try:
+            store.append(tip, live)
+            return
+        except Conflict:
+            continue
 
 
 def classify(said, scope=()):

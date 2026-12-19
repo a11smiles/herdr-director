@@ -411,5 +411,16 @@ def finish_stage(state,issue,action_id,epoch,outcome):
             task["stage"]="verify-task-completion"
         restore_inherited_stop(state,issue)
         open_dispute(state,issue,action)
+    elif (action["disposition"]=="referred-to-owner" and action.get("bodyReferral") and action["stage"]=="development"
+            and (task.get("publication") or {}).get("pr")):
+        # The developer found the fault in the pull request's description, which no file of its checkout holds. The
+        # completion check measures the published head again; a line it still faults goes back to the architect who
+        # wrote the description (gate_findings.description_returned). No stop, no scope decision.
+        if task.get("correction"):
+            task["resolved"].append(task["correction"])
+        task.pop("gateCorrection",None)
+        task.update(stage="verify-task-completion",correction=None,
+                    bodyReferred=dict(receipt=action_id,head=task["publication"].get("head"),named=action["bodyReferral"].get("named")))
+        restore_inherited_stop(state,issue)
     elif action["disposition"] in ("exhausted","referred-to-owner") and not forward_referral(state,issue,action):
         task["stage"]="owner-decision"
