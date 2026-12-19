@@ -172,15 +172,18 @@ class ReplyTests(ChoiceFixture):
             self.run_handler()
         self.assertFalse(self.reply.exists())
 
-    def test_governor_waits_budget_exhaustion_and_owner_referrals_are_reported_to_the_worker(self):
+    def test_governor_waits_and_budget_exhaustion_are_reported_to_the_worker_and_no_owner_is_asked(self):
         with patch.object(choice, "signed_report", self.signed()):
             with patch.object(choice, "decide_case", return_value=dict(route="await-evidence")):
                 self.run_handler()
             self.assertFalse(self.reply.exists())
-            with patch.object(choice, "decide_case", side_effect=BudgetExhausted("spent")):
+            # A Governor with no turn for the first reading or for the ruling leaves the plan standing: no owner is asked.
+            spent = dict(route="owner", reason="the Governor's own turns for this Task are used up")
+            with patch.object(choice, "decide_case", side_effect=BudgetExhausted("spent")), \
+                    patch.object(choice.choice_ruling, "decide", return_value=spent) as ruling:
                 self.run_handler()
         result = json.loads(self.reply.read_text())
-        self.assertEqual((result["route"], result["receipt"], result["issue"]), ("owner", ACTION, 11))
-        self.assertIn(result["question"], self.store.state["questions"])
+        self.assertEqual((result["route"], result["receipt"], result["issue"]), ("plan-stands", ACTION, 11))
+        self.assertEqual((ruling.call_count, self.store.state.get("questions", {})), (1, {}))
         self.assertEqual(result["action"], "implementation/" + ACTION)
 
