@@ -256,9 +256,12 @@ def carry_history(receipt,previous,inventory,pull,state,issue):
         receipt["ownerTurns"]=previous["ownerTurns"]
     # What the Governor ruled stays with the pull request when it is measured again. Without it the referral a
     # ruling decided parks the head again, and the same case is carried out over and over.
-    for name in ("governorRulings","ruledReferral"):
+    for name in ("governorRulings","ruledReferral","seatYields"):
         if name in previous:
             receipt[name]=previous[name]
+    if previous.get("slotYielded") and previous.get("slotWait")==previous["slotYielded"] and "slotWait" not in receipt:
+        # A seat that yielded stays yielded when the pull request is measured again.
+        receipt.update(slotWait=previous["slotWait"],slotYielded=previous["slotYielded"])
     if previous.get("governorBinding") and previous["governorBinding"].get("head")==receipt.get("head"):
         receipt["governorBinding"]=previous["governorBinding"]
     if previous.get("ownerDecision"):
