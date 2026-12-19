@@ -262,6 +262,8 @@ def release_absent_qa(cfg,store,receipt,pending,awaiting,clock):
         action=state["actions"][receipt]
         action.update(status="settled",disposition="interrupted",settledAt=int(clock()),
                       missingVerdict=dict(terminal=action["terminal"],absent=True,priorStatus=action["status"]))
+        from .workflow import restore_recheck
+        restore_recheck(state,action)
         try:
             store.append(tip,state)
         except Conflict:

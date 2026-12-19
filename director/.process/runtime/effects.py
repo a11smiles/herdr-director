@@ -130,8 +130,8 @@ def send_reserved(store,action_id,epoch,send):
             task=state.get("tasks",{}).get(str(failed["issue"]),{})
             if task.get("active")==action_id:
                 task["active"]=None
-                if failed.get("qaRecheckAuthorization"):
-                    task.setdefault("rechecks",{}).setdefault("qa",failed["qaRecheckAuthorization"])
+                from .workflow import restore_recheck
+                restore_recheck(state,failed)
                 if "dispute" in failed:
                     task["disputedReview"]=failed["dispute"]
                 if "reviewAuthorization" in failed:

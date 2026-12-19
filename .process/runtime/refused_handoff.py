@@ -60,6 +60,8 @@ def end_turn(state, action, now):
     action.update(status="settled", disposition="interrupted", settledAt=now, refusedHandoff=refusal,
                   idleClosed=dict(terminal=action.get("terminal"), reminders=0, at=now, toolOutage=False, refusedHandoff=True))
     task = state["tasks"][str(action["issue"])]
+    from .workflow import restore_recheck
+    restore_recheck(state, action)
     if task.get("active") == action["id"]:
         task["active"] = None
     state.get("reviewAssignments", {}).pop(action["id"], None)
