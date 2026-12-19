@@ -168,6 +168,9 @@ Free text is not a path.
             state["fileWaits"] = {"9": dict(lead="L", role="developer", files=["a.ts", "c.ts"], since=10),
                                   "8": dict(lead="M", role="developer", files=["c.ts"], since=20)}
             self.assertEqual([issue for issue, _ in file_waits(state)], [9, 8])
+            # issue 9 cannot take its files while Task 1 edits a.ts: its place holds nobody back from c.ts meanwhile
+            self.assertEqual(check_files(binding, state, 8, ["c.ts"]), (["c.ts"], []))
+            state["fileWaits"]["9"]["files"] = ["c.ts"]
             # c.ts is free, and issue 8 and a new Task still wait behind issue 9, which asked first
             for issue in (8, 30):
                 with self.assertRaises(FilesHeld) as held:

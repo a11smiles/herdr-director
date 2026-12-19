@@ -467,6 +467,13 @@ def resting(state, issue, now):
     if last.get("kind") == "files":
         # It waits for files: a new lead has nothing to send until a Task that holds them lets go. A refusal that
         # names no Task is not seated for again and again: it rests until the Task's own state changes.
+        wait = state.get("fileWaits", {}).get(str(issue)) or {}
+        if wait.get("files"):
+            # It is not seated to learn that it must still wait: it takes no seat while the files it asked for are
+            # not free for it, whoever the refusal named then.
+            from .admission import files_free
+            if not files_free(state, issue, wait["files"]):
+                return True
         if last.get("blockers"):
             return any(holds_files(state, number) for number in last["blockers"])
         return mark(state, issue) == last.get("mark")
