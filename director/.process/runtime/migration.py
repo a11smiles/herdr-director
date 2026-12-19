@@ -219,7 +219,9 @@ def linked_pull_inventory(binding,issue,*,read=query):
             for pr in page["nodes"]:
                 number,head=pr["number"],pr["headRefOid"]
                 if (type(number)!=int or number<1 or number in pulls or not SHA.fullmatch(head)
-                        or pr["state"] not in {"OPEN","CLOSED","MERGED"} or type(pr["isDraft"])!=bool):
+                        or pr["state"] not in {"OPEN","CLOSED","MERGED"} or type(pr["isDraft"])!=bool
+                        # A branch that is not text would be an error no caller words where it compares the name.
+                        or type(pr["headRefName"])!=str or type(pr["baseRefName"])!=str):
                     raise Refused("ambiguous migration PR inventory")
                 pulls[number]=dict(pr=number,head=head,branch=pr["headRefName"],base=pr["baseRefName"],state=pr["state"],
                                    createdAt=pr.get("createdAt"),

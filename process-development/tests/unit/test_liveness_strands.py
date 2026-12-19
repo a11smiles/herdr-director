@@ -1984,6 +1984,10 @@ def json_of(packet):
         for name, change in shapes.items():
             with self.subTest(name), self.assertRaisesRegex(Refused, r"incomplete migration PR inventory: the host left out \w+Error .*at migration\.py:\d+"):
                 linked_pull_inventory(binding, 7, read=lambda args: answer(**change))
+        # A branch name that is null left the collector's pass as an AttributeError nobody caught.
+        for name in ("headRefName", "baseRefName"):
+            with self.subTest(name), self.assertRaisesRegex(Refused, "ambiguous migration PR inventory"):
+                linked_pull_inventory(binding, 7, read=lambda args: answer(pr=dict(pr, **{name: None})))
 
 
 class SameReferralOfAnUnchangedHeadAgain(ScopeDecisionItsLeadLeftUnmade):
