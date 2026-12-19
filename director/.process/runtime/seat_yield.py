@@ -28,6 +28,9 @@ REST = 300
 # then stays out of the queue while its state is still the same.
 HELD_AFTER = 1800
 HELD_REST = 1800
+# How long an existing pull request that is verified complete keeps its seat: only the hourly delivery review is left,
+# and that review needs no team.
+FINISHED_AFTER = 120
 # Worker stages whose idle turns idle_worker ends: an acknowledged turn of one of them has its own bound.
 ATTENDED = ("plan", "conformance", "qa", "development")
 STAMPS = ("reservedAt", "sendClaimedAt", "acknowledgedAt", "settledAt")
@@ -84,6 +87,41 @@ def turns_out(state, lead):
             if row.get("issue") == lead["issue"] and row.get("epoch") == state.get("epoch") and row.get("id") != lead["id"]
             and row.get("id") not in own and row.get("status") in ("reserved", "launched", "acknowledged")
             and row.get("stage") not in BESIDE_TEAMS and not row.get("receiptRefusal")]
+
+
+def finished(state, issue):
+    """The existing pull request of this issue when its completion is measured complete on its registered head: the
+    tracker says so and only the delivery review is left. None for a registered Task and for any other state."""
+    entry = state.get("migrationInventory", {}).get(str(issue)) or {}
+    check = entry.get("completionCheck") or {}
+    if (str(issue) in state.get("tasks", {}) or not entry.get("pr") or not entry.get("verifyCompletion")
+            or entry.get("ownerDecision") or (check.get("next"), check.get("head")) != ("complete", entry.get("head"))):
+        return None
+    return entry
+
+
+def needs_no_team(state, issue):
+    """Why this existing pull request takes no seat, or None: it is verified complete on its head and waits for its
+    hourly delivery review, or that review approved the head and it waits for the train. A review of this head that
+    did not approve it is a correction, and a correction has a team."""
+    entry = finished(state, issue)
+    if not entry:
+        return None
+    from .issue_team import base_conflict
+    from .review_repair import owed_threads
+    if base_conflict(entry) or owed_threads(state, issue, entry):
+        # A head that no longer merges, or review comments nobody answered, are its developer's to correct.
+        return None
+    reviews = sorted((row for row in state.get("actions", {}).values()
+                      if row.get("issue") == issue and row.get("stage") == "delivery-review" and row.get("status") == "settled"
+                      and row.get("head") == entry["head"] and row.get("assessment")),
+                     key=lambda row: row.get("settledAt") or 0)
+    where = f"PR #{entry['pr']} is verified complete on {str(entry['head'])[:12]}"
+    if not reviews:
+        return where + " and waits for the hourly delivery review, which needs no team"
+    if reviews[-1].get("disposition") == "approved":
+        return where + " and its delivery review approved it: it waits for the train, which needs no team"
+    return None
 
 
 def attended(row):
@@ -146,6 +184,9 @@ def process_wait(channel, state, lead):
                             step=f"its {stage} dispatch waits for files another Task is editing: {refused[:200]}; the "
                                  "release of those files ends the wait")
             return refused and dict(kind="owed", bound=IDLE_AFTER, ends=[], step=f"dispatching {stage} is refused: {refused}")
+        done = needs_no_team(state, issue)
+        if done:
+            return dict(kind="process", bound=FINISHED_AFTER, ends=[], step=done)
         error = " ".join(str(record_of(state, issue).get("publicationError") or "").split())[:200]
         return dict(kind="process", bound=HELD_AFTER, ends=[],
                     step=f"the process is at {stage} and has not moved it{': ' + error if error else ''}")
