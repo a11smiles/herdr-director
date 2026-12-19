@@ -70,6 +70,93 @@ def lift_no_file_stops(cfg, store, snapshot, enabled, *, write=None, out=None):
     return changed
 
 
+NO_FILE = ("a plan scope lists files of the repository, and this names none: {names}. The description of a pull request "
+           "is no file: the process measures it again and returns a faulted line to the architect whose handoff "
+           "wrote it. Nothing is added to the plan")
+
+
+def need_files(names):
+    """Refuse a scope amendment none of whose names can be a path of the repository, whoever decides it."""
+    from .referral import is_path
+    if names and not any(is_path(name) for name in names):
+        raise Refused(NO_FILE.format(names=", ".join(map(str, names))[:300]))
+
+
+def void_amendment(task):
+    """The Task's recorded scope amendment that names no file and has not been withdrawn, or None."""
+    from .referral import is_path
+    return next((row for row in task.get("scopeAmendments", [])
+                 if not row.get("void") and row.get("files") and not any(is_path(name) for name in row["files"])), None)
+
+
+def withdraw(state, key, task, now):
+    """Withdraw a recorded scope amendment that names no file. While its successor is still being drafted or
+    reviewed the decision is taken back whole: the draft or review turn that is out ends uncounted, the plan that
+    was approved stands again with its resources, and a published Task returns to its completion check. Once a
+    successor plan was approved the plan stands, and only its resources lose the names that are no files. Returns
+    what was done, or None."""
+    from .referral import is_path
+    row = void_amendment(task)
+    if not row:
+        return None
+    resources = dict(task.get("resources") or {})
+    resources["files"] = [name for name in resources.get("files") or [] if is_path(name)]
+    decision = (task.get("scopeDecisions") or {}).get(row.get("decision")) or {}
+    drafting = (task.get("stage") == "plan" and not task.get("approvedPlan") and task.get("scopeDecision") == row.get("decision")
+                and decision.get("approved") and not row.get("successor"))
+    row["void"] = dict(at=now, reason="it names no file of the repository")
+    task["resources"] = resources
+    if not drafting:
+        return "its resources lose " + ", ".join(row["files"])[:300] + "; the plan stands"
+    turn = state.get("actions", {}).get(task.get("active")) or {}
+    if turn and turn.get("status") != "settled":
+        # Uncounted, like a turn whose handoff the process kept refusing: the work it was given never existed.
+        turn.update(status="settled", disposition="interrupted", settledAt=now,
+                    idleClosed=dict(terminal=turn.get("terminal"), reminders=0, at=now, toolOutage=False, refusedHandoff=True,
+                                    voidScope=row.get("decision")))
+    task["scopeDecisions"].pop(row["decision"])
+    earlier = [old["decision"] for old in task.get("scopeAmendments", [])
+               if not old.get("void") and old.get("decision") in task["scopeDecisions"]]
+    if earlier:
+        task["scopeDecision"] = earlier[-1]
+    else:
+        task.pop("scopeDecision", None)
+    task.update(approvedPlan=decision["approved"], candidatePlan=decision["approved"], criteria=list(decision["criteria"]),
+                active=None)
+    for name, value in (row.get("kept") or {}).items():
+        task.setdefault(name, value)
+    published = (task.get("publication") or {}).get("pr")
+    gate = task.pop("gateCorrection", None) if published else None
+    if gate and gate.get("digest") and gate["digest"] not in task.setdefault("resolved", []):
+        task["resolved"].append(gate["digest"])
+    task.update(stage="verify-task-completion" if published else "development", correction=None)
+    return ("the plan " + decision["approved"][:12] + " stands as approved"
+            + (", the " + str(turn.get("stage")) + " turn " + turn["id"][:12] + " ends uncounted" if turn else "")
+            + (", and the published head is measured again" if published else ", and the Task is at development"))
+
+
+def withdraw_void(cfg, store, snapshot, enabled, *, write=None, clock=time.time, out=None):
+    """Withdraw every recorded scope amendment that names no file (an earlier release let a lead add the description
+    of a pull request to a plan). One journal write for each Task."""
+    from .owner_stop import _write
+    say = out or (lambda text: print(text, file=sys.stderr, flush=True))
+    changed = False
+    for key, task in snapshot.get("tasks", {}).items():
+        row = void_amendment(task)
+        if not row or key in snapshot.get("landedTasks", {}):
+            continue
+        done, now = [], int(clock())
+
+        def change(state, live, done=done, now=now, key=key):
+            done[:] = [withdraw(state, key, live, now)]
+
+        if (write or _write)(store, snapshot, enabled, key, task, change) and done and done[0]:
+            changed = True
+            say(f"Task #{key} scope decision {str(row.get('decision'))[:12]} withdrawn: {', '.join(row['files'])[:300]} "
+                f"names no file of the repository; {done[0]}")
+    return changed
+
+
 def carried(state, issue):
     """The files this Task's approved development turns changed beyond the plan they worked to. A correction the
     process dispatched for a failed delivery gate may reach such files, and conformance ruled on them: they are on
@@ -188,7 +275,62 @@ def keep_ended(cfg, store, snapshot, enabled, *, write=None, out=None):
                 say(f"Task #{key}: the development turn {turn['id'][:12]} ended without delivering a head and had committed "
                     f"{len(work['commits'])} commit(s) on {work['base'][:12]} ({'; '.join(work['commits'])[:300]}); they are "
                     "kept and given to the next developer that starts on that commit")
+    return keep_repairs(cfg, store, snapshot, enabled, out=out) or changed
+
+
+def repair_unkept(state):
+    """The repair turns of existing pull requests that ended without delivering a head and that nobody has looked
+    at for commits. Such a pull request may have no Task record, so what its turn committed is kept on the turn."""
+    return [row for row in state.get("actions", {}).values()
+            if row.get("stage") == "development" and row.get("repairPr") and row.get("status") == "settled"
+            and row.get("epoch") == state.get("epoch") and not row.get("head") and not row.get("workChecked")
+            and isinstance(row.get("inputHead"), str)]
+
+
+def keep_repairs(cfg, store, snapshot, enabled, *, out=None):
+    """Keep what every such repair turn committed on the head it was given, for the repair developer that follows
+    on that head (repair_carried). The turn is marked as looked at either way, and its tree then goes like any other."""
+    from .dispatch import check_epoch
+    from .journal import Conflict
+    say = out or (lambda text: print(text, file=sys.stderr, flush=True))
+    changed = False
+    for turn in repair_unkept(snapshot):
+        work = keep_work(cfg, snapshot, turn)
+        for _ in range(8):
+            tip, state = store.read()
+            check_epoch(state, snapshot["epoch"])
+            row = state.get("actions", {}).get(turn["id"])
+            if not enabled() or state["owner"] != snapshot["owner"] or row != turn:
+                break
+            row["workChecked"] = True
+            if work:
+                row["keptWork"] = work
+            try:
+                store.append(tip, state)
+            except Conflict:
+                continue
+            changed = True
+            if work:
+                say(f"PR #{turn['repairPr']} of Task #{turn['issue']}: the repair turn {turn['id'][:12]} ended without "
+                    f"delivering a head and had committed {len(work['commits'])} commit(s) on {work['base'][:12]} "
+                    f"({'; '.join(work['commits'])[:300]}); they are kept and given to the next repair developer that "
+                    "starts on that commit")
+            break
     return changed
+
+
+def repair_carried(state, action):
+    """The commits an earlier repair turn of this pull request made on the head this repair turn starts on and never
+    delivered, or None: the newest such turn's."""
+    if not action.get("repairPr") or action.get("stage") != "development" or not action.get("inputHead"):
+        return None
+    for key in reversed(state.get("stages", {}).get(f"{action.get('issue')}/development") or []):
+        row = state.get("actions", {}).get(key) or {}
+        work = row.get("keptWork") or {}
+        if (key != action.get("id") and row.get("repairPr") == action["repairPr"] and work.get("patch")
+                and work.get("base") == action["inputHead"]):
+            return dict(work)
+    return None
 
 
 def carried_work(task, start):
@@ -212,11 +354,30 @@ def work_brief(cfg, action, correction, *, read=None):
     packet = dict(correction) if isinstance(correction, dict) else dict(finding=correction) if correction else {}
     packet["carriedWork"] = dict(base=work["base"], head=work["head"], commits=work["commits"], patch=patch)
     return ("\nThe developer before you made " + str(len(work["commits"])) + " commit(s) on " + work["base"][:12]
-            + " before its turn was ended for a plan scope decision: " + "; ".join(work["commits"]) + ". They are kept as "
+            + (" before its turn ended without delivering them: " if action.get("repairPr")
+               else " before its turn was ended for a plan scope decision: ") + "; ".join(work["commits"]) + ". They are kept as "
             "a patch under carriedWork.patch in /run/process-grant/correction.json. Write that text to a file and apply "
             "it with git am before anything else, so your head carries those commits; what their messages say was "
             "corrected or answered there (review comments included) is done and is not redone. Then continue with "
             "what is still owed."), packet
+
+
+def repair_packet(cfg, state, action, data, *, read=None):
+    """The packet of a repair turn with the commits the repair turn before it made on the same head and never
+    delivered, and what to do with them. Every repair brief tells its developer to read packet.json first."""
+    import json
+    from .authority import canonical
+    kept = repair_carried(state, action)
+    if not kept:
+        return data
+    try:
+        said, packet = work_brief(cfg, dict(action, carriedWork=kept), json.loads(data), read=read)
+    except (ValueError, TypeError):
+        return data
+    if not said:
+        return data
+    packet["carriedWork"]["note"] = said.strip().replace("/run/process-grant/correction.json", "this packet")
+    return canonical(packet)
 
 
 def scope_history(cfg, state, action, *, read=None):
@@ -393,7 +554,8 @@ def grant_handoff(cfg, state, issue, own, statement, source, now, *, text=None, 
     from .referral import CASES
     # The lead's own bound is LIMIT. The Governor decides one case for each set of files, three at most for a Task;
     # the owner's grant is bounded by nothing.
-    if "governor" in who and len([row for row in task.get("scopeAmendments", []) if row.get("governor")]) >= CASES:
+    need_files(own.get("scope"))
+    if "governor" in who and len([row for row in task.get("scopeAmendments", []) if row.get("governor") and not row.get("void")]) >= CASES:
         raise Refused(f"the Governor already widened the plan scope of Task #{issue} {CASES} times")
     if not task.get("approvedPlan") or task.get("approvedPlan") != kept.get("plan"):
         raise Refused("the refused handoff did not work to the Task's approved plan")
@@ -437,6 +599,7 @@ def checked(decision):
     if (set(decision) != {"add", "reason"} or not isinstance(added, list) or not added
             or not all(isinstance(name, str) and name for name in added) or len(set(added)) != len(added)):
         raise Refused("a scope decision names the files to add with --add, or --revert, and its reason")
+    need_files(added)
     return decision
 
 
@@ -450,7 +613,7 @@ def successor_request(state, cfg, issue, handoff, decision, lead, text, *, clock
     if extra:
         raise Refused("only files the refused handoff changed outside the plan can be added: "
                       + ", ".join(extra) + " is not among " + ", ".join(outside))
-    if len(task.get("scopeAmendments", [])) >= LIMIT:
+    if len([row for row in task.get("scopeAmendments", []) if not row.get("void")]) >= LIMIT:
         raise Refused(f"the plan scope of Task #{issue} was already widened {LIMIT} times: have the developer revert the "
                       "files, or report the Task to the Director as a blocker")
     if task.get("approvedPlan") != handoff.get("plan") or task.get("active") != handoff["id"]:
@@ -492,13 +655,14 @@ def amend(channel, state, lead, decision, *, clock=time.time, close=None):
         # What the refused turn had already committed goes to the successor's developer.
         work = keep_work(channel.cfg, live, handoff)
         end_handoff(live, handoff, now)
+        kept = {name: live["tasks"][str(issue)][name] for name in ("started",) if name in live["tasks"][str(issue)]}
         result, _ = broker.decide_successor(live, request)
         task = live["tasks"][str(issue)]
         if work:
             task["carriedWork"] = work
         task.setdefault("scopeAmendments", []).append(
             dict(decision=result["decision"], files=list(decision["add"]), handoff=handoff["id"], head=handoff.get("head"),
-                 lead=lead["id"], at=now))
+                 lead=lead["id"], at=now, **({"kept": kept} if kept else {})))
         try:
             channel.store.append(tip, live)
         except Conflict:
@@ -643,6 +807,7 @@ def widen_successor(state, issue, added, reason, source, now, **who):
     task = successor_task(state, issue)
     if not task:
         raise Refused("no successor plan of this Task waits on a plan scope decision")
+    need_files(added)
     if len([row for row in task.get("scopeAmendments", []) if row.get("successor")]) >= SUCCESSOR_LIMIT:
         raise Refused(f"the scope decision of this successor was already widened {SUCCESSOR_LIMIT} times")
     old = task["scopeDecisions"][task["scopeDecision"]]
@@ -746,6 +911,7 @@ def sweep(cfg, store, snapshot, enabled, *, write=None, clock=time.time, observe
                     f"was reviewed again; the {len(found[2])} turn(s) after the first and their reviews are not counted, and "
                     "no further turn or review is given until the scope is decided")
     changed = lift_no_file_stops(cfg, store, snapshot if not changed else store.read()[1], enabled, write=write, out=out) or changed
+    changed = withdraw_void(cfg, store, snapshot if not changed else store.read()[1], enabled, write=write, clock=clock, out=out) or changed
     if changed:
         snapshot = store.read()[1]
     for key, task in snapshot.get("tasks", {}).items():

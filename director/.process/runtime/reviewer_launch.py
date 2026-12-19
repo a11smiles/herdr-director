@@ -346,6 +346,10 @@ def send_reviewer(cfg,store,enabled,source,head,spec,command,files,action,*,writ
         worker = mount_checkout(worker,cfg["workerImage"],target,writable=writable)
         worker = (issue_grant(cfg,action,worker,base=head,criteria=action["criteria"],lane=action.get("deliveryLane"))
                   if action.get("repairPr") else issue_grant(cfg,action,worker))
+        if action.get("repairPr") and action["stage"]=="development" and "packet.json" in files:
+            # Commits the repair turn before this one made on the same head and never delivered go with the packet.
+            from .scope_amendment import repair_packet
+            files = dict(files,**{"packet.json":repair_packet(cfg,live,action,files["packet.json"])})
         for name,data in files.items():
             file = target.parent/"grant"/name
             file.write_bytes(data)

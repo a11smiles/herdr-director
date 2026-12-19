@@ -1112,6 +1112,45 @@ class CommitsOfATurnThatAlreadyEnded(ScopeDecisionItsLeadLeftUnmade):
                          (True, self.DEV), "nothing was there to keep and what was kept before stays")
         self.assertFalse(keep())
 
+    def test_a_repair_turn_s_commits_are_kept_on_the_turn_and_go_with_the_next_repair_packet_on_that_head(self):
+        """PRs #461 and #432: repair turns of an existing pull request that referred and delivered no head. Such a
+        pull request may have no Task record, so nothing looked at what the turn had committed."""
+        import json
+        from kit.runtime import scope_amendment
+        from kit.runtime.authority import canonical
+        from kit.runtime.worker_receipts import action_area
+        first, second = "6" * 64, "7" * 64
+        checkout = action_area(self.cfg, first) / "checkout"
+        git = lambda *args: subprocess.run(["git", "-C", str(checkout), "-c", "user.name=D", "-c", "user.email=d@example.invalid", *args],
+                                           check=True, capture_output=True, text=True).stdout.strip()
+        checkout.mkdir(parents=True)
+        subprocess.run(["git", "init", "-q", str(checkout)], check=True)
+        git("commit", "--allow-empty", "-qm", "the pull request head")
+        base = git("rev-parse", "HEAD")
+        (checkout / "push.ts").write_text("ordered\n")
+        git("add", "push.ts")
+        git("commit", "-qm", "fix: order the registration")
+        state = self.store.state
+        state["actions"][first] = dict(id=first, issue=451, stage="development", status="settled", epoch=1, repairPr=461,
+                                       disposition="referred-to-owner", inputHead=base, settledAt=self.START)
+        state["stages"]["451/development"] = [first]
+        keep = lambda: scope_amendment.keep_repairs(self.cfg, self.store, self.store.read()[1], lambda: True, out=self.said.append)
+        self.assertTrue(keep())
+        turn = self.store.state["actions"][first]
+        self.assertEqual((turn["workChecked"], turn["keptWork"]["base"], len(turn["keptWork"]["commits"])), (True, base, 1))
+        self.assertIn("PR #461 of Task #451: the repair turn " + first[:12], self.said[-1])
+        self.assertFalse(keep(), "looked at once")
+        packet = canonical(dict(ciFailure="x", files=["push.ts"]))
+        follows = dict(id=second, issue=451, stage="development", status="reserved", epoch=1, repairPr=461, inputHead=base)
+        given = json.loads(scope_amendment.repair_packet(self.cfg, self.store.state, follows, packet))
+        self.assertEqual((given["ciFailure"], given["carriedWork"]["base"]), ("x", base))
+        self.assertIn("fix: order the registration", given["carriedWork"]["patch"])
+        self.assertRegex(given["carriedWork"]["note"], r"before its turn ended without delivering them: \w+ fix: order the registration\..*"
+                                                       r"carriedWork\.patch in this packet.*git am")
+        # a repair that starts on another head, or on another pull request, gets its packet as it was
+        for other in (dict(follows, inputHead="9" * 40), dict(follows, repairPr=462)):
+            self.assertEqual(scope_amendment.repair_packet(self.cfg, self.store.state, other, packet), packet)
+
     def test_a_lead_that_keeps_the_plan_keeps_the_commits_and_the_next_developer_is_told_what_was_refused(self):
         from kit.runtime import scope_amendment
         from kit.runtime.worker_receipts import action_area
@@ -1749,6 +1788,55 @@ class DescriptionLineTheDeliveryCheckFaulted(unittest.TestCase):
         task.update(active=other["id"], approvedPlan=other.get("plan"))
         with self.assertRaisesRegex(Exception, "plan scope: apps/web/lib/x.ts$"):
             referral.lead_decides({}, state, other, request, read=lambda cfg, ident: dict(self.SAID, files=["apps/web/lib/x.ts", "PR #656 body"]))
+
+    def test_a_scope_amendment_that_names_no_file_is_refused_and_one_already_recorded_is_withdrawn(self):
+        """12:18Z: before the fix was installed the lead of #340 ran the command it had been told, the plan scope
+        was widened by "PR #656 body (Head: line)" (decision 50fc11811dbf) and the Task went to plan for a successor."""
+        from kit.runtime import scope_amendment
+        name, plan, draft, decided = self.SAID["files"][0], "4" * 64, "9" * 64, "5" * 64
+        files = ["apps/web/lib/useSave.ts", "packages/domain/src/formSave.ts"]
+        with self.assertRaisesRegex(Exception, "lists files of the repository, and this names none: PR #656 body"):
+            scope_amendment.checked(dict(add=[name], reason="the delivery check reads it"))
+        with self.assertRaisesRegex(Exception, "names none"):
+            scope_amendment.grant_handoff({}, dict(tasks={"340": {}}), 340, dict(scope=[name], scopeHandoff={}), "s", "Governor", 1, governor="c")
+        self.assertEqual(scope_amendment.checked(dict(add=[name, files[0]], reason="r"))["add"], [name, files[0]])
+
+        def task(**more):
+            decision = dict(approved=plan, criteria=["It saves."], reason="r", source="lead", resources=dict(files=sorted([name, *files]), sql=False, heavy=False))
+            return dict(dict(stage="plan", active=draft, candidatePlan=None, criteria=["It saves."], correction=None,
+                             gateCorrection=dict(digest="d" * 64, head=self.HEAD), publication=dict(pr=656, head=self.HEAD),
+                             resources=dict(decision["resources"]), scopeDecision=decided, scopeDecisions={decided: decision}, resolved=[],
+                             scopeAmendments=[dict(decision=decided, files=[name], handoff="8" * 64, lead="1" * 64, at=5,
+                                                   kept=dict(started=dict(branch="issue-340-form-save-hook", plan=plan)))]), **more)
+
+        store = MemoryStore()
+        store.state.update(project="r", epoch=1, owner=dict(machine="m", terminal="d"), landedTasks={}, tasks={"340": task()},
+                           stages={"340/refinement": [draft]},
+                           actions={draft: dict(id=draft, issue=340, stage="refinement", status="acknowledged", epoch=1, terminal="t9")})
+        said = []
+        sweep = lambda: scope_amendment.withdraw_void({}, store, store.read()[1], lambda: True, clock=lambda: 900, out=said.append)
+        self.assertTrue(sweep())
+        live, turn = store.state["tasks"]["340"], store.state["actions"][draft]
+        self.assertEqual((live["stage"], live["approvedPlan"], live["candidatePlan"], live["active"], live["resources"]["files"],
+                          "scopeDecision" in live, live["scopeDecisions"], live.get("gateCorrection"), live["started"]["branch"]),
+                         ("verify-task-completion", plan, plan, None, files, False, {}, None, "issue-340-form-save-hook"))
+        self.assertEqual((live["scopeAmendments"][0]["void"]["at"], turn["status"], turn["disposition"], turn["idleClosed"]["refusedHandoff"]),
+                         (900, "settled", "interrupted", True))
+        self.assertRegex(said[0], r"^Task #340 scope decision 555555555555 withdrawn: PR #656 body \(Head: line\) names no file of the "
+                                  r"repository; the plan 444444444444 stands as approved, the refinement turn 999999999999 ends uncounted")
+        self.assertFalse(sweep(), "withdrawn once")
+        # a successor plan that was approved with the non-file in its resources stands: only that name goes
+        successor = "6" * 64
+        store.state["tasks"]["340"] = task(stage="development", active=None, approvedPlan=successor, candidatePlan=successor)
+        self.assertTrue(sweep())
+        live = store.state["tasks"]["340"]
+        self.assertEqual((live["stage"], live["approvedPlan"], live["resources"]["files"], live["scopeDecision"], bool(live["scopeAmendments"][0]["void"])),
+                         ("development", successor, files, decided, True))
+        self.assertIn("its resources lose PR #656 body (Head: line); the plan stands", said[-1])
+        # an amendment that names a file is nobody's to withdraw
+        store.state["tasks"]["340"] = task()
+        store.state["tasks"]["340"]["scopeAmendments"][0]["files"] = [files[0]]
+        self.assertFalse(sweep())
 
     def test_a_faulted_description_goes_back_to_its_architect_once_and_no_developer_is_sent(self):
         from kit.runtime import gate_findings

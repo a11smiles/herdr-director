@@ -229,7 +229,7 @@ def lead_decides(cfg, state, action, request, *, read=None):
     if (not task or action.get("stage") != "development" or request.get("target") != "referred-to-owner"
             or action.get("status") != "acknowledged" or action.get("repairPr") or action.get("existingPr")
             or action.get("scopeReverts") or task.get("active") != action.get("id")
-            or task.get("approvedPlan") != action.get("plan") or len(task.get("scopeAmendments", [])) >= widened):
+            or task.get("approvedPlan") != action.get("plan") or len([row for row in task.get("scopeAmendments", []) if not row.get("void")]) >= widened):
         return
     said = (read or written)(cfg, action["id"])
     found = classify(said, (task.get("resources") or {}).get("files") or []) if said is not None else None
