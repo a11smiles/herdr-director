@@ -451,6 +451,13 @@ class TaskPublication:
                 moved = (not starting and not dropped and key not in state.get("landedTasks",{})
                          and self._review_base_moved(binding,task,base))
                 returned = returned or moved
+                if (not starting and not dropped and not parked and not returned and key not in state.get("landedTasks",{})
+                        and review_threads.before_security(task) and review_threads.owed_registered(state,key,task)):
+                    # Unresolved comments on the head whose security review is owed: answered first, by its developer.
+                    self._review_comments(_Turn(binding=binding,state=state,key=key,task=task,issue=int(key),
+                                                witness=witness,funcs=funcs,fence=self._fence(state,key,task),
+                                                measured_tip=None))
+                    continue
                 if (not starting and not dropped and not parked and not returned
                         and task["stage"] not in {"publish-task-pr","verify-task-completion"}
                         ) or key in state.get("landedTasks",{}):

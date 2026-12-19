@@ -413,6 +413,18 @@ class ProcessWaitTests(unittest.TestCase):
                 self.assertEqual(seat_yield.give_up(state, state["actions"].setdefault(name, dict(lead, id=name)), words, NOW, kind="process"), "yielded")
             self.assertEqual((task["stage"], len(task["seatYields"]), "ownerDecision" in task), ("verify-task-completion", 2, False))
             self.assertTrue(seat_yield.resting(state, 7, NOW + 10 * seat_yield.HELD_REST))
+            # its hosted checks finished and the check answers with the security review, which only its lead
+            # dispatches: it is queued for a seat at once, and its place says what it waits for now
+            task.update(publication=dict(pr=700, head="5" * 40), completionCheck=dict(next="await-task-checks", head="5" * 40, checks=["verify"]))
+            self.assertTrue(seat_yield.resting(state, 7, NOW + 10), "hosted checks are the process's wait")
+            task["completionCheck"] = dict(next="review-task-security", head="5" * 40, pr=700)
+            self.assertFalse(seat_yield.resting(state, 7, NOW + 10))
+            self.assertEqual(seat_yield.place_note(task), "; PR #700 is published on 555555555555, its hosted checks have finished and its "
+                             "completion owes the security review of that head: its lead dispatches it, so it takes the next free team seat")
+            task.update(active="s1")
+            self.assertTrue(seat_yield.resting(state, 7, NOW + 10), "the review is out: nothing is owed by a lead")
+            for name in ("publication", "completionCheck", "active"):
+                task.pop(name)
             task["stage"] = "complete"
             self.assertTrue(seat_yield.resting(state, 7, NOW + 10), "a finished Task waits for its review without a lead")
             task["stage"] = "development"
