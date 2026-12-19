@@ -8,7 +8,7 @@ from kit.runtime import broker_cli
 
 def services(busy=(), close=lambda: None):
     """A stand-in for the serving services: `busy` names those with a step in flight."""
-    names = ("publications", "adjudicator", "promotions")
+    names = ("publications", "adjudicator", "promotions", "assemblies")
     fake = SimpleNamespace(close=close)
     for name in names:
         future = Mock(done=Mock(return_value=name not in busy))
@@ -22,17 +22,50 @@ class ReleaseRestart(unittest.TestCase):
         broker_cli.restart_on_release(services(), wait=5, out=said.append, leave=left.append)
         self.assertEqual((said, left), ([], []), "the ordinary close ran and the broker exits by itself")
 
-    def test_steps_in_flight_are_named_waited_for_a_bounded_time_and_then_left_to_the_new_broker(self):
+    def test_ordinary_steps_in_flight_are_named_waited_for_a_bounded_time_and_then_left_to_the_new_broker(self):
         hold = threading.Event()
         self.addCleanup(hold.set)
         said, left = [], []
-        broker_cli.restart_on_release(services(busy=("adjudicator", "promotions"), close=hold.wait), wait=0.2,
+        broker_cli.restart_on_release(services(busy=("adjudicator", "scheduled"), close=hold.wait), wait=0.2,
                                       out=said.append, leave=left.append)
-        self.assertEqual(said, [
-            "Restart on the new release waits up to 0 seconds for the steps in flight: adjudicator, promotions",
-            "Restart on the new release goes ahead with adjudicator, promotions still at work: each step is fenced by the "
-            "journal and the new broker takes it up again"])
+        self.assertEqual(said[0], "Restart on the new release waits up to 0 seconds for the steps in flight: adjudicator")
+        self.assertRegex(said[1], r"^Restart on the new release goes ahead after \d+ seconds with adjudicator still at work: each step "
+                                  "is fenced by the journal and the new broker takes it up again$")
         self.assertEqual(left, [broker_cli.RELEASE_RELOAD_EXIT])
+
+    def test_a_train_step_is_never_cut_off_it_is_waited_for_and_named_with_its_step(self):
+        hold = threading.Event()
+        self.addCleanup(hold.set)
+        fake = services(busy=("adjudicator", "promotions"), close=hold.wait)
+        said, left = [], []
+        def finish_train():
+            fake.promotions.future.done.return_value = True
+        timer = threading.Timer(0.6, finish_train)
+        timer.start()
+        self.addCleanup(timer.cancel)
+        broker_cli.restart_on_release(fake, wait=0.2, train_wait=30, steps=lambda: dict(promotions="measure-train-matrix"),
+                                      out=said.append, leave=left.append)
+        self.assertEqual(len(said), 3)
+        self.assertRegex(said[1], r"^Restart on the new release waits for promotions at measure-train-matrix, \d+ seconds so far: "
+                                  "a train or publication step is not cut off")
+        # the train step ended; only then is the ordinary service left behind
+        self.assertIn("with adjudicator still at work", said[2])
+        self.assertEqual(left, [broker_cli.RELEASE_RELOAD_EXIT])
+        # a train step that outlasts its own longest timeout ends the wait, and that is said
+        said.clear(); left.clear()
+        broker_cli.restart_on_release(services(busy=("assemblies",), close=hold.wait), wait=0.1, train_wait=0.3,
+                                      out=said.append, leave=left.append)
+        self.assertIn("waits for assemblies,", said[1])
+        self.assertIn("with assemblies still at work", said[2])
+        self.assertEqual(left, [broker_cli.RELEASE_RELOAD_EXIT])
+
+    def test_the_train_steps_are_read_from_the_journal(self):
+        state = dict(jobs={"a": dict(job="train-build", state="reserved", next="verify-build"),
+                           "b": dict(job="train-promotion", state="reserved", preparation=dict(next="merge-verified-train")),
+                           "c": dict(job="train-build", state="complete", next="x")})
+        store = Mock(read=Mock(return_value=("tip", state)))
+        self.assertEqual(broker_cli.train_steps(store), dict(assemblies="verify-build", promotions="merge-verified-train"))
+        self.assertEqual(broker_cli.train_steps(Mock(read=Mock(side_effect=OSError("gone")))), {})
 
     def test_steps_that_end_within_the_bound_need_no_forced_exit(self):
         said, left = [], []

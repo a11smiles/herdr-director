@@ -818,6 +818,11 @@ class ServeServices:
 
 
 RELOAD_WAIT = 30
+# The services whose steps change a train or a pull request on the host (build, promotion with its matrix, base merge,
+# publication, mark-ready, merge, reconciliation). A restart never cuts one of their steps off: it waits for the step,
+# at most as long as the longest of those steps may run by its own timeout.
+TRAIN_SERVICES = {"assemblies": "train-build", "promotions": "train-promotion", "publications": None}
+TRAIN_WAIT = 7200
 
 
 def in_flight(services):
@@ -830,24 +835,55 @@ def in_flight(services):
     return names
 
 
-def restart_on_release(services, *, wait=RELOAD_WAIT, out=None, leave=os._exit):
-    """Close the services for a restart on a new release without waiting for a long step to end. Every close waits
-    for the step its service has in flight, and a Governor case, a train build or a matrix can take many minutes:
-    the broker would dispatch nothing for that long on every install. The steps in flight are named, waited for a
-    bounded time, and then left: each is fenced by the journal and the locks its children hold, and the new broker
-    takes it up again as it does after any stop."""
+def train_steps(store):
+    """{service: the step its open job is at} for the train services, read from the journal; best effort."""
+    try:
+        _, state = store.read()
+        jobs = [job for job in (state or {}).get("jobs", {}).values() if job.get("state") != "complete"]
+    except Exception:
+        return {}
+    found = {}
+    for name, kind in TRAIN_SERVICES.items():
+        step = next((job.get("next") or (job.get("preparation") or {}).get("next") for job in jobs if job.get("job") == kind), None)
+        if step:
+            found[name] = step
+    return found
+
+
+def restart_on_release(services, *, wait=RELOAD_WAIT, train_wait=TRAIN_WAIT, steps=None, out=None, leave=os._exit,
+                       clock=time.monotonic):
+    """Close the services for a restart on a new release. Every close waits for the step its service has in flight,
+    and a Governor case or a review can take many minutes: the broker would dispatch nothing for that long on every
+    install. The steps in flight are named and waited for `wait` seconds. After that the ordinary services are left:
+    their steps are fenced by the journal and the new broker takes them up again. A train service is never left in
+    the middle of a step: its step is waited for, said once with its name and how long it has run, for at most
+    `train_wait` seconds."""
     say = out or (lambda text: print(text, file=sys.stderr, flush=True))
+    began = clock()
     busy = in_flight(services)
     if busy:
         say(f"Restart on the new release waits up to {int(wait)} seconds for the steps in flight: {', '.join(busy)}")
     closing = threading.Thread(target=services.close, name="release-close", daemon=True)
     closing.start()
     closing.join(wait)
-    if closing.is_alive():
-        still = in_flight(services) or busy
-        say(f"Restart on the new release goes ahead with {', '.join(still)} still at work: each step is fenced by the "
-            "journal and the new broker takes it up again")
-        leave(RELEASE_RELOAD_EXIT)
+    if not closing.is_alive():
+        return
+    still = in_flight(services) or busy
+    trains = [name for name in still if name in TRAIN_SERVICES]
+    if trains:
+        at = (steps() if steps else {}) or {}
+        named = ", ".join(f"{name} at {at[name]}" if at.get(name) else name for name in trains)
+        say(f"Restart on the new release waits for {named}, {int(clock()-began)} seconds so far: a train or publication "
+            f"step is not cut off. It is waited for at most {int(train_wait)//60} minutes, the longest such a step may run")
+        deadline = began + train_wait
+        while closing.is_alive() and clock() < deadline and any(name in TRAIN_SERVICES for name in in_flight(services)):
+            closing.join(min(1, max(0.01, deadline - clock())))
+        if not closing.is_alive():
+            return
+        still = in_flight(services) or [name for name in still if name not in TRAIN_SERVICES]
+    say(f"Restart on the new release goes ahead after {int(clock()-began)} seconds with {', '.join(still) or 'a service'} still "
+        "at work: each step is fenced by the journal and the new broker takes it up again")
+    leave(RELEASE_RELOAD_EXIT)
 
 
 def _serve(rt, args):
@@ -865,7 +901,7 @@ def _serve(rt, args):
             if stop.code != RELEASE_RELOAD_EXIT:
                 services.close()
                 raise
-            restart_on_release(services)
+            restart_on_release(services,steps=lambda:train_steps(rt.store))
             raise
         except BaseException:
             services.close()
