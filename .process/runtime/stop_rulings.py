@@ -20,6 +20,7 @@ from .plans import save_bytes
 
 STOP="stop"
 RESUME_TURNS,DISMISS,PRODUCT,HOLD="resume-with-turns","dismiss-as-debt","ask-product-question","hold-for-process-repair"
+GRANT_SCOPE="grant-plan-scope"
 STAGES=("refinement","plan","development","conformance","qa","security","completion","delivery-review")
 WORDS=("referral.json","dispute.md")
 QUESTION=("Work on this %s stopped: %s. Nobody is asked to resume it; choose how it goes on. "
@@ -40,7 +41,7 @@ def rows(record):
 def spent(record,stop):
     """Whether the bound on rulings for this stop (`stop/task/<receipt>/` or `stop/pr/<pr>-<head>/`) is reached."""
     done=[row for row in rows(record) if str(row.get("case","")).startswith(stop)]
-    return len([row for row in done if row.get("choice") in (RESUME_TURNS,DISMISS,PRODUCT)])>=RULINGS or len(done)>=CASES
+    return len([row for row in done if row.get("choice") in (RESUME_TURNS,GRANT_SCOPE,DISMISS,PRODUCT)])>=RULINGS or len(done)>=CASES
 
 
 def asks_owner(own):
@@ -248,6 +249,13 @@ def case(cfg,state,issue,record,own,*,entry=False,words=worker_words,load=None,t
         facts["referredComment"]=dict(path=referred[1].get("path"),line=referred[1].get("line"),
                                       comment=short(referred[1].get("body") or referred[2].get("comment"),3000),
                                       developerReason=short(referred[2].get("reason"),3000))
+    if own.get("scope") and not entry:
+        # The stop is a successor plan that needs files beyond its scope decision: the Governor can grant them.
+        options.insert(0,GRANT_SCOPE)
+        facts["scopeRequest"]=dict(files=own["scope"])
+        facts["question"]+=(" "+GRANT_SCOPE+": the written criteria cannot be met without the files in scopeRequest; they "
+                            "are added to the plan scope decision and the Task resumes; closure states why the criteria "
+                            "need them.")
     if entry:
         facts["pullRequest"]=dict(number=own["pr"],head=own["head"],
                                   openComments=[{key:row.get(key) for key in ("path","line","author")}
@@ -298,7 +306,16 @@ def apply_task(cfg,store,epoch,issue,packet,result,now,*,parent=None):
         if row.get("choice")==PRODUCT and parent is None:
             row=dict(stage=STOP,case=packet["action"],at=now,reason="the Task's parent could not be read to file the product Question")
         task.setdefault("governorRulings",[]).append(row)
-        if row.get("choice")==RESUME_TURNS:
+        if row.get("choice")==GRANT_SCOPE:
+            from .scope_amendment import widen_successor
+            task.update(stage=own.get("resume","plan"))
+            try:
+                widen_successor(state,issue,own["scope"],row["statement"],f"Governor ruling {row['case']}",now,governor=row["case"])
+            except Refused as error:
+                row=dict(stage=STOP,case=packet["action"],at=now,reason=f"the scope could not be granted: {error}")
+                task["governorRulings"][-1]=row
+            task.update(stage="owner-decision")
+        if row.get("choice") in (RESUME_TURNS,GRANT_SCOPE):
             stage=own.get("resume",own["stage"])
             resume(state,issue,task,grant=GRANT)
             # A ruling is no owner's answer: the Task joins the slot queue in the order of its wait.

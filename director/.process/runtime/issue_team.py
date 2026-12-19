@@ -571,6 +571,20 @@ def refused_receipt_step(action):
             "cannot be corrected, do nothing more: the process stops this turn for a ruling and frees the seat")
 
 
+def owed_step_of(cfg,state,own):
+    """The step of a lead whose own assignment is open in its session. A draft refused for files beyond the recorded
+    scope decision names the command that admits them: the lead decides that, nobody else is asked."""
+    text=(f"your {own['stage']} assignment {own['id'][:12]} is ready in this session: read "
+          f"{stage_packet(own['id'])['instructions']}, carry it out and settle it")
+    from .scope_amendment import command,draft_gap
+    files=draft_gap(cfg,state,own)
+    if files:
+        text+=(f". Its settle was refused because the draft adds {', '.join(files)} to the recorded scope decision. You "
+               f"are the scope authority for this: if the criteria need them, run {command(own['issue'],files)} now and "
+               "settle the draft again; the review count is kept")
+    return text
+
+
 def owed_step(channel,state,lead):
     """The step this lead owes its Task, in words, or None while a worker or the process holds the next move."""
     issue=lead["issue"]
@@ -579,8 +593,7 @@ def owed_step(channel,state,lead):
           and row.get("stage") not in ("issue-team","backlog-filing")]
     own=[row for row in rows if row.get("architectRequest",{}).get("selfStage") and row.get("terminal")==lead["terminal"]]
     if own:
-        return (f"your {own[0]['stage']} assignment {own[0]['id'][:12]} is ready in this session: read "
-                f"{stage_packet(own[0]['id'])['instructions']}, carry it out and settle it")
+        return owed_step_of(channel.cfg,state,own[0])
     refused=next((row for row in rows if row.get("receiptRefusal")),None)
     if refused:
         return refused_receipt_step(refused)

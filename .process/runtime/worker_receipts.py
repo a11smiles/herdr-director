@@ -378,7 +378,8 @@ def assess_refinement(env):
     if task.get("scopeDecision"):
         approved=task["scopeDecisions"][task["scopeDecision"]]["resources"]
         if paths!=approved["files"] or (resources is not None and resources!=approved):
-            raise Refused("successor resources differ from the recorded scope decision")
+            from .scope_amendment import draft_refusal
+            raise Refused(draft_refusal(action["issue"],sorted(set(paths)-set(approved["files"]))))
     result=dict(plan=sha,resources=resources)
     probes=probe_contracts(data["text"],task["criteria"],task.get("probeContracts",()))
     if probes or "probeContracts" in task:

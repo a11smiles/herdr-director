@@ -194,9 +194,174 @@ def revert(channel, state, lead, decision, *, send=None, clock=time.time):
     raise Conflict("plan scope decision changed")
 
 
+DRAFT_MARK = "successor resources differ from the recorded scope decision"
+SUCCESSOR_LIMIT = 2
+GRACE = 600
+
+
+def successor_task(state, issue):
+    """The Task while the successor plan of its recorded scope decision is still being drafted and reviewed."""
+    task = state.get("tasks", {}).get(str(issue)) or {}
+    if (task.get("stage") != "plan" or task.get("approvedPlan") or str(issue) in state.get("landedTasks", {})
+            or task.get("scopeDecision") not in task.get("scopeDecisions", {})):
+        return None
+    return task
+
+
+def command(issue, files):
+    return (f"process-director amend-plan-scope {issue} " + " ".join("--add " + name for name in files)
+            + ' --reason "<why the criteria need them>"')
+
+
+def draft_refusal(issue, extra):
+    """The refusal of a successor draft whose Scope differs from the decision, with the command that admits it."""
+    if not extra:
+        return DRAFT_MARK + ": the draft's Scope must list exactly the files of the decision"
+    return (DRAFT_MARK + ": the draft adds " + ", ".join(extra) + ". If the criteria need them, run "
+            + command(issue, extra) + " and settle this draft again. That widens the recorded decision for this "
+            "successor and keeps its review count; you decide it, not the Director. Otherwise keep the Scope to the "
+            "recorded files")
+
+
+def draft_gap(cfg, state, action):
+    """The files the refused draft of this refinement turn lists beyond the recorded decision, read from the
+    settlement the process handed back; empty when no draft was refused for scope or it no longer differs."""
+    from .plans import extract_scope
+    from .worker_receipts import action_area
+    task = successor_task(state, action.get("issue"))
+    if not task or action.get("stage") != "refinement" or action.get("status") == "settled":
+        return []
+    try:
+        area = action_area(cfg, action["id"])
+        refused = json.loads((area / "grant/settle-refused.json").read_bytes())
+        if DRAFT_MARK not in str(refused.get("reason")) or refused.get("receipt") != action["id"]:
+            return []
+        raw = (area / "outbox" / (str(refused["assessment"]) + ".assessment")).read_bytes()[:1 << 20]
+        paths = extract_scope(json.loads(raw)["text"], task["criteria"])
+    except (OSError, ValueError, KeyError, TypeError, Refused):
+        return []
+    decided = task["scopeDecisions"][task["scopeDecision"]]["resources"]["files"]
+    return sorted(set(paths) - set(decided))
+
+
+def widen_successor(state, issue, added, reason, source, now, **who):
+    """Replace the recorded decision of this successor by one that also admits `added`. The plan, its open turn and
+    its review history stay as they are: the review count does not start again."""
+    from .admission import resource_scope
+    from .authority import canonical
+    task = successor_task(state, issue)
+    if not task:
+        raise Refused("no successor plan of this Task waits on a plan scope decision")
+    if len([row for row in task.get("scopeAmendments", []) if row.get("successor")]) >= SUCCESSOR_LIMIT:
+        raise Refused(f"the scope decision of this successor was already widened {SUCCESSOR_LIMIT} times")
+    old = task["scopeDecisions"][task["scopeDecision"]]
+    files = sorted({*old["resources"]["files"], *added})
+    if files == old["resources"]["files"]:
+        raise Refused("these files are already in the recorded scope decision")
+    decision = dict(old, resources=resource_scope(dict(old["resources"], files=files)), source=source,
+                    reason=old["reason"] + " | Widened while the successor was drafted: " + " ".join(reason.split()))
+    identity = hashlib.sha256(canonical(decision)).hexdigest()
+    task["scopeDecisions"][identity] = decision
+    task.setdefault("scopeAmendments", []).append(
+        dict(decision=identity, files=list(added), successor=True, replaces=task["scopeDecision"], at=now, **who))
+    task.update(scopeDecision=identity, resources=decision["resources"], recheckClaims=True)
+    return identity
+
+
+def amend_successor(channel, state, lead, decision, *, clock=time.time):
+    """Record the lead's decision to widen the scope of a successor it is still drafting."""
+    from .journal import Conflict
+    issue = lead["issue"]
+    for _ in range(8):
+        tip, live = channel.store.read()
+        if live.get("issueTeams", {}).get(str(issue)) != lead["id"]:
+            raise Refused("only the current issue architect can decide the plan scope")
+        identity = widen_successor(live, issue, decision["add"], decision["reason"], f"lead {lead['id'][:12]} of Task #{issue}, "
+                                   "while drafting the successor", int(clock()), lead=lead["id"])
+        try:
+            channel.store.append(tip, live)
+        except Conflict:
+            continue
+        files = live["tasks"][str(issue)]["scopeDecisions"][identity]["resources"]["files"]
+        print(f"Task #{issue} successor scope widened by its lead: {', '.join(decision['add'])} (decision {identity[:12]} "
+              "replaces the recorded one); the review count is unchanged", file=sys.stderr, flush=True)
+        return dict(next="settle-successor-draft", issue=issue, decision=identity, files=files,
+                    reason="The scope decision of this successor now lists these files. Settle your draft again with a "
+                           "Scope section that lists exactly them, then dispatch its plan review.")
+    raise Conflict("plan scope decision changed")
+
+
+def unanswered_draft(cfg, state, lead, now, *, step=None):
+    """The open refinement turn of this lead whose draft was refused for scope and that the lead, told the command
+    once, left for a grace period: (turn, files), or None."""
+    from .issue_team import owed_step_of
+    issue = lead["issue"]
+    turn = state["actions"].get((state.get("tasks", {}).get(str(issue)) or {}).get("active")) or {}
+    files = draft_gap(cfg, state, turn) if turn.get("architectRequest", {}).get("selfStage") else []
+    record = lead.get("idleReminders") or {}
+    if not files or lead.get("status") != "acknowledged":
+        return None
+    key = hashlib.sha256((step or owed_step_of)(cfg, state, turn).encode()).hexdigest()[:16]
+    if record.get("step") != key or record.get("count", 0) < 1 or now - record.get("at", 0) < GRACE:
+        return None
+    return turn, files
+
+
+def park_draft(state, lead, turn, files, now):
+    """Stop the Task for a Governor ruling that can grant the scope, and release the team."""
+    from .stop_rulings import task_stop
+    issue = lead["issue"]
+    task = state["tasks"][str(issue)]
+    reason = (f"the successor plan needs {', '.join(files)} beyond its recorded scope decision; its lead was told the "
+              "command that admits them and did not decide")
+    turn.update(status="settled", disposition="interrupted", settledAt=now,
+                idleClosed=dict(terminal=turn.get("terminal"), reminders=0, at=now, toolOutage=False, refusedHandoff=True))
+    own = dict(task_stop(state, issue, task, dict(stage="refinement", resume="plan", receipt=turn["id"], reason=reason), now),
+               noticed=True, scope=list(files))
+    if own.get("defect"):
+        own.pop("noticed")
+    task.update(stage="owner-decision", ownerDecision=own, active=None)
+    state["actions"][lead["id"]].update(status="settled", disposition="owner-decision")
+
+
+def sweep(cfg, store, snapshot, enabled, *, write=None, clock=time.time, observe=None, out=None):
+    """Stop every Task whose lead leaves a scope refusal of its successor draft undecided."""
+    from .herdr import launch_info, worker_launch_parent
+    from .idle_worker import idle_since
+    from .owner_stop import _write
+    changed = False
+    for key, task in snapshot.get("tasks", {}).items():
+        lead = snapshot["actions"].get(snapshot.get("issueTeams", {}).get(key)) or {}
+        now = int(clock())
+        try:
+            found = successor_task(snapshot, int(key)) and lead and unanswered_draft(cfg, snapshot, lead, now)
+            if not found:
+                continue
+            info = (observe or launch_info)(lead["id"], worker_launch_parent(snapshot, lead["id"]), cfg["worktree"])
+        except (OSError, KeyError, ValueError, TypeError, RuntimeError):
+            continue
+        if idle_since(lead, info) is None:
+            continue
+        turn, files = found
+
+        def change(state, live, lead=lead, turn=turn, files=files, now=now):
+            row = state["actions"][turn["id"]]
+            if row.get("status") != "settled" and live.get("active") == turn["id"]:
+                park_draft(state, state["actions"][lead["id"]], row, files, now)
+
+        if (write or _write)(store, snapshot, enabled, key, task, change):
+            changed = True
+            (out or (lambda text: print(text, file=sys.stderr, flush=True)))(
+                f"Task #{key} stopped for a Governor ruling: its successor plan needs {', '.join(files)} beyond the "
+                "recorded scope decision and its lead did not decide; the Governor can grant the scope; its seat is free")
+    return changed
+
+
 def decide(channel, area, state, lead, packet):
     """Serve the lead's amend-plan-scope request."""
     decision = read_decision(area, packet["id"])
+    if not decision.get("revert") and not refused_handoff(state, lead["issue"]) and successor_task(state, lead["issue"]):
+        return amend_successor(channel, state, lead, decision)
     if decision.get("revert"):
         return revert(channel, state, lead, decision)
     return amend(channel, state, lead, decision)
