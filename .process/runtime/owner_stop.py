@@ -86,6 +86,12 @@ def describe(state,issue,task,last,now):
         if gate.get("ownerAnswer"):
             return dict(stage="completion",resume="completion",receipt=gate.get("digest") or receipt,
                         reason="you kept the delivery hold",ask=False,gate=True,at=now)
+        held=str(gate.get("held") or gate.get("reason"))
+        from .adjudication import GATE_HELD
+        if held.startswith(GATE_HELD[2]):
+            # The Governor already ruled on this gate and kept the hold: it is not asked the same thing again.
+            return dict(stage="completion",resume="completion",receipt=gate.get("digest") or receipt,ask=False,gate=True,at=now,
+                        process=True,reason="the Governor kept the delivery hold and nobody else is asked: "+held)
         # A gate the process holds with no route left is the Governor's to rule on (stop_rulings): a ruling that
         # resumes it gives the spent stages turns and has the gates measured again.
         return dict(stage="completion",resume="verify-task-completion",receipt=gate.get("digest") or receipt,ask=True,at=now,

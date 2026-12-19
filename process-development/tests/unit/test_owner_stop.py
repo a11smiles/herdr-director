@@ -322,6 +322,9 @@ class ParkTests(unittest.TestCase):
             ("a delivery gate the process holds is the Governor's to rule on, and a resumption measures the gates again",
              dict(gateDecision=dict(digest="g" * 64, reason="stage limit")),
              row("qa"), ("completion", "verify-task-completion", True, "its delivery gate is held and the process has no route left: stage limit")),
+            ("a hold the Governor already kept is not put to the Governor again",
+             dict(gateDecision=dict(digest="g" * 64, reason="outside scope", held="The Governor kept the delivery hold: Hold it")),
+             row("qa"), ("completion", "completion", False, "the Governor kept the delivery hold and nobody else is asked")),
             ("a hold the owner chose asks nothing more", dict(gateDecision=dict(digest="g" * 64, ownerAnswer="x")), row("qa"),
              ("completion", "completion", False, "you kept the delivery hold")),
         )

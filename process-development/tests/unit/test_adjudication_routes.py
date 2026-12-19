@@ -96,7 +96,8 @@ class GateAdjudicationTests(GateFixture):
                     repair.assert_called_once()
                 if stage == "owner-decision":
                     self.assertTrue(task["gateDecision"]["held"])
-                    self.assertIn("This is a defect in the process", said.call_args.args[0])
+                    self.assertIn("That is the Governor's ruling: nobody else is asked" if "Governor kept" in task["gateDecision"]["held"]
+                                  else "It is stopped for a Governor ruling", said.call_args.args[0])
                     self.assertTrue(alerts.gate_question_stale(self.store.state, dict(issue=1),
                                                                dict(action="delivery-gate/" + self.digest)))
                 if ruling and ruling.get("reason") == "governor invocation failed":

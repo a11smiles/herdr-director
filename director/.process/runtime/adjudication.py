@@ -202,8 +202,10 @@ def adjudicate_gate(cfg,store,state,issue,authority,evaluate,*,repair=repair_pub
             current["stage"]="owner-decision"
             # What an earlier release told about this stop asked for a decision: it is described anew.
             current.pop("ownerDecision",None)
+            kept=str(current["gateDecision"]["held"]).startswith(GATE_HELD[2])
             print(f"Task #{issue} has no route left at its delivery gate: {current['gateDecision']['held']}. "
-                  "It is stopped for a Governor ruling",file=sys.stderr,flush=True)
+                  +("That is the Governor's ruling: nobody else is asked" if kept else "It is stopped for a Governor ruling"),
+                  file=sys.stderr,flush=True)
         try:
             store.append(tip,fresh)
             return
