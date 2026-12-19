@@ -103,7 +103,7 @@ class OrdinaryMetadataWorkflowTests(unittest.TestCase):
         self.assertLessEqual(len(rendered.encode()), 60200)
         self.assertIn("[report truncated]", rendered)
 
-    def test_signed_review_requires_a_current_base_in_both_action_and_receipt(self):
+    def test_signed_review_stands_on_a_moved_base_when_action_and_receipt_record_the_same_one(self):
         script = Path(project_validator_files.__code__.co_filename).resolve().parents[1] / "scripts/pr-metadata.py"
         check = runpy.run_path(str(script))["recorded_security_review"]
         head, base = "a" * 40, "b" * 40
@@ -117,8 +117,16 @@ class OrdinaryMetadataWorkflowTests(unittest.TestCase):
         self.assertFalse(accepts())
         action["reviewBase"] = receipt["base"] = base
         self.assertTrue(accepts())
+        # the default branch moved: the pass stands for the head it reviewed
         pull["baseRef"]["target"]["oid"] = "c" * 40
+        self.assertTrue(accepts())
+        pull["baseRef"]["target"]["oid"] = base
+        # a head that changed is another head: its review is owed again
+        self.assertFalse(check(state, pull, "d" * 40, {"databaseId": 3}, marker))
+        # a receipt and its action that disagree about the base they were made on count for nothing
+        receipt["base"] = "c" * 40
         self.assertFalse(accepts())
+        receipt["base"] = base
         # an existing PR the process adopted keeps its receipt on its inventory entry
         pull["baseRef"]["target"]["oid"] = base
         state = {"actions": {"a": action}, "migrationInventory": {"412": {"securityReview": receipt}}}

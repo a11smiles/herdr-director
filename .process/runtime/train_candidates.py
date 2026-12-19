@@ -108,8 +108,8 @@ OWED_SAID = {}
 
 def security_owed(binding,rows,*,run=None,checkout=None):
     """{pull request: reason} for each candidate whose block does not validate on the default branch's head: its risk
-    level needs a security review made on that base, or the block is out of compliance in any other way the
-    validator words (no block, a field that says unknown, lines nobody is named for). A train merges nothing out
+    level needs a security review (a pass stands for its head, whatever the default branch is), or the block is out
+    of compliance in any other way the validator words (no block, a field that says unknown, lines nobody is named for). A train merges nothing out
     of compliance, and its hosted validation would refuse it. The security review is named first when it is owed. A
     validator that cannot be read finds nothing wrong."""
     import subprocess
@@ -209,12 +209,12 @@ def train_inventory(binding,ready,*,read=query,comments=open_comments,metadata=s
         from .metadata_assessment import SECURITY_OWED
         owes = SECURITY_OWED in reason
         excluded.extend(dict(issue=issue,pr=number,head=row["head"],detail=reason,
-                             reason="security-review-not-on-base" if owes else "metadata-out-of-compliance")
+                             reason="security-review-owed" if owes else "metadata-out-of-compliance")
                         for issue in row["issues"])
         if OWED_SAID.get(number)!=(row["head"],reason):
             OWED_SAID[number] = (row["head"],reason)
             print(f"PR #{number} is held out of the train at {row['head'][:12]}: {reason}; "
-                  +("its security review is made again on the default branch's head" if owes else
+                  +("its security review is owed on this head" if owes else
                     "its metadata is out of compliance. The process fills the block from the journal, and what it "
                     "cannot compute goes back to the stage that owns the field"),file=sys.stderr,flush=True)
     # An adopted pull request whose security review the hosted validator on the default branch cannot find would

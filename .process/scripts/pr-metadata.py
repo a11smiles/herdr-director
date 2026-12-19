@@ -69,7 +69,8 @@ pr-metadata <pr>:
   head with a
   `<!-- security-review: {"level": "intermediate", "assessor": "codex:<security.intermediateModel>", ...} -->`
   marker is the security entry "Intermediate security review" (verdict pass passed, fail failed, none not run); a
-  configured assessor's marker must match the broker's signed review ID, head, assessor and verdict.
+  configured assessor's marker must match the broker's signed review ID, head, assessor and verdict. The pass
+  stands for the head it reviewed, whatever the default branch is now; only a new head needs a new review.
   securityReview is
   completed when a security entry passed or an authorized human approved the current head while the PR carries
   the `security-reviewed` label. Set prMetadata.securityApprovers to the permitted GitHub logins. It defaults
@@ -163,6 +164,8 @@ BLAME_HEADER = re.compile(r"([0-9a-f]{40}) [0-9]+ [0-9]+(?: [0-9]+)?")
 HUNK = re.compile(r"@@ -[0-9]+(?:,([0-9]+))? \+([0-9]+)(?:,([0-9]+))? @@")
 TRAIN_LINE = re.compile(r"[ \t]*[-*][ \t]+#([1-9][0-9]*)[ \t]+—[ \t]+`?([0-9a-f]{7,40})`?")
 REVIEW_MARKER = re.compile(r"<!-- security-review: (\{.*?\}) -->")
+# What the kit reads in this file to know a hosted copy counts a recorded pass for a head whatever the default branch is.
+SECURITY_STANDS_FOR_HEAD = True
 HUMAN = re.compile(r"human:@[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?")
 NOTES = ("refs/notes/agent", "refs/notes/agent-remote")
 REMOTE_NOTES = ("refs/notes/agent-remote",)
@@ -1252,9 +1255,11 @@ def recorded_security_review(state, pr, head, review, marker, read_task=None):
                 or receipt.get("assessor") != marker.get("assessor")):
             continue
         action = state["actions"].get(receipt.get("action")) or {}
-        live_base = ((pr.get("baseRef") or {}).get("target") or {}).get("oid")
-        if (not isinstance(live_base, str) or not re.fullmatch("[0-9a-f]{40}", live_base)
-                or action.get("reviewBase") != live_base or receipt.get("base") != live_base
+        # A pass stands for the head it reviewed whatever the default branch is now: the base it was made on is
+        # recorded by the receipt and its action alike, and is not compared with the live one. A new head carries no
+        # receipt, so it is reviewed again.
+        made = action.get("reviewBase")
+        if (not isinstance(made, str) or not re.fullmatch("[0-9a-f]{40}", made) or receipt.get("base") != made
                 or action.get("issue") != receipt.get("issue")):
             continue
         if action.get("slot","").startswith("task-pr-security/") or "reviewScope" in action:

@@ -284,7 +284,10 @@ def complete_task(binding,state,issue,storage,qa_storage,fence,*,inspect=inspect
                 return dict(next="await-task-checks",checks=["pr-metadata"],head=head,metadataRun=retry)
         review = initial["evidence"]["risk"]["intermediate"]
         recorded = task.get("securityReview") or {}
-        current_review = recorded.get("head")==head and bool(recorded.get("base")) and recorded["base"]==pull.get("baseOid")
+        # A recorded pass stands for the head it reviewed, whatever the default branch is now. A recorded failure is
+        # counted as it always was: on the base it was made on.
+        current_review = recorded.get("head")==head and (recorded.get("verdict")=="pass"
+                or bool(recorded.get("base")) and recorded["base"]==pull.get("baseOid"))
         if current_review and recorded.get("verdict")=="fail":
             return dict(next="resolve-task-gates",head=head,failed=["security"],review=recorded["review"])
         needs_review=review["verdict"]!="not required"

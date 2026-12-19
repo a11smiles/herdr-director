@@ -134,7 +134,8 @@ by judgment. A domain no rule catches is fixed by adding a path rule (or a strea
 - `completed`: on the head SHA, a dedicated security pass ran and passed (code scanning, secret scanning,
   dependency review or an agent security review count), or a person approved the PR while it carries the
   `security-reviewed` label.
-- `not-performed`: neither happened. A pass on an earlier head doesn't carry over.
+- `not-performed`: neither happened. A pass on an earlier head doesn't carry over; a pass on the head stands
+  whatever the default branch is now, so a merge that moves the default branch doesn't ask for it again.
 - `unknown`: it can't be determined.
 - Passing tests never count as a security review.
 - Policy: a PR with a High lane, or with a risk level at or above `security.recordAtLevel`,

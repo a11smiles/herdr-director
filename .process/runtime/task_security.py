@@ -49,12 +49,13 @@ def assigned(state,slot,head,base):
             if row.get("head")==head and row.get("reviewBase")==base and row.get("disposition")!="not-delivered"]
 
 
-def passed_before(state,slot,head,base):
-    """The approved security review of this head on an earlier base, when the default branch is all that moved since."""
+def standing(state,slot,head):
+    """The newest approved security review of this head, whatever base it was made on: a pass stands for the head it
+    reviewed while the head is unchanged, and the default branch moving does not ask for it again."""
     rows=[row for row in (state["actions"][key] for key in state.get("stages",{}).get(f"{slot}/security",[]))
           if row.get("head")==head and row.get("status")=="settled" and row.get("disposition")=="approved"
-          and row.get("reviewBase") and row["reviewBase"]!=base]
-    return dict(review=rows[-1]["id"],base=rows[-1]["reviewBase"]) if rows else None
+          and row.get("assessment")]
+    return rows[-1] if rows else None
 
 
 def admit_security(state,issue,stage,cause,epoch,*,packet,evidence):
@@ -67,8 +68,7 @@ def admit_security(state,issue,stage,cause,epoch,*,packet,evidence):
         raise Refused("security assignment differs from the published Task")
     if any(record["cause"]!=cause for record in assigned(state,issue,head,packet["base"])):
         raise Refused("the published head already has a security assignment")
-    action = reserve(state,issue,stage,cause,epoch,verified_delivery_head=True,
-                     base_move=passed_before(state,issue,head,packet["base"]))
+    action = reserve(state,issue,stage,cause,epoch,verified_delivery_head=True)
     if "evidence" not in action:
         action.update(pr=pr,head=head,evidence=evidence,reviewBase=packet["base"])
     return action
@@ -85,8 +85,7 @@ def admit_adopted_security(state,issue,stage,cause,epoch,*,packet,evidence):
         raise Refused("security assignment differs from the registered existing PR")
     if any(record["cause"]!=cause for record in assigned(state,issue,head,packet["base"])):
         raise Refused("the existing PR head already has a security assignment")
-    action = reserve(state,issue,stage,cause,epoch,verified_delivery_head=True,existing_security=True,
-                     base_move=passed_before(state,issue,head,packet["base"]))
+    action = reserve(state,issue,stage,cause,epoch,verified_delivery_head=True,existing_security=True)
     if "evidence" not in action:
         action.update(pr=pr,head=head,evidence=evidence,reviewBase=packet["base"])
     return action

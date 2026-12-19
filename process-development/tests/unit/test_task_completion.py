@@ -141,9 +141,14 @@ class TaskCompletionTests(unittest.TestCase):
             self.assertEqual(advance()["next"],"review-task-security")
             state["tasks"]["7"]["securityReview"]=dict(head=head,base="c"*40,verdict="fail",review=4)
             self.assertEqual(advance()["next"],"review-task-security")
+            # a pass stands for its head whatever the default branch is now; a failure counts on the base it was made on
+            for base in ("c"*40,pull["baseOid"]):
+                state["tasks"]["7"]["securityReview"]=dict(head=head,base=base,verdict="pass")
+                pull["checkRollup"]="FAILURE"
+                self.assertEqual(advance()["failed"],["checks"])
+            state["tasks"]["7"]["securityReview"]=dict(head="d"*40,base=pull["baseOid"],verdict="pass")
+            self.assertEqual(advance()["next"],"review-task-security")       # another head: reviewed again
             state["tasks"]["7"]["securityReview"]=dict(head=head,base=pull["baseOid"],verdict="pass")
-            pull["checkRollup"]="FAILURE"
-            self.assertEqual(advance()["failed"],["checks"])
             write.assert_not_called()
             pull.update(verifiedBillingChecks=["verified"],unresolved=["thread"])
             self.assertEqual(advance()["failed"],["threads"])

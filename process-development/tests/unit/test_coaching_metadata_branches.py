@@ -209,6 +209,14 @@ class PublicationCheckTests(unittest.TestCase):
                 check_publication(director, "w", lambda: True)
                 refreshed.assert_called_once()
                 launch.assert_called_once()
+            # the default branch moved since the pass: it stands for the head, and no review is made again
+            job["securityReview"]["base"] = "c" * 40
+            with patch("kit.runtime.pull_review.refresh_attribution", side_effect=refresh), \
+                    patch("kit.runtime.reviewer_launch.run_task_security", side_effect=AssertionError("reviewed again")), \
+                    patch("kit.runtime.coaching_metadata.launch_metadata"):
+                pull["body"] = metadata_body()
+                check_publication(director, "w", lambda: True)
+            job["securityReview"]["base"] = pull["baseOid"]
             with patch("kit.runtime.pull_review.refresh_attribution"), \
                     self.assertRaisesRegex(Refused, "did not record the verified security review"):
                 pull["body"] = metadata_body()

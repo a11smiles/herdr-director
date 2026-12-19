@@ -137,6 +137,11 @@ class PromotionTests(unittest.TestCase):
         self.assertEqual(checks["next"],"screen-promotion-inventory")
         self.assertEqual(checks["rows"],["lint","sql"])
         self.assertEqual(checks["principal"],[dict(pr=2,head="2"*40,risk="R3")])
+        # A security pass stands for its Task PR's head whatever the default branch is: the train's principal review is
+        # unchanged. Each member at the level is reviewed on its own diff, and the assembled result on its base.
+        whole = dict(pr=17,head=self.head,risk="R3",members=[dict(pr=1,head="1"*40),dict(pr=2,head="2"*40)])
+        checks = prepare_open_train(self.binding,found,record=lambda *args:record,metadata=meta,aggregate=lambda *_:whole,member_checks=lambda *_:{})
+        self.assertEqual(checks["principal"],[dict(pr=2,head="2"*40,risk="R3"),whole])
         ready = dict(candidates=[dict(pr=i,head=str(i)*40) for i in [1,2]])
         checks = prepare_open_train(self.binding,found,record=lambda *args:record,member_checks=lambda *_:{},
                                     metadata=lambda *args:dict(meta(*args),current=False),queue=lambda *_:ready)

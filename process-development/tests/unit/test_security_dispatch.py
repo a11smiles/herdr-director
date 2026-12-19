@@ -143,9 +143,18 @@ class SecurityDispatchTests(unittest.TestCase):
                 action["evidence"] = changed
                 with self.subTest(change), self.assertRaisesRegex(Refused, "policy changed after assignment"):
                     self.run_it()
-            action["reviewBase"] = "d" * 40
             action["evidence"] = evidence
-            self.run_it()
+            # the pass stands for its head: made on another base, it is published as it is and no review is made again
+            action["reviewBase"] = "d" * 40
+            action["disposition"] = "approved"
+            self.delivered.clear()
+            result = self.run_it()
+            self.assertEqual((result["securityReview"]["base"], result["securityReview"]["action"]), ("d" * 40, "sec"))
+            self.assertEqual(self.delivered, [])
+            # a review that did not pass on another base stands for nothing: the head is reviewed on this one
+            action["disposition"] = "revision-required"
+            self.assertEqual(self.run_it(), {})
+            self.assertEqual(len(self.delivered), 1)
 
 
 if __name__ == "__main__":
@@ -153,25 +162,25 @@ if __name__ == "__main__":
 
 
     def lose_lead(self):
-        """Task #7 finished, its lead was stood down, and the default branch moved under the head that passed."""
+        """Task #7 finished, its lead was stood down, and its head owes a security review."""
         token = team_request.set(None)
         self.addCleanup(team_request.reset, token)
         state = self.store.state
         state["tasks"]["7"].update(stage="verify-task-completion", completionCheck=dict(next="review-task-security", head=HEAD, pr=4))
         state["actions"]["lead"] = dict(id="lead", issue=7, epoch=1, status="settled", disposition="awaits-delivery-review")
         state["actions"]["old"] = dict(id="old", issue=7, stage="security", head=HEAD, reviewBase="e" * 40, status="settled",
-                                       disposition="approved", evidence="x")
+                                       disposition="revision-required", evidence="x")
         state["stages"] = {"7/security": ["old"]}
 
-    def test_a_task_with_no_lead_gets_its_moved_base_review_from_the_process(self):
+    def test_a_task_with_no_lead_gets_its_review_from_the_process_and_a_moved_base_is_no_part_of_it(self):
         self.lose_lead()
-        with patch.object(reviewer_launch, "base_changes", return_value="changes"):
-            self.assertEqual(self.run_it(), {})
+        self.assertEqual(self.run_it(), {})
         self.assertEqual(len(self.delivered), 1)
         args, _ = self.delivered[0]
         packet = json.loads(args[9]["packet.json"])
-        self.assertEqual((packet["base"], packet["baseMove"]["passedOn"]), (BASE, "e" * 40))
-        self.assertEqual(args[9]["base-changes.txt"], b"changes")
+        self.assertEqual(packet["base"], BASE)
+        self.assertNotIn("baseMove", packet)
+        self.assertNotIn("base-changes.txt", args[9])
 
     def test_a_lead_that_is_seated_or_on_its_way_dispatches_it_itself(self):
         self.lose_lead()

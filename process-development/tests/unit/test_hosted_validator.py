@@ -67,5 +67,26 @@ class AdoptedReviews(unittest.TestCase):
         self.assertIn(hosted_validator.READS_ADOPTED, kit.read_bytes(), "the kit's own validator has the lookup the hold tests for")
 
 
+class SecurityStandsForItsHead(unittest.TestCase):
+    def test_the_default_branch_copy_is_read_for_the_pass_that_stands_and_the_kits_own_has_it(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+        binding = dict(slug="o/r", branch="main", root="/checkout")
+        shown = Mock(return_value=SimpleNamespace(returncode=0, stdout=b"if action.get('reviewBase') != live_base"))
+        with patch.dict(hosted_validator._STANDS, clear=True):
+            self.assertFalse(hosted_validator.reads_standing(binding, run=shown, tip=lambda binding: "h1"))
+            self.assertFalse(hosted_validator.reads_standing(binding, run=shown, tip=lambda binding: "h1"))
+            self.assertEqual(shown.call_count, 1)
+            shown.return_value = SimpleNamespace(returncode=0, stdout=b"SECURITY_STANDS_FOR_HEAD = True")
+            self.assertTrue(hosted_validator.reads_standing(binding, run=shown, tip=lambda binding: "h2"))
+            shown.return_value = SimpleNamespace(returncode=128, stdout=b"")
+            self.assertTrue(hosted_validator.reads_standing(binding, run=shown, tip=lambda binding: "h3"), "an unreadable copy holds nothing")
+        kit = Path(hosted_validator.__file__).resolve().parents[1] / "scripts/pr-metadata.py"
+        self.assertIn(hosted_validator.STANDS_FOR_HEAD, kit.read_bytes(), "the kit's own validator carries the marker the hold tests for")
+        # only the validator script differs from a copy made before: the workflow and the helpers do not mention the base
+        for name in ("templates/trusted-train.yml", "scripts/train_project.py", "scripts/agent_logs.py"):
+            self.assertNotIn(b"reviewBase", (kit.parents[1] / name).read_bytes(), name)
+
+
 if __name__ == "__main__":
     unittest.main()

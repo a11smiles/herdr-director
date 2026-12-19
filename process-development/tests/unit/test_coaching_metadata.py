@@ -139,7 +139,7 @@ class CoachingMetadataTests(unittest.TestCase):
             measurement = dict(current=True,valid=False,validationReport="missing assessor",evidence=evidence)
             binding = dict(root=tmp,slug=state["project"],branch="main")
             review = dict(action="security",head=head,base=pull["baseOid"],verdict="pass",review=52)
-            job["securityReview"] = dict(review, base="c"*40)
+            job["securityReview"] = dict(review, head="e"*40)   # a review of another head counts for nothing
             with patch("kit.runtime.config.project_binding",return_value=binding), \
                  patch("kit.runtime.pull_review.review_checkout",side_effect=lambda _:nullcontext(binding)), \
                  patch("kit.runtime.pull_review.inspect_pull",side_effect=lambda *a,**k:dict(pull)), \

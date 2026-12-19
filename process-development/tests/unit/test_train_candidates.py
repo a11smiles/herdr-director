@@ -63,7 +63,7 @@ class TrainCandidateTests(unittest.TestCase):
                      migrationInventory={"1":dict(securityReview=dict(head=a["headRefOid"]))})
         said = io.StringIO()
         with patch.object(hosted_validator,"JOURNAL",Mock(read=Mock(return_value=(1,state)))), \
-                patch.dict(hosted_validator.unverifiable.__kwdefaults__,capable=lambda binding:False), \
+                patch.dict(hosted_validator.unverifiable.__kwdefaults__,capable=lambda binding:False,standing=lambda binding:True), \
                 patch.dict(hosted_validator._SAID,clear=True), patch("sys.stderr",said):
             result = self.snapshot(nodes)
             self.snapshot(nodes)
@@ -73,9 +73,37 @@ class TrainCandidateTests(unittest.TestCase):
         self.assertEqual(said.getvalue().count("PR #9 is held out of the train"),1,"said once for a head")
         # With the kit's validator on the default branch, or outside the serving broker, nothing is held.
         with patch.object(hosted_validator,"JOURNAL",Mock(read=Mock(return_value=(1,state)))), \
-                patch.dict(hosted_validator.unverifiable.__kwdefaults__,capable=lambda binding:True):
+                patch.dict(hosted_validator.unverifiable.__kwdefaults__,capable=lambda binding:True,standing=lambda binding:True):
             self.assertEqual([row["pr"] for row in self.snapshot(nodes)["candidates"]],[3,9])
         self.assertEqual([row["pr"] for row in self.snapshot(nodes)["candidates"]],[3,9])
+
+    def test_a_pass_made_on_an_earlier_default_head_is_held_out_only_while_the_hosted_validator_is_older(self):
+        from kit.runtime import hosted_validator
+        a,b = self.pull(9),self.pull(3)
+        old,live = "1"*40,"2"*40
+        nodes = [self.task(1,[a],["Ready at "+a["headRefOid"]]),self.task(2,[b],["Ready at "+b["headRefOid"]])]
+        def state(base,verdict="pass",head=a["headRefOid"]):
+            return dict(tasks={"1":dict(securityReview=dict(head=head,verdict=verdict,base=base,action="s"))},
+                        actions=dict(s=dict(reviewBase=base)),migrationInventory={})
+        def held(journal,standing,tip=live):
+            said = io.StringIO()
+            with patch.object(hosted_validator,"JOURNAL",Mock(read=Mock(return_value=(1,journal)))), \
+                    patch.dict(hosted_validator.unverifiable.__kwdefaults__,capable=lambda binding:True,standing=lambda binding:standing,
+                               tip=lambda binding:tip), \
+                    patch.dict(hosted_validator._SAID,clear=True), patch("sys.stderr",said):
+                result = self.snapshot(nodes)
+                self.snapshot(nodes)
+            return result,said.getvalue()
+        # an older hosted copy counts the review only on the default head it was made on: the member is held out
+        result,said = held(state(old),False)
+        self.assertEqual([row["pr"] for row in result["candidates"]],[3])
+        self.assertEqual(result["excluded"],[dict(issue=1,pr=9,head=a["headRefOid"],reason="hosted-validator-cannot-verify",
+                         detail="the hosted validator on main counts its security review only on the default branch head it was made on")])
+        self.assertEqual(said.count("PR #9 is held out of the train"),1)
+        self.assertIn("joins a train once main carries the kit's validator",said)
+        # a hosted copy that is the kit's, a pass made on the default head as it is, a failed review, another head: nothing is held
+        for case in (held(state(old),True),held(state(live),False),held(state(old,"fail"),False),held(state(old,head="f"*40),False)):
+            self.assertEqual([row["pr"] for row in case[0]["candidates"]],[3,9])
 
     def test_requires_recorded_ready_head_sorts_and_keeps_exclusion_reasons(self):
         a,b = self.pull(9),self.pull(3)
