@@ -25,10 +25,19 @@ class FilesHeld(LaunchHeld):
 RELEASED=frozenset(("complete","done","owner-decision"))
 
 
+def awaits_start(task):
+    """Whether this Task waits on the project's start of its approved plan: no development turn can be given to it
+    until that start is recorded."""
+    return bool(task.get("stage")=="development" and not task.get("active")
+                and (task.get("launchAdmission") or {}).get("requiresStart")
+                and (task.get("started") or {}).get("plan")!=task.get("approvedPlan"))
+
+
 def releases(task):
-    """Whether this Task edits nothing now: it is complete, parked or held for its owner, or waits for a team slot.
-    Its file claims hold nobody back meanwhile; it claims them again when development next starts."""
-    return task.get("stage") in RELEASED or bool(task.get("slotWait"))
+    """Whether this Task edits nothing now: it is complete, parked or held for its owner, waits for a team slot, or
+    waits on its own start. Its file claims hold nobody back meanwhile; it claims them again when development next
+    starts."""
+    return task.get("stage") in RELEASED or bool(task.get("slotWait")) or awaits_start(task)
 
 
 def file_waits(state):

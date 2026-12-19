@@ -346,6 +346,43 @@ class AdvanceTests(unittest.TestCase):
         self.assertEqual((changes["launchAdmission"]["remeasured"], changes["recheckClaims"]), (True, False))
         self.assertEqual(turn.measured_tip, self.store.tip)
 
+    def test_a_refused_start_is_said_tried_again_and_stopped_when_it_stands(self):
+        import contextlib
+        import io
+        from kit.runtime import plan_limit
+        from kit.runtime.stop_rulings import STOP
+        self.store.state.update(epoch=1, actions=dict(lead=dict(id="lead", issue=7, stage="issue-team", status="acknowledged", epoch=1)),
+                                issueTeams={"7": "lead"}, stages={})
+        self.task(stage="development", launchAdmission=dict(requiresStart=True), approvedPlan="p")
+        refuse = Mock(side_effect=Refused("project start command refused Task 7 (exit 3, log none)"))
+        job, heard, clock = self.job(check_start=Mock()), io.StringIO(), [1000]
+        with patch.object(tp.time, "time", side_effect=lambda: clock[0]), contextlib.redirect_stderr(heard):
+            for clock[0] in (1000, 1060, 1000 + tp.START_BOUND - 1):
+                job.advance(start=refuse, materialize=Mock())
+            task = self.store.state["tasks"]["7"]
+            self.assertEqual((refuse.call_count, task["stage"], task["publicationError"]["since"]), (3, "development", 1000))
+            self.assertEqual(heard.getvalue().count("Task #7 start refused at development: Refused project start command refused"), 1)
+            clock[0] = 1000 + tp.START_BOUND
+            job.advance(start=refuse, materialize=Mock())
+        task = self.store.state["tasks"]["7"]
+        self.assertEqual((task["stage"], task["ownerDecision"]["governor"], task["ownerDecision"]["resume"]), ("owner-decision", STOP, "development"))
+        self.assertIn("has been refused for 10 minutes (project start command refused Task 7", task["ownerDecision"]["reason"])
+        self.assertEqual(self.store.state["actions"]["lead"]["disposition"], "owner-decision")
+        self.assertIn("Task #7 stopped for a Governor ruling", heard.getvalue())
+        # A plan hand-off the process published under a review that then approved is withdrawn before the start.
+        self.task(stage="development", launchAdmission=dict(requiresStart=True), approvedPlan="p")
+        self.store.state["planLimitHandoffs"] = {"7": dict(status="complete", digest="d", comment=1)}
+        board, start = ["Needs Review"], Mock(return_value=dict(plan="p", branch="issue-7"))
+        binding = dict(slug="o/r", project=dict(review=dict(queue=dict(needsReviewStatus="Needs Review"))))
+        with patch.object(tp, "project_binding", return_value=binding), contextlib.redirect_stderr(heard):
+            job = self.job(check_start=Mock())
+            with patch.object(plan_limit.withdraw_limit, "__kwdefaults__", dict(status=lambda *a: board[0],
+                              write=lambda binding, issue, target, fence: board.__setitem__(0, target))):
+                job.advance(start=start, materialize=Mock())
+                self.assertEqual((board, start.call_count, "planLimitHandoffs" in self.store.state), (["Planned"], 0, False))
+                job.advance(start=start, materialize=Mock())
+        self.assertEqual(self.store.state["tasks"]["7"]["started"]["branch"], "issue-7")
+
     def test_completion_checks_advance_complete_and_security(self):
         self.task(stage="verify-task-completion", prReceipt="r")
         security = Mock(return_value=dict(securityReview=True))

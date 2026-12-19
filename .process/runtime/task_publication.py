@@ -31,6 +31,10 @@ from .train_source import git
 from .worker_receipts import verify_pr_handoff,source_for
 
 
+# How long the project may refuse the start of an approved plan for one reason before the Task is stopped.
+START_BOUND=600
+
+
 class _Turn:
     """One task's publication step: the checkout, the observed journal state and its fenced collaborators."""
     def __init__(self,**fields):
@@ -472,6 +476,14 @@ class TaskPublication:
                         # Native project commands can supply their own refusal types. One task cannot starve its peers.
                         detail = save_bytes(witness.with_suffix(".pr-evidence"),str(error).encode())
                         changes = dict(publicationError=dict(stage=task["stage"],error=type(error).__name__,detail=detail))
+                        if starting:
+                            # A start is tried again every pass. Its refusal is said, and one that stands is stopped.
+                            before = task.get("publicationError") or {}
+                            since = before.get("since") if before.get("detail")==detail and before.get("since") else int(time.time())
+                            changes["publicationError"]["since"] = since
+                            said = self._say_held(key,task["stage"],error,witness,what="start refused")
+                            if int(time.time())-since>=START_BOUND and self._stop_start(turn,said):
+                                continue
                         if not starting:
                             self._say_held(key,task["stage"],error,witness)
                             # A branch the moved default branch conflicts with goes back to its developer.
@@ -575,8 +587,39 @@ class TaskPublication:
                   file=sys.stderr,flush=True)
         return changes
 
-    def _say_held(self,key,stage,error,witness):
-        """Print why a Task's publication is held: once for each new reason, then every five minutes."""
+    def _stop_start(self,turn,said):
+        """Stop a Task whose start the project keeps refusing: nobody on its team can lift that, so the Governor
+        rules on it and its seat and files are free. True when the stop was written."""
+        import hashlib
+        from .authority import canonical
+        from .stop_rulings import task_stop
+        key,issue = turn.key,turn.issue
+        reason = (f"the project's start of the approved plan has been refused for {START_BOUND//60} minutes ({said[:300]}); "
+                  "no development turn can be given until it starts and no step is left to the team")
+        for _ in range(8):
+            try:
+                tip,live = turn.fence()
+            except Refused:
+                return False
+            task = live["tasks"][key]
+            now = int(time.time())
+            receipt = hashlib.sha256(canonical([live["project"],issue,"refused-start",task.get("approvedPlan"),said[:300]])).hexdigest()
+            own = task_stop(live,issue,task,dict(stage="development",resume="development",receipt=receipt,reason=reason),now)
+            task.update(stage="owner-decision",ownerDecision=own,active=None)
+            lead = live["actions"].get(live.get("issueTeams",{}).get(key)) or {}
+            if lead.get("status") in ("reserved","launched","acknowledged"):
+                lead.update(status="settled",disposition="owner-decision",settledAt=now)
+            try:
+                self.store.append(tip,live)
+            except Conflict:
+                continue
+            print(f"Task #{key} stopped for a Governor ruling: {reason}; its seat is free",file=sys.stderr,flush=True)
+            return True
+        return False
+
+    def _say_held(self,key,stage,error,witness,what="publication held"):
+        """Print why a Task's publication is held: once for each new reason, then every five minutes. Returns the
+        reason in words."""
         text = " ".join(str(error).split())
         log = re.search(r"log ([0-9a-f]{64})",text)
         if log:
@@ -590,7 +633,8 @@ class TaskPublication:
         now = time.monotonic()
         if not said or said[0]!=text or now-said[1]>=300:
             self.held[key] = (text,now)
-            print(f"Task #{key} publication held at {stage}:",type(error).__name__,text[:500],file=sys.stderr,flush=True)
+            print(f"Task #{key} {what} at {stage}:",type(error).__name__,text[:500],file=sys.stderr,flush=True)
+        return text
 
     def _changes(self,turn):
         """The journal changes one task's next step produces, or None when it landed by itself."""
@@ -629,6 +673,13 @@ class TaskPublication:
             self.check_start(issue)
         else:
             check_iteration(turn.binding,issue)
+        if str(issue) in turn.state.get("planLimitHandoffs",{}):
+            # The process handed this plan to the owner as out of reviews, and a review approved it after all.
+            from .plan_limit import withdraw_limit
+            if withdraw_limit(self.cfg,self.store,turn.binding,issue,turn.fence):
+                print(f"Task #{issue} plan hand-off withdrawn: its plan was approved, and its status is set back so "
+                      "that the project can start it",file=sys.stderr,flush=True)
+                return None
         if task.get("recheckClaims"):
             if self.admission is None:
                 raise Refused("development resource check unavailable")

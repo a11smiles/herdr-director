@@ -203,6 +203,16 @@ Free text is not a path.
             with self.assertRaisesRegex(FilesHeld, "overlaps task #433"):
                 claim_conflict(state, 361)
 
+    def test_a_task_that_waits_on_its_own_start_holds_no_file(self):
+        from kit.runtime.admission import awaits_start, releases
+        waiting = dict(stage="development", approvedPlan="p", launchAdmission=dict(requiresStart=True, writeFiles=["a.tf"]))
+        self.assertTrue(awaits_start(waiting) and releases(waiting))
+        for change in (dict(started=dict(plan="p")), dict(active="dev"), dict(stage="qa"),
+                       dict(launchAdmission=dict(writeFiles=["a.tf"]))):
+            with self.subTest(change=change):
+                self.assertFalse(awaits_start(dict(waiting, **change)))
+        self.assertTrue(awaits_start(dict(waiting, started=dict(plan="older"))), "a start of an earlier plan is not this plan's")
+
     def test_admission_refuses_another_projects_checkout_and_unmeasured_launches(self):
         binding = {"slug": "o/p", "root": "/", "project": {}}
         cfg = {"worktree": "/"}
