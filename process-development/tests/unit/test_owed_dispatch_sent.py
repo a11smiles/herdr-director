@@ -1,0 +1,93 @@
+"""A dispatch its lead owes and does not send is sent by the process, and a lifted refusal is named to the lead."""
+import hashlib
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from kit.runtime import issue_team
+from kit.runtime.dispatch import Refused
+
+STEP = "dispatch plan with process-director dispatch-role 7 plan-reviewer"
+KEY = hashlib.sha256(STEP.encode()).hexdigest()[:16]
+IDLE = dict(state="live", address="t2", status=dict(state="done"), status_ms=9_000_000)
+
+
+class OwedDispatchTests(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.area = Path(scratch.name)
+        (self.area / "outbox").mkdir()
+        (self.area / "grant/team-replies").mkdir(parents=True)
+        self.lead = dict(id="lead", issue=7, stage="issue-team", status="acknowledged", epoch=1, terminal="t2",
+                         acknowledgedAt=100, idleReminders=dict(step=KEY, count=1, at=9_000))
+        self.state = dict(owner=dict(machine="m", terminal="d"), actions=dict(lead=self.lead))
+        self.channel = SimpleNamespace(cfg=dict(worktree="/w"), enabled=lambda: True)
+        self.asked = []
+
+    def send(self, step=STEP, now=10_000, info=IDLE, status=None, result=None):
+        def member(channel, area, state, lead, packet):
+            self.asked.append(packet)
+            if isinstance(result, Exception):
+                raise result
+            return result or dict(id="newreview000000")
+        with patch.object(issue_team, "owed_step", return_value=step), \
+                patch.object(issue_team, "team_status", return_value=status or dict(selfStage=False)), \
+                patch.object(issue_team, "member_request", side_effect=member):
+            return issue_team.send_owed_dispatch(self.channel, self.area, self.state, self.lead, clock=lambda: now,
+                                                 observe=lambda *a: info)
+
+    def test_a_dispatch_its_reminded_idle_lead_did_not_send_is_sent_by_the_process(self):
+        self.assertTrue(self.send())
+        self.assertEqual([(p["operation"], p["issue"], p["role"]) for p in self.asked], [("dispatch-role", 7, "plan-reviewer")])
+
+    def test_the_lead_keeps_the_step_until_it_was_reminded_and_sat_idle_and_keeps_its_own_stage(self):
+        working = dict(IDLE, status=dict(state="working"))
+        self.assertFalse(self.send(now=9_100))
+        self.assertFalse(self.send(info=working))
+        self.assertFalse(self.send(status=dict(selfStage=True)))
+        self.assertFalse(self.send(step="resolve-refused-handoff: the process refused the handoff"))
+        self.lead["idleReminders"] = dict(step=KEY, count=0, at=0)
+        self.assertFalse(self.send())
+        (self.area / "outbox/request-n1").write_text("{}")
+        self.lead["idleReminders"] = dict(step=KEY, count=1, at=9_000)
+        self.assertFalse(self.send())
+        self.assertEqual(self.asked, [])
+
+    def test_a_refusal_of_the_dispatch_the_process_sent_goes_to_the_stop(self):
+        stopped = []
+        with patch("kit.runtime.refused_handoff.stop_refused_dispatch", side_effect=lambda *a: stopped.append(a[2]["role"]) or True):
+            self.assertTrue(self.send(result=Refused("this plan already has a review receipt")))
+        self.assertEqual(stopped, ["plan-reviewer"])
+
+
+class LiftedRefusalTests(unittest.TestCase):
+    def test_a_lead_last_refused_is_told_the_refusal_no_longer_applies_and_the_command(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            area = Path(scratch)
+            (area / "grant/team-replies").mkdir(parents=True)
+            self.assertEqual(issue_team.lifted_refusal(area, STEP), "")
+            reply = area / "grant/team-replies/n1"
+            reply.write_text(json.dumps(dict(nonce="n1", accepted=False, stop=dict(reason="this plan already has a review receipt"))))
+            self.assertEqual(issue_team.lifted_refusal(area, STEP),
+                             ". The refusal 'this plan already has a review receipt' no longer applies: run "
+                             "process-director dispatch-role 7 plan-reviewer now")
+            self.assertEqual(issue_team.lifted_refusal(area, "resolve-refused-handoff: x"), "")
+            later = area / "grant/team-replies/n2"
+            later.write_text(json.dumps(dict(nonce="n2", accepted=True, result=dict(nextAction=None, stage="plan"))))
+            os.utime(later, (reply.stat().st_mtime + 5,) * 2)
+            self.assertIn("no longer applies", issue_team.lifted_refusal(area, STEP))
+            later.write_text(json.dumps(dict(nonce="n2", accepted=True, result=dict(id="sent"))))
+            os.utime(later, (reply.stat().st_mtime + 5,) * 2)
+            self.assertEqual(issue_team.lifted_refusal(area, STEP), "")
+            later.unlink()
+            reply.write_text(json.dumps(dict(nonce="n1", accepted=True, result={})))
+            self.assertEqual(issue_team.lifted_refusal(area, STEP), "")
+
+
+if __name__ == "__main__":
+    unittest.main()

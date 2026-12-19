@@ -1,6 +1,7 @@
 """Keep an issue architect and its bounded command mailbox alive across specialist turns."""
 import hashlib
 import json
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -815,6 +816,9 @@ def remind_idle_lead(channel,area,state,lead,*,clock=time.time,observe=launch_in
     if count+1==LEAD_REMINDERS+LATER_DEFECT:
         print(f"Task #{lead['issue']} lead {lead['id'][:12]} has not acted on its owed step after {count+1} reminders: "
               f"{step[:200]}. This is a defect in the process",file=sys.stderr,flush=True)
+    lifted=lifted_refusal(area,step)
+    if lifted:
+        step+=lifted
     text=(f"resume. Task #{lead['issue']} waits on you: {step}. A request that timed out earlier has been answered "
           "since; run process-director resume for the current state and act on it now.")
     (send or (lambda terminal,text:subprocess.run(["hc","send",terminal,text],check=True,capture_output=True,timeout=15)))(lead["terminal"],text)
@@ -937,6 +941,8 @@ def service_lead(channel,state,lead):
                 return
             if retry_unstarted_launch(channel,state,lead) or send_waiting_dispatch(channel,area,state,lead):
                 return
+            if send_owed_dispatch(channel,area,state,lead):
+                return
             if remind_idle_lead(channel,area,state,lead):
                 print("Idle lead",lead["id"],"reminded",file=sys.stderr,flush=True)
         except (OSError,RuntimeError,ValueError,KeyError,TypeError,subprocess.SubprocessError) as error:
@@ -1031,6 +1037,76 @@ def adopt_refused_wait(channel,area,state,lead,*,clock=time.time):
     marker.write_text(replies[-1].name)
     role=channel.cfg["targets"]["development"]["role"]
     queue_file_wait(channel,lead,dict(role=role),FilesHeld(reason,[]),clock=clock)
+    return True
+
+
+OWED_DISPATCH=re.compile(r"dispatch (\S+) with (process-director dispatch-role (\d+) (\S+))$")
+
+
+def lifted_refusal(area,step):
+    """Words for a lead whose last request was refused and whose owed step is a dispatch the process admits now. A
+    lead that saw a refusal does not try again on a bare reminder: it is told the refusal no longer applies."""
+    found=OWED_DISPATCH.match(step)
+    if not found or area is None:
+        return ""
+    try:
+        replies=sorted((path for path in (area/"grant/team-replies").glob("*") if path.is_file()),
+                       key=lambda path:path.stat().st_mtime,reverse=True)
+    except OSError:
+        return ""
+    reason=""
+    for path in replies[:12]:
+        try:
+            last=json.loads(path.read_bytes())
+        except (OSError,ValueError):
+            continue
+        if not isinstance(last,dict) or last.get("accepted") and "nextAction" in (last.get("result") or {}):
+            # A resume the lead read since changes nothing: the refusal is still the last answer to a dispatch.
+            continue
+        if last.get("accepted") is False:
+            reason=" ".join(str((last.get("stop") or {}).get("reason") or "").split())
+        break
+    if not reason:
+        return ""
+    return f". The refusal '{reason[:300]}' no longer applies: run {found.group(2)} now"
+
+
+def send_owed_dispatch(channel,area,state,lead,*,clock=time.time,observe=launch_info):
+    """Send the dispatch a lead owes once it was reminded of it and sat idle: the process admits it now, so a seat is
+    not held waiting for a lead to type it. A stage the lead performs in its own session is left to it. True when the
+    dispatch was sent or its refusal stopped the Task."""
+    from .idle_worker import REMIND_AFTER,idle_since
+    issue=lead["issue"]
+    if not channel.enabled() or lead["status"]!="acknowledged" or area is None or unanswered_request(area):
+        return False
+    try:
+        step=owed_step(channel,state,lead)
+    except (KeyError,TypeError,ValueError):
+        step=None
+    found=OWED_DISPATCH.match(step or "")
+    record=lead.get("idleReminders") or {}
+    now=int(clock())
+    if (not found or int(found.group(3))!=issue or record.get("count",0)<1
+            or record.get("step")!=hashlib.sha256(step.encode()).hexdigest()[:16] or now-record.get("at",0)<REMIND_AFTER
+            or team_status(channel,state,issue).get("selfStage")):
+        return False
+    if idle_since(lead,observe(lead["id"],worker_launch_parent(state,lead["id"]),channel.cfg["worktree"])) is None:
+        return False
+    role=found.group(4)
+    packet=dict(operation="dispatch-role",issue=issue,role=role,
+                nonce=hashlib.sha256(canonical([lead["id"],"owed-dispatch",record["step"],record["at"]])).hexdigest()[:32])
+    try:
+        result=member_request(channel,area,state,lead,packet)
+    except FilesHeld as held:
+        queue_file_wait(channel,lead,packet,held)
+        return False
+    except Refused as error:
+        from .refused_handoff import stop_refused_dispatch
+        print(f"Dispatch for #{issue} ({role}) that its lead owed was refused when the process sent it: "
+              f"{' '.join(str(error).split())[:300]}",file=sys.stderr,flush=True)
+        return stop_refused_dispatch(channel,lead,packet,error)
+    print(f"Dispatch for #{issue} ({role}) sent by the process after its lead was reminded and did not send it: "
+          f"{str(result.get('id') or result.get('receipt') or result.get('next'))[:12]}",file=sys.stderr,flush=True)
     return True
 
 
