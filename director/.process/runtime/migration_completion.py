@@ -362,10 +362,24 @@ def record_security(cfg,store,binding,snapshot,enabled,*,review=None,resolve=Non
 
 
 MOVED={}
+OPEN={}
+
+
+def pull_open(binding,pr,head,read=None):
+    """Whether the pull request is open at this head on the host."""
+    if read is None:
+        from .tracker import query as read
+    found=read(["pr","view",str(pr),"--repo",binding["slug"],"--json","state,headRefOid"])
+    return found.get("state")=="OPEN" and found.get("headRefOid")==head
+
+
+def measure_afresh(cfg,store,binding,action,enabled):
+    from .reviewer_launch import refresh_adopted_qa
+    return refresh_adopted_qa(cfg,store,binding,action,enabled)
 
 
 def advance_migrations(cfg,store,binding,snapshot,enabled,*,complete=complete_existing,secure=record_security,
-                       request=request_code_review,live=base_head):
+                       request=request_code_review,live=base_head,opened=pull_open,refresh=measure_afresh):
     archive=Path(cfg["witness"]).with_suffix(".scope-evidence")
     if remeasure_approved(cfg,store,binding,snapshot,enabled) is not None:
         _,snapshot=store.read()
@@ -399,17 +413,47 @@ def advance_migrations(cfg,store,binding,snapshot,enabled,*,complete=complete_ex
         if moved:
             first=tried[:2]!=(entry.get("head"),seen["base"])
             MOVED[key]=(entry.get("head"),seen["base"],time.time())
-        if moved and first:
-            print(f"Existing Task #{key}: the security review of PR #{entry.get('pr')} at {str(entry.get('head'))[:12]} was made on "
-                  f"base {passed['base'][:12]} and the default branch is now {seen['base'][:12]}; its completion is measured "
-                  "again, and it owes a security review on that base when its risk needs one",file=sys.stderr,flush=True)
+            # A pull request that merged or closed has no review to make again: its entry is only waiting to land.
+            mark=(entry.get("pr"),entry.get("head"))
+            try:
+                if mark not in OPEN:
+                    OPEN[mark]=opened(binding,*mark)
+            except (Refused,OSError,KeyError,TypeError,ValueError,RuntimeError,subprocess.SubprocessError):
+                continue
+            if not OPEN[mark]:
+                continue
+            if first:
+                print(f"Existing Task #{key}: the security review of PR #{entry.get('pr')} at {str(entry.get('head'))[:12]} was made on "
+                      f"base {passed['base'][:12]} and the default branch is now {seen['base'][:12]}; its delivery is measured "
+                      "again on that base, and it owes a security review there when its risk needs one",file=sys.stderr,flush=True)
+            # The archived measurement of the delivery is of the earlier base, and a completion is only measured
+            # against the measurement of its own base. The pull request is registered afresh, as when its QA is
+            # approved; the completion is then measured from that, and the base is recorded so this happens once.
+            try:
+                refresh(cfg,store,binding,dict(issue=int(key),existingPr=entry["pr"],inputHead=entry["head"],epoch=snapshot["epoch"]),enabled)
+                for _ in range(8):
+                    tip,state=store.read()
+                    fresh=state.get("migrationInventory",{}).get(key) or {}
+                    if (not enabled() or state.get("epoch")!=snapshot["epoch"] or (fresh.get("pr"),fresh.get("head"))!=mark
+                            or fresh.get("evidence")==entry["evidence"]):
+                        break
+                    fresh["completionBase"]=seen["base"]
+                    try:
+                        store.append(tip,state)
+                        break
+                    except Conflict:
+                        continue
+            except (Refused,OSError,KeyError,TypeError,ValueError,RuntimeError,subprocess.SubprocessError) as error:
+                print(f"Existing Task #{key} measurement on the moved base pending: {type(error).__name__}: {str(error)[:200]}",
+                      file=sys.stderr,flush=True)
+            continue
         # A delivery that failed a gate is measured again every ten minutes: checks finish, threads resolve, rules change.
         failing=(entry.get("completionCheck") or {}).get("next")=="resolve-existing-pr-gates"
         retry=failing and time.time()-entry.get("completionCheckedAt",0)>=600
         # A review that passed every criterion and still said Not Ready named a delivery gate. The completion is
         # measured and written once more, so the next review sees the gates as they now stand.
         returned=returned_gate(snapshot,key,entry)
-        if entry.get("completionSource")==entry["evidence"] and not stale and not retry and not returned and not moved:
+        if entry.get("completionSource")==entry["evidence"] and not stale and not retry and not returned:
             continue
         def fence():
             tip,state=store.read()
@@ -474,8 +518,6 @@ def advance_migrations(cfg,store,binding,snapshot,enabled,*,complete=complete_ex
                 tip,state=fence()
                 state["migrationInventory"][key].update(completionCheck=outcome,completionSource=entry["evidence"],
                                                         completionCheckedAt=int(time.time()))
-                if moved:
-                    state["migrationInventory"][key]["completionBase"]=seen["base"]
                 state["migrationInventory"][key].pop("verificationRefusal",None)
                 if asked is not None:
                     state["migrationInventory"][key].update(reviewRequested=entry["head"],reviewAsked=asked)

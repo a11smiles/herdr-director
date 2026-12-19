@@ -375,19 +375,37 @@ class DefaultBranchMovedUnderAPassedSecurityReview(unittest.TestCase):
             store.state.update(self.state(digest))
             binding = dict(branch="main", slug="r")
             migration_completion.MOVED.clear()
-            measured = []
+            migration_completion.OPEN.clear()
+            measured, opened, afresh = [], [False], []
             def complete(binding, issue, pull, archive, fence):
                 measured.append(pull["securityReview"]["base"])
                 return dict(next="resolve-existing-pr-gates", pr=8, head=self.HEAD, failed=["security"], evidence="e")
+            def refresh(cfg, store, binding, action, enabled):
+                # the registration measures the delivery on the base as it is now and archives that measurement
+                afresh.append((action["issue"], action["existingPr"], action["inputHead"]))
+                again = save_bytes(witness.with_suffix(".scope-evidence"), canonical(dict(inventory=dict(issue=7, pulls=[pull]), base=self.NEW)))
+                entry = store.state["migrationInventory"]["7"]
+                for name in ("completionCheck", "completionSource"):
+                    entry.pop(name)
+                entry["evidence"] = again
             run = lambda base: migration_completion.advance_migrations(
                 dict(machine="m", witness=str(witness)), store, binding, store.read()[1], lambda: True, complete=complete,
-                secure=lambda *a, **k: False, live=lambda _: base)
+                secure=lambda *a, **k: False, live=lambda _: base, opened=lambda binding, pr, head: opened[0], refresh=refresh)
             with unittest.mock.patch("sys.stderr"):
                 run(self.OLD)
-                self.assertEqual(measured, [])       # the base has not moved: the completion stands
+                self.assertEqual((measured, afresh), ([], []))    # the base has not moved: the completion stands
+                run(self.NEW)
+                self.assertEqual((measured, afresh), ([], []))    # a pull request that has merged is left alone
+                migration_completion.MOVED.clear()
+                opened[0] = True
+                migration_completion.OPEN.clear()
+                run(self.NEW)
+                # the archived measurement is of the earlier base: the delivery is registered afresh first
+                self.assertEqual((measured, afresh), ([], [(7, 8, self.HEAD)]))
+                self.assertEqual(store.state["migrationInventory"]["7"]["completionBase"], self.NEW)
                 run(self.NEW)
                 run(self.NEW)
-            self.assertEqual(measured, [self.OLD])   # measured once for the move, not every pass
+            self.assertEqual((measured, afresh), ([self.OLD], [(7, 8, self.HEAD)]))   # then measured once, not every pass
             self.assertFalse(migration_completion.on_base(dict(base=self.OLD), binding, lambda _: self.NEW))
             self.assertTrue(migration_completion.on_base(dict(base=self.NEW), binding, lambda _: self.NEW))
             state = store.state

@@ -16,7 +16,7 @@ from .dispatch import Refused,check_epoch
 from .config import project_binding, registered_program
 from .journal import Conflict
 from .manual_merge import import_landed_task
-from .migration_completion import advance_migrations
+from .migration_completion import advance_migrations,pull_open
 from .metadata_correction import BLOCK,architect_identity,editable_finding,merge_correction,verify_correction
 from .plans import read_plan,save_bytes
 from .pull_review import TASK,review_checkout,task_evidence
@@ -395,12 +395,6 @@ def provenance_handoff(state,task,issue,result):
             gate="provenance",head=result["head"],digest=digest,receipt=task["qaReceipt"],exhausted=closed,
             reason="stage limit" if closed else "unchanged provenance finding"))
     return dict(stage="qa",rechecks=dict(task.get("rechecks",{}),qa=digest,completion=digest))
-
-
-def pull_open(binding,pr,head,read=query):
-    """Whether the pull request is open at this head on the host."""
-    found = read(["pr","view",str(pr),"--repo",binding["slug"],"--json","state,headRefOid"])
-    return found.get("state")=="OPEN" and found.get("headRefOid")==head
 
 
 class TaskPublication:
