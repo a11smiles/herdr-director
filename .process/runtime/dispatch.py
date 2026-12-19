@@ -432,7 +432,9 @@ def stage_turns(state, stage, stage_key, task, *, existing_qa, train_repair, rep
 def same_written(first,second):
     """Whether two Requirement review causes ("requirement/<digest of the written state>[/after/<review>]") name one
     written state."""
-    return str(first).split("/")[:2]==str(second).split("/")[:2]
+    first,second=str(first).split("/"),str(second).split("/")
+    # A cause that names no written state is counted with every other turn of the stage.
+    return first[0]!="requirement" or second[0]!="requirement" or first[:2]==second[:2]
 
 
 def reserve(state, issue, stage, cause, epoch, *, approved_correction=False, new_governor_measurement=False,
