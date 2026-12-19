@@ -91,7 +91,11 @@ class TempFolderTests(Case):
         # a home whose transcript cannot be moved is not removed
         other = self.folder("process-hosted-two", 3 * 3600, files=(".claude/projects/p/s.jsonl",))
         with patch.object(tc.shutil, "move", side_effect=PermissionError("no")):
-            self.assertEqual(self.sweep(), ([], {"process-hosted-two": "its transcripts could not be moved (PermissionError)"}))
+            removed, kept = self.sweep()
+        # The reason names the fault with its place, never the exception's bare name.
+        self.assertEqual((removed, list(kept)), ([], ["process-hosted-two"]))
+        self.assertRegex(kept["process-hosted-two"],
+                         r"^its transcripts could not be moved \(PermissionError at temp_cleanup\.py:\d+ in keep_conversations\)$")
         self.assertTrue((other / ".claude/projects/p/s.jsonl").exists())
         self.assertEqual(tc.keep_conversations(self.folder("process-hosted-three", 1), self.archive), 0)
 
