@@ -831,8 +831,9 @@ def reminder_due(count,last,now):
 
 def remind_idle_lead(channel,area,state,lead,*,clock=time.time,observe=launch_info,send=None):
     """Tell a lead that sits idle what its Task waits on: twice for each step, then once every half hour while the
-    step is still owed. A step that appears while the lead had none is told as soon as the lead is idle. A lead is
-    never closed here."""
+    step is still owed. A step is first told in the check where its lead is idle with it, whether the lead was
+    seated with it or it appeared later: the lead's time for the step counts from there. A lead is never closed
+    here."""
     from .idle_worker import REMIND_AFTER,idle_since
     if not channel.enabled() or lead["status"]!="acknowledged" or unanswered_request(area):
         return False
@@ -842,12 +843,7 @@ def remind_idle_lead(channel,area,state,lead,*,clock=time.time,observe=launch_in
         step=owed_step(channel,state,lead)
     except (KeyError,TypeError,ValueError):
         return False
-    # The seated leads last seen with nothing owed. A step that appears for one of them is new to it: its last resume
-    # named none, so it is told as soon as it is idle and not after the idle interval. A restart forgets them, and
-    # the interval applies.
-    stepless=channel.__dict__.setdefault("stepless",set())
     if not step:
-        stepless.add(lead["id"])
         return False
     key=hashlib.sha256(step.encode()).hexdigest()[:16]
     record=lead.get("idleReminders") or {}
@@ -856,8 +852,8 @@ def remind_idle_lead(channel,area,state,lead,*,clock=time.time,observe=launch_in
     if not reminder_due(count,record.get("at",0),now):
         return False
     since=idle_since(lead,observe(lead["id"],worker_launch_parent(state,lead["id"]),channel.cfg["worktree"]))
-    appeared=lead["id"] in stepless and not count
-    if since is None or (now-since<REMIND_AFTER and not appeared):
+    # The first delivery of a step does not wait for the idle interval; the reminders after it do.
+    if since is None or (count and now-since<REMIND_AFTER):
         return False
     tip,live=channel.store.read()
     current=live["actions"].get(lead["id"],{})
@@ -865,7 +861,6 @@ def remind_idle_lead(channel,area,state,lead,*,clock=time.time,observe=launch_in
             or live.get("issueTeams",{}).get(str(lead["issue"]))!=lead["id"]
             or (current.get("idleReminders") or {})!=record):
         return False
-    stepless.discard(lead["id"])
     # The reminder is claimed in the journal first, so a restart never repeats it.
     # `first` is when this step was first delivered to this lead: its idle time for the step counts from there
     # (seat_yield.delivered).
@@ -1157,11 +1152,34 @@ def lifted_refusal(area,step):
     return f". The refusal '{reason[:300]}' no longer applies: run {found.group(2)} now"
 
 
+# Steps that are one dispatch with its role known: nothing in them is the lead's to decide.
+ROLE_NAMED=("dispatch-role","correct-existing-pr-base","correct-existing-pr-threads")
+
+
+def sent_role(status,step):
+    """The role the process dispatches for this step, or None when the step is not one dispatch with a known role.
+    Besides the steps that carry their role: the security review an existing pull request's completion waits for,
+    and the review of a delivered head (a check its developer could not run, a finding answered without a change),
+    whose role is its stage's."""
+    named=status.get("nextAction") or {}
+    kind=str(named.get("next") or "")
+    if not kind or not step.startswith(kind):
+        return None
+    if kind in ROLE_NAMED:
+        return named.get("role")
+    if kind=="resolve-existing-pr-gates" and status.get("stage")=="security":
+        return status.get("role")
+    if kind=="dispatch-review-of-delivered-head" and named.get("stage")==status.get("stage"):
+        return status.get("role")
+    return None
+
+
 def send_owed_dispatch(channel,area,state,lead,*,clock=time.time,observe=launch_info):
     """Send the dispatch a lead owes as soon as the lead is idle: a dispatch with its role named needs no judgement,
     so the process admits it in the check where it appears and no seat is held waiting for a lead to type it. The
-    step is either the stage's own dispatch or a dispatch-role step that names its role (a gate correction, a base
-    merge, a risk verdict). A stage the lead performs in its own session is left to it. True when the dispatch
+    step is either the stage's own dispatch or one of the steps sent_role knows (a gate correction, a base merge, a
+    risk verdict, an existing pull request's base, comments or security review, the review of a delivered head). A
+    stage the lead performs in its own session is left to it. True when the dispatch
     reserved a turn or its refusal stopped the Task. An answer that names no turn, or a turn that has already
     settled, changed nothing: it is said once and not asked for again while the step is the same."""
     from .idle_worker import idle_since
@@ -1177,8 +1195,7 @@ def send_owed_dispatch(channel,area,state,lead,*,clock=time.time,observe=launch_
     found=OWED_DISPATCH.match(step)
     status=team_status(channel,state,issue)
     named=status.get("nextAction") or {}
-    role=(found.group(4) if found and int(found.group(3))==issue else
-          named.get("role") if step.startswith("dispatch-role") and named.get("next")=="dispatch-role" else None)
+    role=found.group(4) if found and int(found.group(3))==issue else sent_role(status,step)
     if not role or status.get("selfStage"):
         return False
     if idle_since(lead,observe(lead["id"],worker_launch_parent(state,lead["id"]),channel.cfg["worktree"])) is None:

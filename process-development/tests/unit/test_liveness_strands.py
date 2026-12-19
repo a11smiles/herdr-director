@@ -1113,3 +1113,78 @@ class StepItsLeadWasToldAndLeftUndone(unittest.TestCase):
         self.assertIn("its lead was told this step and left it undone for 15 idle minutes", task["ownerDecision"]["reason"])
         self.assertEqual((task["ownerDecision"]["governor"], task["ownerDecision"]["ask"]), ("stop", False))
         self.assertIn("stopped for a Governor ruling: its lead lead was told its step", said[-1])
+
+
+class StepThatIsOneDispatchWithItsRoleKnown(unittest.TestCase):
+    """Every step that is one dispatch with its role known is sent by the process in the check where its lead is
+    idle. The step and its role come from the real status of each state; only the request to the broker and the
+    terminal's idleness are supplied. A step that needs the lead's judgement is not sent."""
+
+    HEAD = "a" * 40
+
+    def existing(self, **entry):
+        from kit.runtime.dispatch import new_state
+        state = new_state("o/r")
+        state.update(epoch=2, owner=dict(machine="m", terminal="d"), issueTeams={"412": "lead"},
+                     migrationInventory={"412": dict(next="resume-existing-pr", pr=442, head=self.HEAD, **entry)})
+        state["actions"].update(
+            lead=dict(id="lead", issue=412, stage="issue-team", status="acknowledged", epoch=2, terminal="t4"),
+            qa=dict(id="qa", issue=412, stage="qa", status="settled", disposition="approved", epoch=2, existingPr=442,
+                    inputHead=self.HEAD))
+        return state
+
+    def carried(self):
+        from kit.runtime.dispatch import new_state
+        from kit.runtime.workflow import finish_stage
+        from test_owner_stop import delivered, referred_correction, with_lead
+        state = new_state("project")
+        state["epoch"] = 1
+        task = delivered(state)
+        action = referred_correction(state)
+        finish_stage(state, 31, action["id"], 1, "referred-to-owner")
+        task["scope_evidence"] = "s"
+        with_lead(state)
+        return state
+
+    def sent(self, state):
+        from kit.runtime import issue_team
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        area = Path(temp.name)
+        (area / "outbox").mkdir()
+        (area / "grant/team-replies").mkdir(parents=True)
+        targets = dict(development=dict(role="developer"), qa=dict(role="qa"), conformance=dict(role="reviewer"),
+                       security=dict(role="security-analyst"))
+        channel = __import__("types").SimpleNamespace(cfg=dict(machine="m", worktree="/w", targets=targets), enabled=lambda: True,
+                                                      broker=__import__("types").SimpleNamespace(capacity=None))
+        issue = int(next(iter(state["issueTeams"])))
+        lead = state["actions"][state["issueTeams"][str(issue)]]
+        asked, said = [], []
+        idle = dict(state="live", address=lead["terminal"], status=dict(state="idle"), status_ms=9_000_000)
+        with unittest.mock.patch.object(issue_team, "member_request", side_effect=lambda c, a, s, l, packet: asked.append(packet) or dict(id="turn" + "0" * 60)), \
+                unittest.mock.patch.object(issue_team, "worker_launch_parent", return_value=None), \
+                unittest.mock.patch("builtins.print", side_effect=lambda *a, **k: said.append(a[0])):
+            step = issue_team.owed_step(channel, state, lead)
+            done = issue_team.send_owed_dispatch(channel, area, state, lead, clock=lambda: 10_000, observe=lambda *a: idle)
+        return step, done, [(packet["operation"], packet["issue"], packet["role"]) for packet in asked], said
+
+    def test_each_is_sent_by_the_process_for_an_idle_lead_and_a_decision_is_left_to_the_lead(self):
+        gates = lambda *failed: dict(completionCheck=dict(next="resolve-existing-pr-gates", pr=442, head=self.HEAD, failed=list(failed)))
+        refused = dict(verificationRefusal=dict(count=9, head=self.HEAD, reason="its evidence does not verify"), verifyCompletion=True,
+                       completionCheck=dict(next="await-publication-verification", head=self.HEAD))
+        table = [
+            ("correct-existing-pr-base", self.existing(delivery=dict(mergeable="CONFLICTING")), 412, "developer"),
+            ("correct-existing-pr-threads", self.existing(**gates("threads", "security")), 412, "developer"),
+            ("resolve-existing-pr-gates", self.existing(**gates("security")), 412, "security-analyst"),
+            ("dispatch-review-of-delivered-head", self.carried(), 31, "reviewer"),
+        ]
+        for kind, state, issue, role in table:
+            with self.subTest(kind):
+                step, done, asked, said = self.sent(state)
+                self.assertTrue(step and step.startswith(kind + ": "), step)
+                self.assertEqual((done, asked), (True, [("dispatch-role", issue, role)]))
+                self.assertIn(f"Dispatch for #{issue} ({role}) sent by the process for its idle lead", said[-1])
+        with self.subTest("a step that needs the lead's judgement"):
+            step, done, asked, _ = self.sent(self.existing(**refused))
+            self.assertTrue(step and step.startswith("resolve-existing-pr-verification: "), step)
+            self.assertEqual((done, asked), (False, []))

@@ -84,10 +84,14 @@ class LeadReminderTests(unittest.TestCase):
         self.assertFalse(self.remind())
 
     def test_an_idle_lead_is_reminded_twice_for_a_step_and_again_for_the_next_step(self):
-        self.now = 9_000 + REMIND_AFTER - 1
-        self.assertFalse(self.remind())
-        self.now += 1
+        # A lead seated with its step already owed is told it in the first check that finds it idle: its time for
+        # the step counts from there. The reminders after that keep the idle interval.
+        self.now = 9_000 + 1
         self.assertTrue(self.remind())
+        self.assertEqual(self.store.state["actions"]["lead"]["idleReminders"]["first"], self.now)
+        self.now += REMIND_AFTER - 1
+        self.assertFalse(self.remind())
+        self.now += 1 - REMIND_AFTER
         terminal, text = self.sent[0]
         self.assertEqual(terminal, "t2")
         self.assertTrue(text.startswith("resume. Task #7 waits on you: dispatch completion with process-director dispatch-role 7 architect."))
