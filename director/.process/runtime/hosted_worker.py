@@ -558,7 +558,32 @@ def base_environment(harness):
     return env
 
 
-SLOTS = "process-hosted-claude"
+SLOTS = "process-hosted-claude"  # the session folders' parent while they lived in the temporary folder
+HELD = "hosted-slots"  # the same beneath the installed state folder
+HOLDER = ".holder"
+SLOT_SESSIONS = r"-(?:process-hosted-claude|hosted-slots)-slot-\d+-session$"  # Claude's own name for a slot's sessions
+
+
+def state_home():
+    """The installed process home's state folder when this supervisor runs from a kit beneath it, else None. The
+    system empties the temporary folder of files nothing has read for a few days whoever still holds them, so an
+    installed worker keeps its folders here; a run from a checkout or from the tests keeps to the temporary folder."""
+    home = Path(pwd.getpwuid(os.getuid()).pw_dir).resolve()/".process"/"state"
+    return home if home in Path(__file__).resolve().parents else None
+
+
+def private_folder(folder):
+    folder.mkdir(mode=0o700,exist_ok=True)
+    found = os.lstat(folder)
+    if not stat.S_ISDIR(found.st_mode) or found.st_uid!=os.getuid() or found.st_mode&0o022:
+        raise RuntimeError(f"the hosted worker folder {folder.name} is not this user's private folder")
+    return folder
+
+
+def hosted_folder(home=None):
+    """Where a turn's own folder is made: beneath the installed state folder, else None for the temporary folder."""
+    home = state_home() if home is None else home
+    return None if home is None else private_folder(Path(home)/"hosted")
 
 
 def claude_home(tmp, env):
@@ -572,37 +597,69 @@ def identity_folder(harness, env):
     return Path(folder) if folder and Path(folder).is_absolute() and Path(folder).is_dir() else None
 
 
-def slots_folder():
+def slots_folder(home=None):
     """The one folder every hosted Claude of a selected account works beneath. Claude records trust by folder and a
-    trusted folder covers what is under it, so this one entry serves every worker."""
-    folder = Path(tempfile.gettempdir()).resolve()/SLOTS
-    folder.mkdir(mode=0o700,exist_ok=True)
-    found = os.lstat(folder)
-    if not stat.S_ISDIR(found.st_mode) or found.st_uid!=os.getuid() or found.st_mode&0o022:
-        raise RuntimeError("the hosted Claude session folder is not this user's private folder")
-    return folder
+    trusted folder covers what is under it, so this one entry serves every worker. A worker started before the
+    folders moved keeps the one it holds in the temporary folder; the two never meet."""
+    home = state_home() if home is None else home
+    try:
+        return private_folder(Path(tempfile.gettempdir()).resolve()/SLOTS if home is None else Path(home)/HELD)
+    except RuntimeError:
+        raise RuntimeError("the hosted Claude session folder is not this user's private folder") from None
+
+
+def process_started(pid, *, run=subprocess.run):
+    """When the process started, as ps prints it, or None when it is gone."""
+    try:
+        reply = run(["ps","-o","lstart=","-p",str(pid)],capture_output=True,text=True,timeout=15,env=dict(os.environ,LC_ALL="C"))
+    except (OSError,subprocess.SubprocessError):
+        return None
+    return " ".join(reply.stdout.split()) or None
+
+
+def slot_holder(slot, *, started=process_started):
+    """The other live process recorded as holding the slot, or None. The record names a process and when it started,
+    so the number of one that ended, given to a new process, holds nothing."""
+    try:
+        record = json.loads((Path(slot)/HOLDER).read_text())
+        pid,begun = int(record["pid"]),record["started"]
+    except (OSError,ValueError,KeyError,TypeError):
+        return None
+    if pid==os.getpid() or not begun or started(pid)!=begun:
+        return None
+    return pid
 
 
 @contextmanager
 def session_slot(parent):
     """A working folder no other running worker holds, reused once it is free: Claude keeps a record for every
-    folder it runs in, so a new folder for each turn would grow the account's own configuration without end."""
+    folder it runs in, so a new folder for each turn would grow the account's own configuration without end. A slot
+    is held twice over: by a lock on its lock file, and by a record of the live process that took it. A lock file
+    that was removed under its holder is made again unlocked, and the record alone still keeps the slot."""
     for number in range(1,1000):
         slot = Path(parent)/f"slot-{number}"
         slot.mkdir(mode=0o700,parents=True,exist_ok=True)
-        handle = open(slot/".lock","w")
+        handle = open(slot/".lock","a")
         try:
             fcntl.flock(handle,fcntl.LOCK_EX|fcntl.LOCK_NB)
         except OSError:
             handle.close()
             continue
+        if slot_holder(slot) is not None:
+            handle.close()
+            continue
+        record = slot/HOLDER
         try:
+            fresh = slot/f"{HOLDER}.{os.getpid()}"
+            fresh.write_text(json.dumps(dict(pid=os.getpid(),started=process_started(os.getpid()))))
+            fresh.replace(record)
             cwd = slot/"session"
             shutil.rmtree(cwd,ignore_errors=True)
             cwd.mkdir(mode=0o700)
             yield cwd
         finally:
             shutil.rmtree(slot/"session",ignore_errors=True)
+            record.unlink(missing_ok=True)
             handle.close()
         return
     raise RuntimeError("no hosted Claude session folder is free")
@@ -642,7 +699,7 @@ def forget_sessions(home, cwd):
     """Remove what this turn's Claude left in the account's folder for its session folder: the transcripts, which the
     process keeps in its own store, and their per-session folders."""
     folder = project_folder(home,cwd)
-    if folder.is_symlink() or not folder.is_dir() or SLOTS not in folder.name:
+    if folder.is_symlink() or not folder.is_dir() or not re.search(SLOT_SESSIONS,folder.name):
         return
     for log in folder.glob("*.jsonl"):
         for name in ("session-env","file-history","todos"):
@@ -796,7 +853,7 @@ def supervise(mode, harness, model, grant, image, options):
     account = identity_folder(harness,os.environ)
     # A closed terminal or a stop request leaves through the same exit as a finished turn: the worker container is
     # released and this folder is removed.
-    with tempfile.TemporaryDirectory(prefix="process-hosted-") as tmp, cleanup["ending_on_signals"](), \
+    with tempfile.TemporaryDirectory(prefix="process-hosted-",dir=hosted_folder()) as tmp, cleanup["ending_on_signals"](), \
             (session_slot(slots_folder()) if account is not None else nullcontext(Path(tmp)/"session")) as cwd:
         cleanup["claim"](tmp)
         cwd.mkdir(mode=0o700,exist_ok=True)

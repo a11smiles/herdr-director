@@ -123,6 +123,57 @@ class TempFolderTests(Case):
         self.assertEqual(self.sweep({7: (begun, "python unrelated")})[0], ["herdr-runtime-old"])
 
 
+class SnapshotFolderTests(Case):
+    def test_a_code_snapshot_goes_only_when_its_maker_has_ended_and_no_live_process_names_it(self):
+        """The snapshots live under the kit's state folder, where nothing but this sweep removes one."""
+        def snapshot(name, pid, started):
+            made = self.folder(name, 3600, files=("kit/runtime/x.py",))
+            (made / tc.MARKER).write_text(json.dumps(dict(pid=pid, started=started, made=NOW - 3600)))
+            aged(made, 3600)
+            return made
+        snapshot("aaaa-p11-00000001", 11, BEGUN)      # its broker still runs
+        snapshot("bbbb-p12-00000002", 12, BEGUN)      # its process ended
+        snapshot("cccc-p13-00000003", 13, BEGUN)      # its process ended and another took its id later
+        snapshot("dddd-p14-00000004", 14, BEGUN)      # ended, but a live process was started from it
+        just = snapshot("eeee-p15-00000005", 15, BEGUN)
+        aged(just, 60)                                 # ended a minute ago
+        live = {11: (BEGUN, "python process-broker serve"), 13: (LATER, "python unrelated"),
+                20: (BEGUN, f"python {self.root}/dddd-p14-00000004/kit/scripts/tool")}
+        removed, kept = tc.sweep_snapshots(self.root, now=NOW, live=live, measure=lambda path: 7)
+        self.assertEqual([name for name, _ in removed], ["bbbb-p12-00000002", "cccc-p13-00000003"])
+        self.assertEqual(dict(kept), {"aaaa-p11-00000001": "its maker is running", "eeee-p15-00000005": "changed 1 minutes ago",
+                                      "dddd-p14-00000004": "a live process or container uses it"})
+        self.assertFalse((self.root / "bbbb-p12-00000002").exists())
+        self.assertTrue((self.root / "aaaa-p11-00000001/kit/runtime/x.py").is_file())
+        self.assertEqual(tc.sweep_snapshots(self.root / "absent", now=NOW, live=live), ([], []))
+
+
+class HostedFolderTests(Case):
+    def test_the_pass_takes_an_ended_workers_folder_from_the_state_folder_and_keeps_its_transcript(self):
+        """A hosted worker's folder lives under the kit's state folder, by the rules it had in the temporary folder."""
+        hosted = self.root.parent / "state/hosted"
+        def turn(name, pid):
+            made = hosted / name
+            (made / ".claude/projects/p").mkdir(parents=True)
+            (made / ".claude/projects/p/a.jsonl").write_text("{}")
+            (made / tc.MARKER).write_text(json.dumps(dict(pid=pid, started=BEGUN, made=0)))
+            for entry in [*made.iterdir(), made]:
+                os.utime(entry, (time.time() - 3600,) * 2)
+        turn("process-hosted-ended", 12)
+        turn("process-hosted-running", 11)
+        (hosted / "not-ours").mkdir()
+        cfg = {"witness": str(self.root.parent / "state/witness.json")}
+        with patch.object(tc, "processes", return_value={11: (BEGUN, "python hosted_worker.py worker")}), \
+                patch.object(tc, "containers", return_value=(set(), "", {})), patch.object(tc, "sweep_containers", return_value=[]):
+            result = tc.sweep(cfg, {}, root=self.root, hosted=hosted)
+            absent = tc.sweep(cfg, {}, root=self.root, hosted=hosted / "absent")
+        self.assertEqual([name for name, _ in result["folders"]], ["process-hosted-ended"])
+        self.assertEqual(result["kept"], [("process-hosted-running", "its maker is running")])
+        self.assertEqual(sorted(path.name for path in hosted.iterdir()), ["not-ours", "process-hosted-running"])
+        self.assertEqual(len(list(self.archive.rglob("*.jsonl"))), 1)
+        self.assertEqual((absent["folders"], absent["kept"]), ([], []))
+
+
 class OwnershipTests(Case):
     def test_new_temporary_folders_carry_our_prefix_and_their_maker_and_nothing_is_written_beside_them(self):
         plain = getattr(tempfile.mkdtemp, "plain", tempfile.mkdtemp)

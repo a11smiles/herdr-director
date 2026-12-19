@@ -1,11 +1,14 @@
 """A hosted Claude of a project with a selected account runs in that account's own config folder."""
 import json
 import os
+import stat
 import subprocess
+import sys
 import tempfile
 import threading
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from kit.runtime import context_meter, hosted_worker
@@ -86,10 +89,85 @@ class SessionFolderTests(unittest.TestCase):
                 self.assertEqual(again,first)
                 self.assertEqual(list(again.iterdir()),[])
 
+    def test_a_slot_whose_lock_file_was_removed_stays_with_the_live_worker_that_holds_it(self):
+        """The system's own cleanup removes a lock file nothing has read for days. The next worker makes it again and
+        locks it; without the record of the live holder it would take the slot and empty the running session's folder."""
+        holder = ("import runpy,sys\n"
+                  "with runpy.run_path(sys.argv[1])['session_slot'](sys.argv[2]) as cwd:\n"
+                  "    (cwd/'mine').write_text('x')\n"
+                  "    print(cwd.parent.name,flush=True)\n"
+                  "    sys.stdin.readline()\n"
+                  "    print('kept' if (cwd/'mine').is_file() else 'lost',flush=True)\n")
+        with tempfile.TemporaryDirectory() as tmp:
+            running = subprocess.Popen([sys.executable,"-IB","-c",holder,hosted_worker.__file__,tmp],
+                                       stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
+            try:
+                self.assertEqual(running.stdout.readline().strip(),"slot-1")
+                (Path(tmp)/"slot-1/.lock").unlink()
+                for _ in range(2):  # the first comer makes the lock file again; the second finds it there, unlocked
+                    with session_slot(tmp) as mine:
+                        self.assertEqual(mine.parent.name,"slot-2")
+                        self.assertEqual((Path(tmp)/"slot-1/session/mine").read_text(),"x")
+                running.stdin.write("\n")
+                running.stdin.flush()
+                self.assertEqual(running.stdout.readline().strip(),"kept")
+                self.assertEqual(running.wait(timeout=30),0)
+            finally:
+                running.kill()
+                running.wait()
+                for stream in (running.stdin,running.stdout):
+                    stream.close()
+            with session_slot(tmp) as freed:
+                self.assertEqual(freed.parent.name,"slot-1")
+
+    def test_a_record_of_a_worker_that_ended_holds_no_slot(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            slot = Path(tmp)/"slot-1"
+            slot.mkdir()
+            ended = subprocess.Popen([sys.executable,"-c","pass"])
+            ended.wait()
+            mine = hosted_worker.process_started(os.getpid())
+            for record in ({"pid":ended.pid,"started":mine},          # its process is gone
+                           {"pid":os.getppid(),"started":"Thu Jan  1 00:00:00 1970"},  # the number went to another process
+                           {"pid":"x"},"not a record"):
+                (slot/hosted_worker.HOLDER).write_text(json.dumps(record))
+                with session_slot(tmp) as cwd:
+                    self.assertEqual(cwd.parent.name,"slot-1")
+                    self.assertEqual(json.loads((slot/hosted_worker.HOLDER).read_text()),{"pid":os.getpid(),"started":mine})
+                self.assertFalse((slot/hosted_worker.HOLDER).exists())
+            self.assertRegex(mine,r"^\w{3} \w{3} +\d+ [\d:]{8} \d{4}$")
+
+    def test_an_installed_worker_keeps_its_folders_under_the_state_folder_and_any_other_in_the_temporary_folder(self):
+        """The temporary folder is emptied of files nothing has read for days, under a worker that still runs."""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp).resolve()
+            state = tmp/"home/.process/state"
+            kit = state/"projects/p/workers/w/worker-kit/runtime"
+            kit.mkdir(parents=True)
+            user = SimpleNamespace(pw_dir=str(tmp/"home"))
+            with patch.object(hosted_worker.pwd,"getpwuid",return_value=user), \
+                    patch.object(tempfile,"tempdir",str(tmp)):
+                with patch.object(hosted_worker,"__file__",str(kit/"hosted_worker.py")):
+                    self.assertEqual((hosted_worker.hosted_folder(),hosted_worker.slots_folder()),
+                                     (state/"hosted",state/"hosted-slots"))
+                    with tempfile.TemporaryDirectory(prefix="process-hosted-",dir=hosted_worker.hosted_folder()) as turn:
+                        self.assertEqual(Path(turn).parent,state/"hosted")
+                with patch.object(hosted_worker,"__file__",str(tmp/"checkout/.process/runtime/hosted_worker.py")):
+                    self.assertEqual((hosted_worker.hosted_folder(),hosted_worker.slots_folder()),
+                                     (None,tmp/hosted_worker.SLOTS))
+            self.assertEqual([stat.S_IMODE(path.stat().st_mode) for path in (state/"hosted",state/"hosted-slots")],[0o700]*2)
+            (state/"hosted").chmod(0o770)
+            with self.assertRaisesRegex(RuntimeError,"not this user's private folder"):
+                hosted_worker.hosted_folder(state)
+
     def test_a_finished_turn_leaves_none_of_its_sessions_in_the_account_folder(self):
+        for parent in (hosted_worker.SLOTS,".process/state/"+hosted_worker.HELD):
+            self.turn_leaves_nothing(parent)
+
+    def turn_leaves_nothing(self, parent):
         with tempfile.TemporaryDirectory() as tmp:
             folder = account(tmp)
-            cwd = Path(tmp)/hosted_worker.SLOTS/"slot-1/session"
+            cwd = Path(tmp)/parent/"slot-1/session"
             own, other = project_folder(folder,cwd), folder/"projects/-own-project"
             for place in (own,other,folder/"session-env/abc",folder/"session-env/kept",folder/"file-history/abc"):
                 place.mkdir(parents=True)
@@ -152,8 +230,13 @@ class LaunchTests(unittest.TestCase):
         self.assertEqual(json.loads(headless[headless.index("--settings")+1])["disableAllHooks"],True)
 
     def test_the_gauge_reads_a_workers_own_session_in_the_shared_account_folder(self):
+        # A worker started before the session folders left the temporary folder is still read where it runs.
+        for name in ("-T-process-hosted-claude-slot-2-session","-Users-u--process-state-hosted-slots-slot-2-session"):
+            self.gauge_reads(name)
+
+    def gauge_reads(self, name):
         with tempfile.TemporaryDirectory() as tmp:
-            sessions = Path(tmp)/"account/projects/-T-process-hosted-claude-slot-2-session"
+            sessions = Path(tmp)/"account/projects"/name
             other = Path(tmp)/"account/projects/-own-project"
             sessions.mkdir(parents=True)
             other.mkdir()

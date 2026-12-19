@@ -744,6 +744,55 @@ class ReleaseWatch:
             raise SystemExit(RELEASE_RELOAD_EXIT)
 
 
+class SnapshotWatch:
+    """End a broker whose own code no longer verifies, so that it starts again on a complete copy.
+
+    A broker loads most of its runtime only when a step first needs it, from the snapshot it made at its start. A
+    snapshot that lost files serves on with whatever it had loaded and fails at every step it had not. Each check
+    looks for every file the release names and hashes a few of them in turn."""
+
+    def __init__(self, kit=None, clock=time.monotonic, interval=5, hashed=8):
+        if kit is None:
+            from . import _snapshot
+            kit = Path(_snapshot.name)/"kit" if _snapshot is not None else None
+        self.kit = None if kit is None else Path(kit)
+        self.clock, self.interval, self.hashed, self.turn = clock, interval, hashed, 0
+        self.files = None
+        if self.kit is not None:
+            try:
+                self.files = json.loads((self.kit/"release-manifest.json").read_bytes())["files"]
+            except (OSError, ValueError, KeyError, TypeError):
+                self.kit = None  # a checkout or a release without a manifest has nothing to verify against
+        self.next_check = clock() + interval
+
+    def fault(self):
+        """What no longer verifies, in words, or None."""
+        names = sorted(self.files)
+        gone = [name for name in names if not (self.kit/name).is_file()]
+        if gone:
+            return f"{len(gone)} of its {len(names)} files are gone, {gone[0]} among them"
+        for _ in range(min(self.hashed, len(names))):
+            name = names[self.turn % len(names)]
+            self.turn += 1
+            try:
+                same = hashlib.sha256((self.kit/name).read_bytes()).hexdigest() == self.files[name].get("sha256")
+            except (OSError, AttributeError):
+                same = False
+            if not same:
+                return f"{name} is no longer the file the release names"
+        return None
+
+    def poll(self):
+        if self.kit is None or self.clock() < self.next_check:
+            return
+        self.next_check = self.clock() + self.interval
+        reason = self.fault()
+        if reason:
+            print(f"Process snapshot {self.kit.parent.name} no longer verifies: {reason}; restarting the broker on a "
+                  "fresh snapshot", file=sys.stderr, flush=True)
+            raise SystemExit(RELEASE_RELOAD_EXIT)
+
+
 class ServeServices:
     """Every poller the serving broker runs, polled and closed in a fixed order."""
 
@@ -782,6 +831,7 @@ class ServeServices:
         self.scheduled_reviews = ScheduledReview(cfg,store,train_enabled,launch=launch_hourly,publish=publish_hourly)
         self.adjudicator = ReviewService(cfg,store,rt.trust,rt.dispatch_on)
         self.release = ReleaseWatch()
+        self.snapshot = SnapshotWatch()
         from .worker_tools import WorkerImageWatch
         self.worker_image = WorkerImageWatch(cfg,config,reload_exit=RELEASE_RELOAD_EXIT)
         self.context = ContextMeter()
@@ -800,6 +850,7 @@ class ServeServices:
         self.cleanup = Sweeper(cfg,store)
 
     def poll(self):
+        self.snapshot.poll()
         self.release.poll()
         self.worker_image.poll()
         self.collector.poll()

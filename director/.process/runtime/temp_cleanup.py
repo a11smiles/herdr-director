@@ -498,12 +498,56 @@ def sweep_turns(root,prefix,state,*,now=None,dry=False,mounts="",measure=size_kb
     return rows
 
 
-def sweep(cfg,state,*,dry=False,root=None):
+def sweep_snapshots(folder,*,now=None,dry=False,live=None,measure=size_kb):
+    """Remove the code snapshots of kit processes that have ended. A process removes its own on the way out; one that
+    was killed, or a broker that left for a restart, does not. A snapshot stays while its maker runs or any live
+    process names it. Returns (removed rows, kept rows) like sweep_temp."""
+    folder=Path(folder)
+    now=time.time() if now is None else now
+    live=processes() if live is None else live
+    removed,kept=[],[]
+    try:
+        with os.scandir(folder) as entries:
+            names=sorted(entry.name for entry in entries)
+    except OSError:
+        return removed,kept
+    for name in names:
+        made=folder/name
+        try:
+            if made.is_symlink():
+                kept.append((name,"a link"))
+                continue
+            reason=verdict(made,now,live,set(),"")
+            if reason:
+                kept.append((name,reason))
+                continue
+            size=measure(made)
+            if not dry:
+                remove(made)
+            removed.append((name,size))
+        except OSError as error:
+            kept.append((name,type(error).__name__))
+    return removed,kept
+
+
+def sweep(cfg,state,*,dry=False,root=None,snapshots=None,hosted=None):
     """One pass over everything the process may have left. Returns a summary."""
+    if snapshots is None and hosted is None and root is None:
+        # The snapshots of the installed kit's own processes and the folders of its hosted workers: the account's,
+        # whatever HOME this process was given.
+        snapshots=installed_home()/"state"/"snapshots"
+        hosted=installed_home()/"state"/"hosted"
     root=temp_root() if root is None else Path(root)
     archive=Path(cfg["witness"]).parent/"recovered-conversations"
     live,docker=processes(),containers()
     removed,kept=sweep_temp(root,archive,dry=dry,live=live,docker=docker)
+    if snapshots is not None:
+        gone,stay=sweep_snapshots(snapshots,dry=dry,live=live)
+        removed,kept=removed+gone,kept+stay
+    if hosted is not None and Path(hosted).is_dir() and not Path(hosted).is_symlink():
+        # A hosted worker's own folder, by the rules it had in the temporary folder: its transcripts are kept first.
+        gone,stay=sweep_temp(hosted,archive,dry=dry,live=live,docker=docker)
+        removed,kept=removed+gone,kept+stay
     turns=[]
     workers=cfg.get("checkoutRoot")
     if workers:
