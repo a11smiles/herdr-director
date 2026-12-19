@@ -1,8 +1,11 @@
 import hashlib
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
 
 from kit.runtime import issue_team, refused_handoff
-from kit.runtime.dispatch import outage_turns
+from kit.runtime import broker as broker_module
+from kit.runtime.dispatch import Refused, outage_turns
 from kit.runtime.reviews import open_rejections
 from kit.runtime.stop_rulings import STOP
 from kit.runtime.worker_receipts import record_refusal
@@ -135,6 +138,59 @@ class StopCaseTests(unittest.TestCase):
         alone["actions"]["lead"]["status"] = "settled"
         self.assertTrue(sweep(alone))
         self.assertEqual(alone["tasks"]["432"]["ownerDecision"]["governor"], STOP)
+
+
+class Store(Journal):
+    def append(self, tip, state):
+        self.state = state
+
+
+def refuse(state, error, role="plan-reviewer", owed=None, said=None):
+    """The lead of #432 asked for `role`; the process names `owed` as its step and refused the dispatch with `error`."""
+    owed = owed or dict(stage="plan", role="plan-reviewer", nextAction=None)
+    channel = SimpleNamespace(store=Store(state))
+    with patch.object(issue_team, "team_status", return_value=owed):
+        done = refused_handoff.stop_refused_dispatch(channel, state["actions"]["lead"], dict(operation="dispatch-role", issue=432, role=role),
+                                                     error, clock=lambda: 50, out=(said if said is not None else []).append)
+    return done, channel.store.state
+
+
+def idle_team():
+    state = amended()
+    refused_handoff.end_turn(state, state["actions"]["r3"], 40)
+    return state
+
+
+class RefusedDispatchTests(unittest.TestCase):
+    def test_a_turn_ended_without_a_verdict_does_not_block_the_next_review_of_its_plan(self):
+        state = idle_team()
+        self.assertFalse(broker_module.plan_reviewed(state, 432, "p3"))
+        self.assertTrue(broker_module.plan_reviewed(state, 432, "p2"))
+        state["actions"]["r3"]["disposition"] = "approved"
+        self.assertTrue(broker_module.plan_reviewed(state, 432, "p3"))
+
+    def test_a_refused_dispatch_the_process_asked_for_stops_the_task_in_the_same_pass(self):
+        said = []
+        done, state = refuse(idle_team(), Refused("this plan already has a review receipt"), said=said)
+        task, own = state["tasks"]["432"], state["tasks"]["432"]["ownerDecision"]
+        self.assertTrue(done)
+        self.assertEqual((task["stage"], own["governor"], own["stage"], own["resume"], own["ask"]),
+                         ("owner-decision", STOP, "plan", "plan", False))
+        self.assertIn("this plan already has a review receipt", own["stopped"])
+        self.assertEqual(state["actions"]["lead"]["disposition"], "owner-decision")
+        self.assertIn("defect in the process", said[0])
+
+    def test_a_wait_another_role_or_an_open_turn_is_no_stop(self):
+        class Waits(Refused):
+            pass
+        told = dict(stage="plan", role="plan-reviewer", nextAction=dict(next="route-owner-decision"))
+        for state, error, role, owed in ((idle_team(), Waits("no free seat"), "plan-reviewer", None),
+                                         (idle_team(), Refused("unregistered role"), "developer", None),
+                                         (amended(), Refused("a different dispatch is already in flight"), "plan-reviewer", None),
+                                         (idle_team(), Refused("stopped"), "plan-reviewer", told)):
+            done, after = refuse(state, error, role=role, owed=owed)
+            self.assertFalse(done)
+            self.assertEqual(after["tasks"]["432"]["stage"], "plan")
 
 
 if __name__ == "__main__":

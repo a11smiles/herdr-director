@@ -82,6 +82,14 @@ def unverified_checks(task,head):
     return [dict(row) for row in task.get("unverifiedChecks",[]) if row.get("head")==head]
 
 
+def plan_reviewed(state,issue,plan):
+    """Whether this plan has a review receipt. A turn that ended without a verdict reviewed nothing: it never
+    blocks the review of its plan."""
+    return any(state["actions"][prior].get("plan")==plan
+               and state["actions"][prior].get("disposition") not in ("not-delivered","interrupted")
+               for prior in state["stages"].get(str(issue)+"/plan",[]))
+
+
 def admitted_stage(state, issue, stage, cause, epoch, capacity=None, require_plan=False, project_admission=None, targets=None,
                    check_iteration=None,check_interrupted=None,premise_config=None):
     check_epoch(state, epoch)
@@ -101,8 +109,7 @@ def admitted_stage(state, issue, stage, cause, epoch, capacity=None, require_pla
     if require_plan and not plan and stage!="refinement":
         raise Refused("review requires a submitted plan and development requires its approval")
     if require_plan and stage == "plan":
-        if any(state["actions"][prior].get("plan") == plan and state["actions"][prior].get("disposition")!="not-delivered"
-               for prior in state["stages"].get(str(issue)+"/plan", [])):
+        if plan_reviewed(state,issue,plan):
             raise Refused("this plan already has a review receipt")
     if require_plan:
         closed=reviewed_head(state,issue,stage,task)
@@ -635,7 +642,7 @@ class Broker:
             return
         history=state["stages"].get(f"{issue}/plan",[])
         prior=next((state["actions"][key] for key in reversed(history)
-                    if state["actions"][key].get("disposition")!="not-delivered"),{})
+                    if state["actions"][key].get("disposition") not in ("not-delivered","interrupted")),{})
         if prior.get("disposition")!="revision-required" or not prior.get("finding"):
             return
         finding=self.load_finding(prior)

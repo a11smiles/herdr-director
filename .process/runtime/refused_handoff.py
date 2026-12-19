@@ -3,7 +3,10 @@
 A worker whose receipt is refused three times for one reason becomes its lead's step. When the lead has been told
 twice and the worker sits idle, the step is beyond the team: the turn ends without being counted, the Task stops for
 a Governor ruling like every other stop (`stop_rulings`), and its seat goes to other work. A plan approval the
-process refused for resolutions it should never have asked for is withdrawn instead: the review is dispatched again."""
+process refused for resolutions it should never have asked for is withdrawn instead: the review is dispatched again.
+
+The same holds for a dispatch. When the process names a dispatch as its lead's step and then refuses that very
+dispatch, no reminder can move it: the Task stops for a ruling in the same pass."""
 import hashlib
 import sys
 import time
@@ -131,3 +134,66 @@ def sweep(cfg, store, snapshot, enabled, *, write=None, clock=time.time, observe
         except (OSError, RuntimeError, ValueError):
             pass
     return changed
+
+
+def owed_and_refused(channel, state, lead, packet, error):
+    """Whether the process refused the dispatch that it names as this lead's step. A wait or hold the process ends by
+    itself is its own kind of refusal and is none of this."""
+    from .dispatch import Refused
+    from .issue_team import team_status
+    issue = lead["issue"]
+    task = state.get("tasks", {}).get(str(issue))
+    if (type(error) is not Refused or packet.get("operation") != "dispatch-role" or not task
+            or task.get("stage") not in WORK or state.get("issueTeams", {}).get(str(issue)) != lead["id"]
+            or any(row.get("issue") == issue and row.get("status") in OPEN and row.get("stage") not in ("issue-team", "backlog-filing")
+                   for row in state["actions"].values())):
+        return None
+    try:
+        status = team_status(channel, state, issue)
+    except (KeyError, TypeError, ValueError):
+        return None
+    if status.get("nextAction") or not status.get("role") or status["role"] != packet.get("role"):
+        return None
+    return status["stage"]
+
+
+def park_dispatch(state, lead, stage, said, now):
+    """Stop the Task whose owed dispatch the process refuses: the Governor reads the refusal."""
+    from .authority import canonical
+    from .stop_rulings import task_stop
+    issue = lead["issue"]
+    task = state["tasks"][str(issue)]
+    reason = (f"the process named dispatching {stage} as the lead's step and refused that dispatch ({said}); "
+              "no step is left to the team, which is a defect in the process")
+    receipt = hashlib.sha256(canonical([state["project"], issue, "refused-dispatch", stage, said])).hexdigest()
+    own = dict(task_stop(state, issue, task, dict(stage=stage, resume=task["stage"], receipt=receipt, reason=reason), now),
+               noticed=True)
+    if own.get("defect"):
+        own.pop("noticed")
+    task.update(stage="owner-decision", ownerDecision=own, active=None)
+    row = state["actions"][lead["id"]]
+    row.update(status="settled", disposition="owner-decision")
+
+
+def stop_refused_dispatch(channel, lead, packet, error, *, clock=time.time, out=None):
+    """In the pass that refused a lead's owed dispatch, stop its Task for a ruling and release the team."""
+    from .journal import Conflict
+    said = " ".join(str(error).split())[:300]
+    for _ in range(8):
+        tip, state = channel.store.read()
+        current = state["actions"].get(lead["id"]) or {}
+        if current.get("status") != "acknowledged" or current.get("epoch") != state.get("epoch"):
+            return False
+        stage = owed_and_refused(channel, state, current, packet, error)
+        if not stage:
+            return False
+        park_dispatch(state, current, stage, said, int(clock()))
+        try:
+            channel.store.append(tip, state)
+        except Conflict:
+            continue
+        (out or (lambda text: print(text, file=sys.stderr, flush=True)))(
+            f"Task #{lead['issue']} stopped for a Governor ruling: the process refused the {stage} dispatch it asked "
+            f"its lead for ({said}); its seat is free. This is a defect in the process")
+        return True
+    return False

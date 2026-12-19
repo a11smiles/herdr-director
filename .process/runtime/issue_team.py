@@ -1097,6 +1097,8 @@ def service_request(channel,area,state,lead):
                                     "sends it by itself as soon as the files are free, in the order Tasks asked. Do "
                                     "not dispatch it again."))
     except Refused as error:
+        from .refused_handoff import stop_refused_dispatch
+        stop_refused_dispatch(channel,lead,packet,error)
         _,live=channel.store.read()
         reply=dict(nonce=packet["nonce"],accepted=False,
                    stop=stop_guidance(live,lead["issue"]) or dict(reason=str(error)))
