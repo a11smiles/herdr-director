@@ -160,6 +160,22 @@ def riding(binding,state,*,read=query,retries=3):
     return found
 
 
+def held_by_other_trains(binding,number,branch,*,read=query):
+    """{pull request: train} for each pull request included in another open train that outranks the train being rebuilt
+    (this train's pull request `number`, on `branch`): one already taken out of draft, or the draft of a later slot.
+    A rebuild assembles from the whole Ready inventory, so without this a pull request that became Ready after this
+    train was built, and rides the later draft the hourly build made for it, would also be taken into this one. An
+    earlier draft is left out: it may already be superseded, and the hourly build keeps work off it (riding)."""
+    here=slot_instant(binding["project"]["train"],branch)
+    found={}
+    for node in open_trains(binding,read=read):
+        if node["number"]==number or not (not node["isDraft"] or (here is not None and node["instant"]>here)):
+            continue
+        for member in members(node.get("body")):
+            found.setdefault(member,node["number"])
+    return found
+
+
 def without_riding(observed,held):
     """A train inventory without the pull requests that already ride another train."""
     if not held or "candidates" not in observed:
@@ -176,6 +192,26 @@ def close_empty_train(binding,number,*,run=subprocess.run):
     if reply.returncode:
         raise Refused(f"empty train #{number} could not be closed: "+reply.stderr.strip()[:300])
     return number
+
+
+def build_branch(binding,slot):
+    """The train branch the hourly build of this slot assembles: the first promotion slot after the build's instant."""
+    from .assembly_source import assembly_script
+    kit=assembly_script()
+    at=datetime.fromisoformat(slot.rsplit("/",1)[-1])
+    return kit["train_name"](at,kit["read_config"](binding["project"]))
+
+
+def close_emptied_draft(binding,slot,*,read=query,run=subprocess.run,branch=None):
+    """The number of the open draft train this hourly build owns, closed because the build found no pull request left to
+    carry (every member merged, closed or held off the train), or None. The build's own record ends empty without
+    reaching the assembler, which is what closes an emptied draft; a draft already listing members that left would
+    otherwise stay open and invalid until its slot."""
+    wanted=branch or build_branch(binding,slot)
+    for node in open_trains(binding,read=read):
+        if node["headRefName"]==wanted and node["isDraft"]:
+            return close_empty_train(binding,node["number"],run=run)
+    return None
 
 
 def close_superseded_trains(binding,state,*,read=query,run=subprocess.run):

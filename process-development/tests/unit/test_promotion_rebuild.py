@@ -1,4 +1,6 @@
 """promotion_rebuild.rebuild steps and publish_drops: the scheduled promotion's receipt-driven rebuild."""
+import contextlib
+import io
 import json
 from pathlib import Path
 import subprocess
@@ -31,6 +33,7 @@ class RebuildStepTests(unittest.TestCase):
                       observe=injected.pop("observe", Mock()), fence=self.fence, capture=Mock(), assemble=Mock(),
                       build=Mock(), isolate=Mock(), publish=Mock(), metadata=Mock(), empty=Mock(), record=Mock(),
                       drop=Mock(), at=SLOT.rsplit("/", 1)[-1], train=self.train)
+        run.riders = injected.pop("riders", lambda *args: {})
         run.__dict__.update(injected)
         return pr._STEP_HANDLERS.get(candidate["next"], pr._metadata_step)(run)
 
@@ -91,6 +94,22 @@ class RebuildStepTests(unittest.TestCase):
         self.fence.assert_called_once()
         with self.assertRaisesRegex(Refused, "Ready inventory changed during capture"):
             self.step(candidate, screen=screen, capture=Mock(return_value=dict(prs=[])))
+
+    def test_the_refresh_step_leaves_out_a_ready_pull_request_that_rides_a_later_open_train(self):
+        rows = [dict(pr=n, head=str(n) * 40) for n in (1, 2, 3)]
+        checked = dict(screen=dict(joined=rows), ready=dict(candidates=rows))
+        screen = Mock(return_value=dict(evidence=save_bytes(self.storage, json.dumps(checked).encode())))
+        capture = Mock(side_effect=lambda binding, slot, wanted, promotion: dict(prs=[dict(pr=r["pr"], head=r["head"]) for r in wanted]))
+        riders = Mock(return_value={2: 9, 3: 9})
+        _, refreshed = self.step(dict(next="refresh-train-assembly"), screen=screen, capture=capture, riders=riders)
+        self.assertEqual([r["pr"] for r in capture.call_args.args[2]], [1])
+        riders.assert_called_once_with(self.binding, 7, "train/x")
+        failing = Mock(side_effect=Refused("GitHub returned an incomplete list of open trains"))
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            self.step(dict(next="refresh-train-assembly"), screen=screen, capture=capture, riders=failing)
+        self.assertEqual([r["pr"] for r in capture.call_args.args[2]], [1, 2, 3])
+        self.assertIn("Open train read pending for the promotion rebuild Refused", stderr.getvalue())
 
     def test_the_assemble_step_stores_the_bundle_and_routes_an_empty_train_to_its_report(self):
         packet = dict(prs=[dict(pr=1, head="1" * 40)])

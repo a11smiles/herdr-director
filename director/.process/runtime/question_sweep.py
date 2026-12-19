@@ -19,6 +19,22 @@ from .tracker import query,status_queue
 from .train_source import git
 
 
+EVIDENCE_BRIEF=(
+    "Read the Question and its comments in /run/process-grant/packet.json. If the owner's latest answer is clear, "
+    "summarize its meaning in text and choose route resolve. Otherwise write one self-contained clarification for the "
+    "backlog in text and choose route follow-up. Acknowledge first, then settle approved with a JSON object with "
+    "exactly these fields: issue (the Question number), answer (the comment ID in answer.id of the packet), route, "
+    "text and evidence.\n\n"
+    "The evidence field is checked by the broker before anything is published: it must be one unbroken piece of "
+    "the packet's answer.body, copied character for character (same case, punctuation, spacing and line breaks), and "
+    "nothing else. Put no label, speaker name, prefix, surrounding quotation marks, ellipsis or summary in it, and do "
+    "not join two separate parts of the answer. Your own words belong only in text. "
+    "Example: if answer.body is \"Use the second option, and keep the old name.\", then evidence "
+    "\"Use the second option\" passes. These fail: \"Owner said: Use the second option\" (a label added), "
+    "\"Use second option\" (words changed), \"Use the second option ... the old name\" (two parts joined), "
+    "\"The owner chose the second option\" (a summary). The broker publishes the result.")
+
+
 def question_evidence(binding,number,*,read=query):
     slug=binding["slug"]
     issue=read(["api",f"repos/{slug}/issues/{number}"])
@@ -192,11 +208,7 @@ def advance_sweep(cfg,store,binding,slot,enabled,capacity,*,observe=question_evi
                 return
             elif action is None:
                 spec=cfg["targets"]["question-sweep"]
-                brief=("Read the Question and its comments in /run/process-grant/packet.json. Cite the owner's latest "
-                       "answer verbatim in evidence. If clear, summarize its meaning and choose resolve. Otherwise "
-                       "write one self-contained clarification for the backlog and choose follow-up. Acknowledge "
-                       "first, then settle approved with JSON containing issue, answer (comment ID), route, text "
-                       "and evidence. The broker publishes the result.")
+                brief=EVIDENCE_BRIEF
                 command=launch_argv(spec["harness"],spec["role"],brief,spec.get("model"))
                 def admit(live,*args):
                     if not enabled() or live["owner"]!=state["owner"] or live["jobs"][slot]["state"]=="complete":

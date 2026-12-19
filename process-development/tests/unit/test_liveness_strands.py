@@ -589,7 +589,7 @@ class MemberMetadataRefusedAtPromotion(test_promotion_steps.StepCase):
         screen = dict(joined=[dict(pr=9, head="9"*40), dict(pr=3, head="3"*40)])
         captured = []
         run = promotion_rebuild._Run(candidate=last, storage=self.storage, fence=lambda: None, binding={}, lock=None, slot="s",
-                                     observation=dict(branch="train/x"),
+                                     observation=dict(branch="train/x"), train=dict(pr=7), riders=lambda *a: {},
                                      screen=lambda *a: dict(evidence=save_bytes(self.storage, canonical(dict(ready=ready, screen=screen)))),
                                      capture=lambda binding, slot, rows, **kw: captured.append(rows) or dict(prs=[dict(pr=r["pr"], head=r["head"]) for r in rows]))
         _, after = promotion_rebuild._refresh_step(run)

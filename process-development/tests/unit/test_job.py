@@ -82,7 +82,8 @@ class JobEntryTests(unittest.TestCase):
         read=Mock(return_value=dict(scanned=0,items=[],candidates=[],excluded=[]))
         policy=dict(timezone="UTC",jobs={"train-build":dict(group="train",minutes=[17,21])})
         binding=dict(slug="r",project=dict(train=dict(readyStatus="Ready")))
-        with patch("kit.runtime.job_cli.project_binding",return_value=binding),patch("kit.runtime.job_cli.schedules",return_value=policy):
+        with patch("kit.runtime.job_cli.project_binding",return_value=binding),patch("kit.runtime.job_cli.schedules",return_value=policy), \
+                patch("kit.runtime.job_cli.close_emptied_draft_train"):
             self.assertEqual(collect_due(cfg,store,when,read,since=previous,director_window=observe),[])
             observe.return_value=None
             self.assertEqual(collect_due(cfg,store,when.replace(minute=21),read,since=previous,director_window=observe),[])
@@ -92,6 +93,21 @@ class JobEntryTests(unittest.TestCase):
             self.assertEqual([r["slot"] for r in rows],["r/train-build/2026-12-07T19:21:00+00:00"])
         with self.assertRaisesRegex(Refused,"stopped"):
             ScheduledJournal(store,lambda state:False).append(store.tip,store.state)
+
+    def test_a_due_train_build_with_nothing_to_carry_closes_the_draft_it_owns(self):
+        store=MemoryStore()
+        store.state["owner"]=dict(machine="m",terminal="t1")
+        cfg=dict(project="r",machine="m",worktree="/fixture",trainEnabled=True)
+        when=datetime.fromisoformat("2026-12-07T19:20:00+00:00")
+        read=Mock(return_value=dict(scanned=2,items=[dict(issue=1),dict(issue=2)],candidates=[],excluded=[]))
+        policy=dict(timezone="UTC",jobs={"train-build":dict(group="train",minutes=[17])})
+        binding=dict(slug="r",project=dict(train=dict(readyStatus="Ready")))
+        observe=Mock(return_value=dict(terminal="t1",sinceMs=0))
+        with patch("kit.runtime.job_cli.project_binding",return_value=binding),patch("kit.runtime.job_cli.schedules",return_value=policy), \
+                patch("kit.runtime.job_cli.close_emptied_draft_train") as close:
+            rows=collect_due(cfg,store,when,read,since=when.replace(hour=18),director_window=observe)
+        self.assertEqual([(r["result"],r["state"]) for r in rows],[("empty-train","complete")])
+        close.assert_called_once_with(binding,"r/train-build/2026-12-07T19:17:00+00:00")
 
     def test_queue_entry_reads_github_without_writing_project_status(self):
         with tempfile.TemporaryDirectory() as tmp:

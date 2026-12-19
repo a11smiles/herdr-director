@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import Mock,patch
 
 from kit.runtime.dispatch import Refused
-from kit.runtime.question_sweep import advance_sweep,claim_comment, publish_answer, question_evidence, verify_answer
+from kit.runtime.question_sweep import EVIDENCE_BRIEF,advance_sweep,claim_comment, publish_answer, question_evidence, verify_answer
 from kit.runtime.worker_receipts import action_area,issue_grant,receive
 from test_effects import MemoryStore
 
@@ -84,6 +84,23 @@ class QuestionPublicationTests(unittest.TestCase):
         self.report.update(answer=3,evidence="Use B",text="B")
         verify_answer(packet,self.action,self.report,"approved")
 
+    def test_the_brief_states_the_evidence_rule_and_its_examples_hold_against_the_validator(self):
+        for words in ("evidence field","answer.body","character for character","passes","fail"):
+            self.assertIn(words, EVIDENCE_BRIEF)
+        packet=dict(issue=2,parent=1,answer=dict(id=9,body="Use the second option, and keep the old name."))
+        def settle(evidence):
+            verify_answer(packet,self.action,dict(self.report,evidence=evidence),"approved")
+        passing=["Use the second option"]
+        failing=["Owner said: Use the second option","Use second option","Use the second option ... the old name",
+                 "The owner chose the second option"]
+        for evidence in passing:
+            self.assertIn(evidence, EVIDENCE_BRIEF)
+            settle(evidence)
+        for evidence in failing:
+            self.assertIn(evidence, EVIDENCE_BRIEF)
+            with self.assertRaisesRegex(Refused,"verbatim excerpt"):
+                settle(evidence)
+
     def test_scheduled_assignment_settles_through_worker_entry_then_reuses_the_answer(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp)
@@ -93,6 +110,7 @@ class QuestionPublicationTests(unittest.TestCase):
             def launch(config,store,enabled,source,head,spec,command,files,action,*,writable):
                 self.assertFalse(writable)
                 self.assertIn("test-model",command)
+                self.assertIn(EVIDENCE_BRIEF,command[-1])
                 area=action_area(cfg,action["id"])
                 area.mkdir(parents=True)
                 issue_grant(cfg,action,["docker","run","fixture"])
