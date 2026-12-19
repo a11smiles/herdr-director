@@ -127,8 +127,7 @@ LIVE = "one side reads GitHub as it is now and the other a recorded observation:
 ROWS = {
     "D1 a review receipt exists": ("agree", d1, None),
     "D2 what the lead may dispatch": ("agree", d2, None),
-    "D3 a stage's budget is spent": ("differ", d3, "FINDING: for a stage missing from a frozen baseline exhausted_stages allows five "
-                                     "turns where stage_turns (and so the dispatch) allows none: the Task is refused and never parked as spent"),
+    "D3 a stage's budget is spent": ("agree", d3, None),
     "D4 a turn is not a turn": ("differ", d4, "FINDING: stop_rulings.ran counts a turn ended by a seat yield that dispatch.uncounted "
                                 "and seat_yield.mark leave out, so a yield alone makes a stopped Task look changed"),
     "D5 someone else holds the next move": ("unfed", None, "the five readers answer for different owners (the lead's step, the seat, "

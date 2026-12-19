@@ -349,7 +349,7 @@ class AdmissionTests(Case):
         with self.subTest('unverified delivery authorizes one qa recheck at the same head'):
             from kit.runtime.task_publication import provenance_handoff
             provenance=provenance_handoff(dict(stages={"7/completion":["final"]},actions={}),
-                dict(qaReceipt="qa",historyBaseline=dict(remaining={"completion":1})),7,dict(digest="p",head="h"))
+                dict(qaReceipt="qa",historyBaseline=dict(remaining={"qa":5,"completion":1})),7,dict(digest="p",head="h"))
             self.assertEqual((provenance["stage"],provenance["gateDecision"]["exhausted"]),
                              ("adjudicate-delivery-gate",["completion"]))
             from kit.runtime.delivery_publish import route_rejected_delivery

@@ -400,7 +400,8 @@ class ArchitectStageTests(unittest.TestCase):
             packet=json.loads(read_plan(Path(folder),task["correction"]))
             self.assertEqual((packet["pr"],packet["head"],packet["criteria"]),(8,head,answer["criteria"]))
             for kind in ("failed","unverified"):
-                task.update(stage="complete",historyBaseline=dict(remaining=dict(completion=1)))
+                task.update(stage="complete",historyBaseline=dict(remaining={"development":5,"conformance":5,"qa":5,"completion":1,
+                                                                                 "delivery-review":5}))
                 state["stages"]={"7/completion":["last"]}
                 route_rejected_delivery(state,receipt,dict(criteria=[dict(number=1,result=kind)]),Path(folder))
                 self.assertEqual(task["stage"],"adjudicate-delivery-gate")

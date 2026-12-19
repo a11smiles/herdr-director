@@ -190,13 +190,19 @@ def turn_closes(state,holder,last):
     return not given or bool(exhausted_stages(state,holder,issue,[stage]))
 
 
+def baseline_turns(task,stage):
+    """The turns a stage starts with: what its frozen baseline left it, none for a stage the baseline does not
+    name, five without a baseline. The dispatch and the test for a spent stage both read it here."""
+    return task["historyBaseline"].get("remaining",{}).get(stage,0) if "historyBaseline" in task else 5
+
+
 def exhausted_stages(state,task,issue,stages):
-    remaining=task.get("historyBaseline",{}).get("remaining",{})
     closed=[]
     for stage in stages:
         key=f"{issue}/{stage}"
         used=turns_used(state,key)+state.get("nativeReviewCharges",{}).get(key,0)
-        if used>=remaining.get(stage,5)+owner_turns(state,issue,stage)+refunded_turns(state,issue,stage):
+        start=baseline_turns(task,stage)
+        if type(start)!=int or used>=start+owner_turns(state,issue,stage)+refunded_turns(state,issue,stage):
             closed.append(stage)
     return closed
 
@@ -408,7 +414,7 @@ def stage_turns(state, stage, stage_key, task, *, existing_qa, train_repair, rep
     """Turns still available in the stage: the frozen baseline, one for an unfrozen existing PR, else five."""
     if task.get("scope_evidence") and "historyBaseline" not in task:
         raise BudgetExhausted("historical stage evidence required")
-    available = task["historyBaseline"]["remaining"].get(stage,0) if "historyBaseline" in task else 5
+    available = baseline_turns(task,stage)
     if (train_repair or repair_worker) and "historyBaseline" not in task:
         available = 1
     if type(available)==int:
