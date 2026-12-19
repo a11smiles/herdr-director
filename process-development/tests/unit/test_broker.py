@@ -1,3 +1,4 @@
+import runtime_loaded  # noqa: F401  (before anything here replaces a runtime name)
 from unittest.mock import Mock
 import unittest
 from kit.runtime.broker import Broker, Refused, SettlementShape, admitted_stage

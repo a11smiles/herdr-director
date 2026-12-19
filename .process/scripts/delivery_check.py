@@ -195,6 +195,13 @@ def is_ancestor(commit, head):
     return done.returncode == 0
 
 
+def head_tree(sha, head):
+    """Whether `sha` names the tree of the head or of a commit before it. A record may cite the tree two heads
+    share to show that nothing changed between them; that names what was delivered and is no stray commit."""
+    done = git("rev-parse", "--verify", "--quiet", sha + "^{tree}")
+    return done.returncode == 0 and done.stdout.strip() in git("log", "--format=%T", "-n", "1000", head).stdout.split()
+
+
 def main_merge(sha, main_head):
     """Whether `sha` is a merge commit (two or more parents) in main's history."""
     parents = git("rev-list", "--parents", "-n", "1", sha).stdout.split()
@@ -222,7 +229,7 @@ def sha_problems(body, head, main_head):
     for sha in dict.fromkeys(SHA.findall(body)):
         if not is_commit(sha):
             # a number such as 1234567 is only a SHA when it names a commit
-            if not sha.isdigit():
+            if not sha.isdigit() and not head_tree(sha, head):
                 problems.append("the body names %s, which isn't a commit in this repository" % sha)
             continue
         if is_ancestor(sha, head):

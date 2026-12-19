@@ -125,6 +125,20 @@ class OpenQuestionTests(unittest.TestCase):
             self.open(prepare=prepare)
         self.assertEqual(self.store.append.call_count, 8)
 
+    def test_a_journal_that_moves_on_during_the_placement_check_still_takes_the_reservation(self):
+        # Another writer appends whenever the slow check runs: a reservation read before the check would never land.
+        real = self.store.append
+
+        def busy(*_):
+            self.store.state["busy"] = self.store.state.get("busy", 0) + 1
+            self.store.tip += 1
+        placement = Mock(side_effect=busy)
+
+        def create(binding, parent, fields, body, kind):
+            self.rows.append(dict(number=31, type=dict(name="Question"), user=dict(id=7), body=body))
+        self.assertEqual(self.open(placement=placement, send=create)["number"], 31)
+        self.assertEqual((placement.call_count, self.store.state["busy"]), (1, 1))
+
 
 class AdvanceFilingTests(unittest.TestCase):
     def test_filed_questions_return_and_foreign_or_conflicted_receipts_are_refused(self):

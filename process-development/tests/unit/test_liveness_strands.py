@@ -1067,6 +1067,89 @@ class ScopeDecisionItsLeadLeftUnmade(unittest.TestCase):
         self.assertEqual(sorted(path.name for path in fresh.iterdir() if path.name != ".git"), ["gate.test.ts", "gate.ts"])
 
 
+class CommitsOfATurnThatAlreadyEnded(ScopeDecisionItsLeadLeftUnmade):
+    """Task #341 after its lead kept the plan: the developer could not be told to revert, its referral went through,
+    the turn settled as referred and its tree was removed half an hour later with two commits in it."""
+
+    test_the_lead_has_its_own_fifteen_minutes_and_then_the_governor_decides_the_scope = None
+    test_a_lead_that_already_gave_up_its_seat_leaves_the_decision_to_the_governor_and_a_ruling_without_the_files_ends_it = None
+    test_what_the_refused_turn_had_committed_is_kept_and_given_to_the_next_developer = None
+
+    def test_they_are_kept_in_the_pass_after_it_ended_and_a_turn_with_nothing_is_looked_at_once(self):
+        from kit.runtime import scope_amendment
+        from kit.runtime.worker_receipts import action_area
+        checkout = action_area(self.cfg, self.DEV) / "checkout"
+        git = lambda *args: subprocess.run(["git", "-C", str(checkout), "-c", "user.name=D", "-c", "user.email=d@example.invalid", *args],
+                                           check=True, capture_output=True, text=True).stdout.strip()
+        subprocess.run(["git", "init", "-q", str(checkout)], check=True)
+        git("commit", "--allow-empty", "-qm", "the head the turn was given")
+        base = git("rev-parse", "HEAD")
+        (checkout / "gate.ts").write_text("fixed\n")
+        git("add", "gate.ts")
+        git("commit", "-qm", "fix: threads 1-4 corrected")
+        state = self.store.state
+        turn = state["actions"][self.DEV]
+        for field in ("receiptRefusal", "scopeRefusal", "head"):
+            turn.pop(field)     # a turn that referred its correction delivered no head
+        turn.update(status="settled", disposition="referred-to-owner", settledAt=self.refused + 300, scopeReverts=1, inputHead=base)
+        state["tasks"]["341"].update(stage="owner-decision", active=None)
+        write = lambda store, snapshot, enabled, key, task, change: change(store.state, store.state["tasks"][key]) or True
+        keep = lambda: scope_amendment.keep_ended(self.cfg, self.store, self.store.read()[1], lambda: True, write=write,
+                                                  out=self.said.append)
+        self.assertTrue(keep())
+        kept = self.store.state["tasks"]["341"]["carriedWork"]
+        self.assertEqual((kept["turn"], kept["base"], [line.split(" ", 1)[1] for line in kept["commits"]]),
+                         (self.DEV, base, ["fix: threads 1-4 corrected"]))
+        self.assertIn("they are kept and given to the next developer", self.said[0])
+        self.assertFalse(keep(), "kept once")
+        # A turn that committed nothing, or whose tree is already gone, is looked at once and costs nothing after.
+        other = dict(turn, id="5" * 64, workChecked=False)
+        other.pop("workChecked")
+        state["actions"][other["id"]] = other
+        state["stages"]["341/development"].append(other["id"])
+        self.assertTrue(keep())
+        self.assertEqual((state["actions"][other["id"]]["workChecked"], self.store.state["tasks"]["341"]["carriedWork"]["turn"]),
+                         (True, self.DEV), "nothing was there to keep and what was kept before stays")
+        self.assertFalse(keep())
+
+    def test_a_lead_that_keeps_the_plan_keeps_the_commits_and_the_next_developer_is_told_what_was_refused(self):
+        from kit.runtime import scope_amendment
+        from kit.runtime.worker_receipts import action_area
+        checkout = action_area(self.cfg, self.DEV) / "checkout"
+        git = lambda *args: subprocess.run(["git", "-C", str(checkout), "-c", "user.name=D", "-c", "user.email=d@example.invalid", *args],
+                                           check=True, capture_output=True, text=True).stdout.strip()
+        subprocess.run(["git", "init", "-q", str(checkout)], check=True)
+        git("commit", "--allow-empty", "-qm", "the head the turn was given")
+        base = git("rev-parse", "HEAD")
+        (checkout / "gate.ts").write_text("fixed\n")
+        git("add", "gate.ts")
+        git("commit", "-qm", "fix: threads 1-4 corrected")
+        state = self.store.state
+        state["actions"][self.DEV]["inputHead"] = base
+        state["actions"][self.DEV].pop("terminal", None)
+        heard = __import__("io").StringIO()
+        asked = dict(revert=True, reason="the queue is another Task's work")
+        with contextlib.redirect_stderr(heard), unittest.mock.patch.object(scope_amendment, "read_decision", return_value=asked):
+            result = scope_amendment.decide(self.channel, None, state, state["actions"][self.LEAD], dict(id="p" * 64))
+        self.assertEqual((result["next"], result["told"]), ("await-developer-handoff", False))
+        task, turn = self.store.state["tasks"]["341"], self.store.state["actions"][self.DEV]
+        self.assertEqual((task["carriedWork"]["turn"], task["carriedWork"]["base"]), (self.DEV, base),
+                         "what it had committed is kept although it could not be told")
+        self.assertEqual(turn["scopeKept"]["reason"], "the queue is another Task's work")
+        # The developer that follows is told the files, the decision and the Question, and how to go on.
+        self.store.state.setdefault("productQuestions", {})["q"] = dict(issue=341, status="filed", number=700)
+        after = dict(id="6" * 64, issue=341, stage="development", carriedWork=task["carriedWork"])
+        said = scope_amendment.scope_history(self.cfg, self.store.state, after)
+        for words in (", ".join(turn["scopeKept"]["files"]), "The Task's lead kept the plan as approved: the queue is another Task's work",
+                      "Product Question #700", "take those changes out again", "write referral.json naming them"):
+            self.assertIn(words, said)
+        self.assertTrue(turn["scopeKept"]["files"])
+        # A Task nobody was refused on says nothing, and files a later decision granted are no longer named.
+        self.assertEqual(scope_amendment.scope_history(self.cfg, dict(self.store.state, stages={}), after), "")
+        task["scopeAmendments"] = [dict(files=list(turn["scopeKept"]["files"]))]
+        self.assertEqual(scope_amendment.scope_history(self.cfg, self.store.state, after), "")
+
+
 class StepItsLeadWasToldAndLeftUndone(unittest.TestCase):
     """A seated lead that owes a step only it can take, checked minute by minute as the process does: the seat is
     judged first, then the reminder. The seat is never given to the queue with the step owed and nobody sent."""

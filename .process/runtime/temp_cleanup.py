@@ -358,6 +358,10 @@ def sweep_turns(root,prefix,state,*,now=None,dry=False,mounts="",measure=size_kb
     root=Path(root)
     now=time.time() if now is None else now
     needed=needed_turns(state)
+    # A turn that ended without delivering a head may hold commits nobody has kept yet (scope_amendment.keep_ended
+    # looks at it once and marks it): its tree stays until it has been looked at.
+    from .scope_amendment import unkept
+    unread={(unkept(state,key,task) or {}).get("id") for key,task in state.get("tasks",{}).items()}
     rows=[]
     if not root.is_dir():
         return rows
@@ -377,7 +381,7 @@ def sweep_turns(root,prefix,state,*,now=None,dry=False,mounts="",measure=size_kb
                     continue
             parts=[]
             tree=area/"checkout"
-            if tree.is_dir() and not tree.is_symlink():
+            if tree.is_dir() and not tree.is_symlink() and ident not in unread:
                 parts.append(tree)
             box=area/"outbox"
             if box.is_dir() and not box.is_symlink():

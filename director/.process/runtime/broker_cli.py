@@ -327,6 +327,9 @@ def destination(config,store,stage):
             from .scope_amendment import work_brief
             said,correction=work_brief(config,action,correction)
             brief+=said
+        if action.get("stage")=="development":
+            from .scope_amendment import scope_history
+            brief+=scope_history(config,state,action)
         if action.get("planReturn"):
             from .operational import draft_brief
             said,returned=draft_brief(config,action)
