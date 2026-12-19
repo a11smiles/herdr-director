@@ -62,7 +62,14 @@ def review_receipts(state,issue,stage):
     ended itself because its worker sat idle or its lead's seat was given up. Every reader that asks whether a plan
     or a head has been reviewed reads this one list, so a turn the process ended never closes what it was given."""
     rows=((key,state["actions"][key]) for key in state["stages"].get(f"{issue}/{stage}",[]))
-    return [(key,row) for key,row in rows if row.get("disposition") not in ("not-delivered","interrupted")]
+    return [(key,row) for key,row in rows if row.get("disposition") not in ("not-delivered","interrupted")
+            and not unanswered(row)]
+
+
+def unanswered(row):
+    """A review turn whose session ended without a verdict: it left no finding and no assessment, so the review it
+    was given is still owed and runs again."""
+    return bool(row.get("missingVerdict")) and not row.get("finding") and not row.get("assessment")
 
 
 LAUNCH_WAITS=(0,30,60,120,300,900)

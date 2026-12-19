@@ -328,7 +328,14 @@ class DeliveryWatch:
                 raise Refused("stall chain project binding changed")
             if "stall-watchdog" in schedules(binding)["jobs"]:
                 tick(self.cfg,self.store,state["epoch"],int(time.time()),*policy(binding))
-        if (self.director is not None and self.enabled() and not state.get("retirement")
+        # A worker container that no longer exists ends its turn here, before anything else looks at the turn.
+        from .container_watch import sweep as dead_containers
+        docker=None
+        if self.director is not None and self.enabled():
+            docker=self.step("Dead containers",lambda:dead_containers(self.cfg,self.store,self.__dict__.setdefault("containers",{}),
+                                                                     enabled=self.enabled))
+            _,state=self.store.read()
+        if (docker and self.director is not None and self.enabled() and not state.get("retirement")
                 and time.monotonic()>=self.next_cleanup and any(a["status"]=="settled" for a in state["actions"].values())):
             from .guard_sessions import cleanup_candidates,reap_worker
             from .herdr import owned_session
