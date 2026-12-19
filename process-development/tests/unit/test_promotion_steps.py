@@ -264,14 +264,24 @@ class AdvanceSlotTests(StepCase):
         with self.assertRaisesRegex(Refused, "promotion step invented-step has no handler"):
             self.service.prepare_train(self.run_for(prepare=Mock(return_value=dict(next="invented-step"))))
         for step, why in PromotionService.UNRESOLVED.items():
-            run = self.run_for(prepare=Mock(return_value=dict(next=step, unsettled=[dict(id="r1")])))
+            candidate = dict(next=step, unsettled=[dict(id="r1")])
             said = io.StringIO()
+            # a step that can fail for a passing reason is run again twice first; a spent review budget is not
+            for attempt in range(PromotionService.RETRIES if step in PromotionService.AGAIN else 0):
+                run = self.run_for(prepare=Mock(return_value=candidate))
+                with redirect_stderr(said):
+                    self.assertTrue(self.service.reject_unresolved(run, candidate))
+                self.assertEqual(run.preparation["next"], PromotionService.AGAIN[step])
+                self.assertNotIn("unsettled", run.preparation)
+                self.assertIn("is run again (%d of 2)" % (attempt + 1), said.getvalue())
+                candidate = dict(run.preparation, next=step, unsettled=[dict(id="r1")])
+            run = self.run_for(prepare=Mock(return_value=candidate))
             with redirect_stderr(said):
                 self.assertTrue(self.service.prepare_train(run))
             self.assertEqual(run.preparation["next"], "reject-train")
             receipt = json.loads((self.storage / run.preparation["rejection"]).read_bytes())
             self.assertEqual((receipt["step"], receipt["reason"], receipt["pr"]), (step, why, 17))
-            self.assertIn("Train PR #17 rejected at " + step, said.getvalue())
+            self.assertIn("train PR #17 rejected at " + step, said.getvalue())
 
     def test_a_slot_that_cannot_advance_does_not_keep_a_later_slot_from_its_train(self):
         later = SLOT.replace("06:30", "18:30")

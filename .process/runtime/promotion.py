@@ -597,13 +597,28 @@ class PromotionService:
     SETTLED = {"reject-train","empty-promotion","reload-rebuilt-record","repair-included-metadata",
                "resolve-train-security-findings"}
 
+    # A probe or a build can fail for a reason that is gone a pass later (memory, a remote), so the step that led
+    # here is run again this many times before the train is rejected. A principal review with no turn left gets no
+    # turn back by waiting: it is rejected at once, and the next train's pull request has its own turns.
+    AGAIN = {"reconcile-matrix-evidence":"resolve-matrix-failures","reconcile-existing-build-failure":"check-promotion-build"}
+    RETRIES = 2
+
     def reject_unresolved(self,run,candidate):
         train = run.observation["train"]
         reason = self.UNRESOLVED[candidate["next"]]
+        tried = candidate.get("unresolvedRetries",{}).get(candidate["next"],0)
+        if candidate["next"] in self.AGAIN and tried<self.RETRIES:
+            again = self.AGAIN[candidate["next"]]
+            print(f"Train PR #{train['pr']} is at {candidate['next']} ({reason}): {again} is run again "
+                  f"({tried+1} of {self.RETRIES}) before the train is rejected",file=sys.stderr,flush=True)
+            kept = {key:value for key,value in candidate.items() if key not in ("unsettled","probeEvidence")}
+            run.preparation = dict(kept,next=again,
+                                   unresolvedRetries=dict(candidate.get("unresolvedRetries",{}),**{candidate["next"]:tried+1}))
+            return True
         receipt = save_bytes(self.evidence_storage(),canonical(dict(
             step=candidate["next"],reason=reason,pr=train["pr"],head=train["head"],unsettled=candidate.get("unsettled"))))
-        print(f"Train PR #{train['pr']} rejected at {candidate['next']}: {reason}; its members ride the next train",
-              file=sys.stderr,flush=True)
+        print(f"Process defect: train PR #{train['pr']} rejected at {candidate['next']}: {reason}; its members ride "
+              "the next train, which is rejected the same way if the cause is not in this train",file=sys.stderr,flush=True)
         run.preparation = dict(candidate,next="reject-train",rejection=receipt)
         return True
 
