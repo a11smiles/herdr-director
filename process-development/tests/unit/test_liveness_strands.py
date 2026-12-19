@@ -146,6 +146,7 @@ class PublicationRefusedForTheSameReason(unittest.TestCase):
         own = flow.store.state["tasks"]["7"]["ownerDecision"]
         self.assertEqual((own["governor"], own["resume"]), (STOP, "publish-task-pr"))
         self.assertIn("publish-task-pr has been refused for 30 minutes for the same reason", own["reason"])
+        self.assertEqual(own["refused"], "publish-task-pr", "the stop records the step a re-examination runs again")
         self.assertNotIn("publicationError", flow.store.state["tasks"]["7"])      # a ruling back to the step starts the bound anew
 
 

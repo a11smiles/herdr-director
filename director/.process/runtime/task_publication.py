@@ -671,7 +671,9 @@ class TaskPublication:
             task = live["tasks"][key]
             now = int(time.time())
             receipt = hashlib.sha256(canonical([live["project"],issue,"refused-"+(stage or "start"),task.get("approvedPlan"),said[:300]])).hexdigest()
-            own = task_stop(live,issue,task,dict(stage=stage or "development",resume=stage or "development",receipt=receipt,reason=reason),now)
+            # The stop records which step was refused: a re-examination then runs that step again (stop_rulings).
+            own = dict(task_stop(live,issue,task,dict(stage=stage or "development",resume=stage or "development",receipt=receipt,reason=reason),now),
+                       refused=stage or "start")
             task.update(stage="owner-decision",ownerDecision=own,active=None)
             if stage:
                 # A ruling that returns the Task to this step gives it the whole bound again.

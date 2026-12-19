@@ -82,6 +82,23 @@ def entry_prefix(own):
     return f"stop/pr/{own.get('asked') or str(own['pr'])+'-'+str(own['head'])}/"
 
 
+START_REFUSED="the project's start of the approved plan has been refused"
+
+
+def refused_step(own):
+    """The step the process itself kept being refused at when it wrote this stop (task_publication._stop_start):
+    "start", "publish-task-pr" or "verify-task-completion", else None. The stop records it; a start stop written by
+    an earlier release is known by its words."""
+    if own.get("refused"):
+        return own["refused"]
+    return "start" if str(own.get("stopped") or own.get("reason") or "").startswith(START_REFUSED) else None
+
+
+def refused_start(own):
+    """Whether this stop is the one a project start that stayed refused left."""
+    return refused_step(own)=="start"
+
+
 def reexamine(state,issue,record,now,*,entry=False):
     """Open a defect hold again when the kit release or the Task's state changed since it was judged. The stop gets
     a new name, so the Governor is asked afresh within the same bounds. Returns what changed, or None."""
@@ -93,6 +110,16 @@ def reexamine(state,issue,record,now,*,entry=False):
         return None
     before=own.get("examined") or {}
     what="the kit release changed" if before.get("kit")!=seen["kit"] else "the Task's state changed"
+    step=None if entry else refused_step(own)
+    if step:
+        # The refusal was of a step the process runs itself (the project's start, the publication or the completion
+        # check): the answer to a changed kit or Task is to run that step again, which no ruling can do. The stop and the old refusal are gone and the Task waits for its start; only
+        # a refusal that stands for the bound again stops it, under its new log. No Governor turn is spent.
+        from .owner_stop import resume
+        resume(state,issue,record,grant=0)
+        record.pop("slotResumed",None)
+        record.update(slotWait=now,publicationError=None)
+        return what+": its refused "+("project start" if step=="start" else step)+" is run again, and no Governor turn is spent on it"
     base=own.get("asked") or (f"{own['pr']}-{own['head']}" if entry else own["receipt"])
     again=dict({key:value for key,value in own.items() if key not in ("defect","examined","reason")},
                asked=hashlib.sha256(canonical([base,seen["kit"],seen["mark"]])).hexdigest(),reason=own.get("stopped") or own["reason"])

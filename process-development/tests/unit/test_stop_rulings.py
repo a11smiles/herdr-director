@@ -380,6 +380,60 @@ class DefectHoldTests(unittest.TestCase):
         self.assertEqual(len(seen), 1, "once the provider answers, the stop is ruled on")
         self.assertNotEqual(store.state["tasks"]["7"]["stage"], "owner-decision")
 
+    def test_a_refused_start_held_as_a_defect_is_answered_by_running_the_start_again_with_no_governor_turn(self):
+        from kit.runtime import kit_refresh
+        cfg, store = harness(self, stopped_task())
+        with patch.object(kit_refresh, "manifest", return_value=("kit1", {})):
+            ruled(cfg, store, HOLD)
+        state = store.state
+        task = state["tasks"]["7"]
+        said = stop_rulings.START_REFUSED + " for 10 minutes (project start command refused Task 7 (exit 3, log aaaa)); no step is left"
+        task["ownerDecision"].update(stopped=said, reason=said + ", and the Governor's own turns for this Task are used up",
+                                     stage="development", resume="development")
+        task["publicationError"] = dict(stage="development", error="Refused", detail="d", since=5)
+        store.state = state
+        spent = len(task["governorRulings"])
+        with patch.object(kit_refresh, "manifest", return_value=("kit1", {})):
+            self.assertEqual(ruled(cfg, store, RESUME_TURNS, now=9000), [], "nothing changed: the hold stands")
+        with patch.object(kit_refresh, "manifest", return_value=("kit2", {})):
+            probe = json.loads(json.dumps(store.state))
+            what = stop_rulings.reexamine(probe, 7, probe["tasks"]["7"], 9100)
+            seen = ruled(cfg, store, HOLD, now=9100)
+        task = store.state["tasks"]["7"]
+        self.assertEqual(seen, [], "the Governor is not asked")
+        self.assertEqual((task["stage"], task.get("ownerDecision"), task["publicationError"], task["slotWait"], task.get("active"),
+                          len(task["governorRulings"])), ("development", None, None, 9100, None, spent))
+        self.assertEqual(what, "the kit release changed: its refused project start is run again, and no Governor turn is spent on it")
+
+    def test_a_refused_publication_step_held_as_a_defect_is_run_again_by_its_recorded_kind(self):
+        from kit.runtime import kit_refresh
+        for step in ("publish-task-pr", "verify-task-completion"):
+            with self.subTest(step):
+                cfg, store = harness(self, stopped_task())
+                with patch.object(kit_refresh, "manifest", return_value=("kit1", {})):
+                    ruled(cfg, store, HOLD)
+                state = store.state
+                task = state["tasks"]["7"]
+                said = step + " has been refused for 30 minutes for the same reason (words that may change)"
+                task["ownerDecision"].update(stopped=said, reason=said, stage=step, resume=step, refused=step)
+                store.state = state
+                spent = len(task["governorRulings"])
+                self.assertEqual(stop_rulings.refused_step(task["ownerDecision"]), step)
+                self.assertFalse(stop_rulings.refused_start(task["ownerDecision"]))
+                with patch.object(kit_refresh, "manifest", return_value=("kit1", {})):
+                    self.assertEqual(ruled(cfg, store, RESUME_TURNS, now=9000), [], "nothing changed: the hold stands")
+                with patch.object(kit_refresh, "manifest", return_value=("kit2", {})):
+                    probe = json.loads(json.dumps(store.state))
+                    what = stop_rulings.reexamine(probe, 7, probe["tasks"]["7"], 9100)
+                    seen = ruled(cfg, store, HOLD, now=9100)
+                task = store.state["tasks"]["7"]
+                self.assertEqual(seen, [], "the Governor is not asked")
+                self.assertEqual((task["stage"], task.get("ownerDecision"), task.get("publicationError"), task["slotWait"],
+                                  len(task["governorRulings"])), (step, None, None, 9100, spent))
+                self.assertEqual(what, f"the kit release changed: its refused {step} is run again, and no Governor turn is spent on it")
+        # a stop with other words and no recorded kind is not one of these
+        self.assertIsNone(stop_rulings.refused_step(dict(stopped="the qa turn budget is used up")))
+
     def test_a_defect_hold_is_examined_again_when_the_kit_release_or_the_tasks_state_changes(self):
         from kit.runtime import kit_refresh, places
         cfg, store = harness(self, stopped_task())

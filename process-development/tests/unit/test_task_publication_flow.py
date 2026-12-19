@@ -367,6 +367,7 @@ class AdvanceTests(unittest.TestCase):
         task = self.store.state["tasks"]["7"]
         self.assertEqual((task["stage"], task["ownerDecision"]["governor"], task["ownerDecision"]["resume"]), ("owner-decision", STOP, "development"))
         self.assertIn("has been refused for 10 minutes (project start command refused Task 7", task["ownerDecision"]["reason"])
+        self.assertEqual(task["ownerDecision"]["refused"], "start")
         self.assertEqual(self.store.state["actions"]["lead"]["disposition"], "owner-decision")
         self.assertIn("Task #7 stopped for a Governor ruling", heard.getvalue())
         # A plan hand-off the process published under a review that then approved is withdrawn before the start.
