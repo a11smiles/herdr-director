@@ -103,6 +103,8 @@ def ready_place(state,issue,pr,head):
 
 def held_note(own):
     """What a defect hold adds to its place: it holds no seat, and what makes the process look at it again."""
+    if own.get("gate") and own.get("process") and "examined" in own:
+        return "; the Governor kept its delivery hold, and its gates are measured again when the kit release or the Task's state changes"
     return ("; held as a process defect with no team seat, examined again when the kit release or the Task's state changes"
             if own.get("defect") else "")
 
@@ -405,7 +407,7 @@ class PlaceAudit(OwnerStops):
         except Exception as error:
             print("Place audit pending",type(error).__name__," ".join(str(error).split())[:300],file=sys.stderr,flush=True)
 
-    def sweep(self,*,queue=None,pulls=open_pulls,assign=None,hosted=None):
+    def sweep(self,*,queue=None,pulls=open_pulls,assign=None,hosted=None,update=None):
         from .config import project_binding
         if not self.enabled():
             return
@@ -430,6 +432,16 @@ class PlaceAudit(OwnerStops):
             (hosted or hosted_validator.check)(self.cfg,binding,self.__dict__.setdefault("hostedSeen",{}))
         except Exception as error:
             say("Hosted validator check pending "+type(error).__name__+" "+" ".join(str(error).split())[:200])
+        try:
+            # With the project's setting on, the process opens the pull request that brings the kit's copy there.
+            from . import validator_update
+            def fence():
+                _,live=self.store.read()
+                if not self.enabled() or (live.get("owner") or {}).get("machine")!=self.cfg["machine"] or live["epoch"]!=state["epoch"]:
+                    raise Refused("the validator update belongs to the owning, enabled Director")
+            (update or validator_update.advance)(self.cfg,binding,self.hostedSeen,fence=fence)
+        except Exception as error:
+            say("Hosted validator update pending "+type(error).__name__+" "+" ".join(str(error).split())[:200])
         if not binding["project"].get("tracker"):
             return
         if queue is None:

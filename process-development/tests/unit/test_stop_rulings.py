@@ -488,6 +488,50 @@ class DefectHoldTests(unittest.TestCase):
                 self.assertNotIn("ownerDecision", store.state["migrationInventory"]["7"])
 
 
+class KeptGate(unittest.TestCase):
+    def test_a_delivery_hold_the_governor_kept_is_measured_again_when_the_kit_release_or_the_task_changes(self):
+        from kit.runtime import kit_refresh
+        state = stopped_task()
+        task = state["tasks"]["7"]
+        gate = dict(gate="checks", head="h" * 40, digest="g" * 64, reason="outside scope", exhausted=[],
+                    held="The Governor kept the delivery hold: Hold it")
+        task.update(stage="owner-decision", gateDecision=gate, gateFindings=["a"], active=None)
+        task.pop("ownerDecision", None)
+        cfg, store = harness(self, state)
+        with patch.object(kit_refresh, "manifest", return_value=("kit1", {})):
+            owner_stop.forward_or_park(state, 7, task, 15)
+            own = task["ownerDecision"]
+            self.assertEqual((own["process"], own.get("governor"), own["examined"]["kit"]), (True, None, "kit1"))
+            from kit.runtime import places
+            self.assertEqual(places.held_note(own), "; the Governor kept its delivery hold, and its gates are measured again when "
+                                                    "the kit release or the Task's state changes")
+            store.state = state
+            self.assertEqual(ruled(cfg, store, RESUME_TURNS, now=9000), [], "the Governor is not asked again")
+            self.assertEqual(store.state["tasks"]["7"]["ownerDecision"], own, "nothing changed: the hold stands")
+        turns = dict(store.state["tasks"]["7"].get("ownerTurns", {}))
+        with patch.object(kit_refresh, "manifest", return_value=("kit2", {})), patch("builtins.print") as said:
+            stop_rulings.rule(cfg, store, Mock(), evaluate=Mock(side_effect=AssertionError("no case")), clock=lambda: 9100)
+        task = store.state["tasks"]["7"]
+        self.assertEqual((task["stage"], task.get("gateDecision"), task.get("gateFindings"), task.get("ownerDecision"), task["slotWait"]),
+                         ("verify-task-completion", None, None, None, 9100))
+        self.assertEqual({stage: count for stage, count in task.get("ownerTurns", {}).items() if count}, turns, "no stage gains a turn")
+        self.assertEqual(said.call_args.args[0], "Task #7 was held as a process defect and is examined again: the kit release "
+                         "changed: the delivery hold the Governor kept is lifted and its gates are measured again")
+        with self.subTest("a hold an earlier release wrote, and one the Task moved under"):
+            for name, before, what in (("earlier release", None, "the kit release changed"),
+                                       ("moved", dict(kit="kit2", mark="another"), "the Task's state changed")):
+                held = dict(copy.deepcopy(state["tasks"]["7"]), gateDecision=gate)
+                held["ownerDecision"] = dict({key: value for key, value in own.items() if key != "examined"},
+                                             **(dict(examined=before) if before else {}))
+                with patch.object(kit_refresh, "manifest", return_value=("kit2", {})):
+                    self.assertTrue(stop_rulings.kept_gate(held), name)
+                    self.assertTrue(stop_rulings.remeasure_kept_gate(copy.deepcopy(state), 7, held, 9200).startswith(what), name)
+                self.assertEqual(held["stage"], "verify-task-completion")
+        self.assertFalse(stop_rulings.kept_gate(dict(ownerDecision=dict(own, governor="stop"), gateDecision=gate)))
+        self.assertFalse(stop_rulings.kept_gate(dict(ownerDecision=own, gateDecision=dict(gate, ownerAnswer="hold"))))
+        self.assertFalse(stop_rulings.kept_gate(dict(ownerDecision=own)))
+
+
 class EvidenceTests(unittest.TestCase):
     def test_the_referred_comment_is_found_by_its_number_or_as_the_only_one_and_closed_with_the_ruling(self):
         cfg, store = referred_pr(self)
