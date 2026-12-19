@@ -4,6 +4,7 @@ from unittest.mock import Mock
 
 from kit.runtime import director_channel
 from kit.runtime.dispatch import Refused
+from kit.runtime.journal import Conflict
 
 
 class LandingAtCapacity(unittest.TestCase):
@@ -23,7 +24,12 @@ class LandingAtCapacity(unittest.TestCase):
             if issue == 9:
                 return dict(next="resume-existing-pr", pulls=[dict(pr=90, state="OPEN", head="o")])
             return dict(next="verify-landed-task", pulls=[dict(pr=issue * 10, state="MERGED", head="h%d" % issue)])
+        moved = [2]
         def land(store, machine, binding, issue, pr, head):
+            if issue == 8 and moved[0]:
+                # the journal took another revision while the merge was being read: the import is made again at once
+                moved[0] -= 1
+                raise Conflict("project changed during machine admission")
             if issue == 10:
                 raise Refused("Task needs confirmed Merged or Done tracker status")
             landed.append((issue, pr, head))
@@ -32,7 +38,7 @@ class LandingAtCapacity(unittest.TestCase):
                                               out=said.append)
         # only existing pull requests that are neither registered Tasks nor landed are asked about
         self.assertEqual(asked, [[8, 9, 10]])
-        self.assertEqual((done, landed), ([8], [(8, 80, "h8")]))
+        self.assertEqual((done, landed, moved), ([8], [(8, 80, "h8")], [0]))
         self.assertEqual(said, ["Task #8 landed: PR #80 merged and its tracker status is Merged; recorded while every team seat is taken",
                                 "Task #10 not landed yet: Task needs confirmed Merged or Done tracker status"])
 
