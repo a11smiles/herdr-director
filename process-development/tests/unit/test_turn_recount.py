@@ -141,6 +141,29 @@ class ExistingPullRequestEndTests(unittest.TestCase):
         self.assertEqual((entry.get("ownerDecision"), entry["ownerTurns"]["governor"], rec["applied"]), (None, 5, True))
 
 
+class FindingRowsTests(unittest.TestCase):
+    def test_a_plan_reviews_findings_are_kept_bounded_for_the_journal_with_its_settlement(self):
+        from unittest.mock import patch
+        from kit.runtime import reviews
+        finding = dict(kind="plan-findings", findings=[dict(kind="criterion-gap", criterion="AC1", expected="e", observed="o" * 400),
+                                                       dict(kind="extra-step", step="run it twice", observed="no criterion needs it")])
+        rows = reviews.finding_rows(finding)
+        self.assertEqual(rows, [dict(number=1, kind="criterion-gap", criterion="AC1", observed="o" * 300),
+                                dict(number=2, kind="extra-step", observed="no criterion needs it")])
+        self.assertEqual(len(reviews.finding_rows(dict(kind="plan-findings", findings=[dict(kind="extra-step")] * 30))), reviews.FINDING_ROWS)
+        self.assertEqual(reviews.finding_rows(dict(kind="scope", observed="x")), [dict(number=1, kind="scope", observed="x")])
+        with tempfile.TemporaryDirectory() as tmp:
+            area = Path(tmp)
+            (area / "outbox").mkdir()
+            raw = json.dumps(finding).encode()
+            digest = hashlib.sha256(raw).hexdigest()
+            (area / "outbox" / (digest + ".finding")).write_bytes(raw)
+            state = dict(tasks={"7": dict(criteria=["AC1"])}, actions={})
+            with patch.object(worker_receipts, "read_plan", return_value=b"plan"), patch.object(worker_receipts, "retain_finding"):
+                kept = worker_receipts.verify_worker_finding({"witness": str(area / "head")}, area, state, dict(issue=7, stage="plan", plan="p"), digest)
+            self.assertEqual(kept, rows, "the broker records what the verifier returns as the action's findingRows")
+
+
 class RouteRuleMarkTests(unittest.TestCase):
     def test_the_review_of_a_declared_no_change_plan_is_marked_as_told_the_route_rule(self):
         from test_acknowledged_with_result import drafted, plan_review

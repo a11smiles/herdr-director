@@ -555,8 +555,11 @@ class Broker:
         if shape.reviewing and action.get("plan"):
             if self.verify_finding is None or action["status"] != "acknowledged":
                 raise Refused("authenticated review evidence required")
-            self.verify_finding(state, action, request.get("finding"))
+            rows=self.verify_finding(state, action, request.get("finding"))
             action["finding"] = request["finding"]
+            if isinstance(rows,list) and rows:
+                # The findings' ids and sentences, bounded, stay in the journal with the settlement.
+                action["findingRows"]=rows
         if shape.dev_result:
             self._verify_developer_head(state, action, request)
         if shape.assessment_required:

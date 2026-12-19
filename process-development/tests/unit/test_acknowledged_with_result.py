@@ -12,9 +12,8 @@ from kit.runtime.broker import admitted_stage
 from kit.runtime.dispatch import Refused, record_launch
 from kit.runtime.worker_receipts import action_area, issue_grant
 from test_effects import MemoryStore
-from runtime_loaded import load_runtime
+import runtime_loaded  # noqa: F401  (before anything here replaces a runtime name)
 
-load_runtime()  # a test here replaces time.time: no runtime module may be loaded for the first time under that
 
 LEAD = "1" * 64
 TEXT = "## Criterion 1\n> one\nThe owner reads the live setting.\n## Scope\n- `a.py`\n"

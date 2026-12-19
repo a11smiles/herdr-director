@@ -280,6 +280,9 @@ def verify_worker_finding(cfg, area, state, action, digest):
     if action["stage"] in ("conformance","qa"):
         from .convergence import check_review_finding
         check_review_finding(cfg,state,action,json.loads((area/("finding-"+digest)).read_bytes()))
+    if action["stage"]=="plan":
+        from .reviews import finding_rows
+        return finding_rows(json.loads((area/"outbox"/(digest+".finding")).read_bytes()))
 
 
 def verify_worker_coaching(cfg, area, digest):

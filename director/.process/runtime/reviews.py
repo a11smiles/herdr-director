@@ -555,6 +555,19 @@ def review_steps(plan,criteria):
     return sorted(entries)
 
 
+FINDING_ROWS,FINDING_TEXT=20,300
+
+
+def finding_rows(finding):
+    """What the journal keeps of a review's findings with its settlement: each one's number (its id is
+    `<review>/<number>`), kind and its criterion and observation, cut to a bounded length. A rule that judges an
+    earlier review reads these; the whole finding stays in the evidence store."""
+    entries=finding.get("findings") if isinstance(finding,dict) and finding.get("kind")=="plan-findings" else [finding]
+    cut=lambda value:str(value)[:FINDING_TEXT]
+    return [dict(number=number,kind=cut(entry.get("kind","")),**{name:cut(entry[name]) for name in ("criterion","observed") if entry.get(name)})
+            for number,entry in enumerate(entries[:FINDING_ROWS],1) if isinstance(entry,dict)]
+
+
 def retain_finding(area, digest, criteria, plan,*,stage=None,prior_findings=None):
     if not isinstance(digest, str) or not re.fullmatch("[a-f0-9]{64}",digest):
         raise Refused("invalid review evidence identity")
