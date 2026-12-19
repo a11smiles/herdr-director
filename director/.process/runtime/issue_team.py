@@ -877,6 +877,9 @@ def wake_architect(channel,area,state,lead):
     if task.get("baseMerge"):
         # The default branch moved under the delivered head: the merge to resolve is the lead's cue to dispatch.
         wake.append(["base-merge",task["baseMerge"]["digest"],bool(task.get("gateCorrection"))])
+    if task.get("trainConflict"):
+        # A train left the delivered head out for a conflict with another member: the repair is the lead's cue.
+        wake.append(["train-conflict",task["trainConflict"]["digest"],bool(task.get("gateCorrection"))])
     adopted=state.get("migrationInventory",{}).get(str(lead["issue"]),{})
     gate=adopted.get("planGate")
     if gate:

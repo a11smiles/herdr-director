@@ -212,7 +212,7 @@ def finding_files(storage,digest,*,load=read_plan):
     named={row["path"] for row in packet.get("threads",[]) if row.get("path")}
     named.update(found.group(1) for row in packet.get("checks",[]) for line in row.get("failing",[])
                  for found in [TEST_FILE.search(line)] if found)
-    named.update(packet.get("files",[]) if packet.get("gate")=="base-moved" else [])
+    named.update(packet.get("files",[]) if packet.get("gate") in ("base-moved","train-conflict") else [])
     return sorted(named)
 
 

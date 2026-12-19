@@ -66,9 +66,11 @@ def lead_step(task,issue,role):
 
 
 def team_key(task,previous,key):
-    """The lead assignment's identity: a new one when a merge of the default branch reopens a Task its last lead
-    already saw through to Ready."""
-    merge=task.get("baseMerge")
+    """The lead assignment's identity: a new one when a merge of the default branch, or a conflict with another
+    member of a train, reopens a Task its last lead already saw through to Ready. The later of the two decides."""
+    merge,conflict=task.get("baseMerge"),task.get("trainConflict")
+    if conflict and (task.get("gateCorrection") or {}).get("digest")==conflict["digest"] or conflict and not merge:
+        merge=conflict
     if merge and previous.get("readyReceipt") and task.get("stage")!="complete":
         return hashlib.sha256(canonical([key,"base-merge",merge["digest"]])).hexdigest()
     return key
@@ -201,6 +203,57 @@ def route(cfg,binding,state,issue,storage,*,head_of=default_head,make=prepare,la
         turns[stage]=turns.get(stage,0)+1
     return dict(stage="development",correction=digest,gateCorrection=dict(head=head,digest=digest),ownerTurns=turns,
                 baseMerge=dict(head=head,base=base,merge=made["merge"],files=made["files"],digest=digest),
+                publicationError=None)
+
+
+SHOWN=40000
+
+
+def member_conflict(cfg,state,issue,storage,rejection,*,reference=None,show=None):
+    """The journal changes that send a finished Task back to development because a train left its pull request out
+    for a conflict with another member, or None when it has no delivered head or a correction is already under way.
+
+    Its head still merges with the default branch, so there is no merge to prepare: the developer gets the files in
+    conflict as the train holds them (the other member's change included) and changes the Task's own branch so both
+    hold. This is the repair an adopted pull request gets for the same drop."""
+    task=state["tasks"][str(issue)]
+    artifact=state["actions"].get(task.get("artifact")) or {}
+    head,drop=artifact.get("head"),rejection["drop"]
+    if not head or head!=drop["head"] or task.get("active") or task.get("gateCorrection") or task.get("correction"):
+        return None
+    if reference is None:
+        from .review_repair import conflict_reference
+        reference=lambda:materialize_source(cfg,conflict_reference(Path(cfg["witness"]).with_suffix(".build-evidence"),rejection))
+    if show is None:
+        def show(source,name):
+            found=subprocess.run(["git","--no-replace-objects","-C",source["repository"],"show",f"{source['revision']}:{name}"],
+                                 capture_output=True,stdin=subprocess.DEVNULL,timeout=60)
+            return found.stdout.decode(errors="replace") if found.returncode==0 else None
+    train=reference()
+    theirs={}
+    for name in drop["files"]:
+        text=show(train,name)
+        theirs[name]=(None if text is None else text if len(text)<=SHOWN
+                      else text[:SHOWN]+"\n[cut here: the file is longer than the process shows]")
+    other=f"pull request #{drop['against_pr']}" if drop.get("against_pr") else "another pull request of the train"
+    packet=dict(gate="train-conflict",issue=issue,pr=drop["pr"],head=head,train=rejection["train"],files=drop["files"],
+                against=drop.get("against_pr"),theirs=theirs,
+                instruction=(f"The train left this task's pull request out: it conflicts with {other}, which the train "
+                             f"took first, in {', '.join(drop['files'])}. correction.json holds each of those files as "
+                             "the train has it, with the other change in it (\"theirs\"; null where the train has no "
+                             "such file). Change this task's own files so its approved behaviour and the other change "
+                             "both hold and the two no longer conflict. Do not copy the other pull request's change "
+                             "into this branch beyond what the conflict needs, run the project's checks, and commit "
+                             "the repair as a new commit on top."))
+    digest=save_bytes(storage,canonical(packet))
+    if digest in task.get("resolved",[]):
+        return None
+    turns=dict(task.get("ownerTurns",{}))
+    for stage in STAGES:
+        # Another member's change is not the Task's doing: the repair never spends the Task's own turns.
+        turns[stage]=turns.get(stage,0)+1
+    return dict(stage="development",correction=digest,gateCorrection=dict(head=head,digest=digest),ownerTurns=turns,
+                trainConflict=dict(head=head,digest=digest,pr=drop["pr"],against=drop.get("against_pr"),files=drop["files"]),
                 publicationError=None)
 
 

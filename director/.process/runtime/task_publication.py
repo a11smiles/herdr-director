@@ -456,8 +456,10 @@ class TaskPublication:
                              funcs=funcs,fence=self._fence(state,key,task),measured_tip=None)
                 if dropped:
                     # A train left this finished Task out for a conflict: once its head conflicts with the default
-                    # branch it goes back to its developer with the merge prepared, like any other Task.
-                    changes = self._base_moved(turn)
+                    # branch it goes back to its developer with the merge prepared, like any other Task. While it
+                    # still merges, the conflict is with another member of the train, and it goes back with that
+                    # member's side of the files, as an adopted pull request does.
+                    changes = self._base_moved(turn) or self._member_conflict(turn)
                     if changes:
                         self._record(turn,changes)
                     continue
@@ -555,6 +557,29 @@ class TaskPublication:
                 return False
             self.drops[key] = (seen,found)
         return self.drops[key][1]
+
+    def _member_conflict(self,turn):
+        """The changes that send a Task a train dropped for a conflict with another member back to development."""
+        from .base_merge import member_conflict
+        from .review_repair import published_conflicts
+        published = turn.task["publication"]
+        try:
+            found = published_conflicts(self.cfg,turn.state,[dict(pr=published["pr"],head=published["head"])])
+            rejection = found.get((published["pr"],published["head"]))
+            changes = rejection and member_conflict(self.cfg,turn.state,turn.issue,turn.witness.with_suffix(".pr-evidence"),
+                                                    rejection)
+        except Exception as error:
+            text = type(error).__name__+" "+" ".join(str(error).split())[:300]
+            said = self.held.get("drop/"+turn.key)
+            if not said or said[0]!=text or time.monotonic()-said[1]>=300:
+                self.held["drop/"+turn.key] = (text,time.monotonic())
+                print(f"Task #{turn.key} train conflict repair pending",text,file=sys.stderr,flush=True)
+            return None
+        if changes:
+            drop = rejection["drop"]
+            print(f"Task #{turn.key} returns to development: the train left PR #{drop['pr']} out for a conflict with "
+                  f"PR #{drop.get('against_pr')} in {', '.join(drop['files'])[:300]}",file=sys.stderr,flush=True)
+        return changes
 
     def _base_moved(self,turn):
         """The changes that send a Task whose head conflicts with the default branch back to development, or None."""

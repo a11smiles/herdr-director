@@ -1,5 +1,6 @@
 """A Task whose head conflicts with the moved default branch returns to development with the merge prepared."""
 import io
+import json
 import subprocess
 import tempfile
 import unittest
@@ -182,6 +183,51 @@ class PublicationTests(unittest.TestCase):
             self.assertEqual(team_key(task, {}, "k"), "k")
             self.assertEqual(team_key(dict(task, stage="complete"), ready, "k"), "k")
             self.assertEqual(team_key(dict(stage="development"), ready, "k"), "k")
+
+    def test_a_task_a_train_dropped_for_a_conflict_with_another_member_returns_to_development_with_that_side(self):
+        from unittest.mock import Mock, patch
+        from kit.runtime import task_publication as tp
+        from kit.runtime.base_merge import member_conflict, team_key
+        from kit.runtime.gate_findings import finding_files
+        from kit.runtime.plans import read_plan
+        from test_effects import MemoryStore
+        head = "h" * 40
+        drop = dict(pr=12, head=head, reason="conflict", files=["app.txt", "gone.txt"], against_pr=9)
+        rejection = dict(record="r", train="train/x", drop=drop)
+        with tempfile.TemporaryDirectory() as tmp:
+            store = MemoryStore()
+            store.state.update(owner=dict(machine="m"), project="o/r", jobs=dict(a=dict(job="train-build", state="complete")),
+                               tasks={"7": dict(stage="complete", active=None, artifact="dev", correction=None, readyReceipt="rv",
+                                                publication=dict(pr=12, head=head))},
+                               actions=dict(dev=dict(id="dev", issue=7, stage="development", disposition="approved", head=head)))
+            service = TaskPublication(dict(machine="m", witness=tmp+"/head", worktree=tmp), store, lambda: True)
+            self.addCleanup(service.close)
+            sides = lambda source, name: "their line\n" if name == "app.txt" else None
+            made = lambda cfg, state, issue, storage, found: member_conflict(cfg, state, issue, storage, found,
+                                                                             reference=lambda: dict(repository="x", revision="t"), show=sides)
+            out = io.StringIO()
+            with patch.object(tp, "project_binding", return_value=dict(slug="o/r", branch="main")), patch.object(tp, "advance_migrations"), \
+                    patch("kit.runtime.owner_park.park_exhausted"), patch("kit.runtime.owner_stop.advance"), \
+                    patch("kit.runtime.review_repair.published_conflicts", return_value={(12, head): rejection}), \
+                    patch("kit.runtime.base_merge.route", return_value=None), \
+                    patch("kit.runtime.base_merge.member_conflict", made), redirect_stderr(out):
+                service.advance()
+            task = store.state["tasks"]["7"]
+            self.assertEqual((task["stage"], task["correction"], task["gateCorrection"]["head"]), ("development", task["trainConflict"]["digest"], head))
+            self.assertEqual(task["ownerTurns"]["development"], 1)
+            packet = json.loads(read_plan(Path(tmp) / "head.pr-evidence", task["correction"]))
+            self.assertEqual((packet["gate"], packet["against"], packet["theirs"]), ("train-conflict", 9, {"app.txt": "their line\n", "gone.txt": None}))
+            self.assertIn("conflicts with pull request #9", packet["instruction"])
+            self.assertEqual(finding_files(Path(tmp) / "head.pr-evidence", task["correction"]), ["app.txt", "gone.txt"])
+            self.assertIn("Task #7 returns to development: the train left PR #12 out for a conflict with PR #9 in app.txt", out.getvalue())
+            # the lead that saw it to Ready is settled: the reopened Task gets a new one
+            self.assertNotEqual(team_key(task, dict(readyReceipt="rv"), "k"), "k")
+            # a correction already under way, or a head the drop does not name, changes nothing
+            state = store.state
+            self.assertIsNone(member_conflict({}, state, 7, Path(tmp), rejection, reference=lambda: {}, show=sides))
+            state["tasks"]["7"].update(gateCorrection=None, correction=None)
+            self.assertIsNone(member_conflict({}, state, 7, Path(tmp), dict(rejection, drop=dict(drop, head="o" * 40)),
+                                              reference=lambda: {}, show=sides))
 
     def test_a_failed_route_is_reported_and_leaves_the_recorded_error(self):
         with tempfile.TemporaryDirectory() as tmp:
