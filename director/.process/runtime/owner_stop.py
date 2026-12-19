@@ -104,7 +104,9 @@ def describe(state,issue,task,last,now):
         reason="automatic plan review used all its turns" if stage=="plan" else "no turn is left to continue it"
     elif last.get("disposition")=="referred-to-owner":
         reason=("the reviewer session ended without a verdict" if last.get("missingVerdict")
-                else f"the {stage} worker referred it without delivering a change")
+                else f"the {stage} worker referred it without delivering a change"
+                +(", as the turn before it did on the same head; that head was reviewed again in between and nothing changed, "
+                  "so no further turn or review is given" if last.get("referralLoop") else ""))
     elif last.get("interruptedEvidence") or task.get("interruptedWorker")==last["id"]:
         reason="the developer session was interrupted on its last turn"
     elif task.get("exhaustedLaunch")==last["id"]:
@@ -155,8 +157,13 @@ def forward_or_park(state,issue,task,now):
         state.get("reviewAssignments",{}).pop(last["id"],None)
         return
     from .convergence import ruling_stop
-    # A loop that used its turns with a review finding open goes to the Governor, never to the owner.
-    own=task["ownerDecision"]=ruling_stop(state,issue,task,last,now) or describe(state,issue,task,last,now)
+    if last and last["stage"]=="development" and last.get("disposition")=="referred-to-owner" and last.get("scopeAsked"):
+        # The referral names files outside the plan and its lead has no decision left for it: the Governor's scope kind.
+        from .scope_amendment import scope_stop
+        own=scope_stop(state,issue,task,last,last["scopeAsked"],now)
+    else:
+        # A loop that used its turns with a review finding open goes to the Governor, never to the owner.
+        own=task["ownerDecision"]=ruling_stop(state,issue,task,last,now) or describe(state,issue,task,last,now)
     if own.get("ask") and not own.get("governor"):
         # No stop asks its owner to resume it: the Governor decides how it goes on.
         from .stop_rulings import task_stop

@@ -248,6 +248,96 @@ def park_handoff(cfg, state, handoff, now, *, read=None):
     return files
 
 
+def scope_stop(state, issue, task, turn, asked, now, *, why=None):
+    """Stop a Task for the decision on files a development turn asked for beyond the plan, when its lead has no
+    decision left for them: the Governor's scope kind can grant them, and the stage is given to nobody meanwhile."""
+    from .stop_rulings import task_stop
+    files = list(asked["files"])
+    kept = dict(id=turn["id"], plan=turn.get("plan"), head=turn.get("head"), finding=asked.get("finding") or "",
+                reason=asked.get("reason") or "")
+    reason = why or (f"the development worker {turn['id'][:12]} referred its correction as right and outside the approved "
+                     f"plan scope: it needs {', '.join(files)}, and its lead has no decision left for them")
+    own = dict(task_stop(state, issue, task, dict(stage="development", resume="development", receipt=turn["id"], reason=reason),
+                         now), noticed=True, scope=files, scopeHandoff=kept)
+    if own.get("defect"):
+        own.pop("noticed")
+    task.update(stage="owner-decision", ownerDecision=own, active=None)
+    return own
+
+
+def looped(cfg, state, key, task, *, read=None):
+    """A Task that stopped after development turns in a row referred the same unchanged head for files outside its
+    plan, each followed by a new review of that head: (last turn, what it asks, the turns after the first), or None.
+    Nobody decided the files; more turns and reviews could only repeat."""
+    from .referral import classify, decided, written
+    own = task.get("ownerDecision") or {}
+    if (task.get("stage") != "owner-decision" or own.get("scope") or key in state.get("landedTasks", {})
+            or any(own.get(name) for name in ("productQuestion", "ownerChoice", "ownerGrant", "held", "waitsOn", "waitsOnTasks"))):
+        return None
+    trail = []
+    for ident in reversed(state.get("stages", {}).get(f"{key}/development") or []):
+        turn = state["actions"].get(ident) or {}
+        if turn.get("disposition") != "referred-to-owner" or (trail and turn.get("inputHead") != trail[0].get("inputHead")):
+            break
+        trail.append(turn)
+    if len(trail) < 2 or trail[0].get("plan") != task.get("approvedPlan") or trail[0].get("repairPr"):
+        return None
+    said = (read or written)(cfg, trail[0]["id"]) if cfg else None
+    found = classify(said, (task.get("resources") or {}).get("files") or []) if said is not None else None
+    if (not found or found["class"] != "scope" or decided(task, found["files"])
+            or set(found["files"]) <= set(task.get("scopeDeclined") or [])):
+        return None
+    return trail[0], found, list(reversed(trail))[1:]
+
+
+def unloop(cfg, state, key, task, now, *, read=None):
+    """Put such a Task's files to their decider once: the turns the loop spent after the first, and the reviews of
+    the unchanged head they caused, are not counted, and the stop becomes the scope decision it always was.
+    Returns the files, or None."""
+    found = looped(cfg, state, key, task, read=read)
+    if not found:
+        return None
+    last, asked, extra = found
+    caused = {"recheck/" + turn["id"] for turn in extra}
+    for row in state["actions"].values():
+        if row.get("issue") == int(key) and (row["id"] in {turn["id"] for turn in extra} or row.get("cause") in caused):
+            row["referralLoop"] = extra[0]["id"] if row["id"] != extra[0]["id"] else last["id"]
+    head = str(last.get("inputHead"))[:12]
+    scope_stop(state, int(key), task, last, asked, now,
+               why=(f"{len(extra) + 1} development turns in a row referred the unchanged head {head} for files outside the "
+                    f"approved plan ({', '.join(asked['files'])}) and each was given a new review of that head; nobody "
+                    "decided those files, and an earlier scope decision did not name them"))
+    return list(asked["files"])
+
+
+def owner_grants(cfg, state, issue, task, now):
+    """Carry out the owner's answer that granted the files of a developer's scope referral: recorded as the lead's
+    own command would have recorded it, and the Task returns to its plan. An answer is applied without the plan
+    store, so it is carried out here."""
+    from .owner_stop import resume
+    from .stop_rulings import GRANT, GRANT_SCOPE, STOP
+    own = task["ownerDecision"]
+    owed = own.pop("ownerGrant")
+    row = dict(stage=STOP, case=owed["case"], at=now, owner=True, scopeCase=own.get("asked") or "task", scopeFiles=sorted(own["scope"]))
+    task.update(stage=own.get("resume", "development"))
+    try:
+        grant_handoff(cfg, state, issue, own, owed["statement"], "Product owner answer " + owed["case"], now, owner=owed["case"])
+    except (Refused, OSError, RuntimeError, ValueError, KeyError) as error:
+        task.update(stage="owner-decision")
+        task.setdefault("governorRulings", []).append(dict(row, reason=f"the scope could not be granted: {error}"))
+        own.update(held=True, reason=f"the owner granted {', '.join(own['scope'])} and the grant could not be recorded: {error}")
+        return False
+    task.update(stage="owner-decision")
+    task.setdefault("governorRulings", []).append(dict(row, choice=GRANT_SCOPE, statement=owed["statement"]))
+    own["resume"] = "plan"
+    resume(state, issue, task, grant=GRANT)
+    task.pop("slotResumed", None)
+    task.update(slotWait=now, governorBinding=dict(issue=issue, stage="plan", receipt=own["asked"], case=owed["case"],
+                                                   criterion=(task.get("criteria") or ["the written criteria"])[0],
+                                                   statement=owed["statement"], at=now, kind=STOP))
+    return True
+
+
 def grant_handoff(cfg, state, issue, own, statement, source, now, *, text=None, verify=None, **who):
     """Record the plan scope decision the Governor granted for a refused developer handoff, as the lead's own
     command would have: the approved plan's criteria unchanged, its files and the granted ones. The Task is at
@@ -257,8 +347,11 @@ def grant_handoff(cfg, state, issue, own, statement, source, now, *, text=None, 
     from .plans import extract_scope, read_plan
     task = state["tasks"][str(issue)]
     kept = own["scopeHandoff"]
-    if len(task.get("scopeAmendments", [])) >= LIMIT:
-        raise Refused(f"the plan scope of Task #{issue} was already widened {LIMIT} times")
+    from .referral import CASES
+    # The lead's own bound is LIMIT. The Governor decides one case for each set of files, three at most for a Task;
+    # the owner's grant is bounded by nothing.
+    if "governor" in who and len([row for row in task.get("scopeAmendments", []) if row.get("governor")]) >= CASES:
+        raise Refused(f"the Governor already widened the plan scope of Task #{issue} {CASES} times")
     if not task.get("approvedPlan") or task.get("approvedPlan") != kept.get("plan"):
         raise Refused("the refused handoff did not work to the Task's approved plan")
     text = text or (lambda digest: read_plan(Path(cfg["witness"]).with_suffix(".plans"), digest).decode())
@@ -587,6 +680,28 @@ def sweep(cfg, store, snapshot, enabled, *, write=None, clock=time.time, observe
     from .owner_stop import _write
     say = out or (lambda text: print(text, file=sys.stderr, flush=True))
     changed = keep_ended(cfg, store, snapshot, enabled, write=write, out=out)
+    for key, task in snapshot.get("tasks", {}).items():
+        if (task.get("ownerDecision") or {}).get("ownerGrant"):
+            def granted(state, live, key=key):
+                owner_grants(cfg, state, int(key), live, int(clock()))
+            if (write or _write)(store, snapshot, enabled, key, task, granted):
+                changed = True
+                say(f"Task #{key}: the owner's scope grant is recorded and the Task returns to its plan")
+            continue
+        try:
+            found = looped(cfg, snapshot, key, task)
+        except (OSError, KeyError, TypeError, ValueError):
+            found = None
+        if found:
+            named = []
+            def decide_once(state, live, key=key, named=named):
+                named[:] = unloop(cfg, state, key, live, int(clock())) or []
+            if (write or _write)(store, snapshot, enabled, key, task, decide_once) and named:
+                changed = True
+                say(f"Task #{key} stopped for a Governor ruling on its plan scope: {len(found[2]) + 1} development turns in a "
+                    f"row referred the unchanged head {str(found[0].get('inputHead'))[:12]} for {', '.join(named)} and each "
+                    f"was reviewed again; the {len(found[2])} turn(s) after the first and their reviews are not counted, and "
+                    "no further turn or review is given until the scope is decided")
     if changed:
         snapshot = store.read()[1]
     for key, task in snapshot.get("tasks", {}).items():

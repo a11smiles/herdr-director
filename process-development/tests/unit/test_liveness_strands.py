@@ -1720,3 +1720,137 @@ def json_of(packet):
         for name, change in shapes.items():
             with self.subTest(name), self.assertRaisesRegex(Refused, r"incomplete migration PR inventory: the host left out \w+Error .*at migration\.py:\d+"):
                 linked_pull_inventory(binding, 7, read=lambda args: answer(**change))
+
+
+class SameReferralOfAnUnchangedHeadAgain(ScopeDecisionItsLeadLeftUnmade):
+    """Task #432 as it stood: its plan had been widened twice, so the lead had no scope decision left and each
+    developer's referral for four more files went through. The process carried every referral forward to a new
+    review of the unchanged head, the review rejected it, and the next developer referred the same files: five
+    development turns and five reviews in twenty-five minutes, then a stop nobody could rule on."""
+
+    test_the_lead_has_its_own_fifteen_minutes_and_then_the_governor_decides_the_scope = None
+    test_a_lead_that_already_gave_up_its_seat_leaves_the_decision_to_the_governor_and_a_ruling_without_the_files_ends_it = None
+    test_what_the_refused_turn_had_committed_is_kept_and_given_to_the_next_developer = None
+
+    HEAD = "e" * 40
+
+    def turn(self, ident, stage, disposition, **more):
+        state = self.store.state
+        plan = state["tasks"]["341"]["approvedPlan"]
+        state["actions"][ident] = dict(dict(id=ident, issue=341, stage=stage, status="settled", disposition=disposition, epoch=1,
+                                            plan=plan, inputHead=self.HEAD, cause="c", ordinal=1), **more)
+        state["stages"].setdefault(f"341/{stage}", []).append(ident)
+        return state["actions"][ident]
+
+    def as_it_stood(self, turns=3):
+        """Development turns that each referred the same files on the unchanged head, a review after each."""
+        import json
+        from kit.runtime.worker_receipts import action_area
+        state = self.store.state
+        first = state["actions"][self.DEV]
+        for name in ("receiptRefusal", "scopeRefusal", "head"):
+            first.pop(name)
+        first.update(status="settled", disposition="referred-to-owner", inputHead=self.HEAD)
+        names = [self.DEV]
+        self.turn("b0" * 32, "conformance", "revision-required", cause="recheck/" + self.DEV)
+        for count in range(1, turns):
+            name = f"a{count}" * 32
+            self.turn(name, "development", "referred-to-owner")
+            self.turn(f"b{count}" * 32, "conformance", "exhausted" if count == turns - 1 else "revision-required", cause="recheck/" + name)
+            area = action_area(self.cfg, name) / "outbox"
+            area.mkdir(parents=True)
+            (area / "referral.json").write_text(json.dumps({"class": "scope", "files": self.FILES, "reason": "Still thread 5."}))
+            names.append(name)
+        state["actions"][self.LEAD].update(status="settled", disposition="owner-decision")
+        state["tasks"]["341"].update(stage="owner-decision", active=None, ownerDecision=dict(
+            stage="conformance", resume="conformance", receipt="x" * 64, governor=f"b{turns - 1}" * 32, ask=False, at=1, noticed=True,
+            reason="the conformance turns are used up with a conformance finding open, and the Governor rules on it"))
+        return names
+
+    def test_the_loop_is_put_to_its_decider_once_its_turns_are_not_counted_and_a_grant_reaches_the_plan(self):
+        from kit.runtime import scope_amendment
+        names = self.as_it_stood()
+        write = lambda store, snapshot, enabled, key, task, change: change(store.state, store.state["tasks"][key]) or True
+        sweep = lambda: scope_amendment.sweep(self.cfg, self.store, self.store.read()[1], lambda: True, write=write,
+                                              clock=lambda: self.refused + 500, out=self.said.append)
+        self.assertTrue(sweep())
+        task = self.store.state["tasks"]["341"]
+        own = task["ownerDecision"]
+        self.assertEqual((task["stage"], own["governor"], own["scope"], own["scopeHandoff"]["id"]),
+                         ("owner-decision", "stop", self.FILES, names[-1]))
+        self.assertIn("3 development turns in a row referred the unchanged head eeeeeeeeeeee", own["reason"])
+        self.assertIn("the 2 turn(s) after the first and their reviews are not counted", self.said[0])
+        flagged = sorted(key[:2] for key, row in self.store.state["actions"].items() if row.get("referralLoop"))
+        self.assertEqual(flagged, ["a1", "a2", "b1", "b2"], "the first referral and its one review stand")
+        self.assertFalse(sweep(), "decided once: the stop is the scope decision now")
+        # The Governor is asked the scope kind for exactly these files, and its grant returns the Task to its plan.
+        seen = self.govern("grant-plan-scope", self.refused + 600)
+        self.assertEqual((seen[0]["options"][0], seen[0]["scopeRequest"]["files"]), ("grant-plan-scope", self.FILES))
+        task = self.store.read()[1]["tasks"]["341"]
+        self.assertEqual(task["stage"], "plan")
+        self.assertEqual(task["scopeDecisions"][task["scopeDecision"]]["resources"]["files"], sorted(["app/gate.ts", *self.FILES]),
+                         "the plan that follows, and its developer, have the granted files")
+        self.assertEqual(task["governorRulings"][-1]["scopeFiles"], sorted(self.FILES))
+
+    def test_a_referral_its_lead_cannot_decide_stops_for_the_scope_and_is_not_reviewed_and_the_same_head_is_forwarded_once(self):
+        from kit.runtime import owner_stop, referral, workflow
+        state = self.store.state
+        task, dev = state["tasks"]["341"], state["actions"][self.DEV]
+        for name in ("receiptRefusal", "scopeRefusal", "head"):
+            dev.pop(name)
+        task["scopeAmendments"] = [dict(decision="a", files=["x"]), dict(decision="b", files=["y"])]    # the lead's bound
+        ask = dict(target="referred-to-owner")
+        referral.lead_decides(self.cfg, self.store.read()[1], dev, ask)      # the lead is not asked a third time
+        referral.note_scope(self.cfg, self.store, self.store.read()[1], dev, ask)
+        dev = self.store.state["actions"][self.DEV]
+        self.assertEqual(dev["scopeAsked"]["files"], self.FILES)
+        task = self.store.state["tasks"]["341"]
+        delivered = self.turn("a0", "development", "approved", head=self.HEAD, inputHead=None)
+        task.update(artifact=delivered["id"], stage="owner-decision", active=None)
+        dev.update(status="settled", disposition="referred-to-owner", inputHead=self.HEAD)
+        self.store.state["stages"]["341/development"] = ["a0", self.DEV]
+        self.assertFalse(workflow.forward_referral(self.store.state, 341, dev), "no review decides a scope")
+        owner_stop.forward_or_park(self.store.state, 341, task, self.refused + 50)
+        own = task["ownerDecision"]
+        self.assertEqual((own["governor"], own["scope"], own["scopeHandoff"]["id"], own["resume"]), ("stop", self.FILES, self.DEV, "development"))
+        # A referral that is no scope decision is reviewed once on the head it left unchanged, and not a second time.
+        dev.pop("scopeAsked")
+        task.pop("ownerDecision")
+        self.assertTrue(workflow.forward_referral(self.store.state, 341, dev))
+        again = self.turn("d1", "development", "referred-to-owner")
+        self.assertFalse(workflow.forward_referral(self.store.state, 341, again))
+        self.assertEqual(again["referralLoop"], self.DEV)
+        task.update(stage="owner-decision", active=None)
+        self.assertIn("as the turn before it did on the same head", owner_stop.describe(self.store.state, 341, task, again, 9)["reason"])
+
+    def test_the_same_files_after_their_decision_are_refused_and_the_owners_grant_returns_the_task_to_its_plan(self):
+        from kit.runtime import referral, scope_amendment
+        from kit.runtime.dispatch import Refused
+        self.as_it_stood()
+        write = lambda store, snapshot, enabled, key, task, change: change(store.state, store.state["tasks"][key]) or True
+        sweep = lambda: scope_amendment.sweep(self.cfg, self.store, self.store.read()[1], lambda: True, write=write,
+                                              clock=lambda: self.refused + 500, out=self.said.append)
+        sweep()
+        # The owner is asked and grants: the answer is carried out in the next pass, with the plan store.
+        state = self.store.state
+        own = state["tasks"]["341"]["ownerDecision"]
+        action = referral.owner_action(own, 341)
+        own.update(ownerChoice=action, scopeAsked=dict(files=self.FILES, finding="", reason=""))
+        rec = dict(issue=341)
+        referral.apply(state, rec, dict(action=action, options=[referral.GRANT_FILES, referral.AS_DEBT, referral.KEEP]),
+                       referral.GRANT_FILES, clock=lambda: self.refused + 550)
+        self.assertEqual((rec["applied"], "ownerGrant" in state["tasks"]["341"]["ownerDecision"]), (True, True))
+        self.assertTrue(sweep())
+        task = self.store.state["tasks"]["341"]
+        row = task["governorRulings"][-1]
+        self.assertEqual((task["stage"], row["owner"], row["choice"], row["scopeFiles"]), ("plan", True, "grant-plan-scope", sorted(self.FILES)))
+        self.assertIn("app/offline/queue.ts", task["scopeDecisions"][task["scopeDecision"]]["resources"]["files"])
+        # A later developer that asks for exactly a decided set is told the decision instead of opening a case.
+        task["governorRulings"].append(dict(stage="stop", case="c", choice="resume-with-turns", scopeCase="k", scopeFiles=["app/other.ts"],
+                                            statement="Leave the other file."))
+        later = dict(id="9" * 64, issue=341, stage="development", status="acknowledged", epoch=1)
+        task["active"] = later["id"]
+        with self.assertRaisesRegex(Refused, "already decided for this Task.*Leave the other file"):
+            referral.note_scope(self.cfg, self.store, self.store.state, later, dict(target="referred-to-owner"),
+                                read=lambda cfg, key: {"class": "scope", "files": ["app/other.ts"], "reason": "r"})
+

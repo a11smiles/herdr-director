@@ -1014,9 +1014,10 @@ def receive(cfg, store, action_id, *, enabled=None):
                 # Handed back in this pass with the command, as a refused settlement is: the outbox slot is freed.
                 raise SettlementRefused(late)
             # A referral for files outside the plan is the lead's plan scope decision, not a stop for the owner.
-            from .referral import already_decided,lead_decides
+            from .referral import already_decided,lead_decides,note_scope
             lead_decides(cfg,state,action,packet["request"])
             already_decided(cfg,state,action,packet["request"])
+            note_scope(cfg,store,state,action,packet["request"])
         action = broker.apply(packet["request"],packet["signature"])
     if action["status"] == "settled":
         if action.get("repairPr") and action["disposition"]=="approved" and action.get("repairPublication")!="superseded":

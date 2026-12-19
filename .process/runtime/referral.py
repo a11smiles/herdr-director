@@ -188,6 +188,40 @@ def lead_decides(cfg, state, action, request, *, read=None):
         raise Refused(LEAD_DECIDES + MARK + ", ".join(found["files"][:10]))
 
 
+def note_scope(cfg, store, state, action, request, *, read=None):
+    """Record what a registered Task's developer asks for beyond its plan when its referral is let through (its
+    lead has no decision left: its bound is reached, or it kept the plan and the developer refers again). The
+    referral then stops the Task for the scope decision and is never carried forward to a review of the unchanged
+    head. The same files a decision already left out are refused: that decision stands."""
+    from .journal import Conflict
+    task = state.get("tasks", {}).get(str(action.get("issue")))
+    if (not task or action.get("stage") != "development" or request.get("target") != "referred-to-owner"
+            or action.get("status") != "acknowledged" or action.get("repairPr") or action.get("existingPr")
+            or task.get("active") != action.get("id") or action.get("scopeAsked")):
+        return
+    said = (read or written)(cfg, action["id"])
+    found = classify(said, (task.get("resources") or {}).get("files") or []) if said is not None else None
+    if not found or found["class"] != "scope":
+        return
+    row = decided(task, found["files"])
+    if row or set(found["files"]) <= set(task.get("scopeDeclined") or []):
+        raise Refused("these files were already decided for this Task and stay outside its plan scope: "
+                      + ", ".join(found["files"][:10]) + ". The decision: "
+                      + " ".join(str((row or task.get("governorBinding") or {}).get("statement") or "they are left out").split())[:600]
+                      + " Deliver what your plan scope can deliver and settle with a head; do not refer these files again.")
+    for _ in range(8):
+        tip, live = store.read()
+        turn = live.get("actions", {}).get(action["id"]) or {}
+        if turn.get("status") != "acknowledged":
+            return
+        turn["scopeAsked"] = dict(files=list(found["files"]), finding=found["finding"], reason=found["reason"])
+        try:
+            store.append(tip, live)
+            return
+        except Conflict:
+            continue
+
+
 def product_referral(cfg, state, issue, *, read=None):
     """The product question the last development turn of this issue referred, in the developer's words, or None."""
     history = state.get("stages", {}).get(f"{issue}/development", [])
@@ -396,6 +430,14 @@ def apply(state, rec, details, answer, *, clock=time.time):
     where = "the plan's scope decision" if registered else "this pull request's repair scope"
     row = dict(stage=STOP, case=details["action"], at=now, owner=True,
                **({} if registered else {"scopeCase": own["head"], "scopeFiles": sorted(asked["files"])}))
+    if answer == GRANT_FILES and registered and own.get("scopeHandoff"):
+        # A developer's referral on an approved plan: the grant returns the Task to its plan, which needs the plan
+        # store. It is carried out in the next pass (scope_amendment.owner_grants).
+        own["ownerGrant"] = dict(case=details["action"], statement=f"The product owner granted these files to {where}: {files}.")
+        own.pop("ownerChoice", None)
+        own["reason"] = f"the owner granted {files}; the grant is being recorded"
+        rec["applied"] = True
+        return
     if answer == GRANT_FILES:
         statement = f"The product owner granted these files to {where}: {files}."
         try:
