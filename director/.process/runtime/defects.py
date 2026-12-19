@@ -12,6 +12,8 @@ from pathlib import Path
 RAISE_AFTER=10                      # failed passes in a row before the defect is raised
 PACES=(60,60,60,60,60,120,240,480)  # seconds before each next pass; the last one repeats
 LOG_DIGEST=re.compile(r"\b[0-9a-f]{64}\b")
+# A measured amount inside a reason ("3.05 GiB free memory") differs from pass to pass and is still the same failure.
+MEASURE=re.compile(r"\b\d+\.\d+\b")
 
 
 def folder(cfg):
@@ -49,7 +51,7 @@ class Repeated:
     def failed(self,words):
         """Record one failed pass. Returns (whether to say the failure now, seconds until the next pass). The same
         failure is said once: a log digest that differs from pass to pass does not make it a new one."""
-        same=LOG_DIGEST.sub("<log>",words)
+        same=MEASURE.sub("<n>",LOG_DIGEST.sub("<log>",words))
         fresh=same!=self.words
         if fresh:
             self.count,self.words,self.since=0,same,self.clock()

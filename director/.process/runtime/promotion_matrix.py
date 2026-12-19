@@ -407,6 +407,13 @@ def run_native_matrix(job, executor, policy, args):
         return code, log.read(2 * 1024**2)
 
 
+def last_line(log):
+    """The last line a run printed, on one line, for a refusal that names why the run ended."""
+    text = log.decode(errors="replace") if isinstance(log,bytes) else str(log)
+    lines = [" ".join(line.split()) for line in text.splitlines() if line.strip()]
+    return lines[-1][:300] if lines else "it printed nothing"
+
+
 def snapshot_matrix(binding,source,train,image,rows,archive,*,baseline=False,prefix=None):
     """Return measured output for the exact source. Caller must reobserve the live PR."""
     executor = None
@@ -470,7 +477,9 @@ def snapshot_matrix(binding,source,train,image,rows,archive,*,baseline=False,pre
                     files,text = archive_evidence(original,archive)
         log_digest = archive(log)
         if code not in (0,1):
-            raise Refused(f"promotion matrix could not measure the train (exit {code}, log {log_digest})")
+            # The matrix did not run: its own last line says why (too little free memory, an unreadable project file),
+            # so the wait is named where it is reported instead of only in an archived log.
+            raise Refused(f"promotion matrix could not measure the train (exit {code}, log {log_digest}): {last_line(log)}")
         if executor is None:
             files,text = archive_evidence(output,archive)
         results = measured_rows(text,dict(train,head=head),rows,baseline=baseline)

@@ -48,7 +48,8 @@ class DefectTests(unittest.TestCase):
             answers = []
             for number in range(12):
                 now[0] += 60
-                answers.append(step.failed("Refused matrix could not measure the train (exit 2, log %064x)" % number))
+                answers.append(step.failed("Refused matrix could not measure the train (exit 2, log %064x): qa-matrix: 3.%02d GiB "
+                                           "free memory is below the 8 GiB full matrix floor" % (number, number)))
             self.assertEqual([fresh for fresh, _ in answers], [True] + [False] * 11)
             self.assertEqual([pace for _, pace in answers], [60, 60, 60, 60, 60, 120, 240, 480, 480, 480, 480, 480])
             self.assertEqual(len(said), 1)
