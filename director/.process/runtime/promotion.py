@@ -643,6 +643,14 @@ class PromotionService:
         run.saved = run.state["jobs"][run.slot]
         run.current = run.saved.get("preparation") or {}
         if self.needs_preparation(run):
+            resumed = promotion_rebuild.published_before(run.binding,run.observation,run.current,self.evidence_storage(),
+                                                         read_record)
+            if resumed:
+                # The slot records the publication first; the metadata step runs on the next pass, from that record.
+                print(f"Train PR #{run.train['pr']} was rebuilt and published before this broker started: its "
+                      "metadata step is taken up",file=sys.stderr,flush=True)
+                run.preparation = resumed
+                return True
             run.preparation = run.seam.prepare(run.binding,run.observation)
             if run.preparation.get("next")=="repair-included-metadata":
                 # Each refused block has an owner, and the train waits on it for a bounded number of passes.

@@ -33,30 +33,37 @@ class ReleaseRestart(unittest.TestCase):
                                   "is fenced by the journal and the new broker takes it up again$")
         self.assertEqual(left, [broker_cli.RELEASE_RELOAD_EXIT])
 
-    def test_a_train_step_is_never_cut_off_it_is_waited_for_and_named_with_its_step(self):
+    def test_a_train_step_is_left_like_any_other_and_named_while_a_publication_is_waited_for(self):
         hold = threading.Event()
         self.addCleanup(hold.set)
-        fake = services(busy=("adjudicator", "promotions"), close=hold.wait)
         said, left = [], []
-        def finish_train():
-            fake.promotions.future.done.return_value = True
-        timer = threading.Timer(0.6, finish_train)
+        broker_cli.restart_on_release(services(busy=("adjudicator", "promotions"), close=hold.wait), wait=0.2, uncut_wait=30,
+                                      steps=lambda: dict(promotions="verify-train-matrix"), out=said.append, leave=left.append)
+        self.assertEqual(len(said), 2)
+        self.assertRegex(said[1], r"^Restart on the new release goes ahead after \d+ seconds with adjudicator, promotions at "
+                                  "verify-train-matrix still at work: each step is fenced by the journal")
+        self.assertEqual(left, [broker_cli.RELEASE_RELOAD_EXIT])
+        # a Task publication step is waited for; only when it ends are the others left behind
+        fake = services(busy=("assemblies", "publications"), close=hold.wait)
+        said.clear(); left.clear()
+        def finish_publication():
+            fake.publications.future.done.return_value = True
+        timer = threading.Timer(0.6, finish_publication)
         timer.start()
         self.addCleanup(timer.cancel)
-        broker_cli.restart_on_release(fake, wait=0.2, train_wait=30, steps=lambda: dict(promotions="measure-train-matrix"),
+        broker_cli.restart_on_release(fake, wait=0.2, uncut_wait=30, steps=lambda: dict(assemblies="verify-build"),
                                       out=said.append, leave=left.append)
         self.assertEqual(len(said), 3)
-        self.assertRegex(said[1], r"^Restart on the new release waits for promotions at measure-train-matrix, \d+ seconds so far: "
-                                  "a train or publication step is not cut off")
-        # the train step ended; only then is the ordinary service left behind
-        self.assertIn("with adjudicator still at work", said[2])
+        self.assertRegex(said[1], r"^Restart on the new release waits for publications, \d+ seconds so far: a Task publication "
+                                  "step is not cut off. It is waited for at most 0 minutes$")
+        self.assertIn("with assemblies at verify-build still at work", said[2])
         self.assertEqual(left, [broker_cli.RELEASE_RELOAD_EXIT])
-        # a train step that outlasts its own longest timeout ends the wait, and that is said
+        # a publication step that outlasts its bound ends the wait, and that is said
         said.clear(); left.clear()
-        broker_cli.restart_on_release(services(busy=("assemblies",), close=hold.wait), wait=0.1, train_wait=0.3,
+        broker_cli.restart_on_release(services(busy=("publications",), close=hold.wait), wait=0.1, uncut_wait=0.3,
                                       out=said.append, leave=left.append)
-        self.assertIn("waits for assemblies,", said[1])
-        self.assertIn("with assemblies still at work", said[2])
+        self.assertIn("waits for publications,", said[1])
+        self.assertIn("with publications still at work", said[2])
         self.assertEqual(left, [broker_cli.RELEASE_RELOAD_EXIT])
 
     def test_the_train_steps_are_read_from_the_journal(self):

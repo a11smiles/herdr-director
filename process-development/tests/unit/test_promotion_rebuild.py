@@ -34,6 +34,32 @@ class RebuildStepTests(unittest.TestCase):
         run.__dict__.update(injected)
         return pr._STEP_HANDLERS.get(candidate["next"], pr._metadata_step)(run)
 
+    def test_a_publication_that_reached_the_host_before_its_record_goes_on_at_the_metadata_step(self):
+        from kit.runtime.authority import canonical
+        built = dict(train="train/x", base=BASE, head=HEAD, included=[dict(pr=5, head=MEMBER)], dropped=[], runs=[])
+        open_train = dict(self.train, merge=None)
+        observation = dict(branch="train/x", train=open_train)
+        candidate = dict(next="publish-promotion-build", assembly=save_bytes(self.storage, canonical(dict(record=built))))
+        hosted = dict(built, runs=[dict(kind="build")])
+        resumed = pr.published_before(self.binding, observation, candidate, self.storage, Mock(return_value=hosted))
+        self.assertEqual(resumed["next"], "read-promotion-metadata")
+        publication = resumed["publication"]
+        self.assertEqual({key: publication[key] for key in ("pr", "branch", "head", "promotion")},
+                         dict(pr=7, branch="train/x", head=HEAD, promotion=True))
+        self.assertEqual(json.loads(read_plan(self.storage, publication["record"])), hosted)
+        record = Mock(return_value=hosted)
+        for name, seen, saved in (("another step", observation, dict(candidate, next="check-promotion-build")),
+                                  ("no assembly", observation, dict(next="publish-promotion-build")),
+                                  ("merged", self.observation, candidate),
+                                  ("pushed nothing yet", dict(observation, train=dict(open_train, head=MEMBER)), candidate),
+                                  ("base moved again", dict(observation, train=dict(open_train, base=MEMBER)), candidate)):
+            with self.subTest(name):
+                self.assertIsNone(pr.published_before(self.binding, seen, saved, self.storage, record))
+        record.assert_not_called()
+        # The branch was pushed and the description was not written yet: the hosted record is still the earlier one.
+        earlier = Mock(return_value=dict(built, head=MEMBER))
+        self.assertIsNone(pr.published_before(self.binding, observation, candidate, self.storage, earlier))
+
     def test_rebuild_routes_every_named_step_to_its_handler_and_anything_else_to_the_metadata_step(self):
         for step in sorted(pr.STEPS):
             with self.subTest(step), patch.dict(pr._STEP_HANDLERS, clear=False), \
