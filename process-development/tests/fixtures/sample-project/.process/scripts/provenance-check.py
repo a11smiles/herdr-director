@@ -43,7 +43,9 @@ FAILED or as VERIFIED.
 Checks, by kind and role.
   sha, every role. A SHA of fewer than 40 digits is first counted with `git rev-parse --disambiguate=<sha>`: more than
         one object is FAILED "ambiguous", none is FAILED "no such commit". Then `git cat-file -e <sha>^{commit}` must pass,
-        else FAILED ("no such commit", or "not a commit" for a short SHA that names another kind of object only). Then:
+        else FAILED ("no such commit", or "not a commit" for a short SHA that names another kind of object only). One
+        exception, role `other` only: a SHA that names a tree object, in a sentence that says "tree", is VERIFIED as
+        that tree (and said to be the tree of the head when it is). Then:
     head           equals the pull request's `headRefOid`; a short SHA must be its prefix. Else FAILED, naming the head.
     base           is an ancestor of the head, and an ancestor of or equal to `origin/<defaultBranch>`. Each is its own
                    FAILED.
@@ -198,6 +200,7 @@ QUERY = ("query($owner: String!, $name: String!, $number: Int!, $endCursor: Stri
          "comments(first: 100, after: $endCursor) { nodes { body createdAt url } pageInfo { hasNextPage endCursor } } } "
          "} } }")
 SHA_ROLES = ("head", "base", "included", "main-baseline", "other")
+TREE_WORD = re.compile(r"\btrees?\b", re.IGNORECASE)
 REF_ROLES = ("included", "closing", "baseline", "exemption", "other")
 CLAIM_FIELDS = {"id": (str,), "kind": (str,), "text": (str,), "start": (int,), "end": (int,), "line": (int,),
                 "sentence": (str,), "role": (str, type(None))}
@@ -495,6 +498,15 @@ class Repository:
             return None, "no such commit"
         return self.run("rev-parse", "--verify", sha + "^{commit}").strip(), None
 
+    def tree(self, sha):
+        """The full id of the tree object `sha` names, or None when it names no tree."""
+        if self.git("cat-file", "-t", sha).stdout.strip() != "tree":
+            return None
+        return self.run("rev-parse", "--verify", sha + "^{tree}").strip()
+
+    def tree_of(self, commit):
+        return self.run("rev-parse", "--verify", commit + "^{tree}").strip()
+
     def require_head(self, sha):
         """The full SHA of the head, which must be a commit here."""
         full = self.resolve(sha)[0]
@@ -567,6 +579,12 @@ class Checker:
     def check_sha(self, claim):
         sha, role = claim["text"], claim["role"]
         full, problem = self.repo.resolve(sha)
+        if full is None and role == "other" and TREE_WORD.search(claim["sentence"]):
+            tree = self.repo.tree(sha)
+            if tree:
+                # A report may state the tree it compared. A tree is no commit: it is verified as the object it is.
+                same = self.head is not None and self.repo.tree_of(self.head) == tree
+                return Verdict("VERIFIED", "tree " + tree + (" (the tree of the head)" if same else ""))
         if full is None:
             return Verdict("FAILED", reason=problem)
         located = Verdict("VERIFIED", "commit " + full)

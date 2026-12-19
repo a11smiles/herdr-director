@@ -629,3 +629,176 @@ class DefaultBranchMovedUnderAFinishedRegisteredTask(unittest.TestCase):
             complete = unittest.mock.Mock(return_value=owed)
             advance()
         complete.assert_not_called()
+
+
+class CompletionWaitsWithNoEnder(unittest.TestCase):
+    """A published Task whose completion check keeps giving an answer nothing ends (audit S19), and Task #340: one
+    sentence of a superseded QA report that fails the provenance check outside the current report. The process's own
+    gate pass every minute, with nobody acting."""
+
+    def setUp(self):
+        from kit.runtime import gate_findings
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.gates, self.storage, self.head = gate_findings, Path(temp.name) / "head.pr-evidence", "a" * 40
+        self.task = dict(stage="verify-task-completion", active=None, artifact="dev", prReceipt="handoff",
+                         publication=dict(pr=656, head=self.head))
+        self.state = dict(project="r", epoch=1, tasks={"340": self.task}, actions=dict(dev=dict(head=self.head)), stages={})
+
+    def passes(self, result, minutes, seen=None):
+        """Run the gate pass once a minute; the first journal change, and the minute it came."""
+        seen = {} if seen is None else seen
+        for minute in range(minutes):
+            changes = self.gates.route(dict(slug="o/r"), self.state, 340, self.storage, result, reran=set())
+            if changes is None:
+                changes = self.gates.stalled(self.state, 340, self.storage, result, seen, minute * 60)
+            if changes:
+                return changes, minute
+        return None, minutes
+
+    def test_checks_that_never_finish_a_status_and_criteria_that_never_reconcile_are_decided_at_the_bound(self):
+        for result, gate, said in (
+                (dict(next="await-task-checks", head=self.head, checks=[], rollup=None), "checks", "no check has reported"),
+                (dict(next="await-task-checks", head=self.head, checks=["validate"]), "checks", "have not finished: validate"),
+                (dict(next="reconcile-task-status", head=self.head, status="Todo"), "delivery-check", "status of the Task is Todo"),
+                (dict(next="reconcile-task-criteria", head=self.head), "criteria", "differ from the criteria of its QA report")):
+            with self.subTest(result["next"], checks=result.get("checks")):
+                changes, minute = self.passes(result, 300)
+                self.assertIsNotNone(changes, "five hours of passes and the wait never ended")
+                self.assertEqual((changes["stage"], changes["gateDecision"]["gate"], minute),
+                                 ("adjudicate-delivery-gate", gate, self.gates.WAIT_BOUND // 60))
+                self.assertIn(said, changes["gateDecision"]["reason"])
+        moving, seen = dict(next="await-task-checks", head=self.head, checks=["validate"]), {}
+        self.assertEqual(self.passes(moving, 50, seen)[0], None)
+        self.assertEqual(self.passes(dict(moving, checks=["build"]), 50, seen)[0], None, "a wait that changes starts its bound again")
+
+    def test_a_head_its_code_reviewer_never_reviews_is_decided_once_both_requests_went_unanswered(self):
+        from kit.runtime import review_threads
+        result, heard, asked, decided = dict(next="resolve-task-gates", head=self.head, failed=["reviewed"]), [], None, None
+        for minute in range(300):
+            asked = review_threads.ask_review(asked, self.head, minute * 60, lambda: "reviewer[bot]", heard.append, "Task #340: PR #656")
+            decided = self.gates.stalled(self.state, 340, self.storage, result, {}, minute * 60)
+            self.task["reviewAsked"] = asked
+            if decided:
+                break
+        self.assertIsNotNone(decided, "Ready stayed held for five hours with nobody to end it")
+        self.assertEqual((asked["count"], minute), (2, 2 * review_threads.REVIEW_WAIT // 60 + 1))
+        self.assertEqual(decided["stage"], "adjudicate-delivery-gate")
+        self.assertIn("reviewed (the code reviewer gave no review of this head after 2 requests)", decided["gateDecision"]["reason"])
+        self.assertEqual(len([line for line in heard if "requested it" in line]), 2)
+        self.task["reviewAsked"] = dict(asked, head="b" * 40)
+        self.assertIsNone(self.gates.stalled(self.state, 340, self.storage, result, {}, 10 ** 6), "another head is asked afresh")
+
+    def test_a_failed_sentence_outside_the_qa_report_goes_to_the_architect_at_once_and_is_decided_when_it_fails_again(self):
+        import json
+        body = "## Summary\n\nCloses #340\n\n## QA matrix\n\nOld report. Both trees are %s.\n\nCurrent report.\n" % ("e" * 40)
+        start = body.index("e" * 40)
+        claim = dict(id="C47", kind="sha", role="other", text="e" * 40, sentence="Both trees are %s." % ("e" * 40), line=7,
+                     start=start, end=start + 40, verdict="FAILED", reason="no such commit")
+        packet = dict(pull=dict(body=body), provenance=dict(exit=2, claims=[claim, dict(claim, id="C1", verdict="VERIFIED")]))
+        result = dict(next="resolve-task-gates", head=self.head, failed=["provenance"],
+                      evidence=save_bytes(self.storage, canonical(packet)))
+        changes, minute = self.passes(result, 300)
+        self.assertEqual((minute, changes["stage"]), (0, "completion"), "it has an owner in the first pass, not after the stall bound")
+        finding = json.loads(self.gates.read_plan(self.storage, changes["rechecks"]["completion"]))
+        self.assertEqual((finding["gate"], [row["id"] for row in finding["claims"]], finding["claims"][0]["where"],
+                          finding["claims"][0]["reason"]), ("provenance", ["C47"], 'line 7, under "## QA matrix"', "no such commit"))
+        self.assertIn("outside the current QA report", finding["instruction"])
+        # The architect handed off again, the head was published again, and the same sentence is still there.
+        self.task.update(provenanceReturned=changes["provenanceReturned"], rechecks={})
+        again, minute = self.passes(result, 300)
+        self.assertEqual((minute, again["stage"], again["gateDecision"]["gate"]), (0, "adjudicate-delivery-gate", "provenance"))
+        self.assertEqual(again["gateDecision"]["attempts"][0], changes["rechecks"]["completion"])
+        self.assertIn("the same sentence failed the provenance check again after its correction", again["gateDecision"]["reason"])
+        self.assertNotIn("rechecks", again, "no third lap")
+
+
+class FilesHeldByATaskThatEditsNothing(unittest.TestCase):
+    """Audit S18: a Task waits for files whose holder is at a stage the process carries on a delivered head, for as
+    long as that stage lasts."""
+
+    def test_a_holder_whose_head_is_delivered_or_that_waits_on_other_tasks_holds_no_files(self):
+        from kit.runtime import admission
+        files = dict(launchAdmission=dict(writeFiles=["apps/a.ts"], hotFiles=[]))
+        for stage in ("publish-task-pr", "verify-task-completion", "await-split-delivery", "adjudicate-delivery-gate"):
+            with self.subTest(stage):
+                state = dict(tasks={"1": dict(files, stage=stage, active=None), "2": dict(files, stage="development")},
+                             landedTasks={}, actions={}, fileWaits={}, issueTeams={})
+                try:
+                    for hour in range(5):
+                        admission.claim_conflict(state, 2)
+                except admission.FilesHeld as held:
+                    self.fail("Task #2 waits as long as #1 sits at %s: %s" % (stage, held))
+        for holder in (dict(files, stage="verify-task-completion", active="turn"), dict(files, stage="development"),
+                       dict(files, stage="recover-development")):
+            state = dict(tasks={"1": holder, "2": dict(files, stage="development")}, landedTasks={}, actions={}, fileWaits={},
+                         issueTeams={})
+            with self.assertRaises(admission.FilesHeld, msg="a Task whose work is out or being recovered keeps its files"):
+                admission.claim_conflict(state, 2)
+
+
+class NotReadyOnAHeadTheProcessDidNotPublish(unittest.TestCase):
+    """Audit S20: a finished Task whose branch another writer moved. The hourly review judges the head as it is and
+    says Not Ready; that head is no stage's, so nothing was routed and the Task stayed finished and Not Ready."""
+
+    def test_the_verdict_is_decided_instead_of_leaving_the_task_finished_with_nobody_to_act(self):
+        from kit.runtime.delivery_publish import route_rejected_delivery
+        from kit.runtime.plans import read_plan
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        storage = Path(temp.name) / "head.pr-evidence"
+        task = dict(stage="complete", active=None, artifact="dev", publication=dict(pr=42, head="a" * 40))
+        state = dict(tasks={"12": task}, actions=dict(dev=dict(head="a" * 40)), issueTeams={})
+        receipt = dict(issue=12, pr=42, head="b" * 40, action="review", assessment="x", status="Not Ready")
+        assessment = dict(criteria=[dict(criterion="It works.", result="failed", evidence="e")])
+        for hour in range(5):
+            route_rejected_delivery(state, receipt, assessment, storage)
+        self.assertEqual(task["stage"], "adjudicate-delivery-gate", "five hours on, the Task is still finished and Not Ready")
+        decided = task["gateDecision"]
+        self.assertEqual((decided["gate"], decided["head"], decided["receipt"]), ("delivery-review", "b" * 40, "review"))
+        self.assertIn("is not the head aaaaaaaaaaaa the process published", decided["reason"])
+        self.assertEqual(__import__("json").loads(read_plan(storage, decided["digest"]))["published"], "a" * 40)
+        late = dict(stage="complete", active=None, artifact="dev", publication=dict(pr=42, head="a" * 40))
+        state = dict(tasks={"12": late}, actions=dict(dev=dict(head="a" * 40), old=dict(issue=12, stage="development", head="b" * 40)))
+        route_rejected_delivery(state, receipt, assessment, storage)
+        self.assertEqual(late["stage"], "complete", "a late verdict on a head the Task itself delivered earlier is not a moved branch")
+        own = dict(stage="complete", active=None, artifact="dev", publication=dict(pr=42, head="b" * 40))
+        state = dict(tasks={"12": own}, actions=dict(dev=dict(head="b" * 40)), issueTeams={}, stages={})
+        route_rejected_delivery(state, receipt, assessment, storage)
+        self.assertEqual(own["stage"], "development", "a Not Ready on the published head goes to its developer as before")
+
+
+class SessionThatWouldNotClose(unittest.TestCase):
+    """Audit S26: a developer idle past its reminders whose session did not close when the process closed it. The
+    turn was marked closed in the journal, so the developer was never looked at again and its refill never saw an exit."""
+
+    def test_the_session_is_closed_again_each_pass_until_it_is_gone(self):
+        from kit.runtime import idle_worker
+        from kit.runtime.worker_receipts import action_area
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        cfg = dict(machine="m", project="r", worktree=temp.name, checkoutRoot=temp.name, witness=str(Path(temp.name) / "head"))
+        store, key = MemoryStore(), K[0]
+        store.state.update(project="r", owner=dict(machine="m", terminal="director"), epoch=1, tasks={"7": dict(stage="development", active=key)})
+        store.state["actions"][key] = dict(id=key, issue=7, stage="development", status="acknowledged", epoch=1, ordinal=1,
+                                             cause="c", terminal="t9", acknowledgedAt=1000)
+        store.state["stages"]["7/development"] = [key]
+        area = action_area(cfg, key)
+        (area / "grant").mkdir(parents=True)
+        (area / "outbox").mkdir()
+        (area / "grant/hosted-interactive").touch()
+        live = dict(state="live", address="t9", status=dict(state="idle"), status_ms=1000_000)
+        open_session, kills = [True], []
+
+        def kill(argv, **kw):
+            kills.append(argv)
+            if len(kills) >= 3:     # the first two closes fail
+                open_session[0] = False
+        with unittest.mock.patch.object(idle_worker, "terminal_identity", lambda state, key: (key, None)):
+            for minute in range(1, 41):
+                idle_worker.attend(cfg, store, area, key, clock=lambda: 1000 + 60 * minute, send=lambda *a: None, run=kill,
+                                   read=lambda *a: live if open_session[0] else None)
+        self.assertFalse(open_session[0], "the session is still open forty minutes on and nothing looks at it")
+        self.assertEqual((len(kills), kills[0]), (3, ["hc", "kill", "t9"]))
+        self.assertTrue(store.state["actions"][key]["idleClosed"])
+

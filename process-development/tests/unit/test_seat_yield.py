@@ -224,6 +224,39 @@ class SeatYieldTests(unittest.TestCase):
             self.assertEqual((entry["ownerDecision"]["governor"], entry["ownerDecision"]["stage"], entry["ownerDecision"]["pr"]), ("stop", "qa", 81))
 
 
+class MeasuredTaskTests(unittest.TestCase):
+    """Task #340 as it stood: published, its completion failing a gate no one on its team owns, its lead holding a
+    seat for thirty minutes while four Tasks waited."""
+
+    def setUp(self):
+        self.state = seated()
+        self.state["tasks"]["7"] = dict(stage="verify-task-completion", active=None, publication=dict(pr=656, head="a" * 40),
+                                        completionCheck=dict(next="resolve-task-gates", head="a" * 40, failed=["provenance"]))
+        self.lead = self.state["actions"]["lead"]
+        self.channel = SimpleNamespace(cfg=dict(worktree="/w", targets=dict(qa={}, development={})), enabled=lambda: True)
+
+    def wait(self):
+        with patch("kit.runtime.issue_team.team_status", return_value=dict(stage="verify-task-completion", role=None, nextAction=None)):
+            return seat_yield.process_wait(self.channel, self.state, self.lead)
+
+    def test_a_published_head_the_process_is_measuring_frees_its_seat_in_minutes_and_takes_none_meanwhile(self):
+        from kit.runtime.director_channel import DirectorChannel
+        from kit.runtime.dispatch import Refused
+        found = self.wait()
+        self.assertEqual((found["kind"], found["bound"]), ("process", seat_yield.FINISHED_AFTER))
+        self.assertEqual(found["step"], "PR #656 is published on aaaaaaaaaaaa and its completion fails provenance: the process "
+                                        "owns that, which needs no team")
+        with self.assertRaisesRegex(Refused, "takes no seat: PR #656 is published"):
+            DirectorChannel.assign_team(SimpleNamespace(), 7, self.state)
+        task = self.state["tasks"]["7"]
+        self.state["tasks"]["7"] = dict(task, completionCheck=dict(next="await-task-checks", head="a" * 40))
+        self.assertIn("waits for its hosted checks", self.wait()["step"])
+        for change in (dict(stage="development"), dict(active="turn"), dict(completionCheck=dict(next="resolve-task-gates", head="b" * 40)),
+                       dict(completionCheck=dict(next="correct-task-metadata", head="a" * 40))):
+            self.state["tasks"]["7"] = dict(task, **change)
+            self.assertIsNone(seat_yield.gates_measured(self.state, 7), change)
+
+
 class FinishedExistingTests(unittest.TestCase):
     """An existing pull request that is verified complete waits only for the hourly review and holds no seat for it."""
 

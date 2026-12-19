@@ -392,6 +392,9 @@ class ArchitectStageTests(unittest.TestCase):
         receipt=dict(issue=7,head=head,pr=8,action="review",assessment="report")
         answer=dict(criteria=[dict(number=1,result="failed",evidence="Expected file is missing")])
         with tempfile.TemporaryDirectory() as folder:
+            # a late verdict on a head an earlier turn of this Task delivered changes nothing (a head nobody of the
+            # Task delivered is decided: test_liveness_strands.NotReadyOnAHeadTheProcessDidNotPublish)
+            state["actions"]["old"]=dict(issue=7,stage="development",head="c"*40)
             route_rejected_delivery(state,dict(receipt,head="c"*40),answer,Path(folder))
             self.assertEqual(task["stage"],"complete")
             route_rejected_delivery(state,receipt,answer,Path(folder))

@@ -19,7 +19,7 @@ def waits_for_review(state, key, task):
     """Whether this Task's seated lead has nothing left to do but wait for the delivery review."""
     lead = team_lead(state, key)
     if (task.get("stage") != "complete" or task.get("active") or key in state.get("landedTasks", {})
-            or lead.get("epoch") != state.get("epoch") or lead.get("status") not in ("launched", "acknowledged")
+            or lead.get("epoch") != state.get("epoch") or not (lead.get("status") in ("launched", "acknowledged") or yielded(lead))
             or lead.get("readyReceipt") or not (task.get("publication") or {}).get("pr")):
         return False
     from .task_publication import returned_gate
@@ -33,8 +33,19 @@ def waits_for_review(state, key, task):
                    for row in state.get("actions", {}).values())
 
 
+def yielded(lead):
+    """Whether this lead gave up its seat while the process measured the published head (seat_yield): the Task that
+    then finishes waits for its review like one whose lead was still seated, and receives the verdict the same way."""
+    return lead.get("status") == "settled" and lead.get("disposition") == "interrupted" and bool(lead.get("seatYield"))
+
+
 def stand_down(state, key):
-    team_lead(state, key).update(status="settled", disposition=STOOD_DOWN)
+    lead = team_lead(state, key)
+    if yielded(lead):
+        # Its place in the seat queue is given back with the seat: a Not Ready that returns it to work queues it again.
+        for field in ("slotWait", "slotYielded", "slotResumed"):
+            state["tasks"][key].pop(field, None)
+    lead.update(status="settled", disposition=STOOD_DOWN)
 
 
 def returned_to_work(state, key, task):
