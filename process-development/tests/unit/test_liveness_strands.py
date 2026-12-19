@@ -237,3 +237,76 @@ class SecurityAndDeliveryReviewsThatNeverSettle(unittest.TestCase):
         # The security review's container is gone: the watch ends its turn and the Task is free for the next one.
         self.assertEqual(container_watch.end(self.store.state, rows[K[3]], 3000), "turn")
         self.assertEqual((self.out("security"), self.store.state["tasks"]["9"]["active"]), ([], None))
+
+
+class RulingsThatNeverCome(unittest.TestCase):
+    """Three Tasks stopped on a review finding: one whose case cannot be built, one the Governor never answers, one
+    that needs no Governor. Passes of the review service for forty minutes, nobody acting."""
+
+    def setUp(self):
+        from kit.runtime import adjudication
+        self.adjudication = adjudication
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.cfg = dict(machine="m", project="r", witness=temp.name + "/head", governorEvidence=temp.name, governorScratch=temp.name,
+                        governorSigningKey="k")
+        self.store = MemoryStore()
+        self.store.state.update(project="r", owner=dict(machine="m", terminal="t0"), epoch=1, tasks={
+            str(n): dict(stage="conformance", reviewStop=dict(stage="conformance", receipt="r%d" % n, finding="f")) for n in (5, 6, 7)})
+        self.clock = [1000]
+        def case(cfg, state, issue, finding, source):
+            if issue == 5:
+                raise KeyError("stored review report is missing")
+            return dict(action="review/%d" % issue, issue=issue,
+                        options=["return-for-correction"] if issue == 7 else ["review-corrected-candidate", "return-for-correction"])
+        adjudication.SAID.clear()
+        adjudication.STEP_SAID.clear()
+        for name, stub in dict(stopped_review_case=case, forward_owner_routes=lambda *a: [], rule_disputes=lambda *a: None,
+                               applicable=lambda *a: [], candidate=lambda state, issue, stage: "head-%d" % issue,
+                               decide_case=lambda *a, **k: dict(route="await-evidence", receipt=None),
+                               apply_review_ruling=lambda *a, **k: None, queue_question=lambda *a, **k: None,
+                               governor_target=lambda cfg: None).items():
+            patcher = unittest.mock.patch.object(adjudication, name, stub)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def test_one_bad_task_holds_up_no_other_and_each_wait_for_a_ruling_ends_at_its_bound(self):
+        import contextlib
+        import io
+        from kit.runtime.stop_rulings import STOP
+        heard, seen = io.StringIO(), []
+        with contextlib.redirect_stderr(heard), unittest.mock.patch("kit.runtime.stop_rulings.time.time", lambda: self.clock[0]):
+            for minute in range(41):
+                self.clock[0] = 1000 + 60 * minute
+                self.adjudication.adjudicate_one(self.cfg, self.store, None, None, clock=lambda: self.clock[0])
+                tasks = self.store.state["tasks"]
+                seen.append((tasks["5"]["stage"], tasks["6"].get("reviewRoute"), tasks["7"].get("reviewRoute")))
+        # The Task that needs no Governor is ruled in the first pass, though the Task before it fails every pass.
+        self.assertEqual(seen[0], ("conformance", None, "return-for-correction"))
+        bound = self.adjudication.NO_RULING // 60
+        self.assertEqual(seen[bound - 1][:2], ("conformance", None))
+        # At the bound the unanswered finding goes on to the review of its corrected candidate, and the Task whose
+        # case cannot be built is stopped for the Governor's stop case and frees its seat.
+        self.assertEqual(seen[-1], ("owner-decision", "review-corrected-candidate", "return-for-correction"))
+        tasks = self.store.state["tasks"]
+        self.assertEqual(tasks["6"]["reviewPermit"], dict(candidate="head-6", receipt="r6"))
+        self.assertIn("the Governor gave no ruling on this finding for 30 minutes", tasks["6"]["reviewRouteReason"])
+        self.assertEqual(tasks["5"]["ownerDecision"]["governor"], STOP)
+        self.assertEqual(heard.getvalue().count("Task #5 ruling pending: KeyError"), 1)
+
+    def test_a_failing_step_of_the_review_service_does_not_keep_the_stop_rulings_from_running(self):
+        import contextlib
+        import io
+        ran, heard = [], io.StringIO()
+        service = self.adjudication.ReviewService(self.cfg, self.store, None, lambda: True)
+        self.addCleanup(service.close)
+        with unittest.mock.patch.object(self.adjudication, "handle_choices", side_effect=KeyError("bad choice record")), \
+                unittest.mock.patch.object(self.adjudication, "adjudicate_one", lambda *a: ran.append("reviews")), \
+                unittest.mock.patch.object(self.adjudication, "deliver_branches", lambda *a: ran.append("branches")), \
+                unittest.mock.patch("kit.runtime.convergence.rule", lambda *a: ran.append("convergence")), \
+                unittest.mock.patch("kit.runtime.stop_rulings.rule", lambda *a: ran.append("stops")), \
+                contextlib.redirect_stderr(heard):
+            for _ in range(3):
+                service.run()
+        self.assertEqual(ran, ["branches", "reviews", "convergence", "stops"] * 3)
+        self.assertEqual(heard.getvalue().count("Review service step implementation choices pending: KeyError"), 1)

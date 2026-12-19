@@ -395,7 +395,148 @@ def forward_owner_routes(cfg,store):
     raise Conflict("owner-routed review needs reconciliation")
 
 
-def adjudicate_one(cfg, store, authority, evaluate):
+FAILED=(OSError,KeyError,TypeError,ValueError,RuntimeError,subprocess.SubprocessError)
+# How long a stopped review waits for the Governor's ruling before it goes on without one.
+NO_RULING=1800
+SAID={}
+
+
+def no_ruling(store,epoch,issue,receipt,clock=time.time):
+    """Record that this Task has had no ruling on `receipt` (a stopped review, or its stage when it has none) yet.
+    Returns since when, or None when the journal moved."""
+    for _ in range(8):
+        tip,state=store.read()
+        check_epoch(state,epoch)
+        task=state.get("tasks",{}).get(issue)
+        if not task:
+            return None
+        wait=task.get("governorWait") or {}
+        if wait.get("receipt")==receipt:
+            return wait["since"]
+        task["governorWait"]=dict(receipt=receipt,since=int(clock()))
+        try:
+            store.append(tip,state)
+            return task["governorWait"]["since"]
+        except Conflict:
+            continue
+    return None
+
+
+def unruled(cfg,store,state,issue,task,error,clock=time.time):
+    """A Task whose ruling failed in this pass: said once for each reason, waited for within the bound, and then
+    stopped for the Governor's own stop case, which needs no review packet. True when the Task was stopped."""
+    words=f"{type(error).__name__}: {' '.join(str(error).split())[:300]}"
+    if SAID.get(issue)!=words:
+        SAID[issue]=words
+        print(f"Task #{issue} ruling pending: {words}; the other Tasks are ruled on meanwhile",file=sys.stderr,flush=True)
+    stop=task.get("reviewStop") or {}
+    receipt=stop.get("receipt") or task.get("stage")
+    since=no_ruling(store,state["epoch"],issue,receipt,clock)
+    if since is None or clock()-since<NO_RULING:
+        return False
+    from .stop_rulings import task_stop
+    reason=(f"no ruling could be made on this Task for {NO_RULING//60} minutes ({words}); the process tries it itself and "
+            "no step is left to the team")
+    for _ in range(8):
+        tip,live=store.read()
+        check_epoch(live,state["epoch"])
+        current=live.get("tasks",{}).get(issue)
+        if not current or current.get("stage")!=task.get("stage") or current.get("stage")=="owner-decision":
+            return False
+        now=int(clock())
+        stage=stop.get("stage") or current["stage"]
+        mark=hashlib.sha256(canonical([live["project"],int(issue),"no-ruling",receipt])).hexdigest()
+        own=task_stop(live,int(issue),current,dict(stage=stage,resume=stage,receipt=mark,reason=reason),now)
+        current.pop("governorWait",None)
+        current.update(stage="owner-decision",ownerDecision=own,active=None)
+        try:
+            store.append(tip,live)
+            print(f"Task #{issue} stopped for a Governor ruling: {reason}",file=sys.stderr,flush=True)
+            return True
+        except Conflict:
+            continue
+    return False
+
+
+def adjudicate_task(cfg,store,state,issue_string,task,authority,evaluate,finding,clock=time.time):
+    """One Task's part of a pass. True when a ruling was applied or the journal moved under it: the pass ends."""
+    if task["stage"]=="adjudicate-delivery-gate":
+        adjudicate_gate(cfg,store,state,int(issue_string),authority,evaluate)
+        return False
+    if gate_owed(task):
+        # Left with the owner by an earlier release: taken back, and a failure here holds up no other Task.
+        try:
+            adjudicate_gate(cfg,store,state,int(issue_string),authority,evaluate)
+        except (OSError,KeyError,TypeError,ValueError,RuntimeError,subprocess.SubprocessError) as error:
+            print(f"Task #{issue_string} delivery gate pending: {type(error).__name__}: {' '.join(str(error).split())[:300]}",
+                  file=sys.stderr,flush=True)
+        return False
+    if not task.get("reviewStop"):
+        return False
+    issue = int(issue_string)
+    packet = stopped_review_case(cfg,state,issue,finding,source_for)
+    if packet is None:
+        return False
+    direction_ids=[row["id"] for row in applicable(state,issue,packet["action"])]
+    if packet["options"]==["return-for-correction"]:
+        result=dict(route="return-for-correction",reason="the evidence does not establish a changed in-scope correction")
+    else:
+        try:
+            result = decide_case(store,cfg["machine"],state["epoch"],packet,authority,cfg["governorEvidence"],evaluate,
+                                 target=governor_target(cfg))
+        except BudgetExhausted:
+            result = {"route":"owner","reason":"governor-stage-exhausted"}
+        except FAILED as error:
+            # The Governor's own failure is waited for like a missing answer, and bounded like one.
+            result = dict(route="await-evidence",error=f"{type(error).__name__}: {' '.join(str(error).split())[:200]}")
+    if result["route"] == "await-evidence":
+        since = no_ruling(store,state["epoch"],issue_string,task["reviewStop"]["receipt"],clock)
+        if since is None or clock()-since < NO_RULING:
+            return False
+        # No ruling within the bound: the finding goes the way a Governor with no turns left sends it.
+        result = dict(route="owner",reason=f"the Governor gave no ruling on this finding for {NO_RULING//60} minutes"+
+                      (f" ({result['error']})" if result.get("error") else ""))
+    # A referred review never waits on a person: the corrected candidate is reviewed within the stage's turn budget.
+    forward = result["route"]=="owner" and "review-corrected-candidate" in packet["options"]
+    if forward:
+        result = dict(route="implement",choice="review-corrected-candidate",reason=forward_reason(result.get("reason")))
+    else:
+        queue_question(cfg,store,state["epoch"],packet,result)
+        apply_review_ruling(store,cfg["machine"],state["epoch"],packet,result,direction_ids=direction_ids)
+    # Publish the route once, including an indeterminate decision, for the Director's recovery brief.
+    for _ in range(8):
+        tip, fresh = store.read()
+        check_epoch(fresh,state["epoch"])
+        current = fresh["tasks"][issue_string]
+        corrected = candidate(state,issue,task["reviewStop"]["stage"])
+        if candidate(fresh,issue,task["reviewStop"]["stage"]) != corrected:
+            return True
+        if direction_ids!=[row["id"] for row in applicable(fresh,issue,packet["action"])]:
+            return True
+        if current.get("adjudicatedCandidate") == corrected and current.get("reviewDirectionIds",[])==direction_ids:
+            return True
+        if forward:
+            if current.get("reviewStop")!=task["reviewStop"] or current["stage"]!=task["reviewStop"]["stage"]:
+                return True
+            current["reviewPermit"] = {"candidate":corrected,"receipt":task["reviewStop"]["receipt"]}
+            current["forwardPermit"] = task["reviewStop"]["receipt"]
+        current.pop("governorWait",None)
+        current.update(adjudicatedCandidate=corrected,
+                       reviewDirectionIds=direction_ids,
+                       reviewRoute=result.get("choice") if result["route"]=="implement" else result["route"])
+        if result.get("reason"):
+            current["reviewRouteReason"] = result["reason"]
+        else:
+            current.pop("reviewRouteReason",None)
+        try:
+            store.append(tip,fresh)
+            return True
+        except Conflict:
+            continue
+    raise Conflict("review route needs reconciliation")
+
+
+def adjudicate_one(cfg, store, authority, evaluate, clock=time.time):
     forward_owner_routes(cfg,store)
     rule_disputes(cfg,store,authority,evaluate)
     _, state = store.read()
@@ -406,72 +547,17 @@ def adjudicate_one(cfg, store, authority, evaluate):
             refer_stopped_coaching(cfg,store,state,slot)
     def finding(action):
         return action_area(cfg,action["id"])/("finding-"+action["finding"])
-    for issue_string, task in state.get("tasks",{}).items():
-        if task["stage"]=="adjudicate-delivery-gate":
-            adjudicate_gate(cfg,store,state,int(issue_string),authority,evaluate)
-            continue
-        if gate_owed(task):
-            # Left with the owner by an earlier release: taken back, and a failure here holds up no other Task.
-            try:
-                adjudicate_gate(cfg,store,state,int(issue_string),authority,evaluate)
-            except (OSError,KeyError,TypeError,ValueError,RuntimeError,subprocess.SubprocessError) as error:
-                print(f"Task #{issue_string} delivery gate pending: {type(error).__name__}: {' '.join(str(error).split())[:300]}",
-                      file=sys.stderr,flush=True)
-            continue
-        if not task.get("reviewStop"):
-            continue
-        issue = int(issue_string)
-        packet = stopped_review_case(cfg,state,issue,finding,source_for)
-        if packet is None:
-            continue
-        direction_ids=[row["id"] for row in applicable(state,issue,packet["action"])]
-        if packet["options"]==["return-for-correction"]:
-            result=dict(route="return-for-correction",reason="the evidence does not establish a changed in-scope correction")
-        else:
-            try:
-                result = decide_case(store,cfg["machine"],state["epoch"],packet,authority,cfg["governorEvidence"],evaluate,
-                                     target=governor_target(cfg))
-            except BudgetExhausted:
-                result = {"route":"owner","reason":"governor-stage-exhausted"}
-        if result["route"] == "await-evidence":
-            continue
-        # A referred review never waits on a person: the corrected candidate is reviewed within the stage's turn budget.
-        forward = result["route"]=="owner" and "review-corrected-candidate" in packet["options"]
-        if forward:
-            result = dict(route="implement",choice="review-corrected-candidate",reason=forward_reason(result.get("reason")))
-        else:
-            queue_question(cfg,store,state["epoch"],packet,result)
-            apply_review_ruling(store,cfg["machine"],state["epoch"],packet,result,direction_ids=direction_ids)
-        # Publish the route once, including an indeterminate decision, for the Director's recovery brief.
-        for _ in range(8):
-            tip, fresh = store.read()
-            check_epoch(fresh,state["epoch"])
-            current = fresh["tasks"][issue_string]
-            corrected = candidate(state,issue,task["reviewStop"]["stage"])
-            if candidate(fresh,issue,task["reviewStop"]["stage"]) != corrected:
+    for issue_string, task in list(state.get("tasks",{}).items()):
+        # One Task whose case cannot be built or ruled holds up no other Task's ruling.
+        try:
+            if adjudicate_task(cfg,store,state,issue_string,task,authority,evaluate,finding,clock):
                 return
-            if direction_ids!=[row["id"] for row in applicable(fresh,issue,packet["action"])]:
+        except FAILED as error:
+            if unruled(cfg,store,state,issue_string,task,error,clock):
                 return
-            if current.get("adjudicatedCandidate") == corrected and current.get("reviewDirectionIds",[])==direction_ids:
-                return
-            if forward:
-                if current.get("reviewStop")!=task["reviewStop"] or current["stage"]!=task["reviewStop"]["stage"]:
-                    return
-                current["reviewPermit"] = {"candidate":corrected,"receipt":task["reviewStop"]["receipt"]}
-                current["forwardPermit"] = task["reviewStop"]["receipt"]
-            current.update(adjudicatedCandidate=corrected,
-                           reviewDirectionIds=direction_ids,
-                           reviewRoute=result.get("choice") if result["route"]=="implement" else result["route"])
-            if result.get("reason"):
-                current["reviewRouteReason"] = result["reason"]
-            else:
-                current.pop("reviewRouteReason",None)
-            try:
-                store.append(tip,fresh)
-                return
-            except Conflict:
-                continue
-        raise Conflict("review route needs reconciliation")
+
+
+STEP_SAID={}
 
 
 class ReviewService:
@@ -488,21 +574,38 @@ class ReviewService:
         def evaluate(case):
             with tempfile.TemporaryDirectory(dir=self.cfg["governorScratch"]) as scratch:
                 return invoke(case,scratch,self.authority,self.cfg["governorSigningKey"],target=governor_target(self.cfg))
+        def step(name,work):
+            # Each step fails by itself: a failure is said once for each reason and the steps after it still run,
+            # so one bad review assignment or case never keeps the Governor from the stops that wait for it.
+            try:
+                work()
+                STEP_SAID.pop(name,None)
+            except Exception as error:
+                words=f"{type(error).__name__}: {' '.join(str(error).split())[:300]}"
+                if STEP_SAID.get(name)!=words:
+                    STEP_SAID[name]=words
+                    print(f"Review service step {name} pending: {words}; the other steps go on",file=sys.stderr,flush=True)
         try:
             _,latest=self.store.read()
             if latest and (latest.get("owner") or {}).get("machine")==self.cfg["machine"]:
-                for receipt in latest.get("reviewAssignments",{}):
-                    deliver_review_assignment(self.cfg,self.store,receipt)
-                    overdue_review(self.cfg,self.store,receipt)
-            handle_choices(self.cfg,self.store,self.authority,evaluate)
-            _,state=self.store.read()
-            if state:
-                deliver_branches(self.cfg,state,self.authority)
-            adjudicate_one(self.cfg,self.store,self.authority,evaluate)
-            from .convergence import rule
-            rule(self.cfg,self.store,self.authority)
-            from .stop_rulings import rule as rule_stops
-            rule_stops(self.cfg,self.store,self.authority)
+                for receipt in list(latest.get("reviewAssignments",{})):
+                    step("review assignment "+receipt[:12],lambda:(deliver_review_assignment(self.cfg,self.store,receipt),
+                                                                    overdue_review(self.cfg,self.store,receipt)))
+            step("implementation choices",lambda:handle_choices(self.cfg,self.store,self.authority,evaluate))
+            def branches():
+                _,state=self.store.read()
+                if state:
+                    deliver_branches(self.cfg,state,self.authority)
+            step("Governor branches",branches)
+            step("review rulings",lambda:adjudicate_one(self.cfg,self.store,self.authority,evaluate))
+            def converge():
+                from .convergence import rule
+                rule(self.cfg,self.store,self.authority)
+            step("convergence rulings",converge)
+            def stops():
+                from .stop_rulings import rule as rule_stops
+                rule_stops(self.cfg,self.store,self.authority)
+            step("stop rulings",stops)
             if self.cfg.get("worktree"):
                 from .config import project_binding
                 from .plan_limit import stopped,publish_limit
