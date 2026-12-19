@@ -328,7 +328,7 @@ class FreshWorld(World):
                             ready=tracker.ready_in_checkout if self.measure else (lambda root, issue: issue != FRESH or self.ready),
                             **options)
         kept = {name: getattr(director_channel, name) for name in ("selection_queue", "selected_iteration", "register_selected")}
-        measured = tracker.task_readiness
+        readiness = tracker.task_readiness
         if self.measure:
             # the project's readiness check as the host answers it: the conditions it fails, in its own words
             tracker.task_readiness = lambda root, issue, **options: dict(
@@ -361,7 +361,7 @@ class FreshWorld(World):
             finally:
                 for name, value in kept.items():
                     setattr(director_channel, name, value)
-                tracker.task_readiness = measured
+                tracker.task_readiness = readiness
                 self.publisher.close()
 
     def capacity(self):
