@@ -429,6 +429,11 @@ def apply_task(cfg,store,epoch,issue,packet,result,now,*,parent=None):
         if row.get("choice") in (RESUME_TURNS,GRANT_SCOPE):
             stage=own.get("resume",own["stage"])
             resume(state,issue,task,grant=GRANT)
+            if (task.get("gateDecision") or {}).get("held"):
+                # The stop was a held delivery gate: the gates are measured again from the start, with a fresh count
+                # of findings as the stages have fresh turns.
+                task.pop("gateDecision")
+                task.pop("gateFindings",None)
             # A ruling is no owner's answer: the Task joins the slot queue in the order of its wait.
             task.pop("slotResumed",None)
             task.update(slotWait=now,governorBinding=dict(issue=issue,stage=stage,receipt=own["asked"],case=row["case"],

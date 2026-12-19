@@ -434,6 +434,24 @@ class DefectHoldTests(unittest.TestCase):
         # a stop with other words and no recorded kind is not one of these
         self.assertIsNone(stop_rulings.refused_step(dict(stopped="the qa turn budget is used up")))
 
+    def test_a_held_delivery_gate_gets_a_governor_case_and_a_resumption_measures_the_gates_again(self):
+        cfg, store = harness(self, stopped_task())
+        state = store.state
+        task = state["tasks"]["7"]
+        gate = dict(gate="checks", head="h" * 40, digest="g" * 64, reason="stage limit", exhausted=[], held="A required stage has spent its turns")
+        task.update(stage="owner-decision", gateDecision=gate, gateFindings=["a", "b", "c"], active=None)
+        task.pop("ownerDecision", None)
+        owner_stop.forward_or_park(state, 7, task, 15)
+        own = task["ownerDecision"]
+        self.assertEqual((own["governor"], own["resume"]), ("stop", "verify-task-completion"))
+        self.assertIn("its delivery gate is held and the process has no route left: A required stage has spent its turns", own["stopped"])
+        store.state = state
+        seen = ruled(cfg, store, RESUME_TURNS)
+        self.assertEqual(len(seen), 1, "the Governor is asked once")
+        task = store.state["tasks"]["7"]
+        self.assertEqual((task["stage"], task.get("gateDecision"), task.get("gateFindings"), task.get("ownerDecision")),
+                         ("verify-task-completion", None, None, None))
+
     def test_a_defect_hold_is_examined_again_when_the_kit_release_or_the_tasks_state_changes(self):
         from kit.runtime import kit_refresh, places
         cfg, store = harness(self, stopped_task())

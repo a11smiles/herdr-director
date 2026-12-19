@@ -97,17 +97,10 @@ def process_remeasures(decision):
 
 
 def gate_owed(task,state=None,issue=None):
-    """A delivery gate the process acts on itself: one an earlier release left with the owner, or one the process
-    holds as its defect when the kit release or the Task's state changed since the hold was judged."""
+    """A delivery gate the process acts on itself although an earlier release left it with the owner. A gate the
+    process holds is not one: its stop is the Governor's (owner_stop.describe, stop_rulings)."""
     gate=task.get("gateDecision") or {}
-    if task.get("stage")!="owner-decision" or not gate or gate.get("ownerAnswer"):
-        return False
-    if not gate.get("held"):
-        return True
-    if state is None:
-        return False
-    from . import stop_rulings
-    return gate.get("examined")!=stop_rulings.examined(state,issue)
+    return task.get("stage")=="owner-decision" and bool(gate) and not gate.get("ownerAnswer") and not gate.get("held")
 
 
 def repair_published(cfg,task):
@@ -153,16 +146,7 @@ def adjudicate_gate(cfg,store,state,issue,authority,evaluate,*,repair=repair_pub
                 evidence=evidence,measurement=hashlib.sha256(evidence.encode()).hexdigest())
     again=None
     if decision.get("held"):
-        # A hold is the process's defect: only a repair moves it, and a repair arrives as a new kit release or as a
-        # change of the Task's state. Then it is judged again; until then nothing is done.
-        from . import stop_rulings
-        seen=stop_rulings.examined(state,issue)
-        before=decision.get("examined") or {}
-        if before==seen:
-            return
-        print(f"Task #{issue} delivery gate hold is examined again: "
-              +("the kit release changed" if before.get("kit")!=seen["kit"] else "the Task's state changed"),file=sys.stderr,flush=True)
-        decision={key:value for key,value in decision.items() if key not in ("held","examined")}
+        return
     if exhausted:
         result=dict(route="hold",reason=GATE_HELD[0] if decision["exhausted"] else GATE_FOUND_AGAIN)
     elif process_remeasures(decision):
@@ -212,15 +196,14 @@ def adjudicate_gate(cfg,store,state,issue,authority,evaluate,*,repair=repair_pub
                            correction=decision["digest"])
             current.pop("gateDecision")
         else:
-            # No route is left that the process can take: the Task is held without a team and nobody is asked.
-            from . import stop_rulings
-            current["gateDecision"]=dict(decision,held=result.get("reason") or "no route is left",
-                                         examined=stop_rulings.examined(fresh,issue))
+            # No route is left that the process can take: the Task is held without a team and the Governor rules on
+            # the stop (owner_stop.describe gives it a case).
+            current["gateDecision"]=dict(decision,held=result.get("reason") or "no route is left")
             current["stage"]="owner-decision"
             # What an earlier release told about this stop asked for a decision: it is described anew.
             current.pop("ownerDecision",None)
-            print(f"Task #{issue} has no admissible next step at its delivery gate: {current['gateDecision']['held']}. "
-                  "This is a defect in the process",file=sys.stderr,flush=True)
+            print(f"Task #{issue} has no route left at its delivery gate: {current['gateDecision']['held']}. "
+                  "It is stopped for a Governor ruling",file=sys.stderr,flush=True)
         try:
             store.append(tip,fresh)
             return

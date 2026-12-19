@@ -319,8 +319,9 @@ class ParkTests(unittest.TestCase):
             ("a launch that failed on the last turn", dict(exhaustedLaunch="a" * 64), row("qa"),
              ("qa", "qa", True, "could not be launched")),
             ("a plan limit with no stopping turn", dict(approvedPlan=None), None, ("plan", "plan", True, "plan review used all its turns")),
-            ("an unanswered delivery gate is the process's own", dict(gateDecision=dict(digest="g" * 64, reason="stage limit")),
-             row("qa"), ("completion", "completion", False, "the process holds its delivery gate and nobody is asked: stage limit")),
+            ("a delivery gate the process holds is the Governor's to rule on, and a resumption measures the gates again",
+             dict(gateDecision=dict(digest="g" * 64, reason="stage limit")),
+             row("qa"), ("completion", "verify-task-completion", True, "its delivery gate is held and the process has no route left: stage limit")),
             ("a hold the owner chose asks nothing more", dict(gateDecision=dict(digest="g" * 64, ownerAnswer="x")), row("qa"),
              ("completion", "completion", False, "you kept the delivery hold")),
         )
