@@ -27,3 +27,18 @@ test("a stale board selection falls back to the first configured repository and 
   S.config = { projects: [template] };
   assert.deepEqual(selectedProject("board.project"), { conf: null, data: null, error: null });
 });
+
+test("ROI and Compliance pick among the repositories with a project only, each by its own key", async () => {
+  const { pickedProject, trackedProjects } = await import("../../mods/director/lib/store.js");
+  const app = { repo: "org/app", project: { owner: "org", number: 1 } }, lib = { repo: "org/lib", project: { owner: "org", number: 2 } };
+  S.config = { repos: [{ repo: "org/app" }, { repo: "org/lib" }, { repo: "a11smiles/herdr-director" }], projects: [app, { repo: "OWNER/REPOSITORY", project: { owner: "OWNER", number: 9 } }, lib] };
+  assert.deepEqual(trackedProjects(), [app, lib], "a repository with no project, and the template, are never listed");
+  assert.equal(pickedProject("roi.project"), app, "the first one until another is picked");
+  setPick("roi.project", "org/2");
+  assert.equal(pickedProject("roi.project"), lib);
+  assert.equal(pickedProject("compliance.project"), app, "each view keeps its own pick");
+  setPick("roi.project", "org/removed");
+  assert.equal(pickedProject("roi.project"), app, "a stale pick falls back to the first");
+  S.config = { repos: [{ repo: "a11smiles/herdr-director" }], projects: [] };
+  assert.equal(pickedProject("roi.project"), null);
+});
