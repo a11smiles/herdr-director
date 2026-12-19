@@ -110,6 +110,8 @@ def ready_place(state,issue,pr,head):
 
 def held_note(own):
     """What a defect hold adds to its place: it holds no seat, and what makes the process look at it again."""
+    if own.get("gate") and own.get("process") and "examined" in own:
+        return "; the Governor kept its delivery hold, and its gates are measured again when the kit release or the Task's state changes"
     return ("; held as a process defect with no team seat, examined again when the kit release or the Task's state changes"
             if own.get("defect") else "")
 

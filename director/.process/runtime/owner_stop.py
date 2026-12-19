@@ -89,9 +89,13 @@ def describe(state,issue,task,last,now):
         held=str(gate.get("held") or gate.get("reason"))
         from .adjudication import GATE_HELD
         if held.startswith(GATE_HELD[2]):
-            # The Governor already ruled on this gate and kept the hold: it is not asked the same thing again.
+            # The Governor already ruled on this gate and kept the hold: it is not asked the same thing again. What
+            # it ruled on is recorded, so a new kit release or a change of the Task has the gates measured again
+            # (stop_rulings.reexamine), as every other hold that waits for a repair is looked at again.
+            from .stop_rulings import examined
             return dict(stage="completion",resume="completion",receipt=gate.get("digest") or receipt,ask=False,gate=True,at=now,
-                        process=True,reason="the Governor kept the delivery hold and nobody else is asked: "+held)
+                        process=True,examined=examined(state,issue),
+                        reason="the Governor kept the delivery hold and nobody else is asked: "+held)
         # A gate the process holds with no route left is the Governor's to rule on (stop_rulings): a ruling that
         # resumes it gives the spent stages turns and has the gates measured again.
         return dict(stage="completion",resume="verify-task-completion",receipt=gate.get("digest") or receipt,ask=True,at=now,
