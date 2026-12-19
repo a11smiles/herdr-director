@@ -108,4 +108,88 @@ class RefusedAnswerTests(unittest.TestCase):
         self.assertIn(refused_answer.closing(check), own["reason"])
         said = [line for line in heard.getvalue().splitlines() if "Governor ruling on its stop" in line]
         self.assertEqual(said, ["Task #7 Governor ruling on its stop: none, governor answer refused: " + check,
-                                "Task #7 Governor ruling on its stop: none, " + refused_answer.closing(check)])
+                                "Task #7 Governor ruling on its stop: hold-for-process-repair by default, "
+                                + refused_answer.closing(check)])
+        self.assertIn("held for process repair by default", said[1])
+
+        # An answer already asked again in its own turn with the field named is not asked a third time.
+        cfg, store = harness(self, stopped_task())
+        lacking = "governor ruling lacks an assigned criterion, next actor or closure condition: criterion"
+        turns = []
+
+        def refused_twice(case):
+            turns.append(case["action"])
+            error = Refused(lacking)
+            error.reasked = True
+            raise error
+        heard = io.StringIO()
+        for _ in range(3):
+            now += stop_rulings.RETRY
+            with contextlib.redirect_stderr(heard):
+                stop_rulings.rule(cfg, store, Mock(), evaluate=refused_twice, clock=lambda: now)
+        task = store.state["tasks"]["7"]
+        self.assertEqual(len(turns), 1)
+        self.assertEqual([(row.get("refusedAnswer"), row.get("closed"), row.get("outage")) for row in task["governorRulings"]],
+                         [(lacking, True, None)])
+        self.assertTrue(task["ownerDecision"]["defect"])
+        self.assertIn(refused_answer.closing(lacking), task["ownerDecision"]["reason"])
+        self.assertIn("Task #7 Governor ruling on its stop: hold-for-process-repair by default, " + refused_answer.closing(lacking),
+                      heard.getvalue())
+
+
+class AskedAgainTests(unittest.TestCase):
+    def test_a_refused_answer_is_asked_again_in_the_same_turn_with_the_field_named_and_a_second_refusal_says_so(self):
+        import tempfile
+        case = packet()
+        good = dict(choice="hold-for-process-repair", criterion="AC1", nextActor="developer", closure="Repair the gate.",
+                    decidingEvidence="Work on this Task stopped.", indeterminate=False)
+        target = dict(harness="claude", model="opus")
+
+        def provider(answers, prompts):
+            def run(cmd, **kwargs):
+                prompts.append(kwargs["input"])
+                text = answers[min(len(prompts), len(answers)) - 1]
+                return Mock(stdout="\n".join(map(json.dumps, [
+                    dict(type="assistant", message=dict(model="opus", content=[dict(type="text", text=text)])),
+                    dict(type="result", subtype="success", is_error=False, num_turns=1, usage=dict(output_tokens=4))])))
+            return run
+        lacking = "governor ruling lacks an assigned criterion, next actor or closure condition: "
+        for name, first, check in (("no criterion", dict(good, criterion=None), lacking + "criterion"),
+                                   ("no actor and no closure", dict(good, nextActor="governor", closure=" "), lacking + "nextActor, closure"),
+                                   ("words not in the case", dict(good, decidingEvidence="A paraphrase."),
+                                    "governor deciding evidence must quote the authenticated case"),
+                                   ("another shape", dict(choice="hold-for-process-repair"), "unexpected governor answer shape"),
+                                   ("no JSON", None, "the answer was not one JSON object")):
+            with self.subTest(name), tempfile.TemporaryDirectory() as scratch:
+                prompts = []
+                texts = ["I hold it." if first is None else json.dumps(first), json.dumps(good)]
+                made = governor.invoke(case, scratch, Mock(), "key", target=target, run=provider(texts, prompts))
+                self.assertEqual(made["ruling"]["criterion"], "AC1")
+                self.assertEqual(len(prompts), 2)
+                self.assertNotIn("was refused by the process", prompts[0])
+                self.assertIn(json.dumps(case), prompts[1], "the same case is put again")
+                self.assertIn("Your answer to this case was refused by the process: " + check + ".", prompts[1])
+                self.assertIn('criterion is copied exactly from ["AC1"]', prompts[1])
+                self.assertIn('nextActor is exactly one of ["developer"]', prompts[1])
+        with tempfile.TemporaryDirectory() as scratch:
+            prompts = []
+            with self.assertRaises(Refused) as twice:
+                governor.invoke(case, scratch, Mock(), "key", target=target,
+                                run=provider([json.dumps(dict(good, criterion=None))], prompts))
+            self.assertEqual((len(prompts), str(twice.exception)), (2, lacking + "criterion"))
+            result = governor.no_ruling(case["action"], governor.invocation_failure(twice.exception))
+            self.assertEqual((result["refused"], result["reasked"]), (lacking + "criterion", True))
+            final = refused_answer.bound(dict(governorRulings=[]), case, result)
+            self.assertEqual((final["final"], final["reason"]), (True, refused_answer.closing(lacking + "criterion")))
+            self.assertIn("it is held for process repair by default", final["reason"])
+            # A refusal no second answer can change is not asked again: the provider used a tool.
+            prompts = []
+
+            def tooled(cmd, **kwargs):
+                prompts.append(kwargs["input"])
+                return Mock(stdout="\n".join(map(json.dumps, [
+                    dict(type="assistant", message=dict(model="opus", content=[dict(type="tool_use")])),
+                    dict(type="result", subtype="success", is_error=False, num_turns=1, usage=dict(output_tokens=4))])))
+            with self.assertRaises(Refused) as once:
+                governor.invoke(case, scratch, Mock(), "key", target=target, run=tooled)
+            self.assertEqual((len(prompts), getattr(once.exception, "reasked", False)), (1, False))

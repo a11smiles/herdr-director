@@ -43,6 +43,8 @@ def invocation_failure(error):
         # The refusal is the process's own sentence about the answer, never the provider's text: without it a
         # refused answer and a provider that did not answer read the same afterwards.
         found["refused"]=str(error)[:200]
+    if getattr(error,"reasked",False):
+        found["reasked"]=True
     return found
 
 
@@ -152,6 +154,8 @@ def no_ruling(action,diagnostic):
         result["diagnostic"]=diagnostic
         if diagnostic.get("refused"):
             result.update(reason=REFUSED_ANSWER+": "+diagnostic["refused"],refused=diagnostic["refused"])
+            if diagnostic.get("reasked"):
+                result["reasked"]=True
     return result
 
 
@@ -184,9 +188,10 @@ def proposed_route(packet,ruling,target=DEFAULT_TARGET):
     criterion = ruling.get("criterion")
     actor = ruling.get("nextActor")
     closure = ruling.get("closure")
-    if (criterion not in packet["criteria"] or actor not in packet["nextActors"] or
-            not isinstance(closure, str) or not closure.strip()):
-        raise Refused("governor ruling lacks an assigned criterion, next actor or closure condition")
+    lacking=[name for name,absent in (("criterion",criterion not in packet["criteria"]),("nextActor",actor not in packet["nextActors"]),
+                                      ("closure",not isinstance(closure, str) or not closure.strip())) if absent]
+    if lacking:
+        raise Refused("governor ruling lacks an assigned criterion, next actor or closure condition: "+", ".join(lacking))
     citation = ruling.get("decidingEvidence",packet["evidence"])
     if not quoted(citation,packet["evidence"]):
         raise Refused("governor deciding evidence must quote the authenticated case")
@@ -321,6 +326,25 @@ def record_session_hint(transcript,harness="codex"):
         ledger["update_hint"](harness,sessions.pop(),dict(role=harness+"-governor"))
 
 
+ANSWER_CHECKS=("governor ruling lacks","governor selected an unknown option","governor deciding evidence must quote",
+               "conditional choice requires","unexpected governor answer shape","Governor must return a single answer")
+
+
+def asked_again(packet,error,choices):
+    """What the Governor is told when its answer was refused by a check on the answer itself, or None when the
+    refusal was about something a second answer cannot change (the case, the provider's identity, a tool it used)."""
+    if isinstance(error,Refused) and not str(error).startswith(ANSWER_CHECKS):
+        return None
+    why=str(error) if isinstance(error,Refused) else "the answer was not one JSON object"
+    return ("\nYour answer to this case was refused by the process: "+why+". Answer the same case once more as one JSON "
+            "object with every field of the schema. When indeterminate is false, choice is exactly one of "
+            +json.dumps(choices)+", criterion is copied exactly from "+json.dumps(packet["criteria"])+" (the criterion "
+            "whose delivery the case holds up, also when the case is about the process and not about what the criterion "
+            "says; never null), nextActor is exactly one of "+json.dumps(packet["nextActors"])+" (who acts next on your "
+            "ruling), closure is a sentence that is not empty, and decidingEvidence is one sentence copied from the "
+            "evidence. When the evidence cannot decide, set indeterminate to true.")
+
+
 def invoke(packet, cwd, authority, key, *, target=DEFAULT_TARGET,run=subprocess.run,timeout=120):
     validate_packet(packet)
     classify = packet["risk"]=="unknown"
@@ -335,9 +359,24 @@ def invoke(packet, cwd, authority, key, *, target=DEFAULT_TARGET,run=subprocess.
     prompt = (context + "\nYou are the governor in this invocation. Use only the following case's evidence "
               "and options to decide the written criterion. Return one decision. If the evidence cannot "
               "decide, set indeterminate. Do not use tools.\n" + json.dumps(packet))
-    answer=provider_answer(cwd,target,prompt,contract,run=run,timeout=timeout,classify=classify)
-    ruling = {**packet, **answer, "actor":target["harness"]+"-governor", "model":target["model"]}
-    if proposed_route(packet,ruling,target)["route"]=="measure":
+    def answered(asked):
+        answer=provider_answer(cwd,target,asked,contract,run=run,timeout=timeout,classify=classify)
+        ruling = {**packet, **answer, "actor":target["harness"]+"-governor", "model":target["model"]}
+        return ruling,proposed_route(packet,ruling,target)
+    try:
+        ruling,route=answered(prompt)
+    except (Refused,json.JSONDecodeError) as error:
+        # The provider answered and the answer was refused: it is asked once more in this same turn, told which check
+        # refused it and what that field must hold. A second refusal says that it was asked again.
+        again=asked_again(packet,error,choices)
+        if not again:
+            raise
+        try:
+            ruling,route=answered(prompt+again)
+        except (Refused,json.JSONDecodeError) as second:
+            second.reasked=True
+            raise
+    if route["route"]=="measure":
         ruling["observation"]=measure(packet["conditional"]["subject"])
     signature = authority.sign(ruling, key)
     result = disposition(packet, ruling, signature, authority, "verified-executor",target)

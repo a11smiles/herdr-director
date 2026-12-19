@@ -156,6 +156,28 @@ class ExpiredOwnResultTests(unittest.TestCase):
             self.assertEqual({k: v for k, v in fresh.items() if k != "expires"}, {k: v for k, v in first["request"].items() if k != "expires"})
 
 
+class SeatKeptForAResultTests(unittest.TestCase):
+    def test_no_seat_is_given_up_over_an_own_turn_whose_result_waits_to_be_read_or_was_refused_only_for_its_order(self):
+        from unittest.mock import patch
+        from kit.runtime import seat_yield
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg, store, turn, area = drafted(tmp)
+            state = store.state
+            lead = state["actions"][LEAD]
+            self.assertEqual(seat_yield.unread_result(cfg, state, lead), turn)
+            channel = Mock(cfg=cfg, enabled=lambda: True)
+            with patch.object(seat_yield, "idle_step", side_effect=AssertionError("the seat was judged")):
+                self.assertFalse(seat_yield.yield_idle_seat(channel, area, state, lead, waiting=lambda area: False))
+            for reason, kept in ((worker_receipts.UNACKNOWLEDGED, turn), ("expired request", turn), ("missing plan scope", None)):
+                with self.subTest(reason):
+                    state["actions"][turn]["receiptRefusal"] = dict(reason=reason, count=3)
+                    self.assertEqual(seat_yield.unread_result(cfg, state, lead), kept)
+            state["actions"][turn].pop("receiptRefusal")
+            (area / "outbox/settle.json").unlink()
+            self.assertIsNone(seat_yield.unread_result(cfg, state, lead), "nothing handed in")
+            self.assertIsNone(seat_yield.unread_result({}, state, lead), "no worker areas configured")
+
+
 class OwedReviewTests(unittest.TestCase):
     def test_the_review_of_an_admitted_candidate_is_a_dispatch_the_process_sends(self):
         from kit.runtime.issue_team import sent_role

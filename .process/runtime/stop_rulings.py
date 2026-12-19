@@ -688,7 +688,7 @@ def decide(cfg,store,state,authority,evaluate,target,packet):
 
 
 def said(key,row):
-    print(f"{key} Governor ruling on its stop: "+(row.get("choice") or "none")+(", "+row["reason"] if row.get("reason") else ""),
+    print(f"{key} Governor ruling on its stop: "+(row.get("choice") or (HOLD+" by default" if row.get("closed") else "none"))+(", "+row["reason"] if row.get("reason") else ""),
           file=sys.stderr,flush=True)
 
 

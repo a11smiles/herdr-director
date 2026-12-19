@@ -225,6 +225,23 @@ def process_wait(channel, state, lead):
         return None
 
 
+def unread_result(cfg, state, lead):
+    """The lead's own turn whose signed result lies in its outbox and was not read yet, or was refused only for its
+    order (no acknowledgment before it, a request that ran out), or None. Such a turn is finished work: the receipt
+    pass takes it up or hands it back with its command, and no seat is given up over it meanwhile."""
+    from .dispatch import Refused
+    from .worker_receipts import UNACKNOWLEDGED, action_area
+    for row in own_turns(state, lead):
+        if (row.get("receiptRefusal") or {}).get("reason") not in (None, UNACKNOWLEDGED, "expired request"):
+            continue
+        try:
+            if (action_area(cfg, row["id"]) / "outbox/settle.json").is_file():
+                return row["id"]
+        except (OSError, KeyError, TypeError, Refused):
+            continue
+    return None
+
+
 def end_turns(state, lead, now, ends=()):
     """End the stage turns the lead carried itself, and the turns that returned nothing, as not delivered, so the
     next lead is given the stage again."""
@@ -561,6 +578,9 @@ def yield_idle_seat(channel, area, state, lead, *, clock=time.time, observe=None
     if waiting is None:
         from .issue_team import unanswered_request as waiting
     if waiting(area):
+        return False
+    if unread_result(channel.cfg, state, lead):
+        # The receipt is examined first: a result handed in is never interrupted unread.
         return False
     step = owed = None
     if not failure:
