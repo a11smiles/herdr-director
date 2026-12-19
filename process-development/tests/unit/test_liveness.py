@@ -150,6 +150,27 @@ class FreshPath(unittest.TestCase):
         self.assertFalse(scope_amendment.release_repairs(cfg, store, state, lambda: True, clock=lambda: 6000, out=said.append))
         self.assertEqual((json.dumps(store.read()[1], sort_keys=True), len(said)), (before, 1))
 
+    def test_a_task_that_waits_on_an_open_question_is_passed_over_with_that_cause_and_starts_once_it_is_answered(self):
+        import tempfile
+        from kit.runtime import scope_intake
+        from liveness_world import FRESH, FreshWorld
+        with tempfile.TemporaryDirectory() as root:
+            world = FreshWorld(root)
+            world.more = [dict(issue=456, status="Todo", parent=70, item="ITEM_456")]
+            open_questions = ["Condition 2 failed: open Questions: #789."]
+            world.measure = lambda issue: list(open_questions) if issue == FRESH else []
+            with world.installed():
+                failed = world.step(1)
+                said = list(scope_intake.SELECTION_LOG["o/r"])
+                # the next Task takes the seat, and the log says what the first one waits on, in words
+                self.assertEqual((failed, list(world.store.read()[1]["tasks"]), said[0][:14], said[1]), ([], ["456"], "Selected #456 ", (
+                    "Passed over #%d: it waits on the owner's answer to open Question #789; its readiness check failed: "
+                    "Condition 2 failed: open Questions: #789") % FRESH))
+                # the check is made again on every selection: the Task starts once the Question is closed
+                open_questions.clear()
+                failed = world.step(2)
+                self.assertEqual((failed, sorted(world.store.read()[1]["tasks"])), ([], ["456", str(FRESH)]))
+
     def test_a_new_task_whose_team_stops_at_any_stage_gives_up_its_seat_and_reaches_an_owner(self):
         from liveness_world import PATH, fresh_path
         rows = fresh_path(150)

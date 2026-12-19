@@ -14,6 +14,18 @@ def reply(code=0, out="", err=""):
 
 
 class SelectionTests(unittest.TestCase):
+    def test_a_failed_readiness_check_is_named_by_its_conditions_and_an_open_question_in_words(self):
+        root, said = "/checkout", tracker.unready_words
+        self.addCleanup(tracker.MEASURED.clear)
+        tracker.MEASURED[(root, 123)] = ["Condition 5 failed: blockers not merged or in the change the branch starts from: #456."]
+        tracker.MEASURED[(root, 456)] = ["Condition 2 failed: open Questions: #789, #790.", "Condition 6 failed: no lane."]
+        self.assertEqual(said(root, 123), "its readiness check failed: Condition 5 failed: blockers not merged or in the change "
+                                          "the branch starts from: #456")
+        self.assertEqual(said(root, 456), "it waits on the owner's answer to open Question #789, #790; its readiness check failed: "
+                                          "Condition 2 failed: open Questions: #789, #790; Condition 6 failed: no lane")
+        # a check that was not the project's own, or that named nothing, says so and is never silent
+        self.assertEqual(said(root, 789), "its readiness check failed and named no condition")
+
     def test_a_failed_launch_is_worded_like_a_refusal_for_the_next_task(self):
         self.assertEqual(director_channel.seat_failure(Refused("the Task waits for a slot")), "the Task waits for a slot")
         try:

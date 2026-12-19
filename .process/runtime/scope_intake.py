@@ -605,7 +605,8 @@ def consider_row(ctx,row):
             startable=False
         if not startable:
             ctx.unready.append(issue)
-            ctx.passes(issue,ctx.unreadable.get(issue) or "its readiness check failed")
+            from .tracker import unready_words
+            ctx.passes(issue,ctx.unreadable.get(issue) or unready_words(ctx.binding.get("root"),issue))
             return None
     if ctx.coverage and not adopted:
         review=ctx.coverage(issue)
