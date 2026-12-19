@@ -8,6 +8,7 @@ import fcntl
 import json
 from pathlib import Path
 import subprocess
+import sys
 import os
 import tempfile
 import runpy
@@ -37,8 +38,21 @@ def invocation_failure(error):
         if Path(code.co_filename).resolve()==Path(__file__).resolve():
             boundary=code.co_name
         frame=frame.tb_next
-    return dict(kind="invalid-response" if isinstance(error,json.JSONDecodeError) else "validation",
-                boundary=boundary)
+    found=dict(kind="invalid-response" if isinstance(error,json.JSONDecodeError) else "validation",boundary=boundary)
+    if isinstance(error,Refused):
+        # The refusal is the process's own sentence about the answer, never the provider's text: without it a
+        # refused answer and a provider that did not answer read the same afterwards.
+        found["refused"]=str(error)[:200]
+    return found
+
+
+def say_failure(packet,diagnostic):
+    """Say once, where the operator reads, why a case got no ruling: the provider did not answer, or it answered and
+    the process refused the answer, with the check that refused it."""
+    what=("the provider's answer was refused: "+diagnostic["refused"] if diagnostic.get("refused")
+          else "the provider did not answer ("+", ".join(f"{key} {value}" for key,value in sorted(diagnostic.items()))+")")
+    print(f"Governor case {str(packet.get('action'))[:80]} of #{packet.get('issue')} got no ruling: {what}",
+          file=sys.stderr,flush=True)
 
 
 def read_case(state,digest,directory,authority):
@@ -415,6 +429,7 @@ def settle_case(store,machine,epoch,packet,authority,artifact,evaluate,target,*,
             disposition(packet, record["ruling"], record["signature"], authority, "verified-executor",target)
         except (ValueError, OSError, subprocess.SubprocessError) as error:
             diagnostic=invocation_failure(error)
+            say_failure(packet,diagnostic)
             record = None
         if record is not None:
             with tempfile.NamedTemporaryFile("w",dir=artifact.parent,delete=False) as out:
