@@ -77,6 +77,7 @@ class UpdateTests(unittest.TestCase):
         env = dict(os.environ,HOME=str(self.user.parent),TMPDIR=str(self.root))
         run = subprocess.run([self.user/"bin/process","entry","director-state.py"],env=env,capture_output=True)
         self.assertEqual(run.returncode,23,run.stderr)
+        self.assertEqual(list((self.user/"state/snapshots").iterdir()),[])
         self.assertEqual(list(self.root.glob("herdr-runtime-*")),[])
 
     def test_worker_export_holds_the_install_lock_until_its_copy_is_verified(self):
