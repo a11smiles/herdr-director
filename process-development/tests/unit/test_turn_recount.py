@@ -6,6 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 from kit.runtime import convergence, dispatch, operational, owner_park, owner_stop, stop_rulings, worker_receipts
 from kit.runtime.dispatch import Refused
@@ -29,6 +30,90 @@ def held_task():
     task = dict(stage="owner-decision", criteria=["AC1"], active=None, governorRulings=rulings, ownerDecision=own)
     return dict(project="r", epoch=1, owner=dict(machine="m"), actions=actions, tasks={"7": task}, issueTeams={},
                 stages={"7/refinement": ["r1", "r2", "r3", "y1", "r4", "r5"], "7/governor": ["g1", "g2", "g3", "g4", "g5"]})
+
+
+def spent_task_park():
+    """The stop of a registered Task whose Governor has truly no turn left: (state, record, park)."""
+    state = held_task()
+    task = state["tasks"]["7"]
+    for row in task["governorRulings"]:
+        row.update(choice="resume-with-turns", statement="do it", criterion="AC1")
+    task["governorRulings"].append(dict(stage="stop", case="stop/task/a1/5", reason=stop_rulings.NO_TURNS, at=9))
+    asked = {key: value for key, value in task["ownerDecision"].items() if key not in ("defect", "examined", "reason")}
+    return state, task, stop_rulings.task_stop(state, 7, task, dict(asked, reason=SPENT), 60)
+
+
+STOPPED = "it referred the correction without delivering a change"
+
+
+def spent_entry_park():
+    """The same for an existing pull request: (state, record, park)."""
+    turn = lambda key, stage, how="approved": dict(id=key, issue=7, stage=stage, status="settled", disposition=how, epoch=1,
+                                                   cause="c", terminal="t1")
+    rulings = [dict(stage="stop", case=f"stop/pr/9-h1/{index}", choice="resume-with-turns", statement="do it", criterion="AC1",
+                    reason="act on it", at=index, ran=index) for index in range(5)]
+    rulings.append(dict(stage="stop", case="stop/pr/9-h1/5", reason=stop_rulings.NO_TURNS, at=9))
+    entry = dict(pr=9, head="h1", next="resume-existing-pr", governorRulings=rulings)
+    state = dict(project="r", epoch=1, actions={**{f"d{n}": turn(f"d{n}", "development", "referred-to-owner") for n in range(3)},
+                                                **{f"g{n}": turn(f"g{n}", "governor") for n in range(5)}},
+                 stages={"7/development": ["d0", "d1", "d2"], "7/governor": [f"g{n}" for n in range(5)]},
+                 migrationInventory={"7": entry}, tasks={}, issueTeams={})
+    asked = dict(pr=9, head="h1", stage="development", reason=STOPPED, noticed=True, quiet=True)
+    return state, entry, stop_rulings.entry_stop(state, 7, entry, asked, 60)
+
+
+def spent_convergence_park():
+    """The same for a correction loop that did not converge (convergence.rule): (state, record, park)."""
+    from test_convergence import FINDING, gone_to_governor
+    from test_effects import MemoryStore
+    state = gone_to_governor()
+    store = MemoryStore()
+    store.state = state
+    with tempfile.TemporaryDirectory() as tmp, patch("kit.runtime.governor.decide_case", side_effect=dispatch.BudgetExhausted("spent")):
+        cfg = dict(machine="m", project="r", witness=str(Path(tmp, "head")), governorEvidence=str(Path(tmp, "evidence")),
+                   targets=dict(convergence=dict(harness="claude", model="opus")))
+        load = lambda action: FINDING
+        packet = lambda *args: convergence.case_packet(*args, load=load, respond=lambda *a: None, repository=lambda *a: None)
+        convergence.rule(cfg, store, Mock(), evaluate=Mock(), clock=lambda: 20, packet=packet, load=load)
+    task = store.state["tasks"]["7"]
+    return store.state, task, task["ownerDecision"]
+
+
+class GovernorSpentEndTests(unittest.TestCase):
+    """Every stop a Governor case can end on with no turn left to rule: who is asked. A stop that would be parked
+    with nobody asked goes to its owner: one notice, one Alert of two options, and a resumption that gives the
+    Governor five turns with the stages. The implementation choice goes on by the approved plan instead."""
+    PARKS = (("a registered Task's stop", spent_task_park, False),
+             ("an existing pull request's stop", spent_entry_park, True),
+             ("a correction loop that did not converge", spent_convergence_park, False))
+
+    def test_a_stop_the_governor_has_no_turn_left_for_asks_its_owner_wherever_the_case_was_opened(self):
+        for name, build, entry in self.PARKS:
+            with self.subTest(name):
+                state, record, own = build()
+                self.assertEqual((own.get("governorSpent"), "governor" in own, "defect" in own), (True, False, False))
+                self.assertIn(", and " + stop_rulings.NO_TURNS + ". Turns used: ", own["reason"])
+                record["ownerDecision"] = own
+                if entry:
+                    self.assertTrue(stop_rulings.asks_owner(own))
+                    self.assertIn(own["reason"], owner_park.notice(record, own, None))
+                    packet = owner_park.alert_packet(state, 7, own)
+                    owner_park.apply(state, dict(issue=7), dict(action=packet["action"], options=packet["options"]), owner_park.RESUME)
+                    self.assertEqual(packet["options"], [owner_park.RESUME, owner_park.HOLD])
+                else:
+                    self.assertTrue(own["ask"])
+                    self.assertIsNone(convergence.owed_ruling(state, 7, record, 61), "it is not sent back to the Governor")
+                    self.assertIn("Answer the Alert for this Task in Herdr", owner_stop.notice(own))
+                    packet = owner_stop.packet(state, 7, record, own)
+                    owner_stop.apply(state, dict(issue=7), dict(action=packet["action"], options=packet["options"]), record, owner_stop.RESUME)
+                    self.assertEqual(packet["options"], [owner_stop.RESUME, owner_stop.HOLD])
+                self.assertEqual((record.get("ownerDecision"), record["ownerTurns"]["governor"]), (None, 5))
+        with self.subTest("an implementation choice goes on by the approved plan, and says nobody else is asked"):
+            from kit.runtime import choice_ruling
+            case = dict(action="implementation/w1", issue=7)
+            stands = choice_ruling.outcome(case, dict(route="owner", reason=stop_rulings.NO_TURNS))
+            self.assertEqual(stands["route"], choice_ruling.PLAN_STANDS)
+            self.assertIn(stop_rulings.NO_TURNS, stands["reason"])
 
 
 class TurnRecountTests(unittest.TestCase):
@@ -84,13 +169,8 @@ class TurnRecountTests(unittest.TestCase):
         self.assertEqual([dispatch.process_fault_turns(state, 7, stage) for stage in ("refinement", "governor")], [0, 0])
 
     def test_a_stop_with_the_stage_and_the_governor_truly_spent_asks_its_owner_once_with_the_counts(self):
-        state = held_task()
-        task = state["tasks"]["7"]
-        for row in task["governorRulings"]:
-            row.update(choice="resume-with-turns", statement="do it", criterion="AC1")
-        task["governorRulings"].append(dict(stage="stop", case="stop/task/a1/5", reason=stop_rulings.NO_TURNS, at=9))
-        asked = {key: value for key, value in task["ownerDecision"].items() if key not in ("defect", "examined", "reason")}
-        own = stop_rulings.task_stop(state, 7, task, dict(asked, reason=SPENT), 60)
+        state, task, own = spent_task_park()
+        asked = {key: value for key, value in held_task()["tasks"]["7"]["ownerDecision"].items() if key not in ("defect", "examined", "reason")}
         self.assertEqual((own["ask"], own["governorSpent"], "governor" in own, "defect" in own), (True, True, False, False))
         self.assertEqual(own["reason"], SPENT + ", and " + stop_rulings.NO_TURNS + ". Turns used: refinement 5, governor 5")
         task["ownerDecision"] = own
@@ -111,34 +191,6 @@ class TurnRecountTests(unittest.TestCase):
         task["governorRulings"].append(dict(stage="stop", case="stop/task/a1/5", choice="hold-for-process-repair", reason="x", at=9))
         own = stop_rulings.task_stop(state, 7, task, dict(asked, reason=SPENT), 60)
         self.assertEqual((own["governor"], own["ask"], own["defect"]), ("stop", False, True))
-
-
-class ExistingPullRequestEndTests(unittest.TestCase):
-    def test_an_existing_pull_request_nobody_in_the_process_can_move_asks_its_owner_once(self):
-        stopped = "it referred the correction without delivering a change"
-        turn = lambda key, stage, how="approved": dict(id=key, issue=7, stage=stage, status="settled", disposition=how, epoch=1,
-                                                       cause="c", terminal="t1")
-        rulings = [dict(stage="stop", case=f"stop/pr/9-h1/{index}", choice="resume-with-turns", statement="do it", criterion="AC1",
-                        reason="act on it", at=index, ran=index) for index in range(5)]
-        rulings.append(dict(stage="stop", case="stop/pr/9-h1/5", reason=stop_rulings.NO_TURNS, at=9))
-        entry = dict(pr=9, head="h1", next="resume-existing-pr", governorRulings=rulings)
-        state = dict(project="r", epoch=1, actions={**{f"d{n}": turn(f"d{n}", "development", "referred-to-owner") for n in range(3)},
-                                                    **{f"g{n}": turn(f"g{n}", "governor") for n in range(5)}},
-                     stages={"7/development": ["d0", "d1", "d2"], "7/governor": [f"g{n}" for n in range(5)]},
-                     migrationInventory={"7": entry}, tasks={}, issueTeams={})
-        asked = dict(pr=9, head="h1", stage="development", reason=stopped, noticed=True, quiet=True)
-        own = stop_rulings.entry_stop(state, 7, entry, asked, 60)
-        self.assertEqual((own.get("governorSpent"), "governor" in own, "defect" in own, "noticed" in own, "quiet" in own),
-                         (True, False, False, False, False))
-        self.assertEqual(own["reason"], stopped + ", and " + stop_rulings.NO_TURNS + ". Turns used: development 3, governor 5")
-        self.assertTrue(stop_rulings.asks_owner(own), "the pass gives it one notice and one Alert")
-        entry["ownerDecision"] = own
-        self.assertIn("The development worker stopped: " + own["reason"], owner_park.notice(entry, own, None))
-        packet = owner_park.alert_packet(state, 7, own)
-        self.assertEqual(packet["options"], [owner_park.RESUME, owner_park.HOLD])
-        rec = dict(issue=7)
-        owner_park.apply(state, rec, dict(action=packet["action"], options=packet["options"]), owner_park.RESUME)
-        self.assertEqual((entry.get("ownerDecision"), entry["ownerTurns"]["governor"], rec["applied"]), (None, 5, True))
 
 
 class FindingRowsTests(unittest.TestCase):
