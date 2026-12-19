@@ -146,8 +146,9 @@ def intake_start(store,machine,epoch,enabled,*,clock=lambda:datetime.now(timezon
 def observe_scope(binding,row,*,read=query):
     issue=row["issue"]
     tracker=binding["project"]["tracker"]
-    reply=read(["api","graphql","-f","query="+SCOPE,"-f","item="+row["item"],"-f","status="+tracker["statusField"],
-                "-f","iteration="+tracker.get("iterationField","Iteration")])
+    from .tracker import project_spelling
+    reply=project_spelling(binding,read(["api","graphql","-f","query="+SCOPE,"-f","item="+row["item"],"-f","status="+tracker["statusField"],
+                "-f","iteration="+tracker.get("iterationField","Iteration")]))
     item=reply["data"]["node"]
     if (reply.get("errors") or not item or item["isArchived"] or item["id"]!=row["item"] or item["project"]["id"]!=row["project"]
             or (item["status"] or {}).get("name")!=row["status"] or (item["iteration"] or {}).get("iterationId")!=row["iteration"]):

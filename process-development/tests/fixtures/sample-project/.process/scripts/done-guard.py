@@ -165,7 +165,7 @@ def listed(pages, done):
         lines = []
         for page in json.loads(pages):
             for node in page["data"]["repositoryOwner"]["projectV2"]["items"]["nodes"]:
-                if (node["fieldValueByName"] or {}).get("name") == done:
+                if str((node["fieldValueByName"] or {}).get("name")).casefold() == done.casefold():
                     lines.append(line(node["content"]))
         return [text for text in lines if text is not None]
     except (ValueError, KeyError, TypeError, AttributeError, RuntimeError) as error:  # RecursionError

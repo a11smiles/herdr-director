@@ -1857,7 +1857,7 @@ class DescriptionLineTheDeliveryCheckFaulted(unittest.TestCase):
         lost = dict(publication=dict(pr=656, head=self.HEAD, handoff="h"), launchAdmission=dict(source=dict(revision="c" * 40)))
         read = lambda storage, digest: json.dumps(dict(branch="issue-340-form-save-hook")).encode()
         self.assertEqual(scope_amendment.start_record(dict(witness="/w/head"), state, "340", lost, plan, read=read),
-                         dict(plan=plan, receipt=review, head="c" * 40, branch="issue-340-form-save-hook", status="In progress", restored=True))
+                         dict(plan=plan, receipt=review, head="c" * 40, branch="issue-340-form-save-hook", status="In Progress", restored=True))
         self.assertIsNone(scope_amendment.start_record(dict(witness="/w/head"), state, "340", lost, "0" * 64, read=read))
         # an amendment that names a file is nobody's to withdraw
         store.state["tasks"]["340"] = task()

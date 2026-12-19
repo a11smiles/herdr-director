@@ -475,9 +475,15 @@ def gh(*args, cwd=None, parse=True, timeout=None):
     if not parse:
         return done.stdout
     try:
-        return json.loads(done.stdout.decode("utf-8"))
+        return project_answer(json.loads(done.stdout.decode("utf-8")))
     except ValueError:
         raise Failure("gh %s returned output that isn't UTF-8 JSON" % " ".join(args[:2]))
+
+
+def project_answer(value):
+    """A parsed GitHub answer with every board status in the project's own spelling, so a status the owner respelled
+    on the board (In Progress for In progress) is still the status the settings name."""
+    return board.project_spelling(value, board.names_of(TRACKER))
 
 
 def partial_data(done, missing):
@@ -497,7 +503,7 @@ def partial_data(done, missing):
         if (not isinstance(error, dict) or error.get("type") != "NOT_FOUND" or not isinstance(path, list)
                 or not path or path[-1] not in missing):
             return None
-    return answer["data"]
+    return project_answer(answer)["data"]
 
 
 def graphql(query, variables, missing=()):
@@ -515,7 +521,7 @@ def graphql(query, variables, missing=()):
             raise failure(done, args)
         return found
     try:
-        return json.loads(done.stdout.decode("utf-8"))["data"]
+        return project_answer(json.loads(done.stdout.decode("utf-8")))["data"]
     except ValueError:
         raise Failure("gh api graphql returned output that isn't UTF-8 JSON")
 
@@ -1010,7 +1016,10 @@ def status_ids(status):
     project = project_ids()
     project_id = project["id"]
     field = project["field"] or {}
-    option = next(o for o in field.get("options", []) if o["name"] == status)
+    try:
+        option = board.option(dict(field, name=STATUS_FIELD), status)
+    except ValueError as error:
+        raise Failure(str(error))
     return project_id, field["id"], option["id"]
 
 

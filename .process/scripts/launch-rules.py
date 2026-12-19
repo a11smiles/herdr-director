@@ -113,7 +113,7 @@ def issue_ready(issue, tracker):
         value = node.get("fieldValueByName")
         name = None if value is None else need(need(value, dict).get("name"), str)
         if number == tracker["number"] and login == tracker["owner"]:
-            return name == "Ready"
+            return name is not None and name.casefold() == "ready"
     return False
 
 

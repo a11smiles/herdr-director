@@ -89,6 +89,17 @@ def void_amendment(task):
                  if not row.get("void") and row.get("files") and not any(is_path(name) for name in row["files"])), None)
 
 
+def in_progress(cfg):
+    """The status of a Task under work as this project's settings spell it, In Progress when they cannot be read."""
+    try:
+        from .config import project_binding
+        from .tracker import status_names
+        helper = status_names()
+        return helper["spelled"]("In Progress", helper["names_of"](project_binding(cfg["worktree"])["project"].get("tracker")))
+    except (OSError, KeyError, TypeError, ValueError):
+        return "In Progress"
+
+
 def start_record(cfg, state, key, task, approved, *, read=None):
     """The start record of a published Task, as far as the journal and the pull request handoff still show it, for
     an amendment recorded before a withdrawal could give the record back: the branch its handoff published, the
@@ -101,7 +112,7 @@ def start_record(cfg, state, key, task, approved, *, read=None):
         review = next(state["actions"][ident] for ident in reversed(state.get("stages", {}).get(f"{key}/plan") or [])
                       if state["actions"][ident].get("plan") == approved and state["actions"][ident].get("disposition") == "approved")
         return dict(plan=approved, receipt=review["id"], head=task["launchAdmission"]["source"]["revision"],
-                    branch=handoff["branch"], status="In progress", restored=True)
+                    branch=handoff["branch"], status=in_progress(cfg), restored=True)
     except (OSError, KeyError, TypeError, ValueError, StopIteration, Refused):
         return None
 

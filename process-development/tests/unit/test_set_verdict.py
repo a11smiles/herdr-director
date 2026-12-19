@@ -304,7 +304,7 @@ class SetVerdictTests(unittest.TestCase):
         scenario["read"]["data"]["board"]["projectV2"]["field"]["options"] = []
         code, out, _, gh = self.go(["5", "Ready", "--head", HEAD], **scenario)
         self.assertEqual((code, len(gh.calls)), (3, 1))
-        self.assertIn("failed: the Status field has no option Ready", out)
+        self.assertIn("failed: the project's Status field has no option Ready (its options: ", out)
 
     def test_run_gh_logs_every_call_and_labels_the_step_it_finished(self):
         run = self.script["Run"](self.script["Args"](5, "Ready", HEAD, None, None))

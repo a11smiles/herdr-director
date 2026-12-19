@@ -54,6 +54,19 @@ def query(argv):
     return json.loads(result.stdout)
 
 
+def status_names():
+    """The kit's one helper for the spelling of a board status (scripts/board.py), shared with the scripts."""
+    import runpy
+    return runpy.run_path(str(Path(__file__).resolve().parents[1]/"scripts/board.py"))
+
+
+def project_spelling(binding, answer):
+    """A parsed GitHub answer with every board status spelled as the project's settings spell it. An owner may
+    respell an option on the board (In Progress for In progress) and GitHub still means the same status by it."""
+    helper = status_names()
+    return helper["project_spelling"](answer, helper["names_of"](binding["project"].get("tracker")))
+
+
 class BoardMoved(Refused):
     """The board gained or lost an item between two pages of one read."""
 
@@ -87,7 +100,7 @@ def board_pages(binding,query_text,read,extra=(),*,status=None):
             args.extend(["-f","filter="+qualifier+":"+json.dumps(status,ensure_ascii=False)])
         if cursor is not None:
             args.extend(["-f","cursor="+cursor])
-        page = read(args)
+        page = project_spelling(binding, read(args))
         if page.get("errors"):
             raise Refused("GitHub returned a partial Project inventory")
         node = page["data"]["node"]

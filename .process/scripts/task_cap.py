@@ -6,6 +6,12 @@ import os
 PARKED = "PROCESS_PARKED_TASKS"
 
 
+def same_status(first, second):
+    """Whether two status names are the same status: the board's spelling of one may differ in case from the
+    settings' or from the name written here, and GitHub itself tells them apart by nothing else."""
+    return isinstance(first, str) and isinstance(second, str) and first.casefold() == second.casefold()
+
+
 def parked_tasks(environ=None):
     """This repository's Tasks that the process reports as In Progress with nobody at work: parked for their owner,
     held on a Question or on another Task, or held by the process. The broker names them when it runs the start
@@ -115,7 +121,7 @@ class TaskLimit:
             content = row["content"]
             if content is None:
                 raise Failure("unreadable In Progress item")
-            if (content["__typename"] == "Issue" and (row["status"] or {}).get("name") == "In Progress"
+            if (content["__typename"] == "Issue" and same_status((row["status"] or {}).get("name"), "In Progress")
                     and (content["issueType"] or {}).get("name") == "Task"):
                 found.append((content["repository"]["nameWithOwner"],content["number"],content["title"]))
         return sorted(found,key=lambda item:(item[1],item[0]))
@@ -134,6 +140,7 @@ class TaskLimit:
             raise Failure("invalid issue type")
         if kind and kind["name"] == "Task":
             current = self.project_item(self.REPOSITORY,number,timeout)
-            if current is None or current["status"] in ("Todo","Planned",None):
+            if current is None or current["status"] is None or any(
+                    same_status(current["status"], name) for name in ("Todo","Planned")):
                 return self.cap_refusal(number,timeout)
         return None

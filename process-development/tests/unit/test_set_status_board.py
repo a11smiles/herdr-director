@@ -26,12 +26,13 @@ class SetStatusBoardTests(unittest.TestCase):
         with self.patch_globals(graphql=graphql):
             self.assertEqual(self.s["status_ids"]("Complete"), ("P", "F", "o2"))
             self.assertEqual(self.s["status_ids"]("Todo"), ("P", "F", "o1"))
-            with self.assertRaises(StopIteration):
+            with self.assertRaisesRegex(self.s["Failure"], r"^the project's Status field has no option Nope "
+                                                           r"\(its options: Todo, Complete\)$"):
                 self.s["status_ids"]("Nope")
         self.assertEqual(calls, [{"owner": "example", "number": 7, "statusField": "Status"}])
         self.s["PROJECT_IDS"].clear()
         with self.patch_globals(graphql=lambda *a, **k: {"organization": {"projectV2": {"id": "P", "field": None}}}), \
-                self.assertRaises(StopIteration):
+                self.assertRaisesRegex(self.s["Failure"], r"has no option Todo \(its options: none\)"):
             self.s["status_ids"]("Todo")
 
     def test_an_issue_off_the_board_is_added_and_a_wrong_read_back_is_a_failure(self):

@@ -23,6 +23,7 @@ exit 75 after writing their local state.
 import json
 import re
 import gh_process as set_status
+import board
 
 Failure = set_status.Failure
 # A rate-limit signal in gh's error text or in a GraphQL error: GitHub's names for the primary and the secondary
@@ -76,10 +77,10 @@ def call(gh, *args, parse=True):
 
 def option_id(field, name):
     """The ID of the option called `name` in the field's options; a Failure when the field has none."""
-    for option in field["options"]:
-        if option["name"] == name:
-            return option["id"]
-    raise Failure("the %s field has no option %s" % (field["name"], name))
+    try:
+        return board.option(field, name)["id"]
+    except ValueError as error:
+        raise Failure(str(error))
 
 
 def write_status(gh, project_id, item_id, field, name):
@@ -90,6 +91,6 @@ def write_status(gh, project_id, item_id, field, name):
     value = call(gh, "api", "graphql", "-f", "query=" + READ_BACK, "-f", "item=" + item_id,
                  "-f", "field=" + field["name"])["data"]["node"]["fieldValueByName"]
     read = value["name"] if value is not None else None
-    if read != name:
+    if not board.same(read, name):
         raise Mismatch(read, name)
-    return read
+    return name

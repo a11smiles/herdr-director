@@ -371,7 +371,7 @@ class Run:
         if not parse:
             return raw
         try:
-            return json.loads(raw.decode("utf-8"))
+            return getattr(set_status, "project_answer", lambda value: value)(json.loads(raw.decode("utf-8")))
         except ValueError:
             raise set_status.Failure("gh %s returned output that isn't UTF-8 JSON" % " ".join(args[:2]))
 

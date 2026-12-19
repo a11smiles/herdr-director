@@ -106,9 +106,40 @@ def gh(*args, cwd=None, parse=True, timeout=None):
     if not parse:
         return done.stdout
     try:
-        return json.loads(done.stdout.decode("utf-8"))
+        return project_answer(json.loads(done.stdout.decode("utf-8")))
     except ValueError:
         raise Failure("gh %s returned output that isn't UTF-8 JSON" % " ".join(args[:2]))
+
+
+PROJECT_NAMES = {}  # the project file as last read (path, changed, size) -> its status names
+
+
+def project_names():
+    """The status names of the project this command works on, read from its settings once per version of the file;
+    none when it has no readable settings, and then an answer is left as GitHub spelled it."""
+    try:
+        import board
+        from train_project import effective_project, project_file
+        path = project_file()
+        found = os.stat(path)
+        key = (path, found.st_mtime_ns, found.st_size)
+        if key not in PROJECT_NAMES:
+            with open(path, "rb") as source:
+                value = json.loads(source.read().decode("utf-8"))
+            PROJECT_NAMES.clear()
+            PROJECT_NAMES[key] = board.names_of(effective_project(value).get("tracker"))
+        return PROJECT_NAMES[key]
+    except Exception:
+        return []
+
+
+def project_answer(value):
+    """A parsed GitHub answer with every board status in the project's own spelling (board.project_spelling)."""
+    names = project_names()
+    if not names:
+        return value
+    import board
+    return board.project_spelling(value, names)
 
 OWNER_LOGIN = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})")
 

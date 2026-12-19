@@ -21,7 +21,8 @@ from .security_threads import resolve_verified
 def task_status(binding,issue):
     tracker = binding["project"]["tracker"]
     board = runpy.run_path(str(Path(__file__).resolve().parents[1]/"scripts/board.py"))
-    result = board["project_item"](lambda *args:query(list(args)),tracker["owner"],str(tracker["number"]),
+    from .tracker import project_spelling
+    result = board["project_item"](lambda *args:project_spelling(binding,query(list(args))),tracker["owner"],str(tracker["number"]),
                                    binding["slug"],issue,tracker["statusField"])
     return (result or {}).get("status")
 
