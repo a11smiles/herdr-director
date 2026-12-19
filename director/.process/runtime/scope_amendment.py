@@ -104,6 +104,50 @@ def keep_work(cfg, state, handoff, *, run=subprocess.run):
         return None
 
 
+def unkept(state, key, task):
+    """The Task's last development turn when it ended without delivering a head (it referred its correction, or was
+    ended for a plan scope decision) and nobody has looked at what it committed, or None. Its tree is removed half
+    an hour after it ended (temp_cleanup), so it is looked at in the pass after it ends."""
+    history = state.get("stages", {}).get(f"{key}/development") or []
+    last = state.get("actions", {}).get(history[-1]) if history else None
+    closed = (last or {}).get("idleClosed")
+    if (not last or last.get("status") != "settled" or last.get("head") or last.get("workChecked") or last.get("repairPr")
+            or (task.get("carriedWork") or {}).get("turn") == last["id"] or key in state.get("landedTasks", {})):
+        return None
+    ended = (last.get("disposition") == "referred-to-owner" or last.get("scopeReverts") or last.get("scopeKept")
+             or (isinstance(closed, dict) and closed.get("scopeAmended")))
+    return last if ended else None
+
+
+def keep_ended(cfg, store, snapshot, enabled, *, write=None, out=None):
+    """Keep what every such turn committed, for the developer that follows it: a turn that ended before the process
+    kept work at its end, or by a route that ends it elsewhere, loses nothing while its tree is still there."""
+    from .owner_stop import _write
+    say = out or (lambda text: print(text, file=sys.stderr, flush=True))
+    changed = False
+    for key, task in snapshot.get("tasks", {}).items():
+        turn = unkept(snapshot, key, task)
+        if not turn:
+            continue
+        work = keep_work(cfg, snapshot, turn)
+
+        def record(state, live, turn=turn, work=work, key=key):
+            row = unkept(state, key, live)
+            if not row or row["id"] != turn["id"]:
+                return
+            row["workChecked"] = True
+            if work:
+                live["carriedWork"] = work
+
+        if (write or _write)(store, snapshot, enabled, key, task, record):
+            changed = True
+            if work:
+                say(f"Task #{key}: the development turn {turn['id'][:12]} ended without delivering a head and had committed "
+                    f"{len(work['commits'])} commit(s) on {work['base'][:12]} ({'; '.join(work['commits'])[:300]}); they are "
+                    "kept and given to the next developer that starts on that commit")
+    return changed
+
+
 def carried_work(task, start):
     """The kept commits of an ended turn that the next development turn starts with: those made on the commit it
     starts on, or None."""
@@ -130,6 +174,42 @@ def work_brief(cfg, action, correction, *, read=None):
             "it with git am before anything else, so your head carries those commits; what their messages say was "
             "corrected or answered there (review comments included) is done and is not redone. Then continue with "
             "what is still owed."), packet
+
+
+def scope_history(cfg, state, action, *, read=None):
+    """What a developer is told of the plan scope its Task was already refused: an earlier turn needed files beyond
+    the plan, and its lead or the Governor kept the plan. It does not find that out by walking the same path."""
+    key = str(action.get("issue"))
+    task = state.get("tasks", {}).get(key) or {}
+    history = [state.get("actions", {}).get(ident) or {} for ident in state.get("stages", {}).get(f"{key}/development") or []
+               if ident != action.get("id")]
+    earlier = next((row for row in reversed(history) if row.get("scopeKept") or row.get("scopeReverts")), None)
+    declined = list(task.get("scopeDeclined") or [])
+    if not earlier and not declined:
+        return ""
+    kept = (earlier or {}).get("scopeKept") or {}
+    try:
+        files = kept.get("files") or (asked_files(cfg, state, earlier, read=read) if earlier else []) or declined
+    except (OSError, KeyError, TypeError, ValueError, Refused):
+        files = declined
+    granted = {name for row in task.get("scopeAmendments") or [] for name in row.get("files") or []}
+    files = [name for name in files if name not in granted]
+    if not files:
+        return ""
+    said = ("\nAn earlier development turn of this Task" + (f" ({earlier['id'][:12]})" if earlier else "") + " reported "
+            "that its correction could not be answered without changing files outside the approved plan: "
+            + ", ".join(files)[:1500] + ". " + ("The Governor" if declined and not earlier else "The Task's lead")
+            + " kept the plan as approved" + (": " + kept["reason"] if kept.get("reason") else "") + ". Those files are "
+            "still outside your scope and a handoff that changes them is refused.")
+    if action.get("carriedWork"):
+        said += " Where the kept patch changes them, take those changes out again before you settle."
+    asked = sorted(row["number"] for row in state.get("productQuestions", {}).values()
+                   if row.get("issue") == action.get("issue") and row.get("number"))
+    if asked:
+        said += (" Product Question " + ", ".join(f"#{number}" for number in asked) + " was raised from that stop; an "
+                 "answer the owner gave is in this brief and binds this Task.")
+    return said + (" Deliver what is owed inside the plan. If you too find that it cannot be done without those files, "
+                   "do not change them: write referral.json naming them and why, and settle as a referral.")
 
 
 def undecided(state, handoff):
@@ -317,6 +397,13 @@ def revert(channel, state, lead, decision, *, send=None, clock=time.time):
             raise Refused(f"the developer was already told {REVERTS} times to revert these files: report the Task to the "
                           "Director as a blocker")
         files = refused_files(handoff)
+        # What the turn has committed so far is kept before the lead's decision changes anything: a developer that
+        # cannot be told, or whose turn ends here, leaves its commits to the one that follows it.
+        work = keep_work(channel.cfg, live, handoff)
+        if work:
+            live["tasks"][str(issue)]["carriedWork"] = work
+        handoff["scopeKept"] = dict(files=asked_files(channel.cfg, live, handoff) or files,
+                                    reason=" ".join(str(decision.get("reason") or "").split())[:1000], at=int(clock()))
         if (handoff.get("receiptRefusal") or {}).get("also") == "expired request":
             # Its signed receipt has expired, so this developer can settle nothing more: the turn is ended without
             # being counted and the lead dispatches development again for the head without those files.
@@ -498,8 +585,10 @@ def sweep(cfg, store, snapshot, enabled, *, write=None, clock=time.time, observe
     from .herdr import launch_info, worker_launch_parent
     from .idle_worker import idle_since
     from .owner_stop import _write
-    changed = False
     say = out or (lambda text: print(text, file=sys.stderr, flush=True))
+    changed = keep_ended(cfg, store, snapshot, enabled, write=write, out=out)
+    if changed:
+        snapshot = store.read()[1]
     for key, task in snapshot.get("tasks", {}).items():
         handoff = refused_handoff(snapshot, int(key)) if task.get("stage") == "development" else None
         if handoff and task.get("active") == handoff["id"] and undecided(snapshot, handoff):

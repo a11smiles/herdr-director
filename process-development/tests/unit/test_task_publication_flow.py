@@ -1,4 +1,5 @@
 """publish_task: the new-PR, existing-PR and corrected-handoff publication paths."""
+import runtime_loaded  # noqa: F401  (before anything here replaces a runtime name)
 from contextlib import contextmanager
 import json
 from pathlib import Path
