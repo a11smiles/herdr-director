@@ -622,7 +622,7 @@ def two_iterations(root, *, ready):
     return world
 
 
-def kept_later_slot(root, *, ready):
+def kept_later_slot(root, *, ready, registered=False):
     """A project with one team seat, free. Task #157 is held until Task #601 is delivered, so a slot is kept for #601,
     which belongs to the later iteration S2 and can start. The board also holds an unstarted Task of the earlier
     iteration MVP1 that is ready to start, or is not."""
@@ -635,7 +635,26 @@ def kept_later_slot(root, *, ready):
         stage="owner-decision", active=None, slotEpoch=world.store.state["epoch"], scope_evidence="e" * 64, criteria=["It works."],
         ownerDecision=dict(ask=False, at=world.now - 3600, noticed=True, resume="qa", stage="qa", waitsOnTasks=[601],
                            reason="Task #601 blocks it and is delivered first"))
+    if registered:
+        # the blocker was started earlier and released: it waits for a free seat and asks for one by itself
+        world.more = []
+        world.store.state["boardOrder"] = dict(working="2026-12-01", at=world.now - 60)
+        world.store.state["tasks"]["601"] = dict(
+            stage="development", active=None, slotEpoch=world.store.state["epoch"], scope_evidence="e" * 64, criteria=["It works."],
+            slotWait=world.now - 600, iterationStart="2026-12-15")
     return world
+
+
+def asks_seat(world, issue):
+    """Why the process refuses this Task a team seat now, or None when it may take one."""
+    from kit.runtime.broker import CapacityFull
+    from kit.runtime.director import occupied_issues, require_slot
+    cap, live = world.capacity()
+    state = world.store.read()[1]
+    try:
+        require_slot(state, occupied_issues(state, live), cap, issue)
+    except CapacityFull as refused:
+        return str(refused)
 
 
 def stranded_turn():

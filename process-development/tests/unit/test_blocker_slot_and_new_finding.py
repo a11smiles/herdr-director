@@ -119,11 +119,11 @@ class KeptSlotTests(unittest.TestCase):
             result, said = select(root, [1, 2, 7])
             self.assertEqual((result["next"], result["issue"], asked), ("dispatch", 30, [40, 30]))
             self.assertEqual(store.state["slotLent"]["40"]["reason"], "correct-requirement (missing written acceptance criteria)")
-            self.assertIn("Slot kept for #40 lent to the next Task selected: #40 is not startable "
+            self.assertIn("Slot kept for #40 lent to #30: #40 is not startable "
                           "(correct-requirement (missing written acceptance criteria))", said)
             state = store.read()[1]
             # the other blocker is not in the queue at all, so it keeps no slot empty either
-            self.assertIn("Slot kept for #41 lent to the next Task selected: #41 is not startable (it is not in the selection queue)", said)
+            self.assertIn("Slot kept for #41 lent to #30: #41 is not startable (it is not in the selection queue)", said)
             self.assertEqual((kept_slots(state, {1, 2}), kept_slots(state, {1, 2}, lent=False)), ({}, {7: [40, 41]}))
             # a queued Task is told nothing about the blockers any more
             state["tasks"]["8"] = dict(stage="qa", active=None, slotEpoch=1, scope_evidence="e", slotWait=5)
