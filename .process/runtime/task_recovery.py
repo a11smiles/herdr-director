@@ -215,6 +215,10 @@ def recover_task(channel,area,owner,epoch,key,row,now,deadline,attempted,send=No
     task=live["tasks"].get(key)
     if not task or assignment(live,key,task)["source"]!=row["source"] or under_review(live,row["issue"]):
         return True
+    from .dispatch_wait import unseated
+    if unseated(live,row["issue"]):
+        # The process holds its dispatch and seats it again when the hold lifts: nobody is reminded of it.
+        return True
     if not attempted and row["next"] in {"dispatch","recover-development"}:
         if launch_pending(channel,area,owner,epoch,key,row):
             return True

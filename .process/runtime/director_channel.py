@@ -121,35 +121,46 @@ def recorded_stop(state,issue,stage):
         raise ReviewStopped("stage has a recorded stop")
 
 
-def dispatch_refusal(channel,state,issue,stage):
-    """Why the dispatch a lead would be told to send for this stage is refused now, or None.
+def dispatch_error(channel,state,issue,stage,*,strict=False):
+    """The refusal the dispatch a lead would be told to send for this stage faces now, or None.
 
     It is the check the dispatch itself faces, in the same order: the stage the request is bound to, a recorded
     stop, the configured target, then the broker's admission with the iteration, Requirement, resource, start,
     review-permit and budget gates. A registered Task's refinement is checked like every other stage. A channel
     without a broker admission (and a pull request adopted without a registered Task, whose dispatch is delegated
-    and not admitted here) is judged by the stage rule alone."""
+    and not admitted here) is judged by the stage rule alone. A gate that cannot be read says nothing and the stage
+    rule answers, unless `strict` asks for the error."""
     from .workflow import stage_refusal
+    def rule():
+        said=stage_refusal(state,issue,stage)
+        return Refused(said) if said else None
     task=state.get("tasks",{}).get(str(issue))
-    admission=getattr(getattr(channel,"broker",None),"dispatch_refusal",None)
+    admission=getattr(getattr(channel,"broker",None),"dispatch_error",None)
     if not task or task.get("active") or admission is None:
-        return stage_refusal(state,issue,stage)
+        return rule()
     try:
         if correction_for_head(state,issue,task):
             # A correction of a rejected head is a different operation from a stage dispatch: the stage rule judges it.
-            return stage_refusal(state,issue,stage)
-        bound=bound_stage(state,issue,task)
-        if bound!=stage:
-            return stage_refusal(state,issue,stage)
+            return rule()
+        if bound_stage(state,issue,task)!=stage:
+            return rule()
         recorded_stop(state,issue,stage)
         if stage not in channel.cfg.get("targets",{}):
-            return "task has no eligible worker stage"
+            return Refused("task has no eligible worker stage")
         return admission(state,issue,stage)
     except Refused as error:
-        return " ".join(str(error).split()) or type(error).__name__
+        return error
     except (KeyError,TypeError,ValueError,OSError,subprocess.SubprocessError):
+        if strict:
+            raise
         # A gate that could not be read says nothing: the step stays owed and the dispatch gives the answer.
-        return stage_refusal(state,issue,stage)
+        return rule()
+
+
+def dispatch_refusal(channel,state,issue,stage):
+    """Why the dispatch a lead would be told to send for this stage is refused now, in words, or None."""
+    error=dispatch_error(channel,state,issue,stage)
+    return error and (" ".join(str(error).split()) or type(error).__name__)
 
 
 def bind_dispatch(area, packet, state):
@@ -397,7 +408,13 @@ class DirectorChannel:
 
     def assign_team(self,issue,state):
         from .issue_team import assign
-        return assign(self,issue,state)
+        try:
+            return assign(self,issue,state)
+        except Refused as held:
+            # A gate that refuses the lead itself is a named wait: the Task takes no seat until it lifts.
+            from .dispatch_wait import note_refusal
+            note_refusal(self,issue,held,at="admission")
+            raise
 
     def dispatch_member(self,area,packet,state):
         issue=packet["issue"]

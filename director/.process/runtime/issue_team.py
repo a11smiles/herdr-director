@@ -152,7 +152,7 @@ def assign(channel,issue,state):
                "answers it: never continue on its recommended default. When waiting for a worker, finish this response and stay available "
                "for the broker's resume message. Never declare a result for a specialist.")
         from .seat_yield import brief_note
-        brief+=brief_note(live,issue)
+        brief+=brief_note(live,issue,cfg)
         from .question_hold import answers_for
         for text in answers_for(cfg,live,issue):
             brief+="\nBinding owner instruction: "+text

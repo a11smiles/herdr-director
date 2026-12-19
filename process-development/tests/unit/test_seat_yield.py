@@ -248,6 +248,69 @@ class ProcessWaitTests(unittest.TestCase):
             carry_history(receipt, previous, dict(next="measure"), {}, state, 7)
             self.assertEqual((receipt["seatYields"], receipt["slotWait"], receipt["slotYielded"]), (previous["seatYields"], 5, 5))
 
+    def test_the_same_state_twice_goes_to_the_governor_with_the_scope_its_drafts_asked_for(self):
+        import hashlib
+        import json
+        import os
+        import tempfile
+        from kit.runtime import stop_rulings
+        from kit.runtime.dispatch import uncounted
+        from kit.runtime.worker_receipts import unread_settle
+        root = tempfile.TemporaryDirectory()
+        self.addCleanup(root.cleanup)
+        cfg = dict(project="r", checkoutRoot=root.name)
+        state, lead = self.state, self.lead
+        task = state["tasks"]["7"]
+        task.update(scopeDecision="d1", scopeDecisions=dict(d1=dict(resources=dict(files=["infra/main.tf"]))))
+        turn = lambda name, lead: dict(id=name, issue=7, stage="refinement", status="launched", epoch=1, terminal="t2",
+                                       cause="after/x", architectRequest=dict(lead=lead, selfStage="refinement"))
+        first, second = "a" * 64, "b" * 64
+        state["actions"][first] = turn(first, "lead")
+        state["stages"]["7/refinement"] = [first]
+        self.assertEqual(seat_yield.give_up(state, lead, "your refinement assignment is ready. Its settle was refused", NOW, cfg=cfg), "yielded")
+        self.assertTrue(uncounted(state["actions"][first]), "a turn the process ended with the seat uses up no turn")
+        review = dict(id="c" * 64, issue=7, stage="conformance", status="launched", epoch=1, recheck=dict(head="h1"))
+        state["actions"][review["id"]] = review
+        seat_yield.end_turns(state, lead, NOW, ends=(review["id"],))
+        self.assertEqual(task["rechecks"], dict(conformance=dict(head="h1")), "a recheck the ended turn took is owed again")
+        task.pop("rechecks")
+        area = lambda key: Path(root.name) / (hashlib.sha256(b"r").hexdigest() + "-" + key)
+        (area(second) / "outbox").mkdir(parents=True)
+        (area(second) / "outbox/settle.json").write_text(json.dumps(dict(request=dict(assessment="e" * 64))))
+        (area(second) / "outbox" / ("e" * 64 + ".assessment")).write_text(json.dumps(dict(text="plan")))
+        state["actions"][second] = turn(second, "lead2")
+        self.assertTrue(unread_settle(area(second), state["actions"][second]), "handed in without an acknowledgment: never read")
+        self.assertFalse(unread_settle(area(second), dict(status="acknowledged")))
+        self.assertGreaterEqual(seat_yield.wrote_since(area(second)), int(os.path.getmtime(area(second) / "outbox/settle.json")))
+        self.assertEqual(seat_yield.wrote_since(area(first)), 0)
+        state["stages"]["7/refinement"].append(second)
+        state["actions"]["lead2"] = dict(lead, id="lead2", status="acknowledged")
+        state["issueTeams"]["7"] = "lead2"
+        task.pop("slotWait")
+        with patch("kit.runtime.plans.extract_scope", return_value=["infra/main.tf", "infra/modules/compute/outputs.tf"]):
+            done = seat_yield.give_up(state, state["actions"]["lead2"], "your refinement assignment is ready", NOW + 2000, cfg=cfg)
+        own = task["ownerDecision"]
+        self.assertEqual((done, task["stage"], own["scope"], own["stage"], own["resume"]),
+                         ("stopped", "owner-decision", ["infra/modules/compute/outputs.tf"], "refinement", "plan"))
+        self.assertIn("needs infra/modules/compute/outputs.tf beyond its recorded scope decision", own["reason"])
+        packet = stop_rulings.case(dict(project="r"), state, 7, task, own, words=lambda *a: "{}", load=lambda action: {})
+        self.assertEqual(packet["options"][0], stop_rulings.GRANT_SCOPE)
+        # The next own turn is briefed with the draft and the command, and the next lead is not sent to the ended turn.
+        task.update(stage="plan")
+        task["seatYields"][-1]["reason"] = seat_yield.reason("your refinement assignment bbbbbbbbbbbb is ready in this session: read x", 900)
+        grant = Path(root.name) / "grant"
+        grant.mkdir()
+        with patch("kit.runtime.plans.extract_scope", return_value=["infra/modules/compute/outputs.tf"]):
+            note = seat_yield.stage_note(cfg, state, dict(issue=7, stage="refinement"), grant)
+            told = seat_yield.brief_note(state, 7, cfg)
+        self.assertEqual((grant / "yielded-draft.md").read_text(), "plan")
+        self.assertIn("/run/process-grant/yielded-draft.md", note)
+        self.assertIn("process-director amend-plan-scope 7 --add infra/modules/compute/outputs.tf --reason", note)
+        self.assertIn("amend-plan-scope 7 --add infra/modules/compute/outputs.tf", told)
+        self.assertNotIn("bbbbbbbbbbbb", told)
+        self.assertIn("ended with its seat and is not yours", told)
+        self.assertEqual(seat_yield.stage_note(cfg, state, dict(issue=7, stage="completion"), grant), "")
+
     def test_a_lead_that_is_refused_its_seat_is_logged_once_until_the_answer_changes(self):
         import contextlib
         import io

@@ -23,8 +23,9 @@ def repair_owed(state,issue):
     published=(task or {}).get("publication") or {}
     if not task or not published.get("pr") or str(issue) in state.get("landedTasks",{}):
         return False
-    from .workflow import risk_recheck_owed
-    if task.get("stage") in ("publish-task-pr","verify-task-completion") or risk_recheck_owed(task,published.get("head")):
+    from .workflow import kept_recheck,risk_recheck_owed
+    if task.get("stage") in ("publish-task-pr","verify-task-completion") or risk_recheck_owed(
+            task,published.get("head"),kept_recheck(state,issue,task,"conformance")):
         return True
     from .task_publication import returned_gate
     return task.get("stage")=="complete" and bool(returned_gate(state,str(issue),task))

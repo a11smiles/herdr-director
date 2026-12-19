@@ -262,6 +262,8 @@ def release_absent_qa(cfg,store,receipt,pending,awaiting,clock):
         action=state["actions"][receipt]
         action.update(status="settled",disposition="interrupted",settledAt=int(clock()),
                       missingVerdict=dict(terminal=action["terminal"],absent=True,priorStatus=action["status"]))
+        from .workflow import restore_recheck
+        restore_recheck(state,action)
         try:
             store.append(tip,state)
         except Conflict:
@@ -393,6 +395,8 @@ class DeliveryWatch:
                 for key in pending:
                     self.step("Worker refill",lambda key=key:refill(self.director,mailbox(self.cfg,launch["id"]),key,owner,state["epoch"]))
             from .task_recovery import reconcile_task_actions
+            from .dispatch_wait import sweep as dispatch_waits
+            self.step("Dispatch holds",lambda:dispatch_waits(self.director))
             self.step("Task recovery",lambda:reconcile_task_actions(self.director))
             if self.session_timers() and state.get("repairQueue"):
                 from .review_repair import route_existing

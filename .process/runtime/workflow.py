@@ -140,13 +140,41 @@ def consume_metadata_correction(state,task,action,recheck):
 RECHECKED=("conformance","qa","completion")
 
 
+def taken_recheck(action):
+    """The recheck this turn took from its Task when it was reserved, or None."""
+    return (action or {}).get("recheck") or (action or {}).get("qaRecheckAuthorization") or (action or {}).get("riskRecheck")
+
+
+def kept_recheck(state,issue,task,stage):
+    """The recheck recorded for this stage, or None. A turn takes it from the Task at its reservation. When that
+    turn ended without a verdict (dispatch.review_receipts) nobody answered the recheck: it is still the stage's,
+    whoever ended the turn and whether or not it was written back."""
+    recorded=task.get("rechecks",{}).get(stage)
+    if recorded or stage not in RECHECKED:
+        return recorded
+    history=state["stages"].get(f"{issue}/{stage}",[])
+    last=state["actions"][history[-1]] if history else {}
+    if last.get("status")!="settled" or last["id"] in {key for key,_ in review_receipts(state,issue,stage)}:
+        return None
+    return taken_recheck(last)
+
+
+def restore_recheck(state,action):
+    """Write back to its Task the recheck a turn took and ended without a verdict on, so every reader of the Task
+    alone sees it owed again."""
+    task=state.get("tasks",{}).get(str(action.get("issue")))
+    taken=taken_recheck(action)
+    if task is not None and taken and action.get("stage") in RECHECKED:
+        task.setdefault("rechecks",{}).setdefault(action["stage"],taken)
+
+
 def owed_recheck(state,issue,task,stage):
     """The development turn whose delivered head this review stage still owes a verdict on, or None.
 
     A correction records the stages that judge its head again. A stage is also owed whenever its last turn approved an
     earlier head than the one now delivered: whatever moved the head since, that approval says nothing about it, so
     the stage is open for the new head. The lead's next step and the dispatch's admission both read this one rule."""
-    recorded=task.get("rechecks",{}).get(stage)
+    recorded=kept_recheck(state,issue,task,stage)
     if recorded or stage not in RECHECKED:
         return recorded
     history=state["stages"].get(f"{issue}/{stage}",[])
@@ -185,6 +213,7 @@ def authorize_stage(state,issue,stage,epoch):
     if stage=="completion" and task.get("metadataCorrection"):
         consume_metadata_correction(state,task,action,recheck)
     if recheck:
+        action["recheck"]=recheck
         if stage=="qa":
             action["qaRecheckAuthorization"]=recheck
         if stage=="conformance" and recheck==(task.get("riskRecheck") or {}).get("digest"):
@@ -194,10 +223,12 @@ def authorize_stage(state,issue,stage,epoch):
     return action
 
 
-def risk_recheck_owed(task,head):
-    """Whether this Task's conformance reviewer still owes the risk verdict the process asked for on `head`."""
+def risk_recheck_owed(task,head,recorded=None):
+    """Whether this Task's conformance reviewer still owes the risk verdict the process asked for on `head`.
+    `recorded` is the stage's recheck when the caller read it with kept_recheck."""
     asked=task.get("riskRecheck") or {}
-    return bool(asked.get("digest") and asked.get("head")==head and task.get("rechecks",{}).get("conformance")==asked["digest"])
+    return bool(asked.get("digest") and asked.get("head")==head
+                and (recorded or task.get("rechecks",{}).get("conformance"))==asked["digest"])
 
 
 def reviewed_head(state,issue,stage,task):
@@ -205,11 +236,11 @@ def reviewed_head(state,issue,stage,task):
     stage's verdict, or None. A head is judged once more when its developer disputed the finding, when a check it
     could not show is named, when the owner reopened the turn, and when the process asks for the risk verdict
     again."""
-    if stage not in ("conformance","qa") or not task.get("artifact") or (stage=="qa" and task.get("rechecks",{}).get("qa")):
+    if stage not in ("conformance","qa") or not task.get("artifact") or (stage=="qa" and kept_recheck(state,issue,task,"qa")):
         return None
     artifact=state["actions"][task["artifact"]]
     head=artifact["head"]
-    if stage=="conformance" and risk_recheck_owed(task,head):
+    if stage=="conformance" and risk_recheck_owed(task,head,kept_recheck(state,issue,task,"conformance")):
         return None
     plan=task.get("approvedPlan")
     proof=artifact.get("assessment") if artifact.get("proofAssignment") else None

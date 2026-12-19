@@ -40,8 +40,43 @@ def rows(record):
 
 def spent(record,stop):
     """Whether the bound on rulings for this stop (`stop/task/<receipt>/` or `stop/pr/<pr>-<head>/`) is reached."""
-    done=[row for row in rows(record) if str(row.get("case","")).startswith(stop)]
+    done=[row for row in rows(record) if str(row.get("case","")).startswith(stop) and not row.get("outage")]
     return len([row for row in done if row.get("choice") in (RESUME_TURNS,GRANT_SCOPE,DISMISS,PRODUCT)])>=RULINGS or len(done)>=CASES
+
+
+OUTAGE="governor invocation failed"
+
+
+def examined(state,issue):
+    """What a defect hold was judged on: the kit release that ran and the state of the Task. When either differs
+    later, the hold is looked at again: the repair it waits for can only arrive as one of the two."""
+    from .kit_refresh import manifest
+    from .seat_yield import mark
+    release=manifest(Path(__file__).resolve().parents[1])
+    return dict(kit=release[0] if release else None,mark=mark(state,issue))
+
+
+def entry_prefix(own):
+    """The case prefix of an existing pull request's stop: its head, or the name a re-examination gave it."""
+    return f"stop/pr/{own.get('asked') or str(own['pr'])+'-'+str(own['head'])}/"
+
+
+def reexamine(state,issue,record,now,*,entry=False):
+    """Open a defect hold again when the kit release or the Task's state changed since it was judged. The stop gets
+    a new name, so the Governor is asked afresh within the same bounds. Returns what changed, or None."""
+    own=record.get("ownerDecision") or {}
+    if own.get("governor")!=STOP or not own.get("defect") or (entry and (own.get("pr"),own.get("head"))!=(record.get("pr"),record.get("head"))):
+        return None
+    seen=examined(state,issue)
+    if own.get("examined")==seen:
+        return None
+    before=own.get("examined") or {}
+    what="the kit release changed" if before.get("kit")!=seen["kit"] else "the Task's state changed"
+    base=own.get("asked") or (f"{own['pr']}-{own['head']}" if entry else own["receipt"])
+    again=dict({key:value for key,value in own.items() if key not in ("defect","examined","reason")},
+               asked=hashlib.sha256(canonical([base,seen["kit"],seen["mark"]])).hexdigest(),reason=own.get("stopped") or own["reason"])
+    record["ownerDecision"]=entry_stop(state,issue,record,again,now) if entry else task_stop(state,issue,record,again,now)
+    return what
 
 
 def asks_owner(own):
@@ -58,8 +93,8 @@ def task_stop(state,issue,task,own,now):
     ruled=unmoved(state,issue,task,f"stop/task/{asked}/") or closed_case(task,f"stop/task/{asked}/")
     over=spent(task,f"stop/task/{asked}/") or bool(ruled)
     told={} if over or not own.get("noticed") else dict(noticed=True)
-    return dict(kept,receipt=receipt,asked=asked,stopped=own.get("stopped") or own["reason"],at=now,ask=False,governor=STOP,
-                **told,**stop_reason(own.get("stopped") or own["reason"],over,count,ruled))
+    return held(dict(kept,receipt=receipt,asked=asked,stopped=own.get("stopped") or own["reason"],at=now,ask=False,governor=STOP,
+                     **told,**stop_reason(own.get("stopped") or own["reason"],over,count,ruled)),state,issue)
 
 
 def ran(state,issue):
@@ -85,6 +120,11 @@ def closed_case(record,stop):
     return done[-1] if done and (done[-1].get("choice")==HOLD or done[-1].get("reason")==NO_TURNS) else None
 
 
+def held(found,state,issue):
+    """A stop that became a defect hold records what it was judged on."""
+    return dict(found,examined=examined(state,issue)) if found.get("defect") else found
+
+
 def stop_reason(stopped,defect,count,ruled=None):
     if ruled and ruled.get("choice")==HOLD:
         return dict(reason=f"{stopped}, and the Governor held it for process repair",defect=True)
@@ -99,12 +139,12 @@ def stop_reason(stopped,defect,count,ruled=None):
 
 def entry_stop(state,issue,entry,own,now):
     """The same for an existing pull request. A new `at` makes an Alert that asked about the park stale."""
-    kept={key:own[key] for key in ("pr","head","stage","rejection") if key in own}
+    kept={key:own[key] for key in ("pr","head","stage","rejection","asked") if key in own}
     stopped=own.get("stopped") or own["reason"]
-    ruled=unmoved(state,issue,entry,f"stop/pr/{own['pr']}-{own['head']}/") or closed_case(entry,f"stop/pr/{own['pr']}-{own['head']}/")
-    over=spent(entry,f"stop/pr/{own['pr']}-{own['head']}/") or bool(ruled)
+    ruled=unmoved(state,issue,entry,entry_prefix(own)) or closed_case(entry,entry_prefix(own))
+    over=spent(entry,entry_prefix(own)) or bool(ruled)
     told={} if over else {key:own[key] for key in ("noticed","quiet") if key in own}
-    return dict(kept,stopped=stopped,at=now,governor=STOP,**told,**stop_reason(stopped,over,len(rows(entry)),ruled))
+    return held(dict(kept,stopped=stopped,at=now,governor=STOP,**told,**stop_reason(stopped,over,len(rows(entry)),ruled)),state,issue)
 
 
 def review_loop(state,issue,task):
@@ -276,6 +316,9 @@ def ruling_row(packet,result,now):
         row.update(choice=HOLD,reason=" ".join(str(result.get("closure") or "the Governor held it").split()))
     else:
         row["reason"]=result.get("reason") or "the Governor returned no ruling"
+        if result.get("reason")==OUTAGE:
+            # The provider did not answer: that is no case, and the stop is asked again when it does.
+            row["outage"]=True
     return row
 
 
@@ -363,7 +406,7 @@ def apply_entry(cfg,store,epoch,issue,packet,result,now,*,debt=None):
         own=entry.get("ownerDecision") or {}
         if (own.get("governor")!=STOP or own.get("defect") or own.get("productQuestion") or str(issue) in state.get("tasks",{})
                 or (own.get("pr"),own.get("head"))!=(entry.get("pr"),entry.get("head"))
-                or packet["action"]!=f"stop/pr/{own['pr']}-{own['head']}/{len(rows(entry))}"):
+                or packet["action"]!=f"{entry_prefix(own)}{len(rows(entry))}"):
             return None
         row=dict(ruling_row(packet,result,now),ran=ran(state,issue))
         parent=(entry.get("row") or {}).get("parent")
@@ -434,6 +477,25 @@ def waits(record,clock):
     return bool(done) and not done[-1].get("choice") and clock()-done[-1]["at"]<RETRY
 
 
+def reopen(store,epoch,key,now,entry):
+    """Journal the re-examination of one defect hold and say it."""
+    for _ in range(8):
+        tip,state=store.read()
+        check_epoch(state,epoch)
+        record=state.get("migrationInventory" if entry else "tasks",{}).get(key)
+        what=record and reexamine(state,int(key),record,now,entry=entry)
+        if not what:
+            return False
+        try:
+            store.append(tip,state)
+        except Conflict:
+            continue
+        print(f"{'Existing Task' if entry else 'Task'} #{key} was held as a process defect and is examined again: {what}",
+              file=sys.stderr,flush=True)
+        return True
+    return False
+
+
 def decide(cfg,store,state,authority,evaluate,target,packet):
     from .governor import decide_case
     try:
@@ -456,6 +518,13 @@ def rule(cfg,store,authority,*,evaluate=None,clock=time.time,parent=None,binding
         return
     target=ruling_target(cfg)
     evaluate=evaluate or evaluator(cfg,authority,target)
+    for key,held_record,entry in ([(key,task,False) for key,task in state.get("tasks",{}).items() if task.get("stage")=="owner-decision"]+
+                                  [(key,item,True) for key,item in state.get("migrationInventory",{}).items()
+                                   if key not in state.get("tasks",{})]):
+        # A defect hold waits for a repair: it is looked at again once the kit or the Task's state has changed.
+        if key not in state.get("landedTasks",{}) and reexamine(state,int(key),dict(held_record),int(clock()),entry=entry):
+            reopen(store,state["epoch"],key,int(clock()),entry)
+    _,state=store.read()
     for key,task in state.get("tasks",{}).items():
         own=task.get("ownerDecision") or {}
         if (task.get("stage")!="owner-decision" or own.get("governor")!=STOP or own.get("defect") or own.get("productQuestion")

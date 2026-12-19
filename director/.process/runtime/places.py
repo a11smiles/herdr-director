@@ -108,11 +108,18 @@ def ready_place(state,issue,pr,head):
     return "none","Ready, and the %s train build neither took it nor recorded why it was left out"%clock,None
 
 
+def held_note(own):
+    """What a defect hold adds to its place: it holds no seat, and what makes the process look at it again."""
+    return ("; held as a process defect with no team seat, examined again when the kit release or the Task's state changes"
+            if own.get("defect") else "")
+
+
 def task_place(state,issue,*,cap=None,seated=None):
     """(place, detail, position) of one Task's open pull request, or ("none", why, None)."""
     from .director import teamed_issues
     from .owner_park import parked
     from .seat_yield import place_note,resting
+    from .dispatch_wait import place_note as held_note,unseated
     key=str(issue)
     seated=teamed_issues(state) if seated is None else seated
     task=state.get("tasks",{}).get(key)
@@ -126,10 +133,12 @@ def task_place(state,issue,*,cap=None,seated=None):
         own=task.get("ownerDecision") or {}
         if stage=="owner-decision" or (own and parked(task)):
             if own.get("governor") or own.get("process"):
-                return "parked","waits for the process, not the owner: "+str(own.get("reason")),None
+                return "parked","waits for the process, not the owner: "+str(own.get("reason"))+held_note(own),None
             return "parked","waits for the owner: "+str(own.get("reason") or own.get("question") or "an owner decision"),None
         if released and issue in waiting:
             return "queued","released and waits for a free team slot"+place_note(task),waiting.index(issue)+1
+        if unseated(state,issue):
+            return "held",held_note(task),None
         if resting(state,issue,time.time()):
             return "queued","waits its turn for a team slot"+place_note(task),None
         if stage in {"complete","done"}:
@@ -145,10 +154,12 @@ def task_place(state,issue,*,cap=None,seated=None):
         own=entry.get("ownerDecision") or {}
         if parked(entry):
             if own.get("governor"):
-                return "parked","waits for the process, not the owner: "+str(own.get("reason")),None
+                return "parked","waits for the process, not the owner: "+str(own.get("reason"))+held_note(own),None
             return "parked","waits for the owner: "+str(own.get("reason") or "an owner decision"),None
         if released and issue in waiting:
             return "queued","resumed and waits for a free team slot"+place_note(entry),waiting.index(issue)+1
+        if unseated(state,issue):
+            return "held",held_note(entry),None
         if resting(state,issue,time.time()):
             return "queued","waits its turn for a team slot"+place_note(entry),None
         if issue in seated:
@@ -231,19 +242,40 @@ def places(binding,state,rows,*,cap=None,now=None):
             place,detail,position="train member","rides train #%d"%riding[number],None
         if row.get("mergeable")=="CONFLICTING" and place!="train member":
             detail+="; conflicts with "+str(row.get("baseRefName"))
-        found.append(dict(pr=number,issue=issue,place=place,detail=detail,position=position,defect=place=="none"))
+        found.append(dict(pr=number,issue=issue,place=place,detail=detail,position=position,
+                          defect=place=="none" or (place=="held" and held_long(state,issue,now))))
+    shown={row["issue"] for row in found}
+    from .dispatch_wait import unseated
+    for key in sorted({*state.get("tasks",{}),*state.get("migrationInventory",{})},key=int):
+        # A Task whose dispatch is held before it has a pull request is said as well: a hold is never silent.
+        if int(key) not in shown and unseated(state,int(key)):
+            place,detail,position=task_place(state,int(key),cap=cap,seated=seated)
+            if place=="held":
+                found.append(dict(pr=None,issue=int(key),place=place,detail=detail,position=position,
+                                  defect=held_long(state,int(key),now)))
     return found
+
+
+def held_long(state,issue,now=None):
+    """Whether this issue's dispatch has been held for an hour: that is said as a defect."""
+    import time
+    from .dispatch_wait import overdue,record_of
+    return overdue(record_of(state,issue),time.time() if now is None else now)
 
 
 def line(row):
     """The log line for one pull request's place."""
-    name="PR #%d"%row["pr"]+(" (Task #%d)"%row["issue"] if row["issue"] is not None else "")
+    name=("PR #%d"%row["pr"]+(" (Task #%d)"%row["issue"] if row["issue"] is not None else "")
+          if row["pr"] is not None else "Task #%d"%row["issue"])
+    if row["defect"] and row["place"]=="held":
+        return "Place defect: %s has been held for over an hour: %s"%(name,row["detail"])
     if row["defect"] and row["place"]=="train":
         return "Place defect: %s is a train not promoted: %s"%(name,row["detail"])
     if row["defect"]:
         return "Place defect: %s has no place: %s"%(name,row["detail"])
     if row["place"]=="queued":
-        return "Existing %s waits: %s, position %d"%(name,row["detail"],row["position"])
+        # A Task that rests after yielding its seat is not in the queue yet: it has no position.
+        return "Existing %s waits: %s"%(name,row["detail"])+(", position %d"%row["position"] if row["position"] is not None else "")
     return "Place: %s %s: %s"%(name,row["place"],row["detail"])
 
 
@@ -251,14 +283,17 @@ def changed(rows,said):
     """The lines to say now: one for each pull request whose place or reason changed, and one for each that left.
     A queue position that moves alone is not said again. `said` is updated."""
     lines=[]
+    def key(row):
+        # A held Task with no pull request is kept under its own number, apart from every pull request.
+        return row["pr"] if row["pr"] is not None else -row["issue"]
     for row in rows:
-        mark=(row["place"],row["detail"])
-        if said.get(row["pr"])!=mark:
-            said[row["pr"]]=mark
+        mark=(row["place"],row["detail"],bool(row["defect"]))
+        if said.get(key(row))!=mark:
+            said[key(row)]=mark
             lines.append(line(row))
-    for number in sorted(set(said)-{row["pr"] for row in rows}):
+    for number in sorted(set(said)-{key(row) for row in rows}):
         del said[number]
-        lines.append("Place: PR #%d is no longer open"%number)
+        lines.append("Place: PR #%d is no longer open"%number if number>0 else "Place: Task #%d is no longer held"%-number)
     return lines
 
 
@@ -308,7 +343,7 @@ def report(cfg,store,capacity=None,*,read=None):
     lasting=defects.open_defects(cfg)
     return dict(project=binding["slug"],epoch=state.get("epoch"),cap=cap,places=rows,
                 lines=[*(line(row) for row in rows),*(defects.line(row) for row in lasting)],
-                defects=[row["pr"] for row in rows if row["defect"]],processDefects=lasting)
+                defects=[row["pr"] if row["pr"] is not None else "task #%d"%row["issue"] for row in rows if row["defect"]],processDefects=lasting)
 
 
 class PlaceAudit(OwnerStops):

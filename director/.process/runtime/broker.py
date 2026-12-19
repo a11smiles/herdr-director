@@ -246,7 +246,7 @@ def kept_gate(kept,name,gate,clock,*,fresh):
                 found=(clock()+GATE_KEPT,error,None)
             kept[key]=found
         if found[1] is not None:
-            raise type(found[1])(*found[1].args)
+            raise found[1].with_traceback(None)
         return copy.deepcopy(found[2])
     return ask
 
@@ -393,6 +393,13 @@ class Broker:
         pass asks it several times for the same Task: an answer for an unchanged Task is reused for twenty seconds."""
         task=state.get("tasks",{}).get(str(issue),{})
         mark=hashlib.sha256(json.dumps([task,state["stages"].get(f"{issue}/{stage}",[])],sort_keys=True,default=str).encode()).hexdigest()
+        error=self.dispatch_error(state,issue,stage)
+        return error and (" ".join(str(error).split()) or type(error).__name__)
+
+    def dispatch_error(self,state,issue,stage):
+        """The refusal itself, so a caller can tell a hold from a refusal that is none."""
+        task=state.get("tasks",{}).get(str(issue),{})
+        mark=hashlib.sha256(json.dumps([task,state["stages"].get(f"{issue}/{stage}",[])],sort_keys=True,default=str).encode()).hexdigest()
         found=self.gates.get(("answer",issue,stage))
         if found and found[1]==mark and self.clock()<found[0]:
             return found[2]
@@ -409,7 +416,7 @@ class Broker:
                            check_iteration=self.gate("iteration",fresh=False),
                            check_interrupted=self.check_interrupted,premise_config=self.premise_config)
         except Refused as error:
-            return " ".join(str(error).split()) or type(error).__name__
+            return error
         return None
 
     def _dispatch(self, request):
