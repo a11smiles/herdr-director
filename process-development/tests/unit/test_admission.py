@@ -184,11 +184,11 @@ Free text is not a path.
             with self.assertRaises(FilesHeld) as held:
                 check_files(binding, state, 8, ["c.ts"])
             self.assertIn("is next for task #9, which has waited for it longer", str(held.exception))
-            # and it takes the next free seat by the time it began to wait for the files, ahead of later waiters
-            from kit.runtime.director import seat_wait_since
+            # its place for a seat counts from when it gave the seat up: the time it sat is no wait for a seat
+            from kit.runtime.director import slot_rows
             state["tasks"]["40"] = dict(stage="development", slotWait=30)
             state["tasks"]["41"] = dict(stage="development", slotWait=5)
-            self.assertEqual([seat_wait_since(state, key, state["tasks"][key]) for key in ("41", "9", "40")], [5, 10, 30])
+            self.assertEqual([issue for _, issue in sorted(slot_rows(state))], [41, 40, 9])
             # once it is seated again or moved on, the kept place ends
             state["tasks"]["9"].update(slotWait=None)
             self.assertEqual(check_files(binding, state, 8, ["c.ts"]), (["c.ts"], []))

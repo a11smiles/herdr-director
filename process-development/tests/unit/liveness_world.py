@@ -602,6 +602,36 @@ def two_waiters():
                                        reason="write scope is next for task #361, which has waited for it longer")})
 
 
+def stranded_turn():
+    """Task #341 as recorded on 19 December: it gave up its seat after 15 idle minutes with its developer's refused
+    handoff still out, and the developer's container ended afterwards. Four other Tasks are seated and Task #7 has
+    waited for a seat longer than #341."""
+    key = lambda letter: letter * 64
+    lead = lambda letter, issue: dict(id=key(letter), issue=issue, stage="issue-team", epoch=1, status="acknowledged",
+                                      terminal="t" + letter, reservedAt=5000, acknowledgedAt=5000)
+    actions = {key(letter): lead(letter, issue) for letter, issue in (("a", 1), ("b", 2), ("c", 3), ("d", 4))}
+    actions[key("e")] = dict(lead("e", 341), status="settled", disposition="interrupted", settledAt=4000, reservedAt=1000,
+                             acknowledgedAt=1000, seatYield=dict(step="s", at=4000))
+    actions[key("f")] = dict(id=key("f"), issue=341, stage="development", epoch=1, status="acknowledged", terminal="t56h",
+                             ordinal=1, reservedAt=2000, acknowledgedAt=2100, receiptRefusal=dict(
+                                 count=3, reason="a correction that needs files outside the plan is a plan scope decision"))
+    task = lambda stage, **more: dict(dict(stage=stage, active=None, slotEpoch=1, scope_evidence="e", criteria=["It works."]), **more)
+    return dict(project="o/r", epoch=1, owner=dict(machine="m", terminal="t0"), stages={"341/development": [key("f")]},
+                landedTasks={}, actions=actions, migrationInventory={},
+                issueTeams={"1": key("a"), "2": key("b"), "3": key("c"), "4": key("d"), "341": key("e")},
+                tasks={"1": task("development"), "2": task("development"), "3": task("development"), "4": task("development"),
+                       "7": task("development", slotWait=3000),
+                       "341": task("development", active=key("f"), slotWait=4000, slotYielded=4000,
+                                   seatYields=[dict(kind="owed", at=4000, mark="m", step="s", lead=key("e"))])})
+
+
+def seated(world):
+    """(cap, the issues that hold a seat) as the process counts them."""
+    from kit.runtime.director import occupied_issues
+    cap, live = world.capacity()
+    return cap, occupied_issues(world.store.state, live)
+
+
 def place_of(state, issue):
     from kit.runtime import places
     return places.task_place(state, issue)

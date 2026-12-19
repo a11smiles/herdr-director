@@ -375,8 +375,10 @@ class DirectorChannel:
         future,self.boot_future=self.boot_future,None
         completed=future.result()
         action=(completed or {}).get("action") or {}
-        self.say_no_selection(self.full_seats(self.store.read()[1]) if action.get("next")=="observe-capacity"
-                              else unselected(action))
+        # A turn that is out stops no selection by itself: it is named only when no team seat is free, and then the
+        # seats are what is said.
+        self.say_no_selection(self.full_seats(self.store.read()[1])
+                              if action.get("next") in ("observe-capacity","reconcile-existing-action") else unselected(action))
         if completed and launched_issue(completed.get("action",{})):
             self.boot_check_at=0
 

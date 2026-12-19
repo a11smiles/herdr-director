@@ -44,22 +44,15 @@ def task_of(state,row):
 
 
 def waiting_routes(state):
-    """The existing pull requests the repair queue holds that no team has taken yet, in queue order. One that waits
-    for its owner is parked, not queued."""
-    from .owner_park import parked
-    queue=state.get("repairQueue") or {}
-    return [route for route in queue.get("routes",[])
-            if route.get("next")=="verify-existing-pr" and route.get("pulls") and not (route.get("selection") or {}).get("receipt")
-            and str(route["issue"]) not in state.get("tasks",{}) and str(route["issue"]) not in state.get("landedTasks",{})
-            and not parked(state.get("migrationInventory",{}).get(str(route["issue"])))]
+    """The existing pull requests the repair queue holds that no team has taken yet (director.waiting_routes)."""
+    from .director import waiting_routes as routes
+    return routes(state)
 
 
 def line_up(state):
-    """The Tasks that wait for a team, in the order they are taken: those released to the next free slot, then the
-    existing pull requests of the repair queue."""
-    from .director import slot_queue
-    first=slot_queue(state)
-    return first+[route["issue"] for route in waiting_routes(state) if route["issue"] not in first]
+    """The Tasks that wait for a team, in the order they are taken (director.seat_line)."""
+    from .director import seat_line
+    return seat_line(state)
 
 
 def queue_reason(state,route,cap=None,seated=()):

@@ -312,6 +312,8 @@ def selection_queue(binding,today,*,streams=(),active=(),read=query,include_item
                 **({"earlier":earlier} if earlier else {}),
                 **({"titles":titles} if (titles:={item["id"]:item["title"] for item in
                                                   [*config["iterations"],*config["completedIterations"]] if item.get("title")}) else {}),
+                **({"starts":starts} if include_items and (starts:={item["id"]:item["startDate"] for item in
+                                                  [*config["iterations"],*config["completedIterations"]] if item.get("id")}) else {}),
                 **({"existing":existing,"finished":finished,"others":others} if include_items else {}))
 
 

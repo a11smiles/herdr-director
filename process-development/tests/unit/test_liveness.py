@@ -168,6 +168,26 @@ class OwnerVerification(unittest.TestCase):
         self.assertEqual((state["tasks"]["434"]["stage"], state["tasks"]["434"]["approvedPlan"]), ("owner-decision", "p" * 64))
 
 
+class LeftBehindTurn(unittest.TestCase):
+    def test_a_yielded_task_with_a_turn_out_and_no_worker_holds_no_seat_and_the_next_in_the_queue_is_seated(self):
+        import tempfile
+        from liveness_world import World, seated, stranded_turn
+        with tempfile.TemporaryDirectory() as root:
+            world = World(stranded_turn(), root)
+            world.closed.add("t56h")        # the developer's container and terminal are gone
+            with world.installed():
+                # four leads sit and the fifth seat is free: the turn nobody works is not counted as one
+                self.assertEqual(seated(world), (5, {1, 2, 3, 4}))
+                failed = world.step(60)
+                _, state = world.store.read()
+                after = seated(world)
+        self.assertEqual(failed, [])
+        # within the pass the Task that waited longest has the seat, and #341 is next for one
+        lead = state["actions"][state["issueTeams"]["7"]]
+        self.assertEqual((lead["status"], "slotWait" in state["tasks"]["7"], after), ("acknowledged", False, (5, {1, 2, 3, 4, 7})))
+        self.assertEqual(state["issueTeams"]["341"], "e" * 64)
+
+
 class FileQueue(unittest.TestCase):
     def test_two_queued_dispatches_never_wait_on_each_other(self):
         import tempfile

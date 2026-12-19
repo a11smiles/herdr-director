@@ -220,11 +220,20 @@ def delivery_fields(cutoff,receipt,pull,task,issue):
                                **({"mergeable":delivery["mergeable"]} if delivery.get("mergeable") else {}))
 
 
+def iteration_start(queue,row):
+    """What a record keeps of its iteration: the day it starts, which orders the Tasks that wait for a seat
+    (director.wait_order). Nothing when the board's iterations were not read; a Task in no iteration comes last."""
+    starts=(queue or {}).get("starts")
+    if not starts:
+        return {}
+    return dict(iterationStart=starts.get((row or {}).get("iteration")) or "9999-12-31")
+
+
 def inventory_receipt(ctx,row,task,criteria,inventory,report):
     """The migration receipt for one observed Task, and its open PR when it resumes one."""
     issue=row["issue"]
     receipt=dict(row=row,next=inventory["next"],evidence=report,observedAt=int(ctx.clock()),
-                 criteriaDigest=hashlib.sha256(canonical(criteria)).hexdigest())
+                 criteriaDigest=hashlib.sha256(canonical(criteria)).hexdigest(),**iteration_start(ctx.queue,row))
     pull=None
     if inventory["next"]=="resume-existing-pr":
         pull=next(p for p in inventory["pulls"] if p["state"]=="OPEN")
@@ -246,6 +255,10 @@ def carry_history(receipt,previous,inventory,pull,state,issue):
                                  for stage in previous["minimumSpent"].keys() | measured.keys()}
     if "registration" in previous:
         receipt["registration"]=previous["registration"]
+    # Since when the pull request is known here: where it stands among the Tasks that wait for a seat.
+    first=previous.get("firstObservedAt") or previous.get("observedAt") or receipt.get("observedAt")
+    if first:
+        receipt["firstObservedAt"]=first
     if previous.get("securityFindings"):
         receipt["securityFindings"]=previous["securityFindings"]
     if previous.get("securityReview") and previous["securityReview"].get("head")==receipt.get("head"):
@@ -264,6 +277,10 @@ def carry_history(receipt,previous,inventory,pull,state,issue):
     if previous.get("slotYielded") and previous.get("slotWait")==previous["slotYielded"] and "slotWait" not in receipt:
         # A seat that yielded stays yielded when the pull request is measured again.
         receipt.update(slotWait=previous["slotWait"],slotYielded=previous["slotYielded"])
+    elif previous.get("slotWait") and "slotWait" not in receipt and inventory["next"]=="resume-existing-pr":
+        # So does the place of one that was resumed and waits for a free team slot: a measurement between its
+        # selection and its seat must not send it behind every Task that gave up a seat later.
+        receipt.update(slotWait=previous["slotWait"],**({"slotResumed":True} if previous.get("slotResumed") else {}))
     if previous.get("governorBinding") and previous["governorBinding"].get("head")==receipt.get("head"):
         receipt["governorBinding"]=previous["governorBinding"]
     if previous.get("ownerDecision"):
@@ -458,6 +475,7 @@ def register_once(ctx,issue,candidates):
             entry["declaredFiles"]=paths
         if origin:
             entry["registrationOrigin"]=str(uuid.uuid5(uuid.NAMESPACE_URL,f"{origin}/{number}")) if registered else origin
+        entry.update(iteration_start(ctx.queue,selected))
         if capacity:
             entry["slotEpoch"]=epoch
             entry["startGroup"]=origin
