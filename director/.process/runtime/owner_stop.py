@@ -356,6 +356,8 @@ class OwnerStops:
         review_wait(self.store,self.store.read()[1],self.enabled)
         from .refused_handoff import sweep as refused_handoffs
         refused_handoffs(self.cfg,self.store,self.store.read()[1],self.enabled)
+        from .referral import reopen as scope_referrals
+        scope_referrals(self.cfg,self.store,self.store.read()[1],self.enabled)
         from .scope_amendment import sweep as scope_drafts
         scope_drafts(self.cfg,self.store,self.store.read()[1],self.enabled)
 

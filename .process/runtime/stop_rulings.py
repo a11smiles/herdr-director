@@ -257,6 +257,14 @@ def case(cfg,state,issue,record,own,*,entry=False,words=worker_words,load=None,t
                             "are added to the plan scope decision and the Task resumes; closure states why the criteria "
                             "need them.")
     if entry:
+        from . import referral
+        asked=referral.scope_referral(cfg,state,issue,record)
+        if asked:
+            # A referral that names files outside the repair scope is a scope decision: no turn can correct it there.
+            options=[GRANT_SCOPE,DISMISS,PRODUCT,HOLD]
+            facts["scopeRequest"]=dict(files=asked["files"],finding=asked["finding"],reason=asked["reason"])
+            facts["question"]+=referral.question(asked)
+    if entry:
         facts["pullRequest"]=dict(number=own["pr"],head=own["head"],
                                   openComments=[{key:row.get(key) for key in ("path","line","author")}
                                                 for row in state.get("reviewThreads",{}).get(str(own["pr"]),{}).get("threads",[])])
@@ -366,6 +374,9 @@ def apply_entry(cfg,store,epoch,issue,packet,result,now,*,debt=None):
                 or packet["action"]!=f"stop/pr/{own['pr']}-{own['head']}/{len(rows(entry))}"):
             return None
         row=dict(ruling_row(packet,result,now),ran=ran(state,issue))
+        if GRANT_SCOPE in packet["options"]:
+            # This head had its scope case: a hold after it is not reopened as one again.
+            row["scopeCase"]=own["head"]
         parent=(entry.get("row") or {}).get("parent")
         if row.get("choice")==PRODUCT and type(parent) is not int:
             row=dict(stage=STOP,case=packet["action"],at=now,reason="the Task has no recorded parent to file the product Question under")
@@ -377,7 +388,14 @@ def apply_entry(cfg,store,epoch,issue,packet,result,now,*,debt=None):
             digest=save_bytes(Path(cfg["witness"]).with_suffix(".incidental-evidence"),canonical(debt))
             row["debt"]=hashlib.sha256(canonical([issue,digest])).hexdigest()
             findings.setdefault(row["debt"],dict(issue=issue,source=SOURCE+row["case"],status="awaiting-architect",digest=digest))
-        if row.get("choice") in (RESUME_TURNS,DISMISS):
+        if row.get("choice")==GRANT_SCOPE:
+            from . import referral
+            try:
+                referral.grant(entry,json.loads(packet["evidence"])["scopeRequest"]["files"],row["case"],now)
+            except (Refused,KeyError,ValueError) as error:
+                row=dict(stage=STOP,case=packet["action"],at=now,scopeCase=own["head"],reason=f"the scope could not be granted: {error}")
+                entry["governorRulings"][-1]=row
+        if row.get("choice") in (RESUME_TURNS,DISMISS,GRANT_SCOPE):
             release_entry(state,issue,entry,row,now)
         elif row.get("choice")==PRODUCT:
             own.update(productQuestion=question_row(cfg,state,issue,parent,row,own["stopped"]),
@@ -500,7 +518,11 @@ def rule(cfg,store,authority,*,evaluate=None,clock=time.time,parent=None,binding
             if result["route"]=="await-evidence":
                 continue
             debt=None
-            if result.get("route")=="implement" and result.get("choice")==DISMISS:
+            scope=json.loads(packet["evidence"]).get("scopeRequest")
+            if result.get("route")=="implement" and result.get("choice")==DISMISS and scope:
+                from . import referral
+                debt=referral.debt_report(issue,own["pr"],scope," ".join(result["closure"].split()))
+            elif result.get("route")=="implement" and result.get("choice")==DISMISS:
                 comment=json.loads(packet["evidence"])["referredComment"]
                 found=thread(cfg,state,issue,entry)
                 if found and close(bound,own["pr"],own["head"],found[1]["thread"]," ".join(result["closure"].split())):
