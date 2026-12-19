@@ -211,6 +211,16 @@ def settle_gates(cfg, store, snapshot, enabled, *, write=None, out=None):
     return changed
 
 
+def release_repairs(cfg, store, snapshot, enabled, *, write=None, clock=time.time, out=None):
+    """What this release takes back of what an earlier one recorded: a stop for a scope that names no file, a scope
+    amendment that names none, a gate correction bound to no head of the Task. None of it is a decision of anybody,
+    so it runs before a held Task is examined again and before the Governor is asked about its stop: a stop whose
+    cause the release removes is never ruled on."""
+    changed = lift_no_file_stops(cfg, store, snapshot, enabled, write=write, out=out)
+    changed = withdraw_void(cfg, store, snapshot if not changed else store.read()[1], enabled, write=write, clock=clock, out=out) or changed
+    return settle_gates(cfg, store, snapshot if not changed else store.read()[1], enabled, write=write, out=out) or changed
+
+
 def withdraw_void(cfg, store, snapshot, enabled, *, write=None, clock=time.time, out=None):
     """Withdraw every recorded scope amendment that names no file (an earlier release let a lead add the description
     of a pull request to a plan). One journal write for each Task."""
@@ -990,9 +1000,7 @@ def sweep(cfg, store, snapshot, enabled, *, write=None, clock=time.time, observe
                     f"row referred the unchanged head {str(found[0].get('inputHead'))[:12]} for {', '.join(named)} and each "
                     f"was reviewed again; the {len(found[2])} turn(s) after the first and their reviews are not counted, and "
                     "no further turn or review is given until the scope is decided")
-    changed = lift_no_file_stops(cfg, store, snapshot if not changed else store.read()[1], enabled, write=write, out=out) or changed
-    changed = withdraw_void(cfg, store, snapshot if not changed else store.read()[1], enabled, write=write, clock=clock, out=out) or changed
-    changed = settle_gates(cfg, store, snapshot if not changed else store.read()[1], enabled, write=write, out=out) or changed
+    changed = release_repairs(cfg, store, snapshot if not changed else store.read()[1], enabled, write=write, clock=clock, out=out) or changed
     if changed:
         snapshot = store.read()[1]
     for key, task in snapshot.get("tasks", {}).items():

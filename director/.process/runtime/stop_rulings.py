@@ -798,6 +798,15 @@ def rule(cfg,store,authority,*,evaluate=None,clock=time.time,parent=None,binding
     evaluate=evaluate or evaluator(cfg,authority,target)
     from .operational import stored_declaration
     declares=stored_declaration(cfg)
+    try:
+        # First what the release itself takes back (a scope amendment that names no file, a gate correction bound to
+        # no head): a hold it ends is not examined again and costs no Governor turn. A hold never keeps it waiting.
+        from .scope_amendment import release_repairs
+        if release_repairs(cfg,store,state,lambda:True,clock=clock):
+            _,state=store.read()
+    except Exception as error:
+        print("Release repair pending",type(error).__name__," ".join(str(error).split())[:300],file=sys.stderr,flush=True)
+        _,state=store.read()
     for key,held_record,entry in ([(key,task,False) for key,task in state.get("tasks",{}).items() if task.get("stage")=="owner-decision"]+
                                   [(key,item,True) for key,item in state.get("migrationInventory",{}).items()
                                    if key not in state.get("tasks",{})]):

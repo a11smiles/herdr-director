@@ -1863,6 +1863,48 @@ class DescriptionLineTheDeliveryCheckFaulted(unittest.TestCase):
         store.state["tasks"]["340"]["scopeAmendments"][0]["files"] = [files[0]]
         self.assertFalse(sweep())
 
+    def test_a_void_amendment_is_withdrawn_before_its_defect_hold_is_examined_again_or_put_to_the_governor(self):
+        """13:06Z: the release that withdraws the amendment was installed, and the ruling service ran first. It saw a
+        defect hold under a changed kit, opened it again and spent a Governor turn on a stop the release itself ends:
+        "hold-for-process-repair ... the process still refuses the development dispatch it named itself"."""
+        from unittest.mock import Mock
+        from kit.runtime import stop_rulings
+        name, plan, successor, decided, built = self.SAID["files"][0], "4" * 64, "a" * 64, "5" * 64, "b" * 64
+        files = ["apps/web/lib/useSave.ts", "packages/domain/src/formSave.ts"]
+        scope = dict(files=sorted([name, *files]), sql=False, heavy=False)
+        reason = ("the process named dispatching development as the lead's step and refused that dispatch (delivery gate correction "
+                  "belongs to another task head); no step is left to the team, which is a defect in the process, and the Governor held it for process repair")
+        store = MemoryStore()
+        store.state.update(project="r", epoch=1, owner=dict(machine="m", terminal="d"), landedTasks={}, stages={},
+                           actions={built: dict(id=built, issue=340, stage="development", status="settled", plan=plan, head=self.HEAD, disposition="approved")},
+                           tasks={"340": dict(
+                               stage="owner-decision", active=None, approvedPlan=successor, candidatePlan=successor, artifact=built,
+                               criteria=["It saves."], correction=None, gateCorrection=dict(digest="d" * 64, head=self.HEAD),
+                               publication=dict(pr=656, head=self.HEAD, merged=False), resources=dict(scope), resolved=[],
+                               started=dict(branch="issue-340-form-save-hook", head=self.HEAD, plan=successor, receipt="7" * 64, status="In progress"),
+                               launchAdmission=dict(requiresStart=True, writeFiles=list(scope["files"])),
+                               scopeDecision=decided, scopeDecisions={decided: dict(approved=plan, criteria=["It saves."], reason="r", source="lead", resources=dict(scope))},
+                               scopeAmendments=[dict(at=5, decision=decided, files=[name], handoff="8" * 64, head=None, lead="1" * 64,
+                                                     kept=dict(started=dict(branch="issue-340-form-save-hook", plan=plan)))],
+                               ownerDecision=dict(ask=False, asked="c" * 64, at=6, defect=True, examined=dict(kit="an earlier release", mark="0" * 16),
+                                                  governor="stop", reason=reason, receipt="e" * 64, resume="development", stage="development", stopped=reason))})
+        held = deepcopy(store.state["tasks"]["340"])
+        evaluate, lines = Mock(side_effect=AssertionError("no Governor turn is spent on a stop the release ends")), io.StringIO()
+        with contextlib.redirect_stderr(lines):
+            stop_rulings.rule(dict(machine="m", witness="/nonexistent/w"), store, Mock(), evaluate=evaluate, clock=lambda: 900)
+        live = store.state["tasks"]["340"]
+        self.assertEqual((live["stage"], live["approvedPlan"], live["started"]["plan"], "ownerDecision" in live, live.get("gateCorrection"),
+                          live["launchAdmission"]["writeFiles"], live["resources"]["files"], bool(live["scopeAmendments"][0]["void"])),
+                         ("verify-task-completion", plan, plan, False, None, files, files, True))
+        self.assertIn("Task #340 scope decision 555555555555 withdrawn", lines.getvalue())
+        self.assertNotIn("examined again", lines.getvalue())
+        evaluate.assert_not_called()
+        # without the release's repair the same hold is what the installed pass made of it: opened again under the new kit
+        store.state["tasks"]["340"] = dict(held, scopeAmendments=[dict(held["scopeAmendments"][0], files=[files[0]])])
+        with contextlib.redirect_stderr(lines):
+            stop_rulings.rule(dict(machine="m", witness="/nonexistent/w"), store, Mock(), evaluate=Mock(return_value=dict(route="await-evidence")), clock=lambda: 900)
+        self.assertIn("Task #340 was held as a process defect and is examined again: the kit release changed", lines.getvalue())
+
     def test_a_gate_correction_left_by_a_succeeded_plan_never_refuses_the_dispatch_the_process_names(self):
         """A scope decision clears the Task's correction and leaves its gate finding. The development dispatch after
         the successor was approved was refused: "delivery gate correction belongs to another task head"."""
