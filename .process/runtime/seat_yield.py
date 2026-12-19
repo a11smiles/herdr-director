@@ -146,6 +146,21 @@ def file_wait(state, lead):
                          f"{' '.join(str(wait.get('reason') or '').split())[:200]}; the release of those files ends the wait")
 
 
+def gates_measured(state, issue):
+    """Why a registered Task whose published head the process is measuring needs no team, or None. Its failed
+    delivery gates each have an owner outside the team's seat (gate_findings.OWNERS): the process returns the Task to
+    a stage with the finding, or decides the gate, and the Task is seated again when a stage needs a worker."""
+    task = state.get("tasks", {}).get(str(issue)) or {}
+    check, published = task.get("completionCheck") or {}, task.get("publication") or {}
+    if (task.get("stage") != "verify-task-completion" or task.get("active") or not published.get("pr")
+            or check.get("head") != published.get("head") or check.get("next") not in ("resolve-task-gates", "await-task-checks")):
+        return None
+    what = ("fails " + ", ".join(check.get("failed") or []) if check.get("next") == "resolve-task-gates"
+            else "waits for its hosted checks")
+    return (f"PR #{published['pr']} is published on {str(published.get('head'))[:12]} and its completion {what}: the "
+            "process owns that, which needs no team")
+
+
 def process_wait(channel, state, lead):
     """Why nobody owes this seat a step although no worker is at a turn, as dict(step, kind, bound, ends), or None
     while the wait has a bound of its own.
@@ -192,7 +207,7 @@ def process_wait(channel, state, lead):
                             step=f"its {stage} dispatch waits for files another Task is editing: {refused[:200]}; the "
                                  "release of those files ends the wait")
             return refused and dict(kind="owed", bound=IDLE_AFTER, ends=[], step=f"dispatching {stage} is refused: {refused}")
-        done = needs_no_team(state, issue)
+        done = needs_no_team(state, issue) or gates_measured(state, issue)
         if done:
             return dict(kind="process", bound=FINISHED_AFTER, ends=[], step=done)
         error = " ".join(str(record_of(state, issue).get("publicationError") or "").split())[:200]
