@@ -514,10 +514,22 @@ def repair_train(binding,pr,head,*,run=subprocess.run,log=announce,fence=lambda:
         nameless=[]
     body=hosted_body(binding,pr,read)
     found=re.search(r"<!-- train-metadata:[ \t]*\r?\n(.*?)\r?\n[ \t]*-->",body,re.DOTALL)
+    # The promotion publishes the principal review's results into the members' rows; the members' own figures do
+    # not contain them. They are no difference, and a rewrite from the members would take the review out again.
+    reviewed=False
     try:
-        current=found is not None and json.loads(found.group(1))==json.loads(wanted.stdout)
+        recorded=json.loads(found.group(1)) if found else None
+        rows=recorded.get("prs") if isinstance(recorded,dict) else None
+        if isinstance(rows,list) and all(isinstance(row,dict) for row in rows):
+            reviewed=any("security" in row for row in rows)
+            recorded=dict(recorded,prs=[{key:value for key,value in row.items() if key!="security"} for row in rows])
+        current=found is not None and recorded==json.loads(wanted.stdout)
     except ValueError:
         current=False
+    if reviewed and not current:
+        log("PR #%d metadata invalid: its train block differs from its members and carries the principal review's "
+            "results; the promotion rewrites it with them, so it is left as it is"%pr)
+        return "invalid"
     unknown="PR #%d metadata invalid: agent %s has an unknown role, harness or model in its commit notes"
     if current:
         if nameless:

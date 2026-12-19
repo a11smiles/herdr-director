@@ -318,6 +318,20 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(assessment.repair_train(binding, 5, HEAD, run=run, log=lines.append, read=hosted(wanted)), "valid")
         self.assertEqual(assessment.repair_train(binding, 5, HEAD, run=run, log=lines.append, read=hosted({})), "repaired")
         self.assertEqual(lines, ["PR #5 metadata repaired: train block rewritten from its members"])
+        # The promotion published the principal review's results into the block: the members' own figures are
+        # unchanged, so the block is current and the review is not stripped from it.
+        reviewed = dict(wanted, prs=[dict(pr=9, head=HEAD, security=dict(assessor="a", verdict="pass", findings=[], dropped=False))])
+        measured = dict(wanted, prs=[dict(pr=9, head=HEAD)])
+        calls = []
+        def notes(argv, **options):
+            calls.append(argv[-1])
+            return Mock(returncode=0, stdout=json.dumps(measured), stderr="")
+        self.assertEqual(assessment.repair_train(binding, 5, HEAD, run=notes, log=lines.append, read=hosted(reviewed)), "valid")
+        # A reviewed block that differs otherwise is the promotion's to rewrite with its findings; the sweep leaves it.
+        stale = dict(reviewed, agents=[dict(id="x", role="qa", harness="h", model="m")])
+        self.assertEqual(assessment.repair_train(binding, 5, HEAD, run=notes, log=lines.append, read=hosted(stale)), "invalid")
+        self.assertEqual(calls, ["--json", "--json"])
+        self.assertIn("carries the principal review", lines[-1])
         failed = lambda argv, **options: Mock(returncode=1, stdout="", stderr="pr-metadata: #9 has no pr-metadata block")
         self.assertEqual(assessment.repair_train(binding, 5, HEAD, run=failed, log=lines.append, read=hosted({})), "invalid")
         self.assertEqual(lines[-1], "PR #5 metadata invalid: pr-metadata: #9 has no pr-metadata block")
