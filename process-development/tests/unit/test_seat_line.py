@@ -116,6 +116,8 @@ class OneLine(unittest.TestCase):
         state = line()
         memories = (director.WORKING, director.BOARD, director.OFFERED, director.ASKED)
         self.addCleanup(lambda: [memory.clear() for memory in memories])
+        for memory in memories:
+            memory.clear()      # what an earlier selection in this process noted is not this project's
         # nothing is known of the board: nobody waits for a selection
         self.assertIsNone(director.earlier_first(state, 50, 1000))
         director.WORKING["o/r"] = "2026-12-01"

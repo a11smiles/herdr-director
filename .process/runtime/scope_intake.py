@@ -691,7 +691,7 @@ def selection_log(ctx,result,*,emit=None):
     PASSED[key]=dict(ctx.passed)
     # The project's own selection ran to its end: the earliest open iteration was offered the free seat.
     from . import director
-    director.OFFERED[key]=ctx.clock()
+    director.OFFERED[key]=getattr(ctx,"clock",time.time)()
     if SELECTION_LOG.get(key)!=lines:
         SELECTION_LOG[key]=lines
         for line in lines:
