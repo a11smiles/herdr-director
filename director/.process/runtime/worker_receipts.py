@@ -713,6 +713,17 @@ EARLY_ACK = "acknowledgment lacks matching launch receipt"
 LAUNCH_RECORD_SECONDS = 300
 
 
+UNACKNOWLEDGED=("the assignment was settled before it was acknowledged, so the result was not read: run process-worker ack "
+                "for this assignment with its grant and outbox, then settle again")
+
+
+def unread_settle(area, action):
+    """Whether a result was handed in for an assignment nobody acknowledged. Such a result was never read, in
+    silence; the worker is told, and after the usual cycles it becomes its lead's step."""
+    return (action.get("status") in ("reserved","launched") and (Path(area)/"outbox/settle.json").is_file()
+            and not (Path(area)/"outbox/ack.json").is_file())
+
+
 def launch_unrecorded(store, action_id, error, *, clock=time.time):
     """Whether an acknowledgment was refused only because its worker answered before the launch was recorded: the
     action is still reserved with its send claimed and no terminal yet. That is a worker that started quickly, not a
@@ -893,6 +904,8 @@ def receive(cfg, store, action_id, *, enabled=None):
             continue
         packet = read_outbox(area,op,action_id)
         if packet is None:
+            if op=="ack" and unread_settle(area,action):
+                raise Refused(UNACKNOWLEDGED)
             break
         action = broker.apply(packet["request"],packet["signature"])
     if action["status"] == "settled":

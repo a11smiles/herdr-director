@@ -146,6 +146,59 @@ def end_turns(state, lead, now, ends=()):
                    idleClosed=dict(terminal=row.get("terminal"), reminders=0, at=now, toolOutage=False, seatYielded=True))
         if task.get("active") == row["id"]:
             task["active"] = None
+        # A recheck the turn took at its reservation was answered by nobody: it is owed again.
+        from .workflow import restore_recheck
+        restore_recheck(state, row)
+
+
+def draft_scope(cfg, state, issue):
+    """The files a successor plan's draft lists beyond the recorded scope decision, read from the drafts of the
+    turns that ended with a yielded seat (refused for scope, or handed in and never taken); empty when there are none.
+    The Governor can grant them, which is what such a Task has been waiting for."""
+    import json
+    from .dispatch import Refused
+    from .plans import extract_scope
+    from .scope_amendment import successor_task
+    from .worker_receipts import action_area
+    task = successor_task(state, issue)
+    if not task or not cfg or "checkoutRoot" not in cfg:
+        return []
+    decided = set(task["scopeDecisions"][task["scopeDecision"]]["resources"]["files"])
+    for key in reversed(state.get("stages", {}).get(f"{issue}/refinement", [])):
+        row = state["actions"].get(key) or {}
+        if not (row.get("architectRequest") or {}).get("selfStage") or row.get("disposition") not in (None, "interrupted"):
+            continue
+        area = action_area(cfg, key)
+        digests = []
+        for name, field in (("grant/settle-refused.json", None), ("outbox/settle.json", "request")):
+            try:
+                packet = json.loads((area / name).read_bytes()[:1 << 20])
+                digests.append(str((packet[field] if field else packet)["assessment"]))
+            except (OSError, ValueError, KeyError, TypeError):
+                continue
+        for digest in digests:
+            try:
+                raw = (area / "outbox" / (digest + ".assessment")).read_bytes()[:1 << 20]
+                gap = sorted(set(extract_scope(json.loads(raw)["text"], task["criteria"])) - decided)
+            except (OSError, ValueError, KeyError, TypeError, Refused):
+                continue
+            if gap:
+                return gap
+    return []
+
+
+def wrote_since(area):
+    """When the lead last wrote something the process has to take up: a request, or a file of a stage it carries.
+    A lead that handed something in is not idle, whatever the journal has recorded of it yet."""
+    newest = 0
+    for folder in (area / "outbox", area / "stage-out"):
+        try:
+            for path in folder.rglob("*"):
+                if path.is_file():
+                    newest = max(newest, int(path.stat().st_mtime))
+        except OSError:
+            continue
+    return newest
 
 
 def idle_step(channel, state, lead):
@@ -192,10 +245,10 @@ def step_key(step):
 
 
 def reason(step, bound=IDLE_AFTER):
-    return f"yielded its seat after {bound // 60} idle minutes: {' '.join(str(step).split())[:300]}"
+    return f"yielded its seat after {bound // 60} idle minutes: {' '.join(str(step).split())[:900]}"
 
 
-def give_up(state, lead, step, now, *, kind="owed", bound=IDLE_AFTER, ends=()):
+def give_up(state, lead, step, now, *, kind="owed", bound=IDLE_AFTER, ends=(), cfg=None):
     """Stand the lead down and queue its Task behind the rest, or stop it for the Governor on the second yield at the
     same step with nothing changed. A Task at a stage the process carries is never stopped here: a stop would take
     it out of the process's hands. Returns "yielded" or "stopped"."""
@@ -204,11 +257,13 @@ def give_up(state, lead, step, now, *, kind="owed", bound=IDLE_AFTER, ends=()):
     key = step_key(step)
     marked = mark(state, issue)
     before = record.get("seatYields") or []
-    again = bool(before) and (before[-1].get("step"), before[-1].get("mark")) == (key, marked)
+    # The same state twice is the cycle, whatever words the step has: a new turn of the same stage reads differently.
+    again = bool(before) and before[-1].get("mark") == marked
+    scope = draft_scope(cfg, state, issue) if again and kind != "process" else []
     end_turns(state, lead, now, ends)
     record["seatYields"] = [*before[-4:], dict(at=now, step=key, mark=marked, lead=lead["id"], kind=kind, reason=reason(step, bound))]
     if again and kind != "process":
-        stop(state, issue, record, step, now)
+        stop(state, issue, record, step, now, scope=scope)
         lead.update(status="settled", disposition="owner-decision", settledAt=now)
         return "stopped"
     record.update(slotWait=now, slotYielded=now)
@@ -218,15 +273,20 @@ def give_up(state, lead, step, now, *, kind="owed", bound=IDLE_AFTER, ends=()):
     return "yielded"
 
 
-def stop(state, issue, record, step, now):
-    """The Governor stop of a Task whose seat yielded twice at one step."""
+def stop(state, issue, record, step, now, *, scope=()):
+    """The Governor stop of a Task whose seat yielded twice in the same state. `scope` names the files its successor
+    plan needs beyond the recorded scope decision: the Governor can then grant them."""
     from .stop_rulings import entry_stop, task_stop
     why = f"two leads in turn left the same step undone with nothing changed between: {' '.join(str(step).split())[:300]}"
     if str(issue) in state.get("tasks", {}):
         stage = record.get("stage")
         receipt = hashlib.sha256(repr((state.get("project"), issue, "seat-yield", record["seatYields"][-1]["step"],
                                        record["seatYields"][-1]["mark"])).encode()).hexdigest()
-        record["ownerDecision"] = task_stop(state, issue, record, dict(stage=stage, resume=stage, receipt=receipt, reason=why), now)
+        asked = dict(stage=stage, resume=stage, receipt=receipt, reason=why)
+        if scope:
+            asked.update(stage="refinement", resume="plan", reason=f"the successor plan needs {', '.join(scope)} beyond its recorded "
+                         "scope decision, and two leads in turn left that undecided")
+        record["ownerDecision"] = dict(task_stop(state, issue, record, asked, now), **(dict(scope=list(scope)) if scope else {}))
         record.update(stage="owner-decision", active=None)
         return
     from .owner_park import needed_stage
@@ -264,11 +324,30 @@ def place_note(record):
     return f"; {rows[-1]['reason']} (yielded {len(rows)} time{'s' if len(rows) != 1 else ''})"
 
 
-def brief_note(state, issue):
+def brief_note(state, issue, cfg=None):
     """What a new lead is told when the lead before it yielded the seat."""
     rows = record_of(state, issue).get("seatYields") or []
     if not rows:
         return ""
+    return _brief(rows) + scope_note(cfg, state, issue)
+
+
+def scope_note(cfg, state, issue):
+    """The scope the last lead's draft needed and the command that admits it, so the new lead does not draft the
+    same plan into the same refusal."""
+    try:
+        files = draft_scope(cfg, state, issue)
+    except (OSError, KeyError, TypeError, ValueError):
+        files = []
+    if not files:
+        return ""
+    return (f" The draft of the lead before you lists {', '.join(files)} beyond the recorded plan scope decision, and a "
+            f"draft with them is refused until they are admitted. If the criteria need those files, run process-director "
+            f"amend-plan-scope {issue} " + " ".join("--add " + name for name in files) + " --reason \"<why the criteria need "
+            "them>\" before you settle the draft; if they do not, draft the plan without them.")
+
+
+def _brief(rows):
     if rows[-1].get("kind") in ("held", "process"):
         return ("\nThe lead before you was stood down because nothing moved this Task while the process held its next "
                 f"step: {rows[-1]['reason'].split(': ', 1)[-1]}. Run process-director resume and take the step it names "
@@ -301,6 +380,8 @@ def yield_idle_seat(channel, area, state, lead, *, clock=time.time, observe=None
     if lead["id"] in seen and seen[lead["id"]][0] != marked:
         seen[lead["id"]] = (marked, now)
     seen.setdefault(lead["id"], (marked, 0))
+    # What the lead handed in counts as its activity, also while the process has not taken it up.
+    seen[lead["id"]] = (seen[lead["id"]][0], max(seen[lead["id"]][1], wrote_since(area)))
     since = still_since(lead, observe(lead["id"], worker_launch_parent(state, lead["id"]), channel.cfg["worktree"]))
     if not due(state, lead, step, since, now, seen[lead["id"]][1], **how):
         return False
@@ -310,7 +391,7 @@ def yield_idle_seat(channel, area, state, lead, *, clock=time.time, observe=None
             or live.get("issueTeams", {}).get(str(lead["issue"])) != lead["id"]
             or not due(live, current, step, since, now, seen[lead["id"]][1], **how)):
         return False
-    done = give_up(live, current, step, now, kind=found["kind"], bound=found["bound"], ends=found["ends"] or ())
+    done = give_up(live, current, step, now, kind=found["kind"], bound=found["bound"], ends=found["ends"] or (), cfg=channel.cfg)
     try:
         channel.store.append(tip, live)
     except Conflict:

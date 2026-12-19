@@ -76,10 +76,12 @@ def unstarted(action):
 
 
 def uncounted(action):
-    """A turn that is a turn nowhere: a launch that never started, or a Governor case whose provider did not answer.
-    An outage of the Governor's provider uses up none of the Governor's turns."""
-    return unstarted(action) or bool(action and action.get("stage")=="governor" and action.get("status")=="settled"
-                                     and action.get("failure")=="governor-invocation")
+    """A turn that is a turn nowhere: a launch that never started, a Governor case whose provider did not answer, or
+    a turn the process ended itself when it gave up an idle seat. None of them uses up a turn of its stage."""
+    closed=(action or {}).get("idleClosed")
+    return unstarted(action) or bool(action and action.get("status")=="settled" and (
+        (action.get("stage")=="governor" and action.get("failure")=="governor-invocation")
+        or (isinstance(closed,dict) and closed.get("seatYielded") and action.get("disposition")=="interrupted")))
 
 
 def turns_used(state,stage_key):
