@@ -728,6 +728,50 @@ UNACKNOWLEDGED=("the assignment was settled before it was acknowledged, so the r
                 "for this assignment with its grant and outbox, then settle again")
 
 
+def own_session(area, action):
+    """Whether this assignment was launched into its lead's own session: the lead carries it out itself, and the
+    process put its grant and its outbox inside that session and nowhere else (issue_team.attach_stage)."""
+    return (bool((action.get("architectRequest") or {}).get("selfStage")) and action.get("status")=="launched"
+            and bool(action.get("terminal")) and (Path(area)/"attached-in-lead").is_file())
+
+
+def acknowledge_with_result(store, trust, area, action, *, clock=time.time, out=None):
+    """Record the acknowledgment of an own-session assignment with its result, and return the action, or None.
+
+    An acknowledgment proves that the holder of the assignment's grant sits in the terminal the process launched it
+    into, and it starts the turn's clock. A result signed with that grant, lying in the outbox the process mounted
+    into the same session only, proves the same holder in the same place; the clock no longer matters for a turn that
+    has ended. So the result is read, and said once. A signature that does not verify leaves the refusal standing."""
+    from .contracts import event_principal
+    from .dispatch import acknowledge
+    from .journal import Conflict
+    packet=read_outbox(area,"settle",action["id"])
+    if packet is None:
+        return None
+    request=packet["request"]
+    trust.verify(request,packet["signature"],event_principal(request))
+    if (request.get("cause"),request.get("epoch"),request.get("issue"))!=(action["id"],action["epoch"],action["issue"]):
+        return None
+    for _ in range(8):
+        tip,state=store.read()
+        row=state["actions"][action["id"]]
+        if row["status"]!="launched":
+            return row
+        acknowledge(state,row["id"],row["epoch"],row["terminal"])
+        row.update(acknowledgedAt=int(clock()),acknowledgedWith="result")
+        row.pop("receiptRefusal",None)
+        try:
+            store.append(tip,state)
+        except Conflict:
+            continue
+        (out or (lambda text:print(text,file=sys.stderr,flush=True)))(
+            f"Worker receipt {action['id']} acknowledged with its result: its lead carried the {row['stage']} assignment "
+            "out in its own session and settled without acknowledging; the result is signed with the assignment's grant "
+            "and is read")
+        return row
+    return None
+
+
 def unread_settle(area, action):
     """Whether a result was handed in for an assignment nobody acknowledged. Such a result was never read, in
     silence; the worker is told, and after the usual cycles it becomes its lead's step."""
@@ -819,7 +863,10 @@ def note_receipt_refusal(cfg, store, seen, action_id, text, *, send=None, observ
             action = (state or {}).get("actions",{}).get(action_id) or {}
             if action.get("terminal") and text.startswith("Refused "):
                 from .herdr import launch_info,worker_launch_parent
-                info = (observe or launch_info)(action_id,worker_launch_parent(state,action_id),cfg.get("worktree"))
+                # An assignment its lead carries out itself has no terminal of its own: the one to tell is the lead's.
+                seat = (action.get("architectRequest") or {}).get("lead") if (action.get("architectRequest") or {}).get("selfStage") else None
+                launched = seat if seat in state.get("actions",{}) else action_id
+                info = (observe or launch_info)(launched,worker_launch_parent(state,launched),cfg.get("worktree"))
                 if info and info.get("state")=="live" and info.get("address")==action["terminal"]:
                     (send or notify_worker)(action["terminal"],"The process refused your handoff: "+text[len("Refused "):]
                                             +". Correct it and settle again, or say in your report why it must stand.")
@@ -916,7 +963,11 @@ def receive(cfg, store, action_id, *, enabled=None):
         packet = read_outbox(area,op,action_id)
         if packet is None:
             if op=="ack" and unread_settle(area,action):
-                raise Refused(UNACKNOWLEDGED)
+                taken=acknowledge_with_result(store,trust,area,action) if own_session(area,action) else None
+                if not taken:
+                    raise Refused(UNACKNOWLEDGED)
+                action=taken
+                continue
             break
         if op == "settle":
             # A referral for files outside the plan is the lead's plan scope decision, not a stop for the owner.
