@@ -368,6 +368,13 @@ class FreshWorld(World):
                                start=lambda binding, state, issue, *rest: dict(plan=state["tasks"][str(issue)]["approvedPlan"],
                                                                                status="In progress"))
 
+    def fail_launch(self, stage, reason="worker checkout could not be prepared"):
+        """From now on every launch of this stage fails before its worker starts."""
+        from kit.runtime.effects import NotDelivered
+        def failing(action):
+            raise NotDelivered(reason)
+        self.channel.broker.executor[stage] = failing
+
     def stage(self):
         """Where the Task is on its path: "selected" before its first turn, the stage of its turn out, else its own."""
         state = self.store.state

@@ -43,8 +43,9 @@ def record_of(state, issue):
 
 def last_change(state, issue):
     """When a turn of this issue was last reserved, sent, acknowledged or settled."""
-    return max((int(row.get(stamp) or 0) for row in state.get("actions", {}).values() if row.get("issue") == issue
-                for stamp in STAMPS), default=0)
+    from .dispatch import unstarted
+    return max((int(row.get(stamp) or 0) for row in state.get("actions", {}).values()
+                if row.get("issue") == issue and not unstarted(row) for stamp in STAMPS), default=0)
 
 
 def own_turns(state, lead):
@@ -57,11 +58,14 @@ def own_turns(state, lead):
 
 def mark(state, issue):
     """What tells one state of the Task from the next: where it stands and every turn of its work that delivered.
-    A turn that was ended with a yielded seat, and the turn that follows it, change nothing."""
+    A turn that was ended with a yielded seat, the turn that follows it, and a launch that failed before any worker
+    started change nothing: none of them is a turn of the work (dispatch.uncounted)."""
+    from .dispatch import uncounted
     record = record_of(state, issue)
     turns = sorted((row.get("id"), row.get("disposition")) for row in state.get("actions", {}).values()
                    if row.get("issue") == issue and row.get("stage") not in ("issue-team", "backlog-filing")
-                   and row.get("status") == "settled" and not (isinstance(row.get("idleClosed"), dict) and row["idleClosed"].get("seatYielded")))
+                   and row.get("status") == "settled" and not uncounted(row)
+                   and not (isinstance(row.get("idleClosed"), dict) and row["idleClosed"].get("seatYielded")))
     where = [record.get(key) for key in ("stage", "correction", "head", "next")]
     return hashlib.sha256(repr((where, turns)).encode()).hexdigest()[:16]
 

@@ -123,6 +123,26 @@ class FreshPath(unittest.TestCase):
                     self.assertEqual((why, result["place"]), ("Governor case open", "owner-decision"))
 
 
+    def test_a_task_whose_launch_fails_before_every_start_yields_twice_and_reaches_the_governor(self):
+        import tempfile
+        from kit.runtime.dispatch import unstarted
+        from liveness_world import FRESH, FreshWorld, rehearse
+        with tempfile.TemporaryDirectory() as root:
+            world = FreshWorld(root, stop_at="development")
+            with world.installed():
+                world.fail_launch("development")
+                world.walk()
+                result = rehearse(world, FRESH, minutes=90)
+                _, state = world.store.read()
+        launches = [row for row in state["actions"].values() if row["stage"] == "development"]
+        self.assertTrue(launches and all(unstarted(row) for row in launches), "no launch reached a worker")
+        self.assertEqual((result["verdict"], result["end"], result["failed"]), ("ends", (False, "Governor case open"), {}))
+        self.assertLessEqual(max(minute for minute, _, _ in result["trail"]), 60)
+        said = "\n".join(world.log)
+        self.assertIn("was not launched (worker checkout could not be prepared): no turn is out", said)
+        self.assertIn("yielded its seat twice at the same step with nothing changed", said)
+
+
 class FileQueue(unittest.TestCase):
     def test_two_queued_dispatches_never_wait_on_each_other(self):
         import tempfile

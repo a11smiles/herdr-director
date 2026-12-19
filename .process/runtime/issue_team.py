@@ -1186,6 +1186,17 @@ def send_owed_dispatch(channel,area,state,lead,*,clock=time.time,observe=launch_
               f"({' '.join(str(result.get('next') or 'no next step').split())[:120]}): nothing changed, and its seat is "
               "judged by the idle rule",file=sys.stderr,flush=True)
         return False
+    from .dispatch import unstarted
+    store=getattr(channel,"store",None)
+    sent=(store.read()[1]["actions"].get(turn) if store else None) or result
+    if unstarted(sent):
+        # The launch failed before any worker started: no turn is out, and the same request would only be answered
+        # with that failed launch again. Nothing changed, so the seat is judged by the idle rule.
+        unmoved[lead["id"]]=record["step"]
+        print(f"Dispatch for #{issue} ({role}) that the process sent for its idle lead was not launched "
+              f"({' '.join(str(sent.get('launchError') or 'the launch failed before the worker started').split())[:200]}): "
+              "no turn is out, and its seat is judged by the idle rule",file=sys.stderr,flush=True)
+        return False
     unmoved.pop(lead["id"],None)
     print(f"Dispatch for #{issue} ({role}) sent by the process after its lead was reminded and did not send it: "
           f"{str(turn)[:12]}",file=sys.stderr,flush=True)
