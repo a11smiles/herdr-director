@@ -579,8 +579,11 @@ class Broker:
     def _verify_developer_head(self, state, action, request):
         if self.verify_head is None or action["status"] != "acknowledged":
             raise Refused("verified developer artifact required")
-        if action.get("gateEvidence") and request["head"]==action.get("inputHead"):
-            raise Refused("delivery gate correction requires a new commit for independent verification")
+        if action.get("gateEvidence") and request["head"]==action.get("inputHead") and not action.get("answersOnly"):
+            # A turn that answers every review comment with a reason changes no code (comment_rounds.note_answers).
+            raise Refused("delivery gate correction requires a new commit for independent verification; a turn that "
+                          "changes no code because every review comment is answered with a reason writes each reason "
+                          "to answers.json in its outbox first")
         if "attribution" in request:
             self.verify_head(state, action, request["head"],request["attribution"])
             action["attribution"]=request["attribution"]

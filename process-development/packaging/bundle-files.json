@@ -63,6 +63,7 @@
   "runtime/director_client.py",
   "runtime/guard_sessions.py",
   "runtime/contracts.py",
+  "runtime/comment_rounds.py",
   "runtime/convergence.py",
   "runtime/stop_rulings.py",
   "policy/events.json",

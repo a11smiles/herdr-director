@@ -1033,6 +1033,9 @@ def receive(cfg, store, action_id, *, enabled=None):
             note_body(cfg,store,state,action,packet["request"])
             already_decided(cfg,state,action,packet["request"])
             note_scope(cfg,store,state,action,packet["request"])
+            # A turn that answers every review comment with a reason settles on its unchanged head.
+            from .comment_rounds import note_answers
+            note_answers(cfg,store,state,action,packet["request"])
         action = broker.apply(packet["request"],packet["signature"])
     if action["status"] == "settled":
         if action.get("repairPr") and action["disposition"]=="approved" and action.get("repairPublication")!="superseded":

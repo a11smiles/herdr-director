@@ -285,10 +285,12 @@ def instruction(checks,threads,branch):
                          "Change the code or the test only if it still fails after that merge.")
     if threads:
         from .review_threads import ANSWER_FORMS
+        from .comment_rounds import BRIEF,NO_COMMIT
         parts.append("The pull request has review comments nobody resolved, listed under threads in correction.json "
                      "with their number, file and line. Change the code where a comment is right, and leave it as it "
-                     "is where the comment is wrong. "+ANSWER_FORMS)
-    parts.append("Commit the correction as a new commit on top of your head, with the task's usual Refs and Lane lines. "
+                     "is where the comment is wrong. "+(BRIEF[:-len(NO_COMMIT)] if checks else BRIEF)+ANSWER_FORMS)
+    parts.append(("When you change code, commit" if threads and not checks else "Commit")
+                 +" the correction as a new commit on top of your head, with the task's usual Refs and Lane lines. "
                  f"Do not rebase or amend, and change nothing the failure does not require. The corrected head is "
                  f"reviewed again and published to the same pull request into {branch}.")
     return " ".join(parts)
@@ -304,7 +306,7 @@ def summary(packet):
 
 
 def route(binding,state,issue,storage,result,*,measure=failed_checks,rerun=rerun_failed,comments=thread_comments,
-          reran=None,files=changed_files,find=debt_tasks,ready=None):
+          reran=None,files=changed_files,find=debt_tasks,ready=None,answers=None):
     """The journal changes for a Task whose completion check failed on hosted checks or review threads: wait on a
     re-run, return to development with the finding, or go to the delivery-gate decision once its corrections are
     spent. None when neither gate failed or the Task already has a correction in hand."""
@@ -375,11 +377,18 @@ def route(binding,state,issue,storage,result,*,measure=failed_checks,rerun=rerun
         threads=[dict(row,number=index) for index,row in enumerate(comments(binding,unresolved),1)]
     if not checks and not threads:
         return None
+    from . import comment_rounds
+    # What the Task's earlier comments were answered with: a repeat is answered by reference, not corrected again.
+    before=comment_rounds.answered_before(binding,state,issue,task,storage,answers=answers) if threads else []
     packet=dict(gate="checks" if checks else "threads",issue=issue,pr=published.get("pr"),head=head,checks=checks,
                 threads=threads,instruction=instruction(checks,threads,binding["branch"]),
-                **({"numbered":True} if threads else {}))
+                **({"numbered":True} if threads else {}),**({"answeredBefore":before} if before else {}))
     digest=save_bytes(storage,canonical(packet))
     earlier=list(task.get("gateFindings",[]))
+    asked=comment_rounds.owed(state,issue,task,packet,digest,storage)
+    if asked:
+        # From the third round the comments still open are one Governor case, before any developer is sent again.
+        return asked
     if digest in task.get("resolved",[]) or len(earlier)>=MAX_FINDINGS:
         return dict(stage="adjudicate-delivery-gate",gateDecision=dict(
             gate=packet["gate"],head=head,digest=digest,receipt=task.get("prReceipt"),exhausted=[],reason="stage limit"))
@@ -661,6 +670,10 @@ def announce(issue,changes,storage,out=None):
         sent=changes["descriptionReturned"][-1]
         print(f"Task #{issue} returns to its architect: the delivery check faults only the description, in "
               f"{len(sent['problems'])} line(s): "+"; ".join(text[:200] for text in sent["problems"]),file=out,flush=True)
+    elif changes.get("stage")=="adjudicate-delivery-gate" and changes["gateDecision"].get("round"):
+        print(f"Task #{issue} review comments go to the Governor as one case: round {changes['gateDecision']['round']} of "
+              f"comments, on head {str(changes['gateDecision'].get('head'))[:12]}; no developer is sent before the ruling",
+              file=out,flush=True)
     elif changes.get("stage")=="adjudicate-delivery-gate":
         print(f"Task #{issue} delivery gates go to a decision: {changes['gateDecision']['reason']}",file=out,flush=True)
     elif (changes.get("completionCheck") or {}).get("rerun"):

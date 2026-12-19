@@ -413,7 +413,12 @@ def finish_stage(state,issue,action_id,epoch,outcome):
     settle(state,action_id,epoch,outcome)
     action=state["actions"][action_id]
     task["active"]=None
-    if action["disposition"]=="approved":
+    from . import comment_rounds
+    if comment_rounds.confirm(task,action):
+        # Every review comment was answered with a reason and no code changed: the Governor confirms the reasons, and
+        # no review of the unchanged head is made again.
+        pass
+    elif action["disposition"]=="approved":
         if task["correction"]:
             task["resolved"].append(task["correction"])
             task["rechecks"] = {stage: action_id for stage in ("conformance", "qa")}

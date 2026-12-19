@@ -121,7 +121,7 @@ def repair_published(cfg,task):
     return True
 
 
-def adjudicate_gate(cfg,store,state,issue,authority,evaluate,*,repair=repair_published,clock=time.time):
+def adjudicate_gate(cfg,store,state,issue,authority,evaluate,*,repair=repair_published,clock=time.time,binding=None):
     task=state["tasks"][str(issue)]
     decision=task["gateDecision"]
     evidence=read_plan(Path(cfg["witness"]).with_suffix(".pr-evidence"),decision["digest"]).decode()
@@ -130,6 +130,14 @@ def adjudicate_gate(cfg,store,state,issue,authority,evaluate,*,repair=repair_pub
         evidence=canonical(dict(gate=evidence,ownerDirections=directions)).decode()
     exhausted=decision["exhausted"] or decision["reason"]=="stage limit"
     options=["retain-delivery-hold"] if exhausted else ["correct-within-approved-scope","retain-delivery-hold"]
+    from . import comment_rounds
+    comments=comment_rounds.is_case(decision) and not exhausted
+    if comments:
+        # A round of review comments: the Governor answers them with a reason or sends them to be corrected in code.
+        storage=Path(cfg["witness"]).with_suffix(".pr-evidence")
+        count=decision.get("round") or comment_rounds.rounds(state,issue,task,storage)
+        evidence=comment_rounds.evidence(evidence,decision,count)
+        options=[comment_rounds.ANSWER,comment_rounds.CORRECT]
     metadata=decision.get("gate")=="metadata"
     if decision.get("gate")=="provenance":
         options=["retain-delivery-hold"]
@@ -200,7 +208,15 @@ def adjudicate_gate(cfg,store,state,issue,authority,evaluate,*,repair=repair_pub
             # The Governor could not be reached or could not decide: the correction within the approved scope is the
             # forward default, and its own turn budget bounds it.
             result=dict(route="implement",choice="correct-within-approved-scope")
+    closed=None
+    if comments and not again and result["route"]=="implement" and result.get("choice")==comment_rounds.ANSWER:
+        closed=comment_rounds.answer(cfg,(binding or comment_rounds.binding_of)(cfg),task,decision," ".join(str(result["closure"]).split()))
+        if closed is None:
+            print(f"Task #{issue} review comments wait: a comment of the round is not on PR head {decision['head'][:12]} "
+                  "any more, so the reason is posted once the pull request is read again",file=sys.stderr,flush=True)
+            return
     for _ in range(8):
+        said=None
         tip,fresh=store.read()
         check_epoch(fresh,state["epoch"])
         current=fresh["tasks"][str(issue)]
@@ -209,6 +225,13 @@ def adjudicate_gate(cfg,store,state,issue,authority,evaluate,*,repair=repair_pub
             return
         if again:
             current["gateDecision"]=again
+        elif closed is not None:
+            # Every comment of the round has its reason and is resolved; the head did not change, so the completion
+            # check goes on from where it stood and no review is made again.
+            current.pop("gateDecision")
+            current.pop("gateCorrection",None)
+            current.update(stage="verify-task-completion",correction=None)
+            said=comment_rounds.record(current,decision,result,count,int(clock()),closed=closed)
         elif metadata and result["route"]=="implement" and result["choice"]=="remeasure-published-metadata" and not exhausted:
             current.update(stage="verify-task-completion",metadataRemeasured=decision["digest"])
             current.pop("gateDecision")
@@ -216,6 +239,14 @@ def adjudicate_gate(cfg,store,state,issue,authority,evaluate,*,repair=repair_pub
             current.update(stage="development",gateCorrection=dict(head=decision["head"],digest=decision["digest"]),
                            correction=decision["digest"])
             current.pop("gateDecision")
+            if comments:
+                from .gate_findings import STAGES
+                said=comment_rounds.record(current,decision,result,count,int(clock()))
+                if decision["digest"] not in current.get("gateFindings",[]):
+                    current["gateFindings"]=[*current.get("gateFindings",[]),decision["digest"]]
+                # The correction and its reviews are turns the round asks for, beyond the Task's own.
+                current["ownerTurns"]={**current.get("ownerTurns",{}),
+                                       **{stage:current.get("ownerTurns",{}).get(stage,0)+1 for stage in STAGES}}
         else:
             # No route is left that the process can take: the Task is held without a team and the Governor rules on
             # the stop (owner_stop.describe gives it a case).
@@ -231,6 +262,8 @@ def adjudicate_gate(cfg,store,state,issue,authority,evaluate,*,repair=repair_pub
                   file=sys.stderr,flush=True)
         try:
             store.append(tip,fresh)
+            if said:
+                comment_rounds.announce(issue,(current.get("publication") or {}).get("pr"),said)
             return
         except Conflict:
             continue

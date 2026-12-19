@@ -306,6 +306,8 @@ def destination(config,store,stage):
                           "task's usual Refs and Lane lines.")
             elif correction.get("gate") in {"checks","threads","train-conflict"} and correction.get("instruction"):
                 brief += ("\n"+correction["instruction"]+" The same facts are in /run/process-grant/correction.json.")
+                from .comment_rounds import ruling
+                brief += ruling(task,action["gateEvidence"])
             else:
                 brief += "\nAddress only the measured delivery gate in /run/process-grant/correction.json within the approved scope."
         if "reviewReceipt" in action:

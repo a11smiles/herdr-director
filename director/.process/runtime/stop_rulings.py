@@ -673,7 +673,7 @@ def debt_report(issue,pr,comment,statement):
                 outcome="Decide this as its own backlog work: "+short(statement,2000))
 
 
-def close_comment(binding,pr,head,thread,text,fence=lambda:None,*,read=None):
+def close_comment(binding,pr,head,thread,text,fence=lambda:None,*,read=None,body=None):
     """Reply to one review comment with the ruling and resolve it. False when it left this open pull request head."""
     from .security_threads import RESOLVE,TAIL
     from .tracker import query
@@ -688,7 +688,7 @@ def close_comment(binding,pr,head,thread,text,fence=lambda:None,*,read=None):
         return False
     if not node["isResolved"]:
         fence()
-        body=f"Governor ruling for this pull request at {head[:12]}: {text} The comment is filed as backlog debt."
+        body=body or f"Governor ruling for this pull request at {head[:12]}: {text} The comment is filed as backlog debt."
         if latest.get("body")!=body:
             read(["api","--method","POST",f'repos/{binding["slug"]}/pulls/{pr}/comments/{opened["fullDatabaseId"]}/replies',
                   "-f","body="+body])

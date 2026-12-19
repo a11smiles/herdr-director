@@ -1,0 +1,201 @@
+"""Review comment rounds converge: reasons without a commit, repeats by reference, the Governor from the third round."""
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+
+from kit.runtime import adjudication as adj, comment_rounds as cr, gate_findings
+from kit.runtime.plans import read_plan, save_bytes
+from kit.runtime.workflow import begin_task, finish_stage
+from test_adjudication_routes import RacingStore
+
+HEAD = "a" * 40
+BINDING = dict(slug="o/r", branch="main")
+
+
+class CommentRoundFixture(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.cfg = dict(machine="m", project="r", witness=str(self.root / "head"), governorEvidence=str(self.root / "gov"))
+        self.storage = self.root / "head.pr-evidence"
+        self.store = RacingStore()
+        self.state["owner"] = dict(machine="m", terminal="t1")
+        begin_task(self.state, 1, ["AC1"])
+        self.state["stages"]["1/development"] = []
+        self.task.update(stage="verify-task-completion", publication=dict(pr=7, head=HEAD), prReceipt="pr1")
+        self.turn("first", head=HEAD)
+        self.task["artifact"] = "first"
+
+    @property
+    def state(self):
+        return self.store.state
+
+    @property
+    def task(self):
+        return self.store.state["tasks"]["1"]
+
+    def turn(self, key, **fields):
+        row = dict(id=key, issue=1, stage="development", status="settled", disposition="approved", inputHead="0" * 40, **fields)
+        self.state["actions"][key] = row
+        self.state["stages"]["1/development"].append(key)
+        return row
+
+    def packet(self, *bodies):
+        return save_bytes(self.storage, json.dumps(dict(gate="threads", pr=7, head=HEAD, checks=[], numbered=True, threads=[
+            dict(thread=f"T{index}", path="a.ts", line=index, body=body, number=index) for index, body in enumerate(bodies, 1)])).encode())
+
+    def route(self):
+        evidence = save_bytes(self.storage, json.dumps(dict(pull=dict(unresolved=[dict(thread="T9", path="a.ts", line=9)]))).encode())
+        return gate_findings.route(
+            BINDING, self.state, 1, self.storage, dict(failed=["threads"], head=HEAD, evidence=evidence),
+            comments=lambda binding, rows: [dict(thread="T9", path="a.ts", line=9, author="reviewer", body="Harden it more.")],
+            answers=lambda binding, base, head: {1: "corrected - the guard", 2: "not an issue - cannot occur"})
+
+
+class RoundRouteTests(CommentRoundFixture):
+    def test_two_rounds_go_to_the_developer_with_every_comment_and_the_third_goes_to_the_governor_as_one_case(self):
+        changes = self.route()
+        sent = json.loads(read_plan(self.storage, changes["correction"]))
+        self.assertEqual((changes["stage"], len(sent["threads"]), "answeredBefore" in sent), ("development", 1, False))
+        for said in ("answer all of them in this turn", "answered with a reason and no code change", "make no commit at all",
+                     "handled elsewhere - <that answer and its head>", "/run/process-outbox/answers.json"):
+            self.assertIn(said, sent["instruction"])
+        self.turn("round1", gateEvidence=self.packet("Guard it.", "Rename it."), head="b" * 40)
+        changes = self.route()
+        sent = json.loads(read_plan(self.storage, changes["correction"]))
+        self.assertEqual(changes["stage"], "development")
+        self.assertEqual([(row["line"], row["answer"], row["head"]) for row in sent["answeredBefore"]],
+                         [(1, "corrected - the guard", "b" * 12), (2, "not an issue - cannot occur", "b" * 12)])
+        self.turn("round2", threadEvidence=self.packet("Guard it again."), head="c" * 40)
+        changes = self.route()
+        decision = changes["gateDecision"]
+        self.assertEqual((changes["stage"], decision["reason"], decision["round"], decision["gate"], decision["exhausted"]),
+                         ("adjudicate-delivery-gate", cr.REASON, 3, "threads", []))
+        self.assertNotIn("correction", changes)
+        said = Mock()
+        gate_findings.announce(1, changes, self.storage, out=said)
+        self.assertIn("review comments go to the Governor as one case: round 3", said.write.call_args_list[0].args[0])
+        with self.subTest("a round the Governor answered without a turn counts, and its reason is one to refer to"):
+            self.task["commentCases"] = [dict(digest=self.packet("Again."), head=HEAD, round=3, choice=cr.ANSWER, statement="No defect.")]
+            self.assertEqual(self.route()["gateDecision"]["round"], 4)
+            self.assertEqual(cr.answered_before(BINDING, self.state, 1, self.task, self.storage, answers=lambda *a: {})[-1]["answer"],
+                             "Governor ruling: No defect.")
+        with self.subTest("after a round the Governor could not rule on, the developer's turn and the Task's limit apply"):
+            self.task["commentCases"] = [dict(digest="d", head=HEAD, round=3, unruled=True)]
+            self.turn("round3", gateEvidence=self.packet("More."), head="d" * 40)
+            self.assertEqual(self.route()["stage"], "development")
+            self.task["gateFindings"] = ["x", "y", "z"]
+            self.assertEqual(self.route()["gateDecision"]["reason"], "stage limit")
+        with self.subTest("failed checks beside the comments stay a developer's correction, with a commit"):
+            self.assertNotIn("make no commit", gate_findings.instruction([dict(name="verify")], [dict(number=1)], "main"))
+
+
+class AnswersOnlyTests(CommentRoundFixture):
+    def out(self, answers=None, **fields):
+        digest = self.packet("Rename it.", "Harden it.")
+        self.task.update(stage="development", active="now", correction=digest, gateCorrection=dict(head=HEAD, digest=digest))
+        action = self.turn("now", gateEvidence=digest, **fields)
+        action.update(status="acknowledged", disposition=None, inputHead=HEAD)
+        cr.note_answers(self.cfg, self.store, self.state, action, dict(target="approved", head=HEAD), read=lambda cfg, key: answers)
+        return digest, self.state["actions"]["now"]
+
+    def test_a_turn_that_answers_every_comment_with_a_reason_keeps_its_head_and_goes_to_the_governor_not_to_review(self):
+        for name, answers in (("a comment has no reason", {1: "not an issue - a preference"}),
+                              ("a comment is said to be corrected", {1: "not an issue - x", 2: "corrected - changed"}),
+                              ("nothing was written", None)):
+            with self.subTest(name):
+                self.assertNotIn("answersOnly", self.out(answers)[1])
+                self.state["stages"]["1/development"].remove("now")
+        digest, action = self.out({1: "not an issue - a preference", 2: "handled elsewhere - the guard in b.ts"})
+        self.assertEqual(action["answersOnly"], {"1": "not an issue - a preference", "2": "handled elsewhere - the guard in b.ts"})
+        from kit.runtime.broker import Broker
+        from kit.runtime.governor import Refused
+        broker = Mock(verify_head=Mock())
+        Broker._verify_developer_head(broker, self.state, action, dict(head=HEAD))
+        self.assertEqual((action["head"], self.task["artifact"]), (HEAD, "now"))
+        with self.assertRaisesRegex(Refused, "requires a new commit.*answers.json"):
+            Broker._verify_developer_head(broker, self.state, dict(action, answersOnly=None), dict(head=HEAD))
+        finish_stage(self.state, 1, "now", self.state["epoch"], "approved")
+        decision = self.task["gateDecision"]
+        self.assertEqual((self.task["stage"], self.task["correction"], decision["reason"], decision["digest"], decision["answers"],
+                          "gateCorrection" in self.task),
+                         ("adjudicate-delivery-gate", None, cr.REASON, digest, action["answersOnly"], False))
+        self.assertNotIn(digest, self.task["resolved"])
+        from kit.runtime.review_threads import answering_actions
+        self.assertEqual(answering_actions(self.state, 1, self.task, self.storage), [])
+        self.turn("ordered", gateEvidence=digest, head="e" * 40)
+        self.assertEqual([row[2]["id"] for row in answering_actions(self.state, 1, self.task, self.storage)], ["ordered"])
+        with self.subTest("the outbox file is read by comment number"):
+            (self.root / "now" / "outbox").mkdir(parents=True)
+            (self.root / "now" / "outbox" / cr.FILE).write_text(json.dumps({"1": " not an issue -  x ", "note": "y", "2": 3}))
+            self.assertEqual(cr.written(self.cfg, "now", area=lambda cfg, key: self.root / key), {1: "not an issue - x"})
+            self.assertIsNone(cr.written(self.cfg, "gone", area=lambda cfg, key: self.root / key))
+
+
+class GovernorCaseTests(CommentRoundFixture):
+    def case(self, ruling, *, answers=None, close=True, passes=1):
+        digest = self.packet("Rename it.", "Harden it.")
+        self.task.update(stage="adjudicate-delivery-gate", gateDecision=dict(
+            gate="threads", head=HEAD, digest=digest, receipt="pr1", exhausted=[], reason=cr.REASON,
+            **(dict(answers=answers) if answers else dict(round=3))))
+        closing = Mock(return_value=close)
+        now = [1000]
+        with patch.object(adj, "decide_case", return_value=ruling) as decide, patch("kit.runtime.stop_rulings.close_comment", closing), \
+                patch("builtins.print") as said:
+            for _ in range(passes):
+                _, state = self.store.read()
+                adj.adjudicate_gate(self.cfg, self.store, state, 1, Mock(), Mock(), clock=lambda: now[0], binding=lambda cfg: BINDING)
+                now[0] += 1000
+        return digest, decide, closing, said
+
+    def test_the_governor_answers_a_round_with_a_reason_or_binds_the_developer_and_no_ruling_falls_to_the_developer(self):
+        with self.subTest("answered with a reason: every comment gets it and is resolved, and the head is not reviewed again"):
+            digest, decide, closing, said = self.case(dict(route="implement", choice=cr.ANSWER, criterion="AC1", closure="No defect  named."))
+            packet = decide.call_args.args[3]
+            facts = json.loads(packet["evidence"])
+            self.assertEqual(packet["options"], [cr.ANSWER, cr.CORRECT])
+            self.assertIn("round 3 of comments", facts["question"])
+            self.assertEqual([row["body"] for row in json.loads(facts["gate"])["threads"]], ["Rename it.", "Harden it."])
+            self.assertEqual([(call.args[:4], call.kwargs["body"]) for call in closing.call_args_list],
+                             [((BINDING, 7, HEAD, f"T{n}"), f"Governor ruling for this pull request at {HEAD[:12]}: No defect named.")
+                              for n in (1, 2)])
+            case = self.task["commentCases"][-1]
+            self.assertEqual((self.task["stage"], case["choice"], case["closed"], case["round"], "gateDecision" in self.task),
+                             ("verify-task-completion", cr.ANSWER, ["T1", "T2"], 3, False))
+            self.assertIn("the Governor answered 2 with a reason and the process resolved them on PR #7", said.call_args.args[0])
+        with self.subTest("the developer's own reasons are confirmed and posted comment by comment"):
+            _, decide, closing, _ = self.case(dict(route="implement", choice=cr.ANSWER, criterion="AC1", closure="They hold."),
+                                              answers={"1": "not an issue - a preference", "2": "handled elsewhere - b.ts"})
+            self.assertEqual(json.loads(decide.call_args.args[3]["evidence"])["developerAnswers"]["2"], "handled elsewhere - b.ts")
+            self.assertEqual(closing.call_args_list[1].kwargs["body"],
+                             f"Answered with a reason at {HEAD[:12]}, which the Governor confirmed: handled elsewhere - b.ts "
+                             "The Governor's ruling: They hold.")
+        with self.subTest("a comment that left the head keeps the round open: nothing is recorded as answered"):
+            before = len(self.task["commentCases"])
+            self.case(dict(route="implement", choice=cr.ANSWER, criterion="AC1", closure="No defect."), close=False)
+            self.assertEqual((self.task["stage"], len(self.task["commentCases"])), ("adjudicate-delivery-gate", before))
+        with self.subTest("correct in code: the developer is sent once, bound to the ruling"):
+            self.task.pop("gateFindings", None)
+            turns = dict(self.task.get("ownerTurns", {}))
+            digest, _, closing, said = self.case(dict(route="implement", choice=cr.CORRECT, criterion="AC1", closure="Correct 2; 1 is a preference."))
+            case = self.task["commentCases"][-1]
+            self.assertEqual((self.task["stage"], self.task["correction"], self.task["gateCorrection"], self.task["gateFindings"],
+                              case["choice"], closing.called),
+                             ("development", digest, dict(head=HEAD, digest=digest), [digest], cr.CORRECT, False))
+            self.assertEqual(self.task["ownerTurns"]["development"], turns.get("development", 0) + 1)
+            self.assertIn("The Governor ruled on these comments: Correct 2; 1 is a preference. That ruling is binding", cr.ruling(self.task, digest))
+            self.assertEqual(cr.ruling(self.task, "other"), "")
+            self.assertIn("the Governor ruled that the developer corrects in code", said.call_args.args[0])
+        with self.subTest("no ruling after its cases: the developer answers within the approved scope, and it is marked unruled"):
+            digest, decide, _, said = self.case(dict(route="owner", reason="governor invocation failed"), passes=adj.GATE_CASES)
+            case = self.task["commentCases"][-1]
+            self.assertEqual((decide.call_count, self.task["stage"], case.get("unruled"), "choice" in case, cr.ruling(self.task, digest)),
+                             (adj.GATE_CASES, "development", True, False, ""))
+            self.assertIn("the Governor returned no ruling", said.call_args.args[0])
+
+
+if __name__ == "__main__":
+    unittest.main()

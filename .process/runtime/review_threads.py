@@ -220,7 +220,9 @@ def answering_actions(state,issue,task,storage):
         action=state["actions"][receipt]
         for digest in (action.get("gateEvidence"),action.get("threadEvidence")):
             if (not digest or digest in done or action.get("status")!="settled" or action.get("disposition")!="approved"
-                    or not action.get("head")):
+                    or not action.get("head") or action.get("answersOnly")):
+                # A turn that answered with reasons alone made no commit: the Governor's case closes its comments
+                # (comment_rounds), and a correction it orders for the same comments is closed here when it lands.
                 continue
             try:
                 packet=json.loads(read_plan(storage,digest))
