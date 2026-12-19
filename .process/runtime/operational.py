@@ -15,6 +15,7 @@ from pathlib import Path
 from .authority import canonical
 from .dispatch import Refused,check_epoch
 from .journal import Conflict
+from .seat_yield import fault
 
 VERIFIED,NOT_MET="Verified: criteria met","Not met"
 PREFIX="owner-verify/"
@@ -256,7 +257,7 @@ def tell_verified(store,binding,snapshot,enabled,*,post=None):
         try:
             (post or post_notice)(binding,int(key),verified_notice(int(key),row))
         except (OSError,KeyError,TypeError,ValueError,RuntimeError) as error:
-            print(f"Task #{key} verification notice pending: {type(error).__name__}: {error}",file=sys.stderr,flush=True)
+            print(f"Task #{key} verification notice pending: {fault(error)}: {error}",file=sys.stderr,flush=True)
             continue
         for _ in range(8):
             tip,state=store.read()

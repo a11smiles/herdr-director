@@ -12,6 +12,7 @@ from .journal import Conflict
 from .plans import read_plan, save_bytes
 from .pull_review import inspect_pull, review_checkout, review_packet, task_evidence
 from .task_completion import DeliveryCheckFailed, failed_completion_gates, task_status, write_status
+from .seat_yield import fault
 
 
 # What an inventory entry holds about one measured head of its PR.
@@ -201,7 +202,7 @@ def remeasure_approved(cfg,store,binding,snapshot,enabled,*,clock=time.time,refr
     try:
         refresh(cfg,store,binding,qa,enabled)
     except (OSError,KeyError,TypeError,ValueError,RuntimeError,subprocess.SubprocessError) as error:
-        print(f"Existing Task #{key} measurement pending: {type(error).__name__}",file=sys.stderr,flush=True)
+        print(f"Existing Task #{key} measurement pending: {fault(error)}",file=sys.stderr,flush=True)
     return int(key)
 
 
@@ -256,7 +257,7 @@ def close_advisory(store,binding,snapshot,enabled,key,entry,*,inspect=inspect_pu
             except Conflict:
                 continue
     except (OSError,KeyError,TypeError,ValueError,RuntimeError,subprocess.SubprocessError) as error:
-        print(f"Existing Task #{key} advisory threads pending: {type(error).__name__}: {error}",file=sys.stderr,flush=True)
+        print(f"Existing Task #{key} advisory threads pending: {fault(error)}: {error}",file=sys.stderr,flush=True)
     return False
 
 
@@ -304,7 +305,7 @@ def close_answered(cfg,store,binding,snapshot,enabled,key,entry,*,answers=None,r
             except Conflict:
                 continue
     except (OSError,KeyError,TypeError,ValueError,RuntimeError,subprocess.SubprocessError) as error:
-        print(f"Existing Task #{key} review comments pending: {type(error).__name__}: {error}",file=sys.stderr,flush=True)
+        print(f"Existing Task #{key} review comments pending: {fault(error)}: {error}",file=sys.stderr,flush=True)
     return False
 
 
@@ -357,7 +358,7 @@ def record_security(cfg,store,binding,snapshot,enabled,*,review=None,resolve=Non
                 except Conflict:
                     continue
         except (OSError,KeyError,TypeError,ValueError,RuntimeError,subprocess.SubprocessError) as error:
-            print(f"Existing Task #{key} security publication pending: {type(error).__name__}: {error}",file=sys.stderr,flush=True)
+            print(f"Existing Task #{key} security publication pending: {fault(error)}: {error}",file=sys.stderr,flush=True)
     return changed
 
 
@@ -444,7 +445,7 @@ def advance_migrations(cfg,store,binding,snapshot,enabled,*,complete=complete_ex
                     except Conflict:
                         continue
             except (Refused,OSError,KeyError,TypeError,ValueError,RuntimeError,subprocess.SubprocessError) as error:
-                print(f"Existing Task #{key} measurement on the moved base pending: {type(error).__name__}: {str(error)[:200]}",
+                print(f"Existing Task #{key} measurement on the moved base pending: {fault(error)}: {str(error)[:200]}",
                       file=sys.stderr,flush=True)
             continue
         # A delivery that failed a gate is measured again every ten minutes: checks finish, threads resolve, rules change.
@@ -511,7 +512,7 @@ def advance_migrations(cfg,store,binding,snapshot,enabled,*,complete=complete_ex
                 asked=after if after!=before else None
         except (OSError,KeyError,TypeError,ValueError,RuntimeError,subprocess.SubprocessError) as error:
             # Recovery must retry an interrupted status write even if the issue and PR timestamps did not change.
-            note_refusal(store,fence,key,entry,f"{type(error).__name__}: {error}")
+            note_refusal(store,fence,key,entry,f"{fault(error)}: {error}")
             continue
         for _ in range(8):
             try:

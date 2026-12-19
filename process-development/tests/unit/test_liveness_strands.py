@@ -8,6 +8,7 @@ import hashlib
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
 import unittest
 import unittest.mock
@@ -2055,6 +2056,10 @@ def json_of(packet):
         for name, change in shapes.items():
             with self.subTest(name), self.assertRaisesRegex(Refused, r"incomplete migration PR inventory: the host left out \w+Error .*at migration\.py:\d+"):
                 linked_pull_inventory(binding, 7, read=lambda args: answer(**change))
+        # A branch name that is null left the collector's pass as an AttributeError nobody caught.
+        for name in ("headRefName", "baseRefName"):
+            with self.subTest(name), self.assertRaisesRegex(Refused, "ambiguous migration PR inventory"):
+                linked_pull_inventory(binding, 7, read=lambda args: answer(pr=dict(pr, **{name: None})))
 
 
 class SameReferralOfAnUnchangedHeadAgain(ScopeDecisionItsLeadLeftUnmade):
@@ -2189,3 +2194,45 @@ class SameReferralOfAnUnchangedHeadAgain(ScopeDecisionItsLeadLeftUnmade):
             referral.note_scope(self.cfg, self.store, self.store.state, later, dict(target="referred-to-owner"),
                                 read=lambda cfg, key: {"class": "scope", "files": ["app/other.ts"], "reason": "r"})
 
+
+class NoBareExceptionNameIsAReason(unittest.TestCase):
+    """A log line or a recorded reason that is only an exception's name tells nobody the cause. Every place the
+    runtime puts an error into words goes through seat_yield.fault."""
+
+    def test_the_runtime_names_an_error_only_through_fault_and_fault_names_the_key_and_the_place(self):
+        from kit.runtime import seat_yield
+        from kit.runtime.dispatch import Refused
+        runtime = Path(seat_yield.__file__).parent
+        found = []
+        for path in sorted(runtime.glob("*.py")):
+            inside = None
+            for number, line in enumerate(path.read_text().splitlines(), 1):
+                indent = len(line) - len(line.lstrip())
+                if inside is not None and line.strip() and indent <= inside:
+                    inside = None
+                if line.strip() in ("def fault(error):", "def failure_words(error):"):
+                    # fault itself, its copy in a file the host supervisor runs outside the package, and the train
+                    # build's own wording, which always gives the kind, the words and the place.
+                    inside = indent
+                if inside is None and re.search(r"type\([^()]*(\(\))?\)\.__name__|__class__\.__name__", line):
+                    found.append(f"{path.name}:{number}")
+            relative = set(re.findall(r"(?m)^from (\.\S*) import", path.read_text()))
+            if path.name in ("hosted_worker.py", "temp_cleanup.py") or relative <= {".seat_yield"}:
+                # A file with no other tie to the package is run or loaded by its path (the host supervisor runs
+                # hosted_worker.py, which loads temp_cleanup.py): an unguarded relative import stops every launch.
+                ran = subprocess.run([sys.executable, "-IB", "-c", "import runpy,sys;runpy.run_path(sys.argv[1])", str(path)],
+                                     capture_output=True, text=True, timeout=60)
+                self.assertEqual((ran.returncode, ran.stderr), (0, ""), path.name)
+        self.assertEqual(found, [], "an exception is put into words with fault(error), never with its bare type name")
+
+        def lookup():
+            return dict(pr=454)["head"]
+        for raised, wanted in ((lookup, r"^KeyError 'head' at test_liveness_strands\.py:\d+ in lookup$"),
+                               (lambda: [][3], r"^IndexError list index out of range at test_liveness_strands\.py:\d+ in <lambda>$"),
+                               (lambda: int("worker words"), r"^ValueError at test_liveness_strands\.py:\d+ in <lambda>$")):
+            try:
+                raised()
+            except Exception as error:
+                self.assertRegex(seat_yield.fault(error), wanted)
+        # A refusal is the process's own answer: its caller prints its words beside the name.
+        self.assertEqual(seat_yield.fault(Refused("no seat")), "Refused")

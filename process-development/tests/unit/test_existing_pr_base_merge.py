@@ -40,7 +40,8 @@ class AdoptedMergeTests(unittest.TestCase):
         with patch("sys.stderr") as log:
             self.assertIsNone(review_repair.existing_base_conflict({}, binding, 421, dict(pr=438, head=HEAD),
                                                                   measure=Mock(side_effect=RuntimeError("no remote"))))
-        self.assertIn("Existing PR #438 merge with main not measured: RuntimeError: no remote", "".join(c.args[0] for c in log.write.call_args_list))
+        self.assertRegex("".join(c.args[0] for c in log.write.call_args_list),
+                         r"Existing PR #438 merge with main not measured: RuntimeError at review_repair\.py:\d+ in \w+: no remote")
 
     def test_the_corrected_head_is_compared_with_the_prepared_merge_and_markers_are_refused(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -13,6 +13,7 @@ from .authority import canonical
 from .dispatch import Refused,check_epoch,exhausted_stages,last_turn,refunded_turns,turns_used
 from .journal import Conflict
 from .owner_park import post_notice
+from .seat_yield import fault
 
 
 MARK="<!-- process-owner-stop receipt=%s -->"
@@ -373,7 +374,7 @@ class OwnerStops:
         try:
             self.work()
         except Exception as error:
-            print("Owner decision sweep pending",type(error).__name__," ".join(str(error).split())[:300],file=sys.stderr,flush=True)
+            print("Owner decision sweep pending",fault(error)," ".join(str(error).split())[:300],file=sys.stderr,flush=True)
 
     def sweep(self):
         from .config import project_binding
@@ -458,5 +459,5 @@ def advance(cfg,store,binding,snapshot,enabled,*,post=post_notice,ask=question,c
                     changed|=_write(store,snapshot,enabled,key,task,
                                     lambda state,live:live["ownerDecision"].update(question=asked))
         except (OSError,KeyError,TypeError,ValueError,RuntimeError,subprocess.SubprocessError) as error:
-            print(f"Task #{key} owner decision pending: {type(error).__name__}: {error}",file=sys.stderr,flush=True)
+            print(f"Task #{key} owner decision pending: {fault(error)}: {error}",file=sys.stderr,flush=True)
     return changed

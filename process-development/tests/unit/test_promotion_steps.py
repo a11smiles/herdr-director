@@ -322,11 +322,11 @@ class PollTests(unittest.TestCase):
         service = PromotionService(dict(machine="m"), MemoryStore(), lambda: True)
         self.addCleanup(service.close)
         for error, shown in ((Refused("project issue cap reached"), "Refused project issue cap reached"),
-                             (OSError("private detail"), "OSError\n")):
+                             (OSError("private detail"), r"OSError at promotion\.py:\d+ in poll\n")):
             service.future = Mock(done=lambda: True, result=Mock(side_effect=error))
             service.next_at = 0
             out = io.StringIO()
             with redirect_stderr(out), patch("kit.runtime.build_checks.run_train_step"):
                 service.poll()
-            self.assertIn("Train reconciliation pending " + shown, out.getvalue())
+            self.assertRegex(out.getvalue(), "Train reconciliation pending " + shown)
             self.assertNotIn("private", out.getvalue())

@@ -9,6 +9,7 @@ from .build_checks import run_container
 from .dispatch import Refused
 from .worker import worker_argv
 from .workspace import checkout,mount_checkout
+from .seat_yield import fault
 
 
 def validate_case(check):
@@ -49,7 +50,7 @@ def measure_cases(cfg,source,action,contracts,*,execute=run_container):
             try:
                 code,log=execute(argv,image,check["command"],wait_timeout=60)
             except (OSError,subprocess.SubprocessError,Refused) as error:
-                code,log=None,type(error).__name__.encode()
+                code,log=None,fault(error).encode()
             if len(log)<=8192:
                 try:
                     value=json.loads(log)

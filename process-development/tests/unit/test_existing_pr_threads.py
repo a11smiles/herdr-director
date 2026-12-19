@@ -260,7 +260,8 @@ class ResolutionTests(unittest.TestCase):
         resolve.side_effect = RuntimeError("GitHub unavailable")
         with patch("sys.stderr") as log:
             self.assertFalse(close())
-        self.assertIn("Existing Task #412 review comments pending: RuntimeError: GitHub unavailable", "".join(c.args[0] for c in log.write.call_args_list))
+        self.assertRegex("".join(c.args[0] for c in log.write.call_args_list),
+                         r"Existing Task #412 review comments pending: RuntimeError at migration_completion\.py:\d+ in \w+: GitHub unavailable")
         self.assertNotIn("threadsResolved", store.read()[1]["actions"]["answer"])
 
     def test_qa_of_the_answered_head_receives_the_comments(self):

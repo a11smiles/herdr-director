@@ -13,6 +13,7 @@ import time
 from types import SimpleNamespace
 
 from .dispatch import Refused
+from .seat_yield import fault
 
 SKIPPED = (
     "Requirement review (analyst.require_task_review): it can start a review and file Tasks",
@@ -54,7 +55,7 @@ def owner_of(error):
     if error is None:
         return None
     if not isinstance(error, Refused):
-        return "nobody yet: the gate could not be read here (%s)" % type(error).__name__
+        return "nobody yet: the gate could not be read here (%s)" % fault(error)
     if isinstance(error, FilesHeld):
         return "the process: the dispatch is queued and sent when the files are free"
     if isinstance(error, LaunchWaits):
@@ -69,7 +70,7 @@ def owner_of(error):
 
 
 def said(error):
-    return None if error is None else (" ".join(str(error).split())[:300] or type(error).__name__)
+    return None if error is None else (" ".join(str(error).split())[:300] or fault(error))
 
 
 def standing(state, issue, now, seated):
@@ -135,7 +136,7 @@ def one(desk, state, issue, now):
             step = owed_step(desk, state, lead)
         except (KeyError, TypeError, ValueError) as error:
             step = None
-            row["gates"].append(dict(gate="owed step", refused="could not be read: " + type(error).__name__, owner="nobody yet"))
+            row["gates"].append(dict(gate="owed step", refused="could not be read: " + fault(error), owner="nobody yet"))
         row["step"] = step
         if step:
             row["owner"] = "the lead: " + " ".join(step.split())[:240]
@@ -163,7 +164,7 @@ def one(desk, state, issue, now):
                                            "lead would be told role %s%s" % (status.get("role"), ", next action %s" % status["nextAction"].get("next")
                                                                            if status.get("nextAction") else "")))
         except (KeyError, TypeError, ValueError) as error:
-            row["gates"].append(dict(gate="dispatch", refused="status could not be read: " + type(error).__name__, owner="nobody yet"))
+            row["gates"].append(dict(gate="dispatch", refused="status could not be read: " + fault(error), owner="nobody yet"))
     if "owner" not in row:
         refused = [gate for gate in row["gates"] if gate.get("refused")]
         row["owner"] = refused[0]["owner"] if refused else "selection or the slot queue: nothing refuses a lead for it now"
@@ -188,7 +189,7 @@ def foresee(cfg, state, *, capacity=None, iteration=None, now=None):
                 rows.append(one(desk, state, int(key), now))
             except Exception as error:  # one unreadable Task never hides the rest
                 rows.append(dict(issue=int(key), kind="Task" if task else "PR #%s" % entry.get("pr"), place="unread", gates=[],
-                                 stage=(task or entry).get("stage"), detail="", owner="nobody yet: %s %s" % (type(error).__name__, error)))
+                                 stage=(task or entry).get("stage"), detail="", owner="nobody yet: %s %s" % (fault(error), error)))
     return rows
 
 

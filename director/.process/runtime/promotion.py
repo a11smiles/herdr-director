@@ -34,6 +34,7 @@ from .promotion_matrix import matrix_image, snapshot_matrix
 from .promotion_baseline import baseline_bugs,compare_baseline,file_baseline_bugs,isolate_matrix_failure
 from .tracker import query
 from .train_source import git,train_source
+from .seat_yield import fault
 
 
 TRAINS = """query($owner:String!,$repo:String!,$head:String!,$base:String!,$cursor:String) {
@@ -445,7 +446,7 @@ class PromotionService:
             train = run.observation["train"]
             carried = carry_review_threads(self.cfg,self.store,run.binding,train,read_record(run.binding,train)["included"],fence)
         except FAILURES as error:
-            print("Train review threads pending",type(error).__name__,*([str(error)[:400]] if isinstance(error,Refused) else []),
+            print("Train review threads pending",fault(error),*([str(error)[:400]] if isinstance(error,Refused) else []),
                   file=sys.stderr,flush=True)
             return candidate
         updated = {key:value for key,value in candidate.items() if key!="carriedThreads"}
@@ -743,7 +744,7 @@ class PromotionService:
                 for number in close_superseded_trains(binding,state):
                     print("Superseded draft train closed",number,file=sys.stderr,flush=True)
         except (Refused,OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError) as error:
-            print("Superseded train sweep pending",type(error).__name__,*([str(error)[:400]] if isinstance(error,Refused) else []),
+            print("Superseded train sweep pending",fault(error),*([str(error)[:400]] if isinstance(error,Refused) else []),
                   file=sys.stderr,flush=True)
 
     def poll(self):
@@ -762,7 +763,7 @@ class PromotionService:
             except Exception as error:
                 # A refusal or a lost revision is worded by the process itself and names the cause. The same failure
                 # is said once, tried less often as it repeats, and raised as a process defect when it lasts.
-                words = " ".join([type(error).__name__,*([str(error)[:400]] if isinstance(error,(Refused,RuntimeError)) else [])])
+                words = " ".join([fault(error),*([str(error)[:400]] if isinstance(error,(Refused,RuntimeError)) else [])])
                 fresh,pace = self.repeated.failed(words)
                 if fresh:
                     print("Train reconciliation pending",words,file=sys.stderr,flush=True)

@@ -299,7 +299,8 @@ class AdvanceTests(unittest.TestCase):
         # one failing task records its error once and the stale error clears after success
         job.advance(publish=Mock(side_effect=ValueError("boom")), materialize=source)
         error = self.store.state["tasks"]["7"]["publicationError"]
-        self.assertEqual((error["stage"], error["error"]), ("publish-task-pr", "ValueError"))
+        self.assertEqual(error["stage"], "publish-task-pr")
+        self.assertRegex(error["error"], r"^ValueError at task_publication\.py:\d+ in \w+$")
         tip = self.store.tip
         job.advance(publish=Mock(side_effect=ValueError("boom")), materialize=source)
         self.assertEqual(self.store.tip, tip)

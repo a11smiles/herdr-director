@@ -62,7 +62,7 @@ class SilenceTests(unittest.TestCase):
         self.assertEqual(text, "every team seat is taken (3): #160 at qa, its lead open in t1; "
                                "#413 existing PR #440, its lead open in t3; #432 at complete, its lead open in t2")
         unread = DirectorChannel.full_seats(self.channel(Mock(side_effect=OSError("hc"))), journal())
-        self.assertEqual(unread, "every team seat is taken, and who holds them could not be read (OSError)")
+        self.assertRegex(unread, r"^every team seat is taken, and who holds them could not be read \(OSError at director_channel\.py:\d+ in full_seats\)$")
 
 
 if __name__ == "__main__":

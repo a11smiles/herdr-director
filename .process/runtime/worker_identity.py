@@ -11,6 +11,17 @@ import re
 import subprocess
 import sys
 import time
+try:
+    from .seat_yield import fault
+except ImportError:
+    # This file is also loaded by its path, outside the package: the same words are made here.
+    def fault(error):
+        import traceback
+        from pathlib import Path
+        frames = traceback.extract_tb(error.__traceback__)
+        place = f"{Path(frames[-1].filename).name}:{frames[-1].lineno} in {frames[-1].name}" if frames else "an unknown place"
+        missed = " " + " ".join(str(error).split())[:80] if isinstance(error, LookupError) and str(error) else ""
+        return f"{type(error).__name__}{missed} at {place}"
 
 
 class IdentityUnavailable(ValueError):
@@ -112,7 +123,7 @@ def resolve(cfg,store=None,*,run=subprocess.run,check=signed_in):
         seen=director_environment(cfg,store,run=run)
         if seen is None:
             say(f"Claude identity for {cfg.get('project')} unknown: the Herdr Director configuration cannot be read "
-                f"({type(error).__name__}) and the Director terminal does not show one; workers keep their environment")
+                f"({fault(error)}) and the Director terminal does not show one; workers keep their environment")
             return None
         key,folder=seen
         source="the Director terminal's environment"

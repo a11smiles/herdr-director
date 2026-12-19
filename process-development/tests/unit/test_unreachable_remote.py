@@ -16,9 +16,13 @@ def reply(code=0, out="", err=""):
 class SelectionTests(unittest.TestCase):
     def test_a_failed_launch_is_worded_like_a_refusal_for_the_next_task(self):
         self.assertEqual(director_channel.seat_failure(Refused("the Task waits for a slot")), "the Task waits for a slot")
-        self.assertEqual(director_channel.seat_failure(RuntimeError("journal remote unavailable")),
-                         "its team could not be launched: RuntimeError journal remote unavailable")
-        self.assertEqual(director_channel.seat_failure(RuntimeError()), "its team could not be launched: RuntimeError")
+        try:
+            raise RuntimeError("journal remote unavailable")
+        except RuntimeError as raised:
+            self.assertRegex(director_channel.seat_failure(raised),
+                             r"^its team could not be launched: RuntimeError at test_unreachable_remote\.py:\d+ in \w+ journal remote unavailable$")
+        # One that was never raised has no place to name.
+        self.assertEqual(director_channel.seat_failure(RuntimeError()), "its team could not be launched: RuntimeError at an unknown place")
 
     def test_a_ready_task_selection_never_reached_says_what_selection_did_instead(self):
         self.assertEqual(tracker.unreached(451, dict(next="resume-existing-pr")),
