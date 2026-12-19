@@ -4,7 +4,7 @@
 // and estimated savings from local models. Every figure carries its period P.
 // The model is built outside render (lib/roi.js, in the status bar's timer); this only draws it.
 // It is one project's: the repository picked in the project pane beside it (views/nav.js). Cost lines that name
-// no repository are in it whole, and scopeNote() says which.
+// no repository are in it whole.
 import { div, PathBuilder } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { theme, openOverlay } from "herdr";
@@ -577,19 +577,6 @@ function warnings(M) {
       .child(div().flex_none().child("!")).child(div().flex_1().line_height(1.4).child(w.text))));
 }
 
-/** What one project's report could not split: the cost lines that name no repository are in it whole. */
-function scopeNote(M) {
-  const s = M.scope;
-  if (!s) return null;
-  const t = theme();
-  const lines = s.unsplit.map((u) => `${u.label} ${money(u.amount)}`);
-  return v_flex().id("roi-scope").gap(4).p(12).rounded(10).bg(t.surface).border(1).border_color(t.border).text_size(12.5).line_height(1.4)
-    .child(div().text_color(t.foreground).child(`${s.repo} only: its pull requests, trains, Bugs, Questions, CI runs, GitHub lines that name it, and the sessions that ran in it.`))
-    .when(lines.length > 0, (el) => el.child(div().text_color(t.muted).child(`Not split by repository, so counted here in full (the same amounts appear under every project): ${lines.join(" · ")}. Total cost, cost per accepted PR and value for money include them.`)))
-    .when(lines.length === 0, (el) => el.child(div().text_color(t.muted).child("No cost in this period is shared with another project.")))
-    .when(Boolean(s.inferenceShared), (el) => el.child(div().text_color(t.muted).child("Local models are every project's together: an inference sample names no repository.")));
-}
-
 const openSettings = () => openOverlay({ mod: "director", props: { view: "roi-settings" }, kind: "dialog", width: 720, height: 760 });
 
 export const roiView = {
@@ -620,7 +607,6 @@ export const roiView = {
       ...localSection(M),
     ];
     else body = [
-      scopeNote(M),
       warnings(M),
       kpis(M),
       cards(unitCostChart(M), acceptanceChart(M)),

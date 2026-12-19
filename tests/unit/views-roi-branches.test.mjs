@@ -102,26 +102,19 @@ test("the page before data: no repositories, still reading, GitHub failing with 
   assert.ok(idsOf(draw(roiView).tree).includes("roi-refresh"));
 });
 
-test("ROI is one project's: it names the repository, says which cost lines are not split, and shows nothing of a repository with no project", () => {
+test("ROI is one project's: it names the repository and shows nothing of a repository with no project", () => {
   setCfg({ repos: [{ repo: "o/app" }, { repo: "o/untracked" }], projects: [{ repo: "o/app", project: { owner: "o", number: 1 } }], roi: FULL });
   const d = data({ prs: 20 });
   d.ledger.push({ day: M.isoDay(now - DAY), harness: "codex", session: "elsewhere", repo: "o/untracked", models: [], activeSeconds: 60, tokens: { input: 5 } }, { day: M.isoDay(now - DAY), harness: "codex", session: "nowhere", models: [], activeSeconds: 60, tokens: { input: 5 } });
   const t = show(build(30, d, FULL), 30);
-  assert.match(t, /o\/app only: its pull requests, trains, Bugs, Questions, CI runs/);
-  assert.match(t, /Not split by repository, so counted here in full \(the same amounts appear under every project\): Plans \$/);
-  assert.match(t, /Overages \$[\d.,k]+ · Compute \$/);
-  assert.match(t, /Your weekly oversight hours \$/); assert.match(t, /Enablement you entered \$/);
-  assert.match(t, /Local models are every project's together/);
+  assert.doesNotMatch(t, /only: its pull requests|Not split by repository|Local models are every project's together/);
   assert.match(t, /every project together: a sample names no repository/);
   assert.match(t, /session rows of this project; 1 of other repositories and 1 that name none aren't counted/);
-  // a project with nothing shared says so
-  setCfg({ repos: [{ repo: "o/app" }] });
-  assert.match(show(build(30, data({ prs: 4, inference: false }), {}), 30), /No cost in this period is shared with another project/);
   // the model of the project picked before is never drawn as this one's
   setCfg({ repos: [{ repo: "o/app" }, { repo: "o/two" }], projects: [{ repo: "o/two", project: { owner: "o", number: 2 } }, { repo: "o/app", project: { owner: "o", number: 1 } }] });
   assert.match(show(build(30, d, FULL), 30), /Reading PRs from GitHub|Preparing/);
   H.setShared("director.roi.project", "o/1");
-  assert.match(show(build(30, d, FULL), 30), /o\/app only/);
+  assert.match(show(build(30, d, FULL), 30), /o\/app/);
   H.setShared("director.roi.project", undefined);
   // only repositories without a project: nothing is tracked
   setCfg({ repos: [{ repo: "o/untracked" }], projects: [] });
