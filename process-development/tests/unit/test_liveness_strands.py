@@ -346,3 +346,104 @@ class NotReadyWithEveryCriterionPassed(unittest.TestCase):
         self.assertEqual(state["actions"]["lead"]["disposition"], "owner-decision")
         self.assertEqual(heard.getvalue().count("Task #12 stopped for a Governor ruling: the delivery review of PR #42"), 1)
         self.assertIn("was run 3 times and the gates its Not Ready named were measured again and hold", heard.getvalue())
+
+
+class DefaultBranchMovedUnderAPassedSecurityReview(unittest.TestCase):
+    """PR #440: its head passed security on one base, the default branch moved, and the metadata no longer counted the
+    review while the completion still did. Nobody owned the difference and the train carried the pull request."""
+    HEAD, OLD, NEW = "a"*40, "b"*40, "c"*40
+
+    def state(self, digest):
+        rows = {f"s{n}": dict(id=f"s{n}", issue=7, stage="security", cause=f"security/e{n}", status="settled", ordinal=n,
+                              disposition="revision-required", head=str(n)*40, reviewBase=self.OLD) for n in range(1, 6)}
+        rows["s6"] = dict(id="s6", issue=7, stage="security", cause="security/e6", status="settled", ordinal=6,
+                          disposition="approved", head=self.HEAD, reviewBase=self.OLD)
+        entry = dict(pr=8, head=self.HEAD, next="resume-existing-pr", verifyCompletion=True, evidence=digest,
+                     completionSource=digest, planGate=dict(reason="no-record"),
+                     completionCheck=dict(next="complete", pr=8, head=self.HEAD, status="Complete"),
+                     securityReview=dict(action="s6", verdict="pass", head=self.HEAD, base=self.OLD, issue=7, review=5))
+        return dict(project="r", epoch=3, owner=dict(machine="m", terminal="director"), actions=rows,
+                    stages={"7/security": list(rows)}, tasks={}, jobs={}, migrationInventory={"7": entry})
+
+    def test_the_completion_is_measured_again_and_the_review_on_the_new_base_costs_no_turn(self):
+        from kit.runtime import dispatch, migration_completion, task_security
+        with tempfile.TemporaryDirectory() as tmp:
+            witness = Path(tmp)/"head"
+            pull = dict(pr=8, head=self.HEAD, state="OPEN")
+            digest = save_bytes(witness.with_suffix(".scope-evidence"), canonical(dict(inventory=dict(issue=7, pulls=[pull]))))
+            store = MemoryStore()
+            store.state.update(self.state(digest))
+            binding = dict(branch="main", slug="r")
+            migration_completion.MOVED.clear()
+            measured = []
+            def complete(binding, issue, pull, archive, fence):
+                measured.append(pull["securityReview"]["base"])
+                return dict(next="resolve-existing-pr-gates", pr=8, head=self.HEAD, failed=["security"], evidence="e")
+            run = lambda base: migration_completion.advance_migrations(
+                dict(machine="m", witness=str(witness)), store, binding, store.read()[1], lambda: True, complete=complete,
+                secure=lambda *a, **k: False, live=lambda _: base)
+            with unittest.mock.patch("sys.stderr"):
+                run(self.OLD)
+                self.assertEqual(measured, [])       # the base has not moved: the completion stands
+                run(self.NEW)
+                run(self.NEW)
+            self.assertEqual(measured, [self.OLD])   # measured once for the move, not every pass
+            self.assertFalse(migration_completion.on_base(dict(base=self.OLD), binding, lambda _: self.NEW))
+            self.assertTrue(migration_completion.on_base(dict(base=self.NEW), binding, lambda _: self.NEW))
+            state = store.state
+            self.assertTrue(migration_completion.owed_security(state["migrationInventory"]["7"]))
+            # the stage has had its six turns; the review of the same head on the new base is not one of them
+            packet = dict(issue=7, pr=8, head=self.HEAD, base=self.NEW)
+            action = task_security.admit_adopted_security(state, 7, "security", "security/ev", 3, packet=packet, evidence="ev")
+            self.assertEqual((action["baseMove"], action["reviewBase"]), (dict(review="s6", base=self.OLD), self.NEW))
+            self.assertTrue(dispatch.uncounted(action))
+            # one review for a head and base: a second assignment is refused
+            with self.assertRaises(dispatch.Refused):
+                task_security.admit_adopted_security(state, 7, "security", "security/other", 3, packet=packet, evidence="other")
+
+    def test_the_pull_request_joins_no_train_and_a_train_that_carries_it_is_assembled_without_it(self):
+        import io
+        import test_train_candidates
+        from kit.runtime import metadata_assessment, promotion, train_candidates
+        fixture = test_train_candidates.TrainCandidateTests()
+        a, b = fixture.pull(9), fixture.pull(3)
+        nodes = [fixture.task(1, [a], ["Ready at "+a["headRefOid"]]), fixture.task(2, [b], ["Ready at "+b["headRefOid"]])]
+        board = dict(items=[dict(issue=node["number"], node=node["id"]) for node in nodes], project="P", status="Ready")
+        reason = "assessments.risk.level R3 needs a completed security review; securityReview is not-performed"
+        # the validator: exit 1 naming the owed review for #9, and a read that failed for #3 excludes nothing
+        replies = {"9": subprocess.CompletedProcess([], 1, "Invalid:\n- "+reason+"\n", ""), "3": subprocess.CompletedProcess([], 3, "", "x")}
+        owed = lambda binding, rows: train_candidates.security_owed(
+            binding, rows, run=lambda args, **kw: replies[args[1]], checkout=lambda binding: nullcontext(dict(root=".")))
+        out = io.StringIO()
+        train_candidates.OWED_SAID.clear()
+        with unittest.mock.patch("kit.runtime.train_candidates.status_queue", return_value=board), unittest.mock.patch("sys.stderr", out):
+            for _ in range(2):
+                ready = train_candidates.train_inventory(
+                    fixture.binding, "Ready", read=unittest.mock.Mock(return_value=dict(data=dict(nodes=nodes))),
+                    comments=lambda binding, pr, read: 0, metadata=owed)
+        self.assertEqual([row["pr"] for row in ready["candidates"]], [3])
+        self.assertEqual(ready["excluded"], [dict(issue=1, pr=9, head=a["headRefOid"], reason="security-review-not-on-base", detail=reason)])
+        self.assertEqual(out.getvalue().count("PR #9 is held out of the train"), 1)
+        # the train that carries it: its promotion assembles it again instead of waiting for a repair nobody owns
+        train = dict(pr=17, head="d"*40, base="e"*40, merge=None, body="f"*64)
+        record = dict(train="train/x", head=train["head"], base=train["base"], included=[dict(pr=9, head=a["headRefOid"])])
+        binding = dict(fixture.binding, project=dict(matrix=[dict(id="lint")], train=dict(readyStatus="Ready")))
+        prepared = promotion.prepare_open_train(
+            binding, dict(branch="train/x", train=train), record=lambda *_: record, member_checks=lambda *_: {},
+            metadata=lambda binding, pr, head: dict(pr=pr, head=head, current=True, valid=False, validationReport="- "+reason,
+                                                evidence=dict(risk=dict(floor="R3"))),
+            queue=lambda *_: ready)
+        self.assertEqual(prepared, dict(next="refresh-train-assembly"))
+        # and the sweep leaves a train's description alone while a build or promotion that names it has not ended
+        sweep = metadata_assessment.MetadataSweep(None, None, lambda: True, clock=lambda: 1000)
+        repaired = []
+        jobs = {"b": dict(job="train-build", state="running", publication=dict(pr=17))}
+        run = lambda: sweep.run(binding, dict(jobs=jobs), pulls=lambda *_: [(17, "d"*40, None, True)],
+                                checkout=lambda binding: nullcontext(dict(root=".")),
+                                train=lambda source, pr, head, **kw: repaired.append(pr) or "valid")
+        with unittest.mock.patch("kit.runtime.metadata_assessment.announce"):
+            self.assertEqual(run(), [])
+            jobs["b"]["state"] = "complete"
+            sweep.next_at = 0
+            self.assertEqual(run(), [(17, "valid")])
+        self.assertEqual(repaired, [17])

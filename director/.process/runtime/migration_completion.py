@@ -15,7 +15,8 @@ from .task_completion import DeliveryCheckFailed, failed_completion_gates, task_
 
 
 # What an inventory entry holds about one measured head of its PR.
-MEASURED=("planGate","delivery","verifyCompletion","completionCheck","completionSource","completionCheckedAt","verificationRefusal")
+MEASURED=("planGate","delivery","verifyCompletion","completionCheck","completionSource","completionCheckedAt","verificationRefusal",
+          "completionBase")
 REFUSALS=3
 
 
@@ -88,8 +89,21 @@ def request_code_review(binding,pr,*,run=subprocess.run):
     raise Refused("the code review could not be requested: "+" ".join(last.stderr.split())[:200])
 
 
+def base_head(binding):
+    from .base_merge import default_head
+    return default_head(binding)
+
+
+def on_base(recorded,binding,live=base_head):
+    """Whether a recorded security review was made on the base the default branch has now. The pull request's
+    metadata and its hosted validation count a review only on that base, so the completion counts it the same way.
+    A receipt written before bases were recorded stands."""
+    return not recorded.get("base") or recorded["base"]==live(binding)
+
+
 def complete_existing(binding, issue, pull, storage, fence, *, measure=review_packet, inspect=inspect_pull,
-                      evidence=task_evidence, status=task_status, write=write_status, checkout=review_checkout, ready=None):
+                      evidence=task_evidence, status=task_status, write=write_status, checkout=review_checkout, ready=None,
+                      live=base_head):
     if not eligible(pull):
         raise Refused("existing handoff needs more verified original evidence")
     head, number = pull["head"], pull["pr"]
@@ -130,7 +144,7 @@ def complete_existing(binding, issue, pull, storage, fence, *, measure=review_pa
     review = packet["metadata"]["evidence"]["risk"]["intermediate"]["verdict"]
     recorded = pull.get("securityReview") or {}
     if planless and review!="not required":
-        if (recorded.get("verdict"),recorded.get("head"),recorded.get("issue"))!=("pass",head,issue):
+        if (recorded.get("verdict"),recorded.get("head"),recorded.get("issue"))!=("pass",head,issue) or not on_base(recorded,binding,live):
             failed.append("security")
     elif review not in {"passed","not required"}:
         failed.append("security")
@@ -347,25 +361,55 @@ def record_security(cfg,store,binding,snapshot,enabled,*,review=None,resolve=Non
     return changed
 
 
+MOVED={}
+
+
 def advance_migrations(cfg,store,binding,snapshot,enabled,*,complete=complete_existing,secure=record_security,
-                       request=request_code_review):
+                       request=request_code_review,live=base_head):
     archive=Path(cfg["witness"]).with_suffix(".scope-evidence")
     if remeasure_approved(cfg,store,binding,snapshot,enabled) is not None:
         _,snapshot=store.read()
     if secure(cfg,store,binding,snapshot,enabled):
         _,snapshot=store.read()
+    seen={}
+    def current(passed):
+        # Read once in a pass and only when an entry has a review to compare; unreadable counts as unmoved.
+        if "base" not in seen:
+            try:
+                seen["base"]=live(binding)
+            except (OSError,ValueError,RuntimeError,subprocess.SubprocessError):
+                seen["base"]=None
+        return not passed.get("base") or seen["base"] is None or passed["base"]==seen["base"]
     for key,entry in snapshot.get("migrationInventory",{}).items():
         if not entry.get("verifyCompletion") or key in snapshot.get("tasks",{}) or key in snapshot.get("landedTasks",{}):
             continue
         passed=entry.get("securityReview") or {}
-        stale=owed_security(entry) and (passed.get("verdict"),passed.get("head"))==("pass",entry.get("head"))
+        reviewed=(passed.get("verdict"),passed.get("head"))==("pass",entry.get("head"))
+        stale=owed_security(entry) and reviewed and current(passed)
+        # The default branch moved past the base this head's security review was made on: the pull request's
+        # metadata no longer counts that review, so a completion that rests on it is measured again.
+        check=entry.get("completionCheck") or {}
+        # Once for a base: the measurement records the base it was made on. One that could not be made (the pull
+        # request merged meanwhile, the host did not answer) is tried again after ten minutes, not every pass.
+        moved=(reviewed and (check.get("next"),check.get("head"))==("complete",entry.get("head")) and not current(passed)
+               and entry.get("completionBase")!=seen["base"])
+        tried=MOVED.get(key) or (None,None,0)
+        if moved and tried[:2]==(entry.get("head"),seen["base"]) and time.time()-tried[2]<600:
+            moved=False
+        if moved:
+            first=tried[:2]!=(entry.get("head"),seen["base"])
+            MOVED[key]=(entry.get("head"),seen["base"],time.time())
+        if moved and first:
+            print(f"Existing Task #{key}: the security review of PR #{entry.get('pr')} at {str(entry.get('head'))[:12]} was made on "
+                  f"base {passed['base'][:12]} and the default branch is now {seen['base'][:12]}; its completion is measured "
+                  "again, and it owes a security review on that base when its risk needs one",file=sys.stderr,flush=True)
         # A delivery that failed a gate is measured again every ten minutes: checks finish, threads resolve, rules change.
         failing=(entry.get("completionCheck") or {}).get("next")=="resolve-existing-pr-gates"
         retry=failing and time.time()-entry.get("completionCheckedAt",0)>=600
         # A review that passed every criterion and still said Not Ready named a delivery gate. The completion is
         # measured and written once more, so the next review sees the gates as they now stand.
         returned=returned_gate(snapshot,key,entry)
-        if entry.get("completionSource")==entry["evidence"] and not stale and not retry and not returned:
+        if entry.get("completionSource")==entry["evidence"] and not stale and not retry and not returned and not moved:
             continue
         def fence():
             tip,state=store.read()
@@ -430,6 +474,8 @@ def advance_migrations(cfg,store,binding,snapshot,enabled,*,complete=complete_ex
                 tip,state=fence()
                 state["migrationInventory"][key].update(completionCheck=outcome,completionSource=entry["evidence"],
                                                         completionCheckedAt=int(time.time()))
+                if moved:
+                    state["migrationInventory"][key]["completionBase"]=seen["base"]
                 state["migrationInventory"][key].pop("verificationRefusal",None)
                 if asked is not None:
                     state["migrationInventory"][key].update(reviewRequested=entry["head"],reviewAsked=asked)

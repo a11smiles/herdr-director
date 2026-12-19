@@ -546,6 +546,19 @@ def repair_train(binding,pr,head,*,run=subprocess.run,log=announce,fence=lambda:
     return "repaired"
 
 
+def train_busy(state,pr):
+    """Whether a build is assembling a train, or a build or promotion that names this train pull request has not
+    ended. Such a job writes the train's description itself; a second writer makes it refuse its own write."""
+    for job in state.get("jobs",{}).values():
+        if job.get("job") not in ("train-build","train-promotion") or job.get("state")=="complete":
+            continue
+        named={(job.get(key) or {}).get("pr") for key in ("publication","published")}
+        named.add(((job.get("promotion") or {}).get("train") or {}).get("pr"))
+        if pr in named or (job["job"]=="train-build" and not named-{None}):
+            return True
+    return False
+
+
 class MetadataSweep:
     """Each cycle, validate the block of every open Task PR and train PR, a few at a time, and repair it."""
 
@@ -578,7 +591,13 @@ class MetadataSweep:
         from .pull_review import _read_metadata,review_checkout
         results=[]
         try:
-            rows=self.due(pulls(binding,state))
+            found=pulls(binding,state)
+            # A busy train is left out without being stamped, so it is read as soon as its job ends.
+            busy=[row for row in found if row[3] and train_busy(state,row[0])]
+            for row in busy:
+                self.log(row[0],"PR #%d metadata left to its train job: a build or promotion of this train is writing "
+                         "its description"%row[0])
+            rows=self.due([row for row in found if row not in busy])
         except Exception:
             # A host that cannot list the pull requests is asked again after a full interval, not every cycle.
             self.next_at=self.clock()+self.every

@@ -1,5 +1,6 @@
 """Resolve the Ready board inventory to ordered, exact-head train candidates."""
 from datetime import datetime
+import os
 import re
 import sys
 
@@ -101,7 +102,36 @@ def open_comments(binding,pr,*,read=query):
     return len(read_threads(binding,pr,read=read)["threads"])
 
 
-def train_inventory(binding,ready,*,read=query,comments=open_comments):
+OWED_SAID = {}
+
+
+def security_owed(binding,rows,*,run=None,checkout=None):
+    """{pull request: reason} for each candidate whose block cannot validate on the default branch's head because its
+    risk level needs a security review made on that base. The train and its hosted validation would refuse it. A
+    validator that cannot be read finds nothing wrong, and other invalid blocks stay the metadata sweep's to repair."""
+    import subprocess
+    from pathlib import Path
+    from .metadata_assessment import SECURITY_OWED
+    found = {}
+    try:
+        from .pull_review import review_checkout
+        tool = Path(__file__).resolve().parents[1]/"scripts/pr-metadata"
+        with (checkout or review_checkout)(binding) as source:
+            root = source["root"]
+            for number,head in rows:
+                reply = (run or subprocess.run)([tool,str(number),"--notes-only","--expected-head",head,"--validate"],cwd=root,
+                                                env=dict(os.environ,PROCESS_PROJECT_ROOT=root),stdin=subprocess.DEVNULL,
+                                                capture_output=True,text=True,timeout=180)
+                line = next((row[2:] for row in (reply.stdout or "").splitlines()
+                             if row.startswith("- ") and SECURITY_OWED in row),None)
+                if reply.returncode==1 and line:
+                    found[number] = line
+    except (Refused,OSError,KeyError,TypeError,ValueError,subprocess.SubprocessError):
+        pass
+    return found
+
+
+def train_inventory(binding,ready,*,read=query,comments=open_comments,metadata=security_owed):
     board = status_queue(binding,ready,read=read)
     items = board["items"]
     prs,excluded,commented = {},[],{}
@@ -166,5 +196,18 @@ def train_inventory(binding,ready,*,read=query,comments=open_comments):
             created = created[:-1] + "+00:00"
         return datetime.fromisoformat(created), row["pr"]
 
+    # A pull request whose level needs a security review on this base, and has none, joins no train: a train that
+    # carries it no longer matches the inventory and is assembled again without it.
+    owed = metadata(binding,[(row["pr"],row["head"]) for row in prs.values()]) if prs else {}
+    for number,reason in sorted(owed.items()):
+        row = prs.pop(number,None)
+        if row is None:
+            continue
+        excluded.extend(dict(issue=issue,pr=number,head=row["head"],reason="security-review-not-on-base",detail=reason)
+                        for issue in row["issues"])
+        if OWED_SAID.get(number)!=row["head"]:
+            OWED_SAID[number] = row["head"]
+            print(f"PR #{number} is held out of the train at {row['head'][:12]}: {reason}; its security review is made "
+                  "again on the default branch's head",file=sys.stderr,flush=True)
     ordered = sorted(prs.values(),key=order)
     return dict(board,candidates=ordered,excluded=excluded)
