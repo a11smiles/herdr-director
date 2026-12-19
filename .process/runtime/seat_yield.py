@@ -100,6 +100,30 @@ def finished(state, issue):
     return entry
 
 
+def needs_no_team(state, issue):
+    """Why this existing pull request takes no seat, or None: it is verified complete on its head and waits for its
+    hourly delivery review, or that review approved the head and it waits for the train. A review of this head that
+    did not approve it is a correction, and a correction has a team."""
+    entry = finished(state, issue)
+    if not entry:
+        return None
+    from .issue_team import base_conflict
+    from .review_repair import owed_threads
+    if base_conflict(entry) or owed_threads(state, issue, entry):
+        # A head that no longer merges, or review comments nobody answered, are its developer's to correct.
+        return None
+    reviews = sorted((row for row in state.get("actions", {}).values()
+                      if row.get("issue") == issue and row.get("stage") == "delivery-review" and row.get("status") == "settled"
+                      and row.get("head") == entry["head"] and row.get("assessment")),
+                     key=lambda row: row.get("settledAt") or 0)
+    where = f"PR #{entry['pr']} is verified complete on {str(entry['head'])[:12]}"
+    if not reviews:
+        return where + " and waits for the hourly delivery review, which needs no team"
+    if reviews[-1].get("disposition") == "approved":
+        return where + " and its delivery review approved it: it waits for the train, which needs no team"
+    return None
+
+
 def attended(row):
     """Whether a worker has this turn and idle_worker ends it if the worker stops."""
     return row.get("status") == "acknowledged" and row.get("stage") in ATTENDED
@@ -145,11 +169,9 @@ def process_wait(channel, state, lead):
             from .director_channel import dispatch_refusal
             refused = dispatch_refusal(channel, state, issue, stage)
             return refused and dict(kind="owed", bound=IDLE_AFTER, ends=[], step=f"dispatching {stage} is refused: {refused}")
-        done = finished(state, issue)
-        if done and stage == "await-publication-verification":
-            return dict(kind="process", bound=FINISHED_AFTER, ends=[],
-                        step=f"PR #{done['pr']} is verified complete on {str(done['head'])[:12]} and waits for the hourly "
-                             "delivery review, which needs no team")
+        done = needs_no_team(state, issue)
+        if done:
+            return dict(kind="process", bound=FINISHED_AFTER, ends=[], step=done)
         error = " ".join(str(record_of(state, issue).get("publicationError") or "").split())[:200]
         return dict(kind="process", bound=HELD_AFTER, ends=[],
                     step=f"the process is at {stage} and has not moved it{': ' + error if error else ''}")

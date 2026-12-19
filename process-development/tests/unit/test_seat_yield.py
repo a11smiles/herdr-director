@@ -196,9 +196,33 @@ class FinishedExistingTests(unittest.TestCase):
             self.assertIsNone(seat_yield.finished(self.state, 7), change)
             self.assertEqual(self.wait()["bound"], seat_yield.HELD_AFTER, change)
         self.state["migrationInventory"]["7"] = entry
-        self.assertEqual(self.wait("security")["bound"], seat_yield.HELD_AFTER, "a stage that still owes work keeps the long bound")
         self.state["tasks"]["7"] = dict(stage="complete")
         self.assertIsNone(seat_yield.finished(self.state, 7), "a registered Task is carried by its own stages")
+
+    def test_no_lead_is_seated_for_a_complete_pr_before_or_after_its_review_approves_and_a_not_ready_has_a_team(self):
+        from kit.runtime.director_channel import DirectorChannel
+        from kit.runtime.dispatch import Refused
+        review = dict(id="rev", issue=7, stage="delivery-review", status="settled", head="a" * 40, assessment="x", settledAt=NOW)
+        self.assertIn("waits for the hourly delivery review", seat_yield.needs_no_team(self.state, 7))
+        self.state["actions"]["rev"] = dict(review, disposition="approved")
+        self.assertEqual(seat_yield.needs_no_team(self.state, 7), "PR #56 is verified complete on aaaaaaaaaaaa and its delivery "
+                         "review approved it: it waits for the train, which needs no team")
+        self.assertEqual(self.wait("anything")["bound"], seat_yield.FINISHED_AFTER, "a lead already seated for it is stood down")
+        with patch("kit.runtime.issue_team.assign", side_effect=AssertionError("no lead is assigned")), \
+                self.assertRaisesRegex(Refused, "the pull request takes no seat: PR #56 is verified complete"):
+            DirectorChannel.assign_team(SimpleNamespace(), 7, self.state)
+        entry = self.state["migrationInventory"]["7"]
+        entry["delivery"] = dict(mergeable="CONFLICTING")
+        self.assertIsNone(seat_yield.needs_no_team(self.state, 7), "a head that no longer merges has a developer")
+        entry["delivery"] = dict(mergeable="MERGEABLE")
+        with patch("kit.runtime.review_repair.owed_threads", return_value=True):
+            self.assertIsNone(seat_yield.needs_no_team(self.state, 7), "unanswered review comments have a developer")
+        self.state["actions"]["rev2"] = dict(review, id="rev2", disposition="revision-required", settledAt=NOW + 5)
+        self.assertIsNone(seat_yield.needs_no_team(self.state, 7), "a Not Ready on this head is a correction")
+        with patch("kit.runtime.issue_team.assign", return_value=dict(id="lead2")):
+            self.assertEqual(DirectorChannel.assign_team(SimpleNamespace(), 7, self.state), dict(id="lead2"))
+        self.state["actions"]["rev2"]["head"] = "b" * 40
+        self.assertIsNotNone(seat_yield.needs_no_team(self.state, 7), "a review of another head says nothing about this one")
 
     def test_the_seat_is_given_up_two_minutes_after_the_last_turn_and_the_task_rests_until_its_state_changes(self):
         area_root = tempfile.TemporaryDirectory()
