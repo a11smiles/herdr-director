@@ -1,4 +1,5 @@
 """File authenticated application questions through the project's normal backlog writer."""
+import contextlib
 import hashlib
 import json
 from pathlib import Path
@@ -88,11 +89,14 @@ def open_question(cfg,store,binding,identity,proposal,enabled,*,read=query,prepa
         raise Refused("Question fields differ from the submitted question or its parent's placement")
     parent=spec["parent"]
     identity_key=hashlib.sha256(canonical([parent,spec["title"],spec["body"]])).hexdigest()
+    # The placement check and the creation inputs take longer than the journal stands still, and neither reads the
+    # journal: they are measured once, before the reservation, and each journal read is held to its own write.
+    hold=getattr(store,"hold",contextlib.nullcontext)
+    prepared=None
     with requirement_lock(cfg,parent):
         for _ in range(8):
-            tip,state=owned_state(cfg,store,binding,enabled)
-            receipts=state.setdefault("filedProductQuestions",{})
-            record=receipts.get(identity_key)
+            _,state=owned_state(cfg,store,binding,enabled)
+            record=state.get("filedProductQuestions",{}).get(identity_key)
             if record:
                 marker="<!-- process-question:"+record["token"]+" -->\n\n"
                 pages=read(["api","--paginate","--slurp",f'repos/{binding["slug"]}/issues/{parent}/sub_issues?per_page=100'])
@@ -103,20 +107,31 @@ def open_question(cfg,store,binding,identity,proposal,enabled,*,read=query,prepa
                     raise Refused("Question creation awaits a unique hosted receipt")
                 if record.get("number"):
                     return record
-                record["number"]=matches[0]
+                with hold():
+                    tip,state=owned_state(cfg,store,binding,enabled)
+                    if state.get("filedProductQuestions",{}).get(identity_key)!=record:
+                        continue
+                    record=state["filedProductQuestions"][identity_key]
+                    record["number"]=matches[0]
+                    try:
+                        store.append(tip,state)
+                        return record
+                    except Conflict:
+                        continue
+            if prepared is None:
+                placement(binding,spec)
+                prepared=prepare(binding,parent,spec,kind="Question",parent_kind=kind)
+            author,fields=prepared
+            record=dict(token=secrets.token_hex(24),author=author)
+            with hold():
+                tip,state=owned_state(cfg,store,binding,enabled)
+                if identity_key in state.get("filedProductQuestions",{}):
+                    continue
+                state.setdefault("filedProductQuestions",{})[identity_key]=record
                 try:
                     store.append(tip,state)
-                    return record
                 except Conflict:
                     continue
-            placement(binding,spec)
-            author,fields=prepare(binding,parent,spec,kind="Question",parent_kind=kind)
-            record=dict(token=secrets.token_hex(24),author=author)
-            receipts[identity_key]=record
-            try:
-                store.append(tip,state)
-            except Conflict:
-                continue
             _,live=owned_state(cfg,store,binding,enabled)
             if live["epoch"]!=state["epoch"] or live["filedProductQuestions"][identity_key]!=record:
                 raise Refused("Question filing reservation changed before creation")
