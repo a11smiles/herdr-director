@@ -1,0 +1,1381 @@
+{
+ "actions": {
+  "01291a84f1f1568a72c5496d0f9512c2e121ddfd6e31d7eff74072a2e770b81c": {
+   "acknowledgedAt": 1797606739,
+   "approvedRepairFiles": [
+    ".github/scripts",
+    ".github/scripts/test-migrate-ci.sh",
+    "compose.dev.yml",
+    "tools",
+    "tools/check-infra.mjs",
+    "tools/check-infra.test.mjs"
+   ],
+   "architectRequest": {
+    "lead": "ff63cc44cca848c467973798523aee57bc726ccfb61fd4e9cb45d925c85a79d6",
+    "nonce": "c89997d4-369c-487c-b052-713de30d98e5"
+   },
+   "cause": "thread-correction/77e8e50f9cf49b16579005c4fe9d548d0567577c",
+   "criteria": [
+    "criterion 1",
+    "criterion 2"
+   ],
+   "deliveryLane": "Standard",
+   "disposition": "referred-to-owner",
+   "epoch": 11,
+   "id": "01291a84f1f1568a72c5496d0f9512c2e121ddfd6e31d7eff74072a2e770b81c",
+   "inputHead": "77e8e50f9cf49b16579005c4fe9d548d0567577c",
+   "issue": 446,
+   "ordinal": 5,
+   "repairFiles": [
+    ".github/scripts",
+    ".github/scripts/test-migrate-ci.sh",
+    "compose.dev.yml",
+    "tools",
+    "tools/check-infra.mjs",
+    "tools/check-infra.test.mjs"
+   ],
+   "repairPr": 456,
+   "reservedAt": 1797606714,
+   "sendClaimedAt": 1797606718,
+   "settledAt": 1797607647,
+   "stage": "development",
+   "status": "settled",
+   "terminal": "t4v7",
+   "threadRejection": "dfd3f42485780824232fb668112a57a87750907781504d086c928b3546de97cf",
+   "transport": "send-claimed"
+  },
+  "18bd69e43593bf86a3e580606340a78e2d8d95e309118070c26cd1d0f33a8cd0": {
+   "acknowledgedAt": 1797641797,
+   "architectRequest": {
+    "lead": "f7d17e3a793a169cbcdbadbf0a8af1a9f7c9ef4b7cd1d2190ab02ff0b7be29be",
+    "nonce": "6a62ea53-d6d2-4475-84e2-3bfa57e74f64"
+   },
+   "assessment": "d59e4f169b5f570b0a5a1389ac03a32b9dd14047163cf346ac8bd4328c90e27d",
+   "cause": "existing-pr-qa/fe94d52466b744283789e96cf818befde4a6e6ca98d97dad05d6a72b29717fde",
+   "criteria": [
+    "criterion 1",
+    "criterion 2"
+   ],
+   "disposition": "revision-required",
+   "epoch": 11,
+   "existingPr": 456,
+   "id": "18bd69e43593bf86a3e580606340a78e2d8d95e309118070c26cd1d0f33a8cd0",
+   "inputHead": "0b9423c21f26cbac31220478ffc46935bcdd56fe",
+   "issue": 446,
+   "ordinal": 3,
+   "qaFollowup": "repair",
+   "reservedAt": 1797641749,
+   "sendClaimedAt": 1797641752,
+   "settledAt": 1797641969,
+   "stage": "qa",
+   "status": "settled",
+   "terminal": "t50c",
+   "transport": "send-claimed"
+  },
+  "1a3502188b206212437c42f998a030f066e17ebc0aad5ef6fd90767d29b888bc": {
+   "acknowledgedAt": 1797640400,
+   "approvedRepairFiles": [
+    ".github/scripts",
+    ".github/scripts/test-migrate-ci.sh",
+    "compose.dev.yml",
+    "tools",
+    "tools/check-infra.mjs",
+    "tools/check-infra.test.mjs"
+   ],
+   "architectRequest": {
+    "lead": "f7d17e3a793a169cbcdbadbf0a8af1a9f7c9ef4b7cd1d2190ab02ff0b7be29be",
+    "nonce": "80cfff7b-9fa3-4b94-93a9-8f301c75d0a7"
+   },
+   "attribution": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+   "cause": "qa-correction/68eb0980508a2c1b8ae97af3474804f1c1f74428a6edf04a5077e149a1af879d",
+   "criteria": [
+    "criterion 1",
+    "criterion 2"
+   ],
+   "deliveryLane": "Standard",
+   "disposition": "approved",
+   "epoch": 11,
+   "head": "0b9423c21f26cbac31220478ffc46935bcdd56fe",
+   "id": "1a3502188b206212437c42f998a030f066e17ebc0aad5ef6fd90767d29b888bc",
+   "inputHead": "d476cb4b6b3783bef6ba77c554a7c84e9e9266d4",
+   "issue": 446,
+   "ordinal": 7,
+   "qaRejection": "68eb0980508a2c1b8ae97af3474804f1c1f74428a6edf04a5077e149a1af879d",
+   "repairFiles": [
+    ".github/scripts",
+    ".github/scripts/test-migrate-ci.sh",
+    "compose.dev.yml",
+    "tools",
+    "tools/check-infra.mjs",
+    "tools/check-infra.test.mjs"
+   ],
+   "repairPr": 456,
+   "repairPublication": "published",
+   "reservedAt": 1797640376,
+   "sendClaimedAt": 1797640379,
+   "settledAt": 1797641006,
+   "stage": "development",
+   "status": "settled",
+   "terminal": "t508",
+   "transport": "send-claimed"
+  },
+  "27c0c2876ec8eb498f5940b066f167a2751d8c1e22346ea4b207d737811d6784": {
+   "acknowledgedAt": 1797631620,
+   "assignedAgent": {
+    "harness": "claude",
+    "model": "claude-opus-5-5"
+   },
+   "cause": "issue-assignment",
+   "disposition": "owner-decision",
+   "epoch": 11,
+   "id": "27c0c2876ec8eb498f5940b066f167a2751d8c1e22346ea4b207d737811d6784",
+   "issue": 446,
+   "ordinal": 1,
+   "reservedAt": 1797631580,
+   "sendClaimedAt": 1797631584,
+   "stage": "issue-team",
+   "status": "settled",
+   "terminal": "t4ys",
+   "transport": "send-claimed"
+  },
+  "2d45680d8aeaa0b8cd26da1fa8e46be2abe933539695ee978461c3d21c7a40a4": {
+   "acknowledgedAt": 1797642451,
+   "assessment": "ad66a9ebeb997e51fbc8566e2ba89da50c68488c7ebe03e82fa66e6665952ca3",
+   "cause": "7c91cd6fa79e5e114efade0a13b1bf58a4037dc07121b74c0d044059efb821e1",
+   "disposition": "approved",
+   "epoch": 11,
+   "evidence": "1eb4f564409203e5398ad0bac4cc7c5778b4457be8ba2f1cdc8c55be35718eaf",
+   "id": "2d45680d8aeaa0b8cd26da1fa8e46be2abe933539695ee978461c3d21c7a40a4",
+   "issue": 446,
+   "ordinal": 1,
+   "reservedAt": 1797642409,
+   "sendClaimedAt": 1797642412,
+   "settledAt": 1797642454,
+   "stage": "backlog-filing",
+   "status": "settled",
+   "terminal": "t50m",
+   "transport": "send-claimed"
+  },
+  "3030e8e7de79aa085d0cd83b132dbce5ef13c109af80aad4945bbae6583160a9": {
+   "acknowledgedAt": 1797653474,
+   "architectRequest": {
+    "lead": "f539ba74922989f1561fc695c56d3271342dffa224bb2f915ab9d2de65f97ad4",
+    "nonce": "971b848b-22b4-4054-a566-6b513663b1cd"
+   },
+   "assessment": "48ed665771eb83a8b75c2e287f4ba0e0258aa9affd338d2c18e1e811ca3ab901",
+   "cause": "existing-pr-qa/0088a1a66f1b3d0d8e369bec6dc48c0f99f225cac8aea9871f6c7538fadaba34",
+   "criteria": [
+    "criterion 1",
+    "criterion 2"
+   ],
+   "disposition": "approved",
+   "epoch": 11,
+   "existingPr": 456,
+   "id": "3030e8e7de79aa085d0cd83b132dbce5ef13c109af80aad4945bbae6583160a9",
+   "inputHead": "3cd91831cb3c148091a304c09837054723970fb4",
+   "issue": 446,
+   "ordinal": 7,
+   "reservedAt": 1797653417,
+   "sendClaimedAt": 1797653420,
+   "settledAt": 1797653669,
+   "stage": "qa",
+   "status": "settled",
+   "terminal": "t527",
+   "transport": "send-claimed"
+  },
+  "3d4c1c8222dc796b9f1b5470bfb3b75d93f303d91e2d4ec542e42b31ecdd115a": {
+   "acknowledgedAt": 1797637962,
+   "assignedAgent": {
+    "harness": "claude",
+    "model": "claude-opus-5-5"
+   },
+   "cause": "issue-assignment",
+   "disposition": "interrupted",
+   "epoch": 11,
+   "id": "3d4c1c8222dc796b9f1b5470bfb3b75d93f303d91e2d4ec542e42b31ecdd115a",
+   "issue": 446,
+   "kitReplaced": {
+    "at": 1797639480,
+    "changed": [
+     "guide/installation.md",
+     "guide/worker.md",
+     "roles/qa-analyst.md",
+     "templates/worker-tools.Dockerfile"
+    ],
+    "kit": "039e73774dd019babc753255eb0a895ec76c0812009f096a493016a76605e8d9",
+    "release": "460f817b9e882d9fb4dde814dbf3e5ef0e2ba921ddb2a3a33fa9b474f3d9abf9"
+   },
+   "ordinal": 1,
+   "reservedAt": 1797637933,
+   "sendClaimedAt": 1797637937,
+   "settledAt": 1797639480,
+   "stage": "issue-team",
+   "status": "settled",
+   "terminal": "t4zh",
+   "transport": "send-claimed"
+  },
+  "4389abe10f9c11c322e123ff9f010e50bae7af6e3979927deb70790f12490d86": {
+   "acknowledgedAt": 1797602741,
+   "assessment": "984d843e3218590f8ded87a8f185c47da18ab7470c8f8b6722b5fe623732781f",
+   "cause": "17f717e148240f1a40f17ad9bad3ab9fa39823526cc51ad59f6cbcd87f87f39e",
+   "disposition": "approved",
+   "epoch": 11,
+   "evidence": "8f82a5326db9ed141a0aab11007271982f29ae1e432563707b42b9b29d41806e",
+   "id": "4389abe10f9c11c322e123ff9f010e50bae7af6e3979927deb70790f12490d86",
+   "issue": 446,
+   "ordinal": 1,
+   "reservedAt": 1797602719,
+   "sendClaimedAt": 1797602723,
+   "settledAt": 1797602744,
+   "stage": "backlog-filing",
+   "status": "settled",
+   "terminal": "t4tm",
+   "transport": "send-claimed"
+  },
+  "50699dd821bffff66130bfc458eb347f863034536c4fecb8945ffd4924c3c3d8": {
+   "acknowledgedAt": 1797643084,
+   "architectRequest": {
+    "lead": "f7d17e3a793a169cbcdbadbf0a8af1a9f7c9ef4b7cd1d2190ab02ff0b7be29be",
+    "nonce": "2877949b-e7e9-4d6b-888c-652d1753a1d5"
+   },
+   "assessment": "553d004af94e94a6662909ad36825933d5d6c58d8eb90d38031f240cd08c2014",
+   "cause": "existing-pr-qa/67ebacb59dc5e807cd8be791c999e31c0f7c3d40d2c0059b3576788fc029e377",
+   "criteria": [
+    "criterion 1",
+    "criterion 2"
+   ],
+   "disposition": "revision-required",
+   "epoch": 11,
+   "existingPr": 456,
+   "id": "50699dd821bffff66130bfc458eb347f863034536c4fecb8945ffd4924c3c3d8",
+   "inputHead": "d4115c941c61737a5aee6301c8190c22f4d58dfc",
+   "issue": 446,
+   "ordinal": 4,
+   "qaFollowup": "repair",
+   "reservedAt": 1797643034,
+   "sendClaimedAt": 1797643037,
+   "settledAt": 1797643209,
+   "stage": "qa",
+   "status": "settled",
+   "terminal": "t50n",
+   "transport": "send-claimed"
+  },
+  "5650c49b700e5aba37856b28573bc7203af17d54c53f4f1359787f93f1bdc89c": {
+   "acknowledgedAt": 1797628287,
+   "assessment": "7f3b9df5b70733c603ebfb7f8aaa767073059bf0b364f66adf14967014cd25f1",
+   "cause": "2b8df2388b8d0f4c093d82d940d59f34b8a604e022a21975402887c9b36d8750",
+   "disposition": "approved",
+   "epoch": 11,
+   "evidence": "956fd7958d78e494710cce1f200ab2f5446fbf8bb2c75e22d1170b1a70d20717",
+   "id": "5650c49b700e5aba37856b28573bc7203af17d54c53f4f1359787f93f1bdc89c",
+   "issue": 446,
+   "ordinal": 1,
+   "reservedAt": 1797628047,
+   "sendClaimedAt": 1797628230,
+   "settledAt": 1797628291,
+   "stage": "backlog-filing",
+   "status": "settled",
+   "terminal": "t4y1",
+   "transport": "send-claimed"
+  },
+  "5a748384a20b1bffdf803ca237dd4cd3ef0fad499429e6fba3fbf6684136f30d": {
+   "acknowledgedAt": 1797606676,
+   "assessment": "5a5dc6ce954d0bda939d500793fce6dcae74701d0fcdae5498ca54ef386dca6d",
+   "cause": "899e1e18d6350d54c5df1b60222ddf970c451c50fe8e11f875796c0b3af14ab4",
+   "disposition": "approved",
+   "epoch": 11,
+   "evidence": "97116433969f9d9623ab9e434436cbc7d66251ed9e64952eacd9e214992df56d",
+   "id": "5a748384a20b1bffdf803ca237dd4cd3ef0fad499429e6fba3fbf6684136f30d",
+   "issue": 446,
+   "ordinal": 1,
+   "reservedAt": 1797606650,
+   "sendClaimedAt": 1797606654,
+   "settledAt": 1797606681,
+   "stage": "backlog-filing",
+   "status": "settled",
+   "terminal": "t4v6",
+   "transport": "send-claimed"
+  },
+  "5a8505eb6a2eb85d7563df54e4d7c70ac2840abbd105fe8b9715a613f0085b8a": {
+   "assignedAgent": {
+    "harness": "claude",
+    "model": "claude-opus-5-5"
+   },
+   "cause": "ea97e2124d868fda35a6d21d8b536baab686e1f56bc1b088e5dc34af3c06a0c8",
+   "disposition": "approved",
+   "epoch": 11,
+   "evidence": "0238eff119f5e20db4ce398014f617f8df72d309600c256c82cc983b2ce69050",
+   "id": "5a8505eb6a2eb85d7563df54e4d7c70ac2840abbd105fe8b9715a613f0085b8a",
+   "issue": 446,
+   "ordinal": 2,
+   "stage": "governor",
+   "status": "settled",
+   "terminal": "governor-executor"
+  },
+  "68eb0980508a2c1b8ae97af3474804f1c1f74428a6edf04a5077e149a1af879d": {
+   "acknowledgedAt": 1797640091,
+   "architectRequest": {
+    "lead": "f7d17e3a793a169cbcdbadbf0a8af1a9f7c9ef4b7cd1d2190ab02ff0b7be29be",
+    "nonce": "39d3d531-711a-4f8a-8254-c28d0ec95bcb"
+   },
+   "assessment": "559c40537be6f266fee1b4739734ad6d00319373fee6b9b2b6842cc2ae1bd98d",
+   "cause": "existing-pr-qa/ee8dd389f97b67e1f9ebb76248aeadb6a0324c8b119cd7f39874bbdb8bc84e62",
+   "criteria": [
+    "criterion 1",
+    "criterion 2"
+   ],
+   "disposition": "revision-required",
+   "epoch": 11,
+   "existingPr": 456,
+   "id": "68eb0980508a2c1b8ae97af3474804f1c1f74428a6edf04a5077e149a1af879d",
+   "inputHead": "d476cb4b6b3783bef6ba77c554a7c84e9e9266d4",
+   "issue": 446,
+   "ordinal": 2,
+   "qaFollowup": "repair",
+   "reservedAt": 1797640014,
+   "sendClaimedAt": 1797640017,
+   "settledAt": 1797640356,
+   "stage": "qa",
+   "status": "settled",
+   "terminal": "t503",
+   "transport": "send-claimed"
+  },
+  "6a43a1c2bcccfd006360d96164644ebc3314f486ed02a86fc4812752a6b06318": {
+   "assignedAgent": {
+    "harness": "claude",
+    "model": "claude-opus-5-5"
+   },
+   "cause": "issue-assignment",
+   "disposition": "owner-decision",
+   "epoch": 11,
+   "id": "6a43a1c2bcccfd006360d96164644ebc3314f486ed02a86fc4812752a6b06318",
+   "issue": 446,
+   "ordinal": 1,
+   "reservedAt": 1797631423,
+   "sendClaimedAt": 1797631427,
+   "stage": "issue-team",
+   "status": "settled",
+   "transport": "send-claimed"
+  },
+  "6ce96d33a063d56f2c99202c3a04bb03044f89a695275926880ee6d94de027e4": {
+   "acknowledgedAt": 1797643259,
+   "approvedRepairFiles": [
+    ".github/scripts",
+    ".github/scripts/test-migrate-ci.sh",
+    "compose.dev.yml",
+    "tools",
+    "tools/check-infra.mjs",
+    "tools/check-infra.test.mjs"
+   ],
+   "architectRequest": {
+    "lead": "f7d17e3a793a169cbcdbadbf0a8af1a9f7c9ef4b7cd1d2190ab02ff0b7be29be",
+    "nonce": "ef984e66-a3c4-4c1a-8388-950e00d9b860"
+   },
+   "attribution": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+   "cause": "qa-correction/50699dd821bffff66130bfc458eb347f863034536c4fecb8945ffd4924c3c3d8",
+   "criteria": [
+    "criterion 1",
+    "criterion 2"
+   ],
+   "deliveryLane": "Standard",
+   "disposition": "approved",
+   "epoch": 11,
+   "head": "cad91e3a455ef686db0120322882397365e33553",
+   "id": "6ce96d33a063d56f2c99202c3a04bb03044f89a695275926880ee6d94de027e4",
+   "inputHead": "d4115c941c61737a5aee6301c8190c22f4d58dfc",
+   "issue": 446,
+   "ordinal": 9,
+   "qaRejection": "50699dd821bffff66130bfc458eb347f863034536c4fecb8945ffd4924c3c3d8",
+   "repairFiles": [
+    ".github/scripts",
+    ".github/scripts/test-migrate-ci.sh",
+    "compose.dev.yml",
+    "tools",
+    "tools/check-infra.mjs",
+    "tools/check-infra.test.mjs"
+   ],
+   "repairPr": 456,
+   "repairPublication": "published",
+   "reservedAt": 1797643230,
+   "sendClaimedAt": 1797643234,
+   "settledAt": 1797644181,
+   "stage": "development",
+   "status": "settled",
+   "terminal": "t50p",
+   "transport": "send-claimed"
+  },
+  "78cdfad07e43a42199c35572e2558274f3133e637c9ec2d60a373d5305cab22d": {
+   "acknowledgedAt": 1797631175,
+   "assessment": "545662ce97221e393d8ecb28d09b7570ad97dc59caedd4ea09c33d5a391851c6",
+   "cause": "b6e953a9d558d772d17f2ed41482375e3f0a2fd082430e628e1c2f7ca42bbeb4",
+   "disposition": "approved",
+   "epoch": 11,
+   "evidence": "750231d8ac752cfa771fc9a7e834e2016dcf0bb7751b3d4c5cf5bee62a6a876f",
+   "id": "78cdfad07e43a42199c35572e2558274f3133e637c9ec2d60a373d5305cab22d",
+   "issue": 446,
+   "ordinal": 1,
+   "reservedAt": 1797631150,
+   "sendClaimedAt": 1797631154,
+   "settledAt": 1797631178,
+   "stage": "backlog-filing",
+   "status": "settled",
+   "terminal": "t4yk",
+   "transport": "send-claimed"
+  },
+  "86a2d7779081e338a16573b9eaba2b03610142dd1653209d1a552a2673dbc086": {
+   "assignedAgent": {
+    "harness": "claude",
+    "model": "claude-opus-5-5"
+   },
+   "cause": "539766ac1f59af24036a1f84996599ea559a939b4ec1ae857f1e6da382897db7",
+   "disposition": "approved",
+   "epoch": 11,
+   "evidence": "721e8cd1c8bbfc0e567e4be6cd29a8d3b095ec6ee815b44229e4865e4191a3e2",
+   "id": "86a2d7779081e338a16573b9eaba2b03610142dd1653209d1a552a2673dbc086",
+   "issue": 446,
+   "ordinal": 4,
+   "stage": "governor",
+   "status": "settled",
+   "terminal": "governor-executor"
+  },
+  "8920b81eaf19c1b27c9ec480504c886cbc45bb9464b3664211da7275b15cc9fa": {
+   "acknowledgedAt": 1797638994,
+   "assessment": "0d8b8db676a1047db60f6554df2f8e3a828b44885790ec173f6bb36cdecd30d4",
+   "cause": "695d49e5783e096b2edcc2b1202d179352f5d3c6085f91bd30ee4e98076bfeac",
+   "disposition": "approved",
+   "epoch": 11,
+   "evidence": "57072c777990c3835be7ce5f10caba934db4a0519c4fb37777b414daab215221",
+   "id": "8920b81eaf19c1b27c9ec480504c886cbc45bb9464b3664211da7275b15cc9fa",
+   "issue": 446,
+   "ordinal": 1,
+   "reservedAt": 1797638963,
+   "sendClaimedAt": 1797638966,
+   "settledAt": 1797638996,
+   "stage": "backlog-filing",
+   "status": "settled",
+   "terminal": "t4zs",
+   "transport": "send-claimed"
+  },
+  "8d936aa5c44b21e738c36334b0df4b8d0607ab05dd17899f3a47bbfde9a97434": {
+   "acknowledgedAt": 1797638067,
+   "approvedRepairFiles": [
+    ".github/scripts",
+    ".github/scripts/test-migrate-ci.sh",
+    "compose.dev.yml",
+    "tools",
+    "tools/check-infra.mjs",
+    "tools/check-infra.test.mjs"
+   ],
+   "architectRequest": {
+    "lead": "3d4c1c8222dc796b9f1b5470bfb3b75d93f303d91e2d4ec542e42b31ecdd115a",
+    "nonce": "e59641ca-6cd9-45d2-99ee-f961202761aa"
+   },
+   "attribution": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+   "cause": "repair-recovery/01291a84f1f1568a72c5496d0f9512c2e121ddfd6e31d7eff74072a2e770b81c",
+   "criteria": [
+    "criterion 1",
+    "criterion 2"
+   ],
+   "deliveryLane": "Standard",
+   "disposition": "approved",
+   "epoch": 11,
+   "head": "d476cb4b6b3783bef6ba77c554a7c84e9e9266d4",
+   "id": "8d936aa5c44b21e738c36334b0df4b8d0607ab05dd17899f3a47bbfde9a97434",
+   "inputHead": "77e8e50f9cf49b16579005c4fe9d548d0567577c",
+   "issue": 446,
+   "ordinal": 6,
+   "repairFiles": [
+    ".github/scripts",
+    ".github/scripts/test-migrate-ci.sh",
+    "compose.dev.yml",
+    "tools",
+    "tools/check-infra.mjs",
+    "tools/check-infra.test.mjs"
+   ],
+   "repairPr": 456,
+   "repairPublication": "published",
+   "reservedAt": 1797637992,
+   "sendClaimedAt": 1797637996,
+   "settledAt": 1797638822,
+   "stage": "development",
+   "status": "settled",
+   "terminal": "t4zj",
+   "threadRejection": "0d76de90f03073d40cdbb7a45ef986afc8ee093431d6dd80013c754285a6775c",
+   "threadsChecked": false,
+   "threadsClosed": [
+    "PRRT_kwDOWBses87GLVEz",
+    "PRRT_kwDOWBses87GLVF2"
+   ],
+   "threadsResolved": [
+    "PRRT_kwDOWBses87GLVEz",
+    "PRRT_kwDOWBses87GLVF2"
+   ],
+   "transport": "send-claimed"
+  },
+  "960f0d2262b67d085aa482f80226ba809da89ce514206e24c028549b1268e68f": {
+   "acknowledgedAt": 1797607680,
+   "assessment": "4009faf569903bbce89dbdab389fadf30d0a280bbbb4eba20a924ddcc1e90545",
+   "cause": "9857506923487925f81db3597cbc7aa7d6cf930a6902fc98d3d1caa658503eb2",
+   "disposition": "approved",
+   "epoch": 11,
+   "evidence": "5e3f926736ecbe23ca44c0bcf7a8916ce11652d268a3d622b693b013395d5e1e",
+   "id": "960f0d2262b67d085aa482f80226ba809da89ce514206e24c028549b1268e68f",
+   "issue": 446,
+   "ordinal": 1,
+   "reservedAt": 1797607656,
+   "sendClaimedAt": 1797607661,
+   "settledAt": 1797607683,
+   "stage": "backlog-filing",
+   "status": "settled",
+   "terminal": "t4vf",
+   "transport": "send-claimed"
+  },
+  "9ebcf462449b0ff7816e9f72595a5fa8ba6574eaf9840d7185c4699981131fb4": {
+   "acknowledgedAt": 1797603298,
+   "approvedRepairFiles": [
+    ".github/scripts",
+    ".github/scripts/test-migrate-ci.sh",
+    "compose.dev.yml",
+    "tools",
+    "tools/check-infra.mjs",
+    "tools/check-infra.test.mjs"
+   ],
+   "architectRequest": {
+    "lead": "ff63cc44cca848c467973798523aee57bc726ccfb61fd4e9cb45d925c85a79d6",
+    "nonce": "8d23867d04e0ca4d048a97903a08e126"
+   },
+   "attribution": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+   "cause": "thread-correction/5b52866b0244b9b2a827887f806cb12815bce569",
+   "criteria": [
+    "criterion 1",
+    "criterion 2"
+   ],
+   "deliveryLane": "Standard",
+   "disposition": "approved",
+   "epoch": 11,
+   "head": "c3c981cd297f85c08799ce99be918a42f02c0dd7",
+   "id": "9ebcf462449b0ff7816e9f72595a5fa8ba6574eaf9840d7185c4699981131fb4",
+   "inputHead": "5b52866b0244b9b2a827887f806cb12815bce569",
+   "issue": 446,
+   "ordinal": 3,
+   "repairFiles": [
+    ".github/scripts",
+    ".github/scripts/test-migrate-ci.sh",
+    "compose.dev.yml",
+    "tools",
+    "tools/check-infra.mjs",
+    "tools/check-infra.test.mjs"
+   ],
+   "repairPr": 456,
+   "repairPublication": "published",
+   "reservedAt": 1797603229,
+   "sendClaimedAt": 1797603233,
+   "settledAt": 1797603691,
+   "stage": "development",
+   "status": "settled",
+   "terminal": "t4tp",
+   "threadRejection": "a6c7d47045c850630b23d6fafbcd5881bb3c87cc93a8442be209ef91d0371097",
+   "threadsChecked": false,
+   "threadsClosed": [],
+   "transport": "send-claimed"
+  },
+  "aa20f61c9f1ae6cce0d86e5612f5276132dc787afb6d63c57cf600ba29526de8": {
+   "acknowledgedAt": 1797601717,
+   "approvedRepairFiles": [
+    ".github/scripts",
+    ".github/scripts/test-migrate-ci.sh",
+    ".github/workflows",
+    ".github/workflows/ci.yml",
+    "compose.dev.yml",
+    "tools",
+    "tools/check-infra.mjs",
+    "tools/check-infra.test.mjs"
+   ],
+   "architectRequest": {
+    "lead": "ff63cc44cca848c467973798523aee57bc726ccfb61fd4e9cb45d925c85a79d6",
+    "nonce": "b6a3f34e1a675ea23ebcec961608f529"
+   },
+   "attribution": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+   "cause": "ci-correction/ae2478afe3f1267e616af7d45467a8a36c4ed1f5",
+   "ciRejection": "029172bf37ce0b43a69d6e6c2e1918bd0c37dee6e2d9ceb9674284cca022f435",
+   "criteria": [
+    "criterion 1",
+    "criterion 2"
+   ],
+   "deliveryLane": "Standard",
+   "disposition": "approved",
+   "epoch": 11,
+   "head": "5b52866b0244b9b2a827887f806cb12815bce569",
+   "id": "aa20f61c9f1ae6cce0d86e5612f5276132dc787afb6d63c57cf600ba29526de8",
+   "inputHead": "ae2478afe3f1267e616af7d45467a8a36c4ed1f5",
+   "issue": 446,
+   "ordinal": 2,
+   "repairFiles": [
+    ".github/scripts",
+    ".github/scripts/test-migrate-ci.sh",
+    ".github/workflows",
+    ".github/workflows/ci.yml",
+    "compose.dev.yml",
+    "tools",
+    "tools/check-infra.mjs",
+    "tools/check-infra.test.mjs"
+   ],
+   "repairPr": 456,
+   "repairPublication": "published",
+   "reservedAt": 1797601665,
+   "sendClaimedAt": 1797601669,
+   "settledAt": 1797602728,
+   "stage": "development",
+   "status": "settled",
+   "terminal": "t4tj",
+   "transport": "send-claimed"
+  },
+  "acf441a52c5a8a8dcafc1f5de146271592d945c05ad2d3b0807d8c6d63209103": {
+   "acknowledgedAt": 1797638858,
+   "assessment": "e48aba5b4fb0077fb5f89d8319e242e8d78b2cdd21cfa61d43d8cee935a07e21",
+   "cause": "14589782128189d7bc5ae0aac7615efa379306cc0ae2e7e9eb5fcb3c8ac82190",
+   "disposition": "approved",
+   "epoch": 11,
+   "evidence": "631769dab27080575e4d3eb2e4909aecbe391e01c72cad6fb340a46688887b0b",
+   "id": "acf441a52c5a8a8dcafc1f5de146271592d945c05ad2d3b0807d8c6d63209103",
+   "issue": 446,
+   "ordinal": 1,
+   "reservedAt": 1797638835,
+   "sendClaimedAt": 1797638839,
+   "settledAt": 1797638861,
+   "stage": "backlog-filing",
+   "status": "settled",
+   "terminal": "t4zq",
+   "transport": "send-claimed"
+  },
+  "b1e4ff1d823a731b4bbd0d5072605e1d8184aef0c3385ca16612054955ff52af": {
+   "assignedAgent": {
+    "harness": "claude",
+    "model": "claude-opus-5-5"
+   },
+   "cause": "fa46770c4fd30ab31808912607af7ca61efaeefb1795f3a618ac7eaa86ff0468",
+   "disposition": "approved",
+   "epoch": 11,
+   "evidence": "0f91758a9ea58d92f0f30b758ecd7775fde975d2557a9bd1d025c29409c242fe",
+   "id": "b1e4ff1d823a731b4bbd0d5072605e1d8184aef0c3385ca16612054955ff52af",
+   "issue": 446,
+   "ordinal": 1,
+   "stage": "governor",
+   "status": "settled",
+   "terminal": "governor-executor"
+  },
+  "b2519b640f7aca65f5ad0a60019d6ad4f3b25c980ac9d62878358b873730bff2": {
+   "acknowledgedAt": 1797642051,
+   "assessment": "a7dfe1575add826c678e3634999969f29261cc6ae3f77095194cdc9dc02e69d8",
+   "cause": "da6b23b2fb3748589957f321554789bef0f08c80dd6287fc41433c22d451bca7",
+   "disposition": "approved",
+   "epoch": 11,
+   "evidence": "d8f56d67c99f9bf5f3df13fc606d76e153b2b2b8eea1f857020175102c550ec0",
+   "id": "b2519b640f7aca65f5ad0a60019d6ad4f3b25c980ac9d62878358b873730bff2",
+   "issue": 446,
+   "ordinal": 1,
+   "reservedAt": 1797641988,
+   "sendClaimedAt": 1797641992,
+   "settledAt": 1797642054,
+   "stage": "backlog-filing",
+   "status": "settled",
+   "terminal": "t50f",
+   "transport": "send-claimed"
+  },
+  "b647cb770ed27f6bbac3e0e2c0d13a0cb3cae8ade1804f3ecd2e81ca2ccf7d0e": {
+   "acknowledgedAt": 1797606336,
+   "approvedRepairFiles": [
+    ".github/scripts",
+    ".github/scripts/test-migrate-ci.sh",
+    "compose.dev.yml",
+    "tools",
+    "tools/check-infra.mjs",
+    "tools/check-infra.test.mjs"
+   ],
+   "architectRequest": {
+    "lead": "ff63cc44cca848c467973798523aee57bc726ccfb61fd4e9cb45d925c85a79d6",
+    "nonce": "938dc463540fea2e3e1c395d7d92ce1b"
+   },
+   "attribution": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+   "cause": "qa-correction/f93498ea9ea71ee35e09fbc3ce34221d73f5c49dfa07514c23cea5cd0f0446cc",
+   "criteria": [
+    "criterion 1",
+    "criterion 2"
+   ],
+   "deliveryLane": "Standard",
+   "disposition": "approved",
+   "epoch": 11,
+   "head": "77e8e50f9cf49b16579005c4fe9d548d0567577c",
+   "id": "b647cb770ed27f6bbac3e0e2c0d13a0cb3cae8ade1804f3ecd2e81ca2ccf7d0e",
+   "inputHead": "c3c981cd297f85c08799ce99be918a42f02c0dd7",
+   "issue": 446,
+   "ordinal": 4,
+   "qaRejection": "f93498ea9ea71ee35e09fbc3ce34221d73f5c49dfa07514c23cea5cd0f0446cc",
+   "repairFiles": [
+    ".github/scripts",
+    ".github/scripts/test-migrate-ci.sh",
+    "compose.dev.yml",
+    "tools",
+    "tools/check-infra.mjs",
+    "tools/check-infra.test.mjs"
+   ],
+   "repairPr": 456,
+   "repairPublication": "published",
+   "reservedAt": 1797606304,
+   "sendClaimedAt": 1797606309,
+   "settledAt": 1797606645,
+   "stage": "development",
+   "status": "settled",
+   "terminal": "t4v4",
+   "transport": "send-claimed"
+  },
+  "bc3e64489599fa35b979447887ebf99a331612dede4dd38bbf568bbe1db9eb06": {
+   "acknowledgedAt": 1797652630,
+   "approvedRepairFiles": [
+    ".github/scripts",
+    ".github/scripts/test-migrate-ci.sh",
+    "compose.dev.yml",
+    "tools",
+    "tools/check-infra.mjs",
+    "tools/check-infra.test.mjs"
+   ],
+   "architectRequest": {
+    "lead": "f539ba74922989f1561fc695c56d3271342dffa224bb2f915ab9d2de65f97ad4",
+    "nonce": "8f3c5347-89c6-45b4-a44b-27cadee6d6e6"
+   },
+   "attribution": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+   "cause": "qa-correction/dde41b997e974be5a9f10aaa89553f1e12571df4bd5fa06478c800dcfe06c1fa",
+   "criteria": [
+    "criterion 1",
+    "criterion 2"
+   ],
+   "deliveryLane": "Standard",
+   "disposition": "approved",
+   "epoch": 11,
+   "head": "3cd91831cb3c148091a304c09837054723970fb4",
+   "id": "bc3e64489599fa35b979447887ebf99a331612dede4dd38bbf568bbe1db9eb06",
+   "inputHead": "f391a50fc8a68a89dc8418607c8340068f198971",
+   "issue": 446,
+   "ordinal": 11,
+   "qaRejection": "dde41b997e974be5a9f10aaa89553f1e12571df4bd5fa06478c800dcfe06c1fa",
+   "repairFiles": [
+    ".github/scripts",
+    ".github/scripts/test-migrate-ci.sh",
+    "compose.dev.yml",
+    "tools",
+    "tools/check-infra.mjs",
+    "tools/check-infra.test.mjs"
+   ],
+   "repairPr": 456,
+   "repairPublication": "published",
+   "reservedAt": 1797652136,
+   "sendClaimedAt": 1797652139,
+   "settledAt": 1797652633,
+   "stage": "development",
+   "status": "settled",
+   "terminal": "t520",
+   "transport": "send-claimed"
+  },
+  "c17e34e3e5236023ac19f5ad2b463ef3ac985fcd0cc9df764ac935f9b41e7114": {
+   "acknowledgedAt": 1797644896,
+   "architectRequest": {
+    "lead": "f7d17e3a793a169cbcdbadbf0a8af1a9f7c9ef4b7cd1d2190ab02ff0b7be29be",
+    "nonce": "fded4be2-819c-4473-b376-dc012f336971"
+   },
+   "assessment": "2cde225e6ee69d8237a4c361540762ccaad8ae2d35c01e56fc2e387ebad38448",
+   "cause": "existing-pr-qa/41813ad08f41a2ed0b245a58bc8966df61c46092db95d79b668693653aeb0a3c",
+   "criteria": [
+    "criterion 1",
+    "criterion 2"
+   ],
+   "disposition": "exhausted",
+   "epoch": 11,
+   "existingPr": 456,
+   "id": "c17e34e3e5236023ac19f5ad2b463ef3ac985fcd0cc9df764ac935f9b41e7114",
+   "inputHead": "cad91e3a455ef686db0120322882397365e33553",
+   "issue": 446,
+   "ordinal": 5,
+   "qaFollowup": "repair",
+   "reservedAt": 1797644843,
+   "sendClaimedAt": 1797644847,
+   "settledAt": 1797645072,
+   "stage": "qa",
+   "status": "settled",
+   "terminal": "t50t",
+   "transport": "send-claimed"
+  },
+  "cb90bf7398622360cf8c725bf0e78463d5f455aca84d1d9823c2dd2820c1942a": {
+   "acknowledgedAt": 1797653817,
+   "architectRequest": {
+    "lead": "f539ba74922989f1561fc695c56d3271342dffa224bb2f915ab9d2de65f97ad4",
+    "nonce": "03b4033b-6459-4f9c-ae0c-0cc29e714556"
+   },
+   "assessment": "51a3c3b117f1be0798d5d9aee39344168e0360bd939242dac112cc960f67ae30",
+   "cause": "security/3f10b8b9992327819651e2c74c96d0ca6b85e9349ea7f57b6cfd52d5a9c4124c",
+   "disposition": "approved",
+   "epoch": 11,
+   "evidence": "3f10b8b9992327819651e2c74c96d0ca6b85e9349ea7f57b6cfd52d5a9c4124c",
+   "head": "3cd91831cb3c148091a304c09837054723970fb4",
+   "id": "cb90bf7398622360cf8c725bf0e78463d5f455aca84d1d9823c2dd2820c1942a",
+   "issue": 446,
+   "ordinal": 1,
+   "pr": 456,
+   "reservedAt": 1797653774,
+   "reviewBase": "c958efabda7f085b37381555a20bfa7e9d11785f",
+   "sendClaimedAt": 1797653776,
+   "settledAt": 1797653839,
+   "stage": "security",
+   "status": "settled",
+   "terminal": "t529",
+   "transport": "send-claimed"
+  },
+  "ccd336ec7bfcbb56bd80534bc139a80d9fd3f5099afecf64865ddb965daf442a": {
+   "assignedAgent": {
+    "harness": "claude",
+    "model": "claude-opus-5-5"
+   },
+   "cause": "issue-assignment",
+   "disposition": "owner-decision",
+   "epoch": 11,
+   "id": "ccd336ec7bfcbb56bd80534bc139a80d9fd3f5099afecf64865ddb965daf442a",
+   "issue": 446,
+   "ordinal": 1,
+   "reservedAt": 1797631291,
+   "sendClaimedAt": 1797631306,
+   "stage": "issue-team",
+   "status": "settled",
+   "transport": "send-claimed"
+  },
+  "d10f89dfdf01e866811214cba6277b9397303a33c87408ada0a652c7a7d04524": {
+   "assignedAgent": {
+    "harness": "claude",
+    "model": "claude-opus-5-5"
+   },
+   "cause": "95be1bf11d769013171e42ffb45c54f2dfe597d2be5704ebaa17d2002ec554c2",
+   "disposition": "approved",
+   "epoch": 11,
+   "evidence": "95f5ed80bbc267672db40b1712a1851e7864e170ccec413297e1f79ca82627ac",
+   "id": "d10f89dfdf01e866811214cba6277b9397303a33c87408ada0a652c7a7d04524",
+   "issue": 446,
+   "ordinal": 5,
+   "stage": "governor",
+   "status": "settled",
+   "terminal": "governor-executor"
+  },
+  "dc36a5f49038de21ae570d5739a03aa628cc53a8ac807ba264c8152cc51fc01f": {
+   "acknowledgedAt": 1797642047,
+   "approvedRepairFiles": [
+    ".github/scripts",
+    ".github/scripts/test-migrate-ci.sh",
+    "compose.dev.yml",
+    "tools",
+    "tools/check-infra.mjs",
+    "tools/check-infra.test.mjs"
+   ],
+   "architectRequest": {
+    "lead": "f7d17e3a793a169cbcdbadbf0a8af1a9f7c9ef4b7cd1d2190ab02ff0b7be29be",
+    "nonce": "98db6d47-bfea-442f-bff9-eefcbcb99b4c"
+   },
+   "attribution": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+   "cause": "qa-correction/18bd69e43593bf86a3e580606340a78e2d8d95e309118070c26cd1d0f33a8cd0",
+   "criteria": [
+    "criterion 1",
+    "criterion 2"
+   ],
+   "deliveryLane": "Standard",
+   "disposition": "approved",
+   "epoch": 11,
+   "head": "d4115c941c61737a5aee6301c8190c22f4d58dfc",
+   "id": "dc36a5f49038de21ae570d5739a03aa628cc53a8ac807ba264c8152cc51fc01f",
+   "inputHead": "0b9423c21f26cbac31220478ffc46935bcdd56fe",
+   "issue": 446,
+   "ordinal": 8,
+   "qaRejection": "18bd69e43593bf86a3e580606340a78e2d8d95e309118070c26cd1d0f33a8cd0",
+   "repairFiles": [
+    ".github/scripts",
+    ".github/scripts/test-migrate-ci.sh",
+    "compose.dev.yml",
+    "tools",
+    "tools/check-infra.mjs",
+    "tools/check-infra.test.mjs"
+   ],
+   "repairPr": 456,
+   "repairPublication": "published",
+   "reservedAt": 1797641998,
+   "sendClaimedAt": 1797642002,
+   "settledAt": 1797642404,
+   "stage": "development",
+   "status": "settled",
+   "terminal": "t50g",
+   "transport": "send-claimed"
+  },
+  "dde41b997e974be5a9f10aaa89553f1e12571df4bd5fa06478c800dcfe06c1fa": {
+   "acknowledgedAt": 1797651982,
+   "architectRequest": {
+    "lead": "f539ba74922989f1561fc695c56d3271342dffa224bb2f915ab9d2de65f97ad4",
+    "nonce": "0588d686-7510-4c3a-ba81-f8e3bc98fde1"
+   },
+   "assessment": "4d58b55fc4eb2dcf6f56107a8dc96c4d4cbfd16c3b71b726ca14a8612e31c3d7",
+   "cause": "existing-pr-qa/c587f852cd9f829b379ee2ec99f84b6ffe6767505be1fec189dc331c203d7b7e",
+   "criteria": [
+    "criterion 1",
+    "criterion 2"
+   ],
+   "disposition": "revision-required",
+   "epoch": 11,
+   "existingPr": 456,
+   "id": "dde41b997e974be5a9f10aaa89553f1e12571df4bd5fa06478c800dcfe06c1fa",
+   "inputHead": "f391a50fc8a68a89dc8418607c8340068f198971",
+   "issue": 446,
+   "ordinal": 6,
+   "qaFollowup": "repair",
+   "reservedAt": 1797651924,
+   "sendClaimedAt": 1797651929,
+   "settledAt": 1797652109,
+   "stage": "qa",
+   "status": "settled",
+   "terminal": "t51y",
+   "transport": "send-claimed"
+  },
+  "df42e4e4a35fad3c03e82fefb8923cf29aaf5c7e91560a640e0b157cbcf6becd": {
+   "assignedAgent": {
+    "harness": "claude",
+    "model": "claude-opus-5-5"
+   },
+   "cause": "50e291296b80725c04d9213deeb11789accd0afcdc690ffc47f55d34b3137a51",
+   "disposition": "approved",
+   "epoch": 11,
+   "evidence": "1ebe852a9f3a48166a9c00d40f11b2439880fc08ec9299543eccb6464fa359b7",
+   "id": "df42e4e4a35fad3c03e82fefb8923cf29aaf5c7e91560a640e0b157cbcf6becd",
+   "issue": 446,
+   "ordinal": 3,
+   "stage": "governor",
+   "status": "settled",
+   "terminal": "governor-executor"
+  },
+  "df67f462c96a3ff74ca9bb950deb371c9c4b9f6e528c944b7ff643565e491363": {
+   "acknowledgedAt": 1797599973,
+   "approvedRepairFiles": [
+    ".github/scripts",
+    ".github/scripts/test-migrate-ci.sh",
+    ".github/workflows",
+    ".github/workflows/ci.yml",
+    "compose.dev.yml",
+    "tools",
+    "tools/check-infra.mjs",
+    "tools/check-infra.test.mjs"
+   ],
+   "architectRequest": {
+    "lead": "ff63cc44cca848c467973798523aee57bc726ccfb61fd4e9cb45d925c85a79d6",
+    "nonce": "25780d1795329539c2bba37b1d5cae16"
+   },
+   "attribution": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+   "baseMerge": {
+    "base": "7e2f9bf7baa4c4335e65b6d1cb67891752a4b12d",
+    "files": [
+     ".github/workflows/ci.yml",
+     "tools/check-infra.test.mjs"
+    ],
+    "head": "f3e1b6527107b26c8437b78ce1c09e356d949cc2",
+    "merge": "0edb9152f60a6b1483790a104377e4ac1031de6e"
+   },
+   "cause": "base-merge/f3e1b6527107b26c8437b78ce1c09e356d949cc2/7e2f9bf7baa4c4335e65b6d1cb67891752a4b12d",
+   "criteria": [
+    "criterion 1",
+    "criterion 2"
+   ],
+   "deliveryLane": "Standard",
+   "disposition": "approved",
+   "epoch": 11,
+   "head": "ae2478afe3f1267e616af7d45467a8a36c4ed1f5",
+   "id": "df67f462c96a3ff74ca9bb950deb371c9c4b9f6e528c944b7ff643565e491363",
+   "inputHead": "f3e1b6527107b26c8437b78ce1c09e356d949cc2",
+   "issue": 446,
+   "ordinal": 1,
+   "repairFiles": [
+    ".github/scripts",
+    ".github/scripts/test-migrate-ci.sh",
+    ".github/workflows",
+    ".github/workflows/ci.yml",
+    "compose.dev.yml",
+    "tools",
+    "tools/check-infra.mjs",
+    "tools/check-infra.test.mjs"
+   ],
+   "repairPr": 456,
+   "repairPublication": "published",
+   "reservedAt": 1797599950,
+   "sendClaimedAt": 1797599955,
+   "settledAt": 1797601087,
+   "stage": "development",
+   "status": "settled",
+   "terminal": "t4t5",
+   "transport": "send-claimed"
+  },
+  "ef1f6046f8c2a82e290d5224e358973ae86f5f2c69a0cf8fe1f7e9abb2e35dfd": {
+   "acknowledgedAt": 1797644242,
+   "assessment": "7e67668e62644e7ef6b488242403952d50c2a9f9db9b21fab73f16d39f093e94",
+   "cause": "86c6578612e8c4a254768386dd06e10df34d8826d43c8d7ea43935d409e5bb7b",
+   "disposition": "approved",
+   "epoch": 11,
+   "evidence": "a8756f9ecb3523154bd31bed7d9d0eae36e28f3181fac0781814aa9772548f9b",
+   "id": "ef1f6046f8c2a82e290d5224e358973ae86f5f2c69a0cf8fe1f7e9abb2e35dfd",
+   "issue": 446,
+   "ordinal": 1,
+   "reservedAt": 1797644190,
+   "sendClaimedAt": 1797644196,
+   "settledAt": 1797644245,
+   "stage": "backlog-filing",
+   "status": "settled",
+   "terminal": "t50r",
+   "transport": "send-claimed"
+  },
+  "f539ba74922989f1561fc695c56d3271342dffa224bb2f915ab9d2de65f97ad4": {
+   "acknowledgedAt": 1797651898,
+   "assignedAgent": {
+    "harness": "claude",
+    "model": "claude-opus-5-5"
+   },
+   "cause": "issue-assignment",
+   "epoch": 11,
+   "id": "f539ba74922989f1561fc695c56d3271342dffa224bb2f915ab9d2de65f97ad4",
+   "idleReminders": {
+    "at": 1797653394,
+    "count": 2,
+    "step": "ea04cef2c586e696"
+   },
+   "issue": 446,
+   "ordinal": 1,
+   "reservedAt": 1797651874,
+   "sendClaimedAt": 1797651878,
+   "stage": "issue-team",
+   "status": "acknowledged",
+   "terminal": "t51x",
+   "transport": "send-claimed"
+  },
+  "f7d17e3a793a169cbcdbadbf0a8af1a9f7c9ef4b7cd1d2190ab02ff0b7be29be": {
+   "acknowledgedAt": 1797639996,
+   "assignedAgent": {
+    "harness": "claude",
+    "model": "claude-opus-5-5"
+   },
+   "cause": "issue-assignment",
+   "disposition": "owner-decision",
+   "epoch": 11,
+   "id": "f7d17e3a793a169cbcdbadbf0a8af1a9f7c9ef4b7cd1d2190ab02ff0b7be29be",
+   "idleReminders": {
+    "at": 1797641460,
+    "count": 1,
+    "step": "ea04cef2c586e696"
+   },
+   "issue": 446,
+   "ordinal": 1,
+   "reservedAt": 1797639976,
+   "sendClaimedAt": 1797639981,
+   "stage": "issue-team",
+   "status": "settled",
+   "terminal": "t502",
+   "transport": "send-claimed"
+  },
+  "f821aad8ed2e6b8f2a0063632dc8c23897b2020f682e491413e7972535f79794": {
+   "acknowledgedAt": 1797644908,
+   "approvedRepairFiles": [
+    ".github/scripts",
+    ".github/scripts/test-migrate-ci.sh",
+    "compose.dev.yml",
+    "tools",
+    "tools/check-infra.mjs",
+    "tools/check-infra.test.mjs"
+   ],
+   "architectRequest": {
+    "lead": "f7d17e3a793a169cbcdbadbf0a8af1a9f7c9ef4b7cd1d2190ab02ff0b7be29be",
+    "nonce": "95232691-587f-4b97-8fa0-8f7e97e75fd9"
+   },
+   "attribution": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+   "cause": "thread-correction/cad91e3a455ef686db0120322882397365e33553",
+   "criteria": [
+    "criterion 1",
+    "criterion 2"
+   ],
+   "deliveryLane": "Standard",
+   "disposition": "approved",
+   "epoch": 11,
+   "head": "f391a50fc8a68a89dc8418607c8340068f198971",
+   "id": "f821aad8ed2e6b8f2a0063632dc8c23897b2020f682e491413e7972535f79794",
+   "inputHead": "cad91e3a455ef686db0120322882397365e33553",
+   "issue": 446,
+   "ordinal": 10,
+   "repairFiles": [
+    ".github/scripts",
+    ".github/scripts/test-migrate-ci.sh",
+    "compose.dev.yml",
+    "tools",
+    "tools/check-infra.mjs",
+    "tools/check-infra.test.mjs"
+   ],
+   "repairPr": 456,
+   "repairPublication": "published",
+   "reservedAt": 1797644883,
+   "sendClaimedAt": 1797644886,
+   "settledAt": 1797645369,
+   "stage": "development",
+   "status": "settled",
+   "terminal": "t50v",
+   "threadRejection": "77a67964ebc649948124736816f578484a6211fc8e5f20c4dfd8957ce0a4b4b3",
+   "threadsChecked": false,
+   "threadsClosed": [
+    "PRRT_kwDOWBses87GZoAY"
+   ],
+   "threadsResolved": [
+    "PRRT_kwDOWBses87GZoAY"
+   ],
+   "transport": "send-claimed"
+  },
+  "f93498ea9ea71ee35e09fbc3ce34221d73f5c49dfa07514c23cea5cd0f0446cc": {
+   "acknowledgedAt": 1797604781,
+   "architectRequest": {
+    "lead": "ff63cc44cca848c467973798523aee57bc726ccfb61fd4e9cb45d925c85a79d6",
+    "nonce": "2c67f5a5-0f11-4f1e-bbd9-edf4be1b8761"
+   },
+   "assessment": "eca0f54f391c4cd08ccfe72c468ea60786460b47b1682ea35f65773bf81b7efa",
+   "cause": "existing-pr-qa/566bb652c755f98cf47ce2643efb243440c9716ef5a071d01cc02370034a7f3a",
+   "criteria": [
+    "criterion 1",
+    "criterion 2"
+   ],
+   "disposition": "revision-required",
+   "epoch": 11,
+   "existingPr": 456,
+   "id": "f93498ea9ea71ee35e09fbc3ce34221d73f5c49dfa07514c23cea5cd0f0446cc",
+   "inputHead": "c3c981cd297f85c08799ce99be918a42f02c0dd7",
+   "issue": 446,
+   "ordinal": 1,
+   "qaFollowup": "repair",
+   "reservedAt": 1797604727,
+   "sendClaimedAt": 1797604732,
+   "settledAt": 1797604951,
+   "stage": "qa",
+   "status": "settled",
+   "terminal": "t4v1",
+   "transport": "send-claimed"
+  },
+  "ff63cc44cca848c467973798523aee57bc726ccfb61fd4e9cb45d925c85a79d6": {
+   "acknowledgedAt": 1797599754,
+   "assignedAgent": {
+    "harness": "claude",
+    "model": "claude-opus-5-5"
+   },
+   "cause": "issue-assignment",
+   "disposition": "owner-decision",
+   "epoch": 11,
+   "id": "ff63cc44cca848c467973798523aee57bc726ccfb61fd4e9cb45d925c85a79d6",
+   "idleReminders": {
+    "at": 1797605717,
+    "count": 2,
+    "step": "b97b520f278a1c3c"
+   },
+   "issue": 446,
+   "ordinal": 1,
+   "reservedAt": 1797599728,
+   "sendClaimedAt": 1797599733,
+   "stage": "issue-team",
+   "status": "settled",
+   "terminal": "t4t2",
+   "transport": "send-claimed"
+  }
+ },
+ "epoch": 11,
+ "fileWaits": {},
+ "issueTeams": {
+  "446": "f539ba74922989f1561fc695c56d3271342dffa224bb2f915ab9d2de65f97ad4"
+ },
+ "landedTasks": {},
+ "migrationInventory": {
+  "446": {
+   "completionCheck": {
+    "evidence": "2ccfa78ce69785b5706c1798b0cbce64f850d549ca109fb7583dfb453fddb39b",
+    "head": "3cd91831cb3c148091a304c09837054723970fb4",
+    "next": "complete",
+    "pr": 456,
+    "status": "Complete"
+   },
+   "completionCheckedAt": 1797654046,
+   "completionSource": "3acc26532d32c10c082a43d524d432bd785ebcc1e55e4509973e8704ded149b0",
+   "criteriaDigest": "79a46d7cb483418bc8098b7f8caa5ae558d19bda4fff850dcca677061e0afda2",
+   "delivery": {
+    "checks": "SUCCESS",
+    "draft": false,
+    "mergeable": "MERGEABLE",
+    "missingQa": [],
+    "openThreads": 0,
+    "qaWithoutExactHead": [],
+    "reviewedHead": true
+   },
+   "evidence": "3acc26532d32c10c082a43d524d432bd785ebcc1e55e4509973e8704ded149b0",
+   "governorRulings": [
+    {
+     "at": 1797631646,
+     "case": "stop/pr/456-77e8e50f9cf49b16579005c4fe9d548d0567577c/0",
+     "choice": "dismiss-as-debt",
+     "criterion": "(removed)",
+     "debt": "b6e953a9d558d772d17f2ed41482375e3f0a2fd082430e628e1c2f7ca42bbeb4",
+     "stage": "stop",
+     "statement": "(removed)"
+    },
+    {
+     "at": 1797645549,
+     "case": "stop/pr/456-f391a50fc8a68a89dc8418607c8340068f198971/1",
+     "choice": "resume-with-turns",
+     "criterion": "(removed)",
+     "stage": "stop",
+     "statement": "(removed)"
+    },
+    {
+     "at": 1797645590,
+     "case": "stop/pr/456-f391a50fc8a68a89dc8418607c8340068f198971/2",
+     "choice": "hold-for-process-repair",
+     "reason": "The previous ruling on this stop (stop/pr/456-f391a50fc8a68a89dc8418607c8340068f198971/1) chose resume-with-turns and gave QA one turn on head f391a50fc8a68a89dc8418607c8340068f198971. That turn never ran. The settled turns end with development turn 10, which produced f391a50. There is no QA turn on f391a50 after that ruling. The same stop has now come back unchanged: the qa turn budget is used up, on the same head, and the PR has no open comments. Granting another turn would repeat a grant the process did not carry out. The process must be repaired so that a resume-with-turns ruling on a stop/pr QA stop actually gives QA one turn against the stated head, even when the QA turn budget is already used up. After the repair, run that one QA turn on f391a50 under the closure of ruling /1. It must judge only the two written criteria. (1) compose.dev.yml, .github/scripts/test-migrate-ci.sh and .github/workflows/ci.yml all pin mcr.microsoft.com/mssql/server:2022-CU16-ubuntu-22.04. (2) check:infra reports ok when the three match, and a test shows it fails when any one of them differs. QA must record its commands and their output against f391a50 itself. The PR description and earlier QA evidence must not be reopened, because they are already filed as backlog debt.",
+     "stage": "stop"
+    },
+    {
+     "at": 1797645595,
+     "case": "stop/pr/456-f391a50fc8a68a89dc8418607c8340068f198971/3",
+     "reason": "the Governor's own turns for this Task are used up",
+     "stage": "stop"
+    },
+    {
+     "at": 1797646198,
+     "case": "stop/pr/456-f391a50fc8a68a89dc8418607c8340068f198971/4",
+     "reason": "the Governor's own turns for this Task are used up",
+     "stage": "stop"
+    }
+   ],
+   "head": "3cd91831cb3c148091a304c09837054723970fb4",
+   "minimumSpent": {
+    "conformance": 0,
+    "plan": 0
+   },
+   "next": "resume-existing-pr",
+   "observedAt": 1797653685,
+   "ownerTurns": {
+    "development": 10,
+    "qa": 5
+   },
+   "planGate": {
+    "approved": false,
+    "conforms": false,
+    "reason": "no-record",
+    "scope": false
+   },
+   "pr": 456,
+   "row": {
+    "closingPulls": {
+     "nodes": [
+      {
+       "headRefOid": "3cd91831cb3c148091a304c09837054723970fb4",
+       "number": 456,
+       "state": "OPEN",
+       "updatedAt": "2026-12-19T04:01:12Z"
+      }
+     ],
+     "totalCount": 1
+    },
+    "issue": 446,
+    "issueUpdatedAt": "2026-12-19T02:10:23Z",
+    "item": "PVTI_lAHOALQbis4Bt8EfzhN7q80",
+    "iteration": "0a861d98",
+    "parent": 443,
+    "project": "PVT_kwHOALQbis4Bt8Ef",
+    "status": "Not Ready"
+   },
+   "ruledReferral": "01291a84f1f1568a72c5496d0f9512c2e121ddfd6e31d7eff74072a2e770b81c",
+   "securityReview": {
+    "action": "cb90bf7398622360cf8c725bf0e78463d5f455aca84d1d9823c2dd2820c1942a",
+    "assessor": "codex:gpt-6.3-astra",
+    "base": "c958efabda7f085b37381555a20bfa7e9d11785f",
+    "head": "3cd91831cb3c148091a304c09837054723970fb4",
+    "issue": 446,
+    "review": 6421504297,
+    "verdict": "pass"
+   },
+   "verifyCompletion": true
+  }
+ },
+ "owner": {
+  "machine": "m",
+  "terminal": "t0"
+ },
+ "productQuestions": {},
+ "project": "o/r",
+ "repairQueue": {},
+ "requests": {},
+ "reviewAssignments": {},
+ "stages": {
+  "446/backlog-filing": [
+   "4389abe10f9c11c322e123ff9f010e50bae7af6e3979927deb70790f12490d86",
+   "5a748384a20b1bffdf803ca237dd4cd3ef0fad499429e6fba3fbf6684136f30d",
+   "960f0d2262b67d085aa482f80226ba809da89ce514206e24c028549b1268e68f",
+   "5650c49b700e5aba37856b28573bc7203af17d54c53f4f1359787f93f1bdc89c",
+   "78cdfad07e43a42199c35572e2558274f3133e637c9ec2d60a373d5305cab22d",
+   "acf441a52c5a8a8dcafc1f5de146271592d945c05ad2d3b0807d8c6d63209103",
+   "8920b81eaf19c1b27c9ec480504c886cbc45bb9464b3664211da7275b15cc9fa",
+   "b2519b640f7aca65f5ad0a60019d6ad4f3b25c980ac9d62878358b873730bff2",
+   "2d45680d8aeaa0b8cd26da1fa8e46be2abe933539695ee978461c3d21c7a40a4",
+   "ef1f6046f8c2a82e290d5224e358973ae86f5f2c69a0cf8fe1f7e9abb2e35dfd"
+  ],
+  "446/development": [
+   "df67f462c96a3ff74ca9bb950deb371c9c4b9f6e528c944b7ff643565e491363",
+   "aa20f61c9f1ae6cce0d86e5612f5276132dc787afb6d63c57cf600ba29526de8",
+   "9ebcf462449b0ff7816e9f72595a5fa8ba6574eaf9840d7185c4699981131fb4",
+   "b647cb770ed27f6bbac3e0e2c0d13a0cb3cae8ade1804f3ecd2e81ca2ccf7d0e",
+   "01291a84f1f1568a72c5496d0f9512c2e121ddfd6e31d7eff74072a2e770b81c",
+   "8d936aa5c44b21e738c36334b0df4b8d0607ab05dd17899f3a47bbfde9a97434",
+   "1a3502188b206212437c42f998a030f066e17ebc0aad5ef6fd90767d29b888bc",
+   "dc36a5f49038de21ae570d5739a03aa628cc53a8ac807ba264c8152cc51fc01f",
+   "6ce96d33a063d56f2c99202c3a04bb03044f89a695275926880ee6d94de027e4",
+   "f821aad8ed2e6b8f2a0063632dc8c23897b2020f682e491413e7972535f79794",
+   "bc3e64489599fa35b979447887ebf99a331612dede4dd38bbf568bbe1db9eb06"
+  ],
+  "446/governor": [
+   "b1e4ff1d823a731b4bbd0d5072605e1d8184aef0c3385ca16612054955ff52af",
+   "5a8505eb6a2eb85d7563df54e4d7c70ac2840abbd105fe8b9715a613f0085b8a",
+   "df42e4e4a35fad3c03e82fefb8923cf29aaf5c7e91560a640e0b157cbcf6becd",
+   "86a2d7779081e338a16573b9eaba2b03610142dd1653209d1a552a2673dbc086",
+   "d10f89dfdf01e866811214cba6277b9397303a33c87408ada0a652c7a7d04524"
+  ],
+  "446/qa": [
+   "f93498ea9ea71ee35e09fbc3ce34221d73f5c49dfa07514c23cea5cd0f0446cc",
+   "68eb0980508a2c1b8ae97af3474804f1c1f74428a6edf04a5077e149a1af879d",
+   "18bd69e43593bf86a3e580606340a78e2d8d95e309118070c26cd1d0f33a8cd0",
+   "50699dd821bffff66130bfc458eb347f863034536c4fecb8945ffd4924c3c3d8",
+   "c17e34e3e5236023ac19f5ad2b463ef3ac985fcd0cc9df764ac935f9b41e7114",
+   "dde41b997e974be5a9f10aaa89553f1e12571df4bd5fa06478c800dcfe06c1fa",
+   "3030e8e7de79aa085d0cd83b132dbce5ef13c109af80aad4945bbae6583160a9"
+  ],
+  "446/security": [
+   "cb90bf7398622360cf8c725bf0e78463d5f455aca84d1d9823c2dd2820c1942a"
+  ]
+ },
+ "tasks": {},
+ "workerLaunchParents": {
+  "01291a84f1f1568a72c5496d0f9512c2e121ddfd6e31d7eff74072a2e770b81c": "t4t2",
+  "18bd69e43593bf86a3e580606340a78e2d8d95e309118070c26cd1d0f33a8cd0": "t502",
+  "1a3502188b206212437c42f998a030f066e17ebc0aad5ef6fd90767d29b888bc": "t502",
+  "3030e8e7de79aa085d0cd83b132dbce5ef13c109af80aad4945bbae6583160a9": "t51x",
+  "50699dd821bffff66130bfc458eb347f863034536c4fecb8945ffd4924c3c3d8": "t502",
+  "68eb0980508a2c1b8ae97af3474804f1c1f74428a6edf04a5077e149a1af879d": "t502",
+  "6ce96d33a063d56f2c99202c3a04bb03044f89a695275926880ee6d94de027e4": "t502",
+  "8d936aa5c44b21e738c36334b0df4b8d0607ab05dd17899f3a47bbfde9a97434": "t4zh",
+  "9ebcf462449b0ff7816e9f72595a5fa8ba6574eaf9840d7185c4699981131fb4": "t4t2",
+  "aa20f61c9f1ae6cce0d86e5612f5276132dc787afb6d63c57cf600ba29526de8": "t4t2",
+  "b647cb770ed27f6bbac3e0e2c0d13a0cb3cae8ade1804f3ecd2e81ca2ccf7d0e": "t4t2",
+  "bc3e64489599fa35b979447887ebf99a331612dede4dd38bbf568bbe1db9eb06": "t51x",
+  "c17e34e3e5236023ac19f5ad2b463ef3ac985fcd0cc9df764ac935f9b41e7114": "t502",
+  "cb90bf7398622360cf8c725bf0e78463d5f455aca84d1d9823c2dd2820c1942a": "t51x",
+  "dc36a5f49038de21ae570d5739a03aa628cc53a8ac807ba264c8152cc51fc01f": "t502",
+  "dde41b997e974be5a9f10aaa89553f1e12571df4bd5fa06478c800dcfe06c1fa": "t51x",
+  "df67f462c96a3ff74ca9bb950deb371c9c4b9f6e528c944b7ff643565e491363": "t4t2",
+  "f821aad8ed2e6b8f2a0063632dc8c23897b2020f682e491413e7972535f79794": "t502",
+  "f93498ea9ea71ee35e09fbc3ce34221d73f5c49dfa07514c23cea5cd0f0446cc": "t4t2"
+ }
+}

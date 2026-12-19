@@ -8,7 +8,9 @@ takes no seat while the hold stands. The five minutes count from the last time t
 the Task moved, or the review of the Requirement the hold names moved; while that review is out the seat is kept.
 A hold that has stood an hour is a defect line of `process-broker places`. The process asks the same admission again every pass and, when it admits, drops the wait:
 the Task is then seated again through the slot queue. An existing pull request with no registered Task has no
-admission to ask again, so its held dispatch is tried again by a new lead after thirty minutes.
+admission of its own: its hold lifts when the gate that refused it is asked again read-only and admits, or when the
+pull request's own state changes. A gate that cannot be asked again keeps the hold, named and without a seat, until
+then; a new lead is never seated just to be refused the same dispatch.
 
 A refusal that is no hold has no wait: refused_handoff stops the Task in the same pass. A seated Task whose stage has
 no turn left, and whose lead has no other step, is stopped for the Governor here without waiting for a refusal."""
@@ -24,8 +26,10 @@ from .journal import Conflict
 # How long a hold may stand under a seated lead before the seat is freed. One hold seen twice this far apart was
 # measured twice: the gates keep an answer for as long.
 GRACE = 300
-# How long an existing pull request's held dispatch waits before a new lead tries it again.
-RETRY = 1800
+# The words of the selected-iteration gate (iteration.py): a hold that says them is asked of that gate again.
+ITERATION = re.compile(r"selected iteration|iteration read|iteration field|Project membership|configured Project|"
+                       r"tracker did not confirm|on this tracker")
+STOPS = ("stage has a recorded stop", "stage is awaiting the Governor's recorded decision")
 # How long a hold may stand before `process-broker places` says it as a defect.
 OVERDUE = 3600
 OPEN = ("reserved", "launched", "acknowledged")
@@ -109,8 +113,52 @@ def note(state, issue, held, reason, now, *, at="dispatch", stage=None):
     before = record.get("dispatchWait") or {}
     if (before.get("kind"), before.get("reason"), before.get("at")) == (held, reason, at):
         return False
-    record["dispatchWait"] = dict(kind=held, reason=reason, at=at, since=now, stage=stage or record.get("stage"))
+    if stage is None and str(issue) in state.get("tasks", {}):
+        try:
+            # The stage the refused dispatch was bound to: a successor draft is refinement while the Task is at plan.
+            from .director_channel import bound_stage
+            stage = bound_stage(state, issue, record)
+        except (KeyError, TypeError, ValueError):
+            stage = None
+    from .seat_yield import mark
+    record["dispatchWait"] = dict(kind=held, reason=reason, at=at, since=now, stage=stage or record.get("stage"),
+                                  mark=mark(state, issue))
     return True
+
+
+def entry_admits(channel, state, issue, wait):
+    """Whether the hold on an existing pull request's dispatch has lifted, and why: its own state changed since the
+    hold was seen, or the gate that refused it, asked again without doing anything, admits now. None while the hold
+    stands, which includes a gate that cannot be asked again and one that cannot be read."""
+    from .dispatch import forced
+    from .seat_yield import mark
+    try:
+        forced("lead-request", issue=issue, role=None)
+        if wait.get("mark") and wait["mark"] != mark(state, issue):
+            return "the pull request's state changed since"
+        held, reason = wait.get("kind"), str(wait.get("reason") or "")
+        record = record_of(state, issue)
+        asked = dict(state, migrationInventory=dict(state.get("migrationInventory", {}),
+                                                    **{str(issue): {k: v for k, v in record.items() if k != "dispatchWait"}}))
+        if held == "capacity" and getattr(channel.broker, "capacity", None):
+            from .broker import require_capacity
+            require_capacity(asked, channel.broker.capacity, issue)
+        elif held == "gate" and ITERATION.search(reason):
+            gate = getattr(channel.broker, "gate", None)
+            check = gate("iteration", fresh=False) if gate else getattr(channel.broker, "check_iteration", None)
+            if not check:
+                return None
+            check(issue)
+        elif held == "review-stop" and reason in STOPS:
+            from .context import stop_guidance
+            guidance = stop_guidance(asked, issue)
+            if guidance and guidance["next"] not in {"dispatch-approved-candidate", "dispatch-verified-correction", "recover-development"}:
+                return None
+        else:
+            return None
+        return "the gate that held it admits now"
+    except (Refused, KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError):
+        return None
 
 
 def place_note(record):
@@ -220,9 +268,10 @@ def changes(channel, state, now):
                     found.append((issue, "stop", (bound_stage(state, issue, task), " ".join(str(error).split())[:300])))
             continue
         if not task and wait.get("at") == "dispatch":
-            # No admission can be asked again for it: a new lead tries the dispatch after the wait.
-            if not lead and now - wait.get("since", 0) >= RETRY:
-                found.append((issue, "lift", "a new lead tries its dispatch again"))
+            # It has no admission of its own: the hold lifts when the gate that refused admits, never by the clock.
+            lifted = None if lead else entry_admits(channel, state, issue, wait)
+            if lifted:
+                found.append((issue, "lift", lifted + ": a new lead tries its dispatch"))
             elif lead and due(state, issue, wait, now) and idle(channel, state, lead):
                 found.append((issue, "free", wait["reason"]))
             continue

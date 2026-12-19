@@ -531,7 +531,7 @@ def open_director(cfg, store):
 
 
 _PRINTED = object()
-OPERATIONS = ["apply","state","places","serve","reconcile","import-merge","link-task","create-task","create-debt","create-requirement","create-question","assess-requirement","task-ready","prepare-iteration","record-direction","consume-review-permit","native-review","review-onboarding","review-task-pr","receive-worker","prepare-start","open-director","govern","native-governor","inventory-due","commission-challenge","commission-enroll"]
+OPERATIONS = ["apply","state","places","foresee","serve","reconcile","import-merge","link-task","create-task","create-debt","create-requirement","create-question","assess-requirement","task-ready","prepare-iteration","record-direction","consume-review-permit","native-review","review-onboarding","review-task-pr","receive-worker","prepare-start","open-director","govern","native-governor","inventory-due","commission-challenge","commission-enroll"]
 
 
 def _parse(argv):
@@ -608,7 +608,7 @@ class BrokerRuntime:
         self.witness = ObservedHead(Path(cfg["witness"]))
         self.store = SignedJournal(self.journal, cfg["project"], self.trust, cfg.get("signingKey"), self.witness)
         self.machine_home = Path.home() / ".process" / "state" / "admission"
-        if args.operation != "state":
+        if args.operation not in ("state","foresee"):
             self.store = MachineJournal(self.store, self.machine_home, cfg["project"], cfg["machine"], self.project_capacity)
         from .worker_identity import bind
         bind(cfg,self.store)
@@ -940,6 +940,15 @@ def _places(rt, args):
     return found
 
 
+def _foresee(rt, args):
+    """Read-only: for every Task and pull request in delivery, the gates it faces next and who owns the outcome."""
+    from .foresee import report
+    found=report(rt.cfg,rt.store,rt.project_capacity)
+    for text in found["lines"]:
+        print(text,file=sys.stderr)
+    return found
+
+
 def _governed_case(rt, request):
     """The signed case, carrying any owner directions as measured evidence."""
     case=request["case"]
@@ -1011,7 +1020,7 @@ HANDLERS = {"serve":_serve,"prepare-iteration":_prepare_iteration,"assess-requir
             "import-merge":_import_merge,"native-governor":_native_governor,"link-task":_link_task,
             "create-task":_create_filing,"create-debt":_create_filing,"create-question":_create_filing,"create-requirement":_create_filing,
             "inventory-due":_inventory_due,"open-director":_open_director,"prepare-start":_prepare_start,"reconcile":_reconcile,
-            "commission-challenge":_commission_challenge,"state":_state,"places":_places,"govern":_govern,"commission-enroll":_commission_enroll,
+            "commission-challenge":_commission_challenge,"state":_state,"places":_places,"foresee":_foresee,"govern":_govern,"commission-enroll":_commission_enroll,
             "apply":_apply}
 
 

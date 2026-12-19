@@ -418,6 +418,8 @@ class DirectorChannel:
 
     def dispatch_member(self,area,packet,state):
         issue=packet["issue"]
+        from .dispatch import forced
+        forced("lead-request",issue=issue,role=packet.get("role"))
         task=state.get("tasks",{}).get(str(issue),{})
         if task.get("stage")=="recover-development":
             from .refill import recover_evidence

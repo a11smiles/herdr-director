@@ -45,6 +45,27 @@ def spent(record,stop):
 
 
 OUTAGE="governor invocation failed"
+# How long the Governor may be out on an open case before `process-broker places` says it as a defect.
+OUT_LONG=3600
+
+
+def out_since(record):
+    """Since when the Governor's provider has not answered the open case of this Task or pull request, or None. An
+    answer of any kind ends the outage; so does a stop that is no longer the Governor's to rule on."""
+    own=(record or {}).get("ownerDecision") or {}
+    if own.get("governor")!=STOP or own.get("defect") or own.get("productQuestion"):
+        return None
+    failed=[]
+    for row in reversed(rows(record)):
+        if not row.get("outage"):
+            break
+        failed.append(row)
+    return failed[-1]["at"] if failed else None
+
+
+def out_long(record,now):
+    since=out_since(record)
+    return since is not None and now-since>=OUT_LONG
 
 
 def examined(state,issue):
@@ -98,9 +119,12 @@ def task_stop(state,issue,task,own,now):
 
 
 def ran(state,issue):
-    """How many turns of the issue's own work have settled: what tells one state of a stop from the next."""
+    """How many turns of the issue's own work have settled: what tells one state of a stop from the next. A turn
+    that is a turn nowhere (dispatch.uncounted: never started, or ended by the process with a yielded seat) is none
+    here either."""
+    from .dispatch import uncounted
     return sum(1 for row in state.get("actions",{}).values()
-               if row.get("issue")==issue and row.get("stage") in STAGES and row.get("status")=="settled")
+               if row.get("issue")==issue and row.get("stage") in STAGES and row.get("status")=="settled" and not uncounted(row))
 
 
 def unmoved(state,issue,record,stop):
