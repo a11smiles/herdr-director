@@ -68,8 +68,9 @@ class AlertLaunchTests(AlertHarness):
                 run = self.runner({"get --json": Mock(stdout=json.dumps(info))})
                 with self.assertRaisesRegex(Refused, text):
                     advance_question(self.cfg, self.store, key, run)
+        # an open Alert whose terminal is gone with no answer is owed: it is asked again
         with patch.object(alerts, "find_launch", return_value=None):
-            self.assertEqual(advance_question(self.cfg, self.store, key, run)["state"], "open")
+            self.assertEqual(advance_question(self.cfg, self.store, key, run)["state"], "pending")
 
     def test_recorded_dispositions_and_stale_work_supersede_instead_of_launching(self):
         # a recorded project disposition (exit 5) supersedes the question; long evidence points at the archive
