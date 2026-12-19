@@ -152,6 +152,10 @@ def admitted_stage(state, issue, stage, cause, epoch, capacity=None, require_pla
             # The process granted this permit by its own forward default; no owner or Governor chose it.
             action["reviewAuthorization"]["forward"]=True
     if stage=="plan":
+        from .operational import ROUTE_RULE,declared
+        if declared(state.get("tasks",{}).get(str(issue)) or {},plan) is not None:
+            # Its brief states what a no-change plan is judged on (operational.REVIEW_NOTE).
+            action["routeRule"]=ROUTE_RULE
         from .reviews import open_rejections
         # Only the findings no approval has answered are owed: the same list the reviewer's grant carries.
         reviews=open_rejections(state,issue,"plan",current=action["id"])

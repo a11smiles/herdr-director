@@ -24,13 +24,43 @@ DRAFT_NOTE=(" When no criterion can be met or checked by a change to a repositor
             "access, write `No repository change: <reason>` as the only line of ## Scope instead of paths. Such a plan "
             "carries a process-probes block (worker.md) whose entry and actions are the exact commands the product owner "
             "runs by hand, with the place to run them in environments and the result to expect in postcondition: the "
-            "owner verifies the Task from that, and nothing is developed or published.")
+            "owner verifies the Task from that, and nothing is developed or published. Such a plan names no development, "
+            "conformance, QA or delivery step: where a criterion has QA or another worker record a result, the owner's "
+            "answer, which the process records with the Task, is that record.")
 REVIEW_NOTE=("\nThis plan declares `No repository change` in ## Scope: once approved, no worker develops, reviews or "
              "publishes anything, and the product owner is asked to verify the criteria by hand from the plan's probe. "
              "That declaration is yours to decide. Reject it with a criterion-gap finding when any written criterion "
              "can be met or checked by a change to a repository file or by a worker that has the repository and no "
              "network access. Reject it too when the probe does not give the owner the exact commands, where to run "
-             "them and the result to expect for every criterion.")
+             "them and the result to expect for every criterion."
+             "\nJudge this plan on that and on nothing a delivery is judged on: every written criterion maps to a probe "
+             "the owner runs, with its exact commands and the result to expect. No development, conformance, QA or "
+             "delivery step is expected of it, and none is a gap. Where a criterion names QA or another worker as the "
+             "one who records or checks a result, the owner's answer to the Alert, which the process records with the "
+             "Task, is that record on this route: do not ask for a QA worker, a QA-authored record or a later stage. A "
+             "step the plan adds that no criterion needs is still an extra step.")
+# The mark a plan review of a no-change plan carries when its brief stated what such a plan is judged on. A review
+# made before that rule was judged by a delivery's rules, which no plan on this route can pass.
+ROUTE_RULE=1
+
+
+def unruled_reviews(state,issue,task):
+    """The rejections of the Task's declared no-change plan made by a review that was not told the route's rule."""
+    plan=(task.get("noRepositoryChange") or {}).get("plan")
+    actions=state.get("actions",{})
+    return [key for key in state.get("stages",{}).get(f"{issue}/plan",[])
+            if plan and (actions.get(key) or {}).get("plan")==plan and actions[key].get("disposition")=="revision-required"
+            and not actions[key].get("routeRule")]
+
+
+def note_unruled(state,issue,task):
+    """Record those rejections on the Task as turns lost to a fault of the process, once: the record stands when a
+    later draft replaces the plan. Returns the newly recorded ones."""
+    kept=list(task.get("processFaultTurns",[]))
+    new=[key for key in unruled_reviews(state,issue,task) if key not in kept]
+    if new:
+        task["processFaultTurns"]=kept+new
+    return new
 
 
 def declared(task,plan):

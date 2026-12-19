@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
-from kit.runtime import convergence, dispatch, owner_stop, stop_rulings, worker_receipts
+from kit.runtime import convergence, dispatch, operational, owner_stop, stop_rulings, worker_receipts
 from kit.runtime.dispatch import Refused
 
 SPENT = "dispatching refinement was refused because the stage has no turn left (stage limit reached); only a ruling gives it one"
@@ -41,6 +41,23 @@ class TurnRecountTests(unittest.TestCase):
         self.assertIn("its refinement stage has a turn again", what)
         self.assertIn("no Governor turn is spent on it", what)
         self.assertEqual((task["stage"], task.get("ownerDecision"), task["slotWait"]), ("plan", None, 50))
+        self.assertNotIn("processFaultTurns", task, "no rejection of a no-change plan was there to record")
+        # A rejection of the declared no-change plan by a review not told what such a plan is judged on is recorded
+        # as lost at the re-examination, and stays so when a later draft replaces the plan; one told the rule counts.
+        state = held_task()
+        task = state["tasks"]["7"]
+        review = lambda key, plan, **more: dict(id=key, issue=7, stage="plan", status="settled", disposition="revision-required",
+                                                epoch=1, cause="c", terminal="t2", plan=plan, **more)
+        state["actions"].update(p1=review("p1", "earlier"), p2=review("p2", "nochange"), p3=review("p3", "nochange", routeRule=1))
+        state["stages"]["7/plan"] = ["p1", "p2", "p3"]
+        task["noRepositoryChange"] = dict(plan="nochange", reason="live settings only")
+        self.assertEqual(operational.unruled_reviews(state, 7, task), ["p2"])
+        stop_rulings.reexamine(state, 7, task, 50)
+        self.assertEqual(task["processFaultTurns"], ["p2"])
+        task["noRepositoryChange"] = dict(plan="a later draft", reason="live settings only")
+        self.assertEqual((dispatch.process_fault_turns(state, 7, "plan"), operational.note_unruled(state, 7, task)), (1, []))
+        self.assertIn("No development, conformance, QA or delivery step is expected", operational.REVIEW_NOTE)
+        self.assertIn("the owner's answer to the Alert, which the process records with the Task, is that record", operational.REVIEW_NOTE)
         # A referred turn whose stop the Governor gave a way on, and a Governor ruling that did, are turns.
         state = held_task()
         for row in state["tasks"]["7"]["governorRulings"]:
@@ -75,6 +92,23 @@ class TurnRecountTests(unittest.TestCase):
         task["governorRulings"].append(dict(stage="stop", case="stop/task/a1/5", choice="hold-for-process-repair", reason="x", at=9))
         own = stop_rulings.task_stop(state, 7, task, dict(asked, reason=SPENT), 60)
         self.assertEqual((own["governor"], own["ask"], own["defect"]), ("stop", False, True))
+
+
+class RouteRuleMarkTests(unittest.TestCase):
+    def test_the_review_of_a_declared_no_change_plan_is_marked_as_told_the_route_rule(self):
+        from test_acknowledged_with_result import drafted, plan_review
+        for declared in (True, False):
+            with self.subTest(declared=declared), tempfile.TemporaryDirectory() as tmp:
+                cfg, store, turn, area = drafted(tmp)
+                worker_receipts.receive(cfg, store, turn)
+                state = store.state
+                task = state["tasks"]["7"]
+                if declared:
+                    task["noRepositoryChange"] = dict(plan=task["candidatePlan"], reason="live settings only")
+                else:
+                    task.pop("noRepositoryChange", None)
+                review = plan_review(state)
+                self.assertEqual(review.get("routeRule"), operational.ROUTE_RULE if declared else None)
 
 
 class DraftFieldsTests(unittest.TestCase):

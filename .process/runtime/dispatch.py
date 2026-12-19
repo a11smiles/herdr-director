@@ -151,9 +151,13 @@ def process_fault_turns(state,issue,stage):
     if stage=="governor":
         return len(held)
     actions=state.get("actions",{})
+    # A rejection of a no-change plan by a review that was not told what such a plan is judged on is recorded on the
+    # Task (operational.note_unruled).
+    noted=set(record.get("processFaultTurns",[]))
     return sum(1 for key in state.get("stages",{}).get(f"{issue}/{stage}",[])
-               if (actions.get(key) or {}).get("disposition")=="referred-to-owner" and not uncounted(actions.get(key))
-               and any(case.startswith(f"stop/task/{key}/") for case in held))
+               if not uncounted(actions.get(key)) and (key in noted or (
+                   (actions.get(key) or {}).get("disposition")=="referred-to-owner"
+                   and any(case.startswith(f"stop/task/{key}/") for case in held))))
 
 
 def overturned_turns(state,issue,stage):

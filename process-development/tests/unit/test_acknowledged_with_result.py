@@ -20,6 +20,11 @@ LEAD = "1" * 64
 TEXT = "## Criterion 1\n> one\nThe owner reads the live setting.\n## Scope\n- `a.py`\n"
 
 
+def plan_review(state):
+    """The plan review of Task #7's candidate, as the broker reserves it."""
+    return admitted_stage(state, 7, "plan", "director/review", 1, require_plan=True)
+
+
 def drafted(tmp, *, own=True, marked=True, acknowledged=False):
     """Task #7 at plan with a refinement turn launched and its draft settled by the real worker command."""
     store = MemoryStore()

@@ -172,6 +172,9 @@ def reexamine(state,issue,record,now,*,entry=False):
     what="the kit release changed" if before.get("kit")!=seen["kit"] else "the Task's state changed"
     step=None if entry else refused_step(own)
     spent=None if entry or step else spent_stage(own)
+    if not entry:
+        from .operational import note_unruled
+        note_unruled(state,issue,record)
     if spent:
         from .dispatch import exhausted_stages
         if not exhausted_stages(state,record,issue,[spent]):
