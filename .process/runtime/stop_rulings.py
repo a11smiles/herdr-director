@@ -444,8 +444,10 @@ def question_row(cfg,state,issue,parent,row,stopped):
     """Queue the Governor's product Question for filing and return its identity."""
     report=dict(parent=parent,title=short(f"Task #{issue}: {row['statement']}",200),
                 body=(f"### Question\n{short(row['statement'],3000)}\n\n### Why it matters\nWork on Task #{issue} stopped: "
-                      f"{short(stopped,1500)}. Going on needs this decision.\n\n### Options\n- Yes.\n- No; it becomes "
-                      "separate backlog work."))
+                      f"{short(stopped,1500)}. Going on needs this decision.\n\n### Options\n1. **It belongs to Task "
+                      f"#{issue}**: the answer becomes a requirement of this Task. Consequence: the Task goes on with it.\n"
+                      "2. **It does not belong to this Task**: Consequence: it becomes separate backlog work and the Task "
+                      "goes on without it.\n\nRecommended default: none."))
     digest=save_bytes(Path(cfg["witness"]).with_suffix(".incidental-evidence"),canonical(report))
     identity=hashlib.sha256(canonical([issue,digest])).hexdigest()
     state.setdefault("productQuestions",{}).setdefault(identity,dict(issue=issue,source=SOURCE+row["case"],status="pending",digest=digest))
