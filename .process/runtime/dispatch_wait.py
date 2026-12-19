@@ -201,7 +201,13 @@ def seat_refusal(channel, state, issue):
     if not wait or seated_lead(state, issue):
         return None
     record = record_of(state, issue)
-    if wait.get("at") != "admission":
+    if wait.get("at") == "dispatch" and str(issue) not in state.get("tasks", {}):
+        # An existing pull request has no admission of its own to ask: its hold stands until the gate that refused
+        # admits or its own state changes (entry_admits), so it is not seated to be refused the same dispatch.
+        if not entry_admits(channel, state, issue, wait):
+            return CapacityFull("the Task takes no seat while the process holds its dispatch: "
+                                + " ".join(str(wait.get("reason")).split())[:300])
+    elif wait.get("at") != "admission":
         error = verdict(channel, state, issue, wait)
         if error is not None and not (isinstance(error, Refused) and not kind(error)):
             return CapacityFull("the Task takes no seat while the process holds its dispatch: " + " ".join(str(error).split())[:300])
