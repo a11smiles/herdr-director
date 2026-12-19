@@ -472,8 +472,9 @@ def question_report(issue,parent,review,row,finding):
     return dict(parent=parent,title=short(f"Task #{issue}: {row['statement']}",200),
                 body=(f"### Question\n{short(row['statement'],3000)}\n\n### Why it matters\nTask #{issue} and its "
                       f"{review['stage']} review did not converge on the criterion \"{row['criterion']}\". The review "
-                      f"expects: {short(first.get('expected'),2000)}\n\n### Options\n- The criterion requires it for this "
-                      "Task.\n- The criterion does not require it for this Task; it becomes separate backlog work."))
+                      f"expects: {short(first.get('expected'),2000)}\n\n### Options\n1. **The criterion requires it for "
+                      "this Task**: Consequence: the Task is corrected to meet it.\n2. **The criterion does not require "
+                      "it for this Task**: Consequence: it becomes separate backlog work.\n\nRecommended default: none."))
 
 
 def ask_product(cfg,state,issue,task,review,row,finding,parent,now):

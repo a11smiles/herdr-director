@@ -198,7 +198,9 @@ def adjudicate_gate(cfg,store,state,issue,authority,evaluate,*,repair=repair_pub
         else:
             # No route is left that the process can take: the Task is held without a team and the Governor rules on
             # the stop (owner_stop.describe gives it a case).
-            current["gateDecision"]=dict(decision,held=result.get("reason") or "no route is left")
+            from .stop_rulings import kit_release
+            # The release that held it is recorded: a later release measures the gate again before any ruling.
+            current["gateDecision"]=dict(decision,held=result.get("reason") or "no route is left",kit=kit_release())
             current["stage"]="owner-decision"
             # What an earlier release told about this stop asked for a decision: it is described anew.
             current.pop("ownerDecision",None)

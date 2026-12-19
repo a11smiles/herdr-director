@@ -1,9 +1,11 @@
 """Liveness cases for strands the gate audit named: each runs the process's own code pass after pass with nobody
 acting and fails while the Task (or what it waits on) can never move."""
+import contextlib
 from contextlib import nullcontext
 from copy import deepcopy
 import hashlib
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 import unittest
@@ -1188,3 +1190,149 @@ class StepThatIsOneDispatchWithItsRoleKnown(unittest.TestCase):
             step, done, asked, _ = self.sent(self.existing(**refused))
             self.assertTrue(step and step.startswith("resolve-existing-pr-verification: "), step)
             self.assertEqual((done, asked), (False, []))
+
+
+class GateHeldUnderAnEarlierRelease(unittest.TestCase):
+    """Task #340 as it stood: its provenance gate failed on a sentence the checker of that release could not verify,
+    the gate was held and the Task stopped for the Governor seven minutes before a release that verifies the
+    sentence was installed. Nothing measured the gate again: the Task stayed stopped and Governor turns were spent."""
+
+    HEAD = "1" * 40
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name)
+        self.cfg = dict(machine="m", project="r", witness=str(root / "head"), governorEvidence=str(root / "evidence"),
+                        targets=dict(convergence=dict(harness="claude", model="opus")))
+        held = dict(gate="provenance", head=self.HEAD, digest="d" * 64, receipt="e" * 64, exhausted=[],
+                    reason="delivery gates stayed failed: provenance", held="The delivery provenance gate failed")
+        stop = dict(governor="stop", ask=False, noticed=True, at=50, stage="completion", resume="verify-task-completion",
+                    asked="d" * 64, receipt="f" * 64, stopped="its delivery gate is held and the process has no route left",
+                    reason="its delivery gate is held and the process has no route left, and the Governor decides how it goes on")
+        self.store = MemoryStore()
+        self.store.state.update(
+            project="r", epoch=1, owner=dict(machine="m", terminal="d"), actions={}, issueTeams={}, stages={}, landedTasks={},
+            tasks={"340": dict(stage="owner-decision", active=None, criteria=["It works."], gateDecision=held, ownerDecision=stop,
+                               publication=dict(pr=656, head=self.HEAD),
+                               completionCheck=dict(head=self.HEAD, next="resolve-task-gates", failed=["provenance"]),
+                               governorRulings=[dict(stage="stop", case="stop/task/" + "d" * 64 + "/0", at=40, outage=True,
+                                                     reason="governor invocation failed", ran=0)])})
+        self.asked = []
+
+    def rule(self, release, now):
+        import json
+        from kit.runtime import stop_rulings
+
+        def evaluate(case):
+            self.asked.append(case["action"])
+            return dict(ruling=dict(case, actor="claude-governor", model="opus", indeterminate=False, choice="hold-for-process-repair",
+                                    criterion=case["criteria"][0], nextActor="developer", closure="Held."), signature="signed")
+
+        build = lambda *args, **more: stop_rulings.case(*args, **dict(more, words=lambda cfg, key: "{}", load=lambda action: {}))
+        with unittest.mock.patch.object(stop_rulings, "kit_release", return_value=release), \
+                unittest.mock.patch("builtins.print") as said:
+            stop_rulings.rule(self.cfg, self.store, unittest.mock.Mock(), evaluate=evaluate, clock=lambda: now, build=build)
+        return " ".join(str(call.args[0]) for call in said.call_args_list if call.args)
+
+    def test_the_gate_is_measured_again_by_the_new_release_before_any_governor_turn_and_only_once(self):
+        said = self.rule("release-2", 1000)
+        task = self.store.read()[1]["tasks"]["340"]
+        self.assertEqual((task["stage"], "gateDecision" in task, "ownerDecision" in task, self.asked, len(task["governorRulings"])),
+                         ("verify-task-completion", False, False, [], 1), "the completion check has it again and no turn was spent")
+        self.assertEqual((task["gateRemeasured"]["kit"], task["gateRemeasured"]["gate"]), ("release-2", "provenance"))
+        self.assertIn("its held delivery gate is measured again by the kit release that runs now", said)
+        # The gate fails again under this release and is held by it: now it is the Governor's, and it is not measured
+        # a second time on the same release however often the stop is looked at.
+        state = self.store.state
+        state["tasks"]["340"].update(stage="owner-decision", gateDecision=dict(
+            gate="provenance", head=self.HEAD, digest="d" * 64, receipt="e" * 64, exhausted=[], reason="again",
+            held="The delivery provenance gate failed", kit="release-2"),
+            ownerDecision=dict(governor="stop", ask=False, noticed=True, at=1100, stage="completion",
+                               resume="verify-task-completion", asked="d" * 64, receipt="f" * 64, stopped="held", reason="held"))
+        self.rule("release-2", 1200)
+        task = self.store.read()[1]["tasks"]["340"]
+        self.assertEqual((task["stage"], len(self.asked)), ("owner-decision", 1), "a gate this release held goes to the Governor")
+        # A hold the owner or the Governor chose is nobody's to measure away.
+        from kit.runtime import stop_rulings
+        from kit.runtime.adjudication import GATE_HELD
+        for kept in (dict(ownerAnswer="hold"), dict(held=GATE_HELD[2] + ": keep it")):
+            chosen = dict(stage="owner-decision", publication=dict(pr=656, head=self.HEAD),
+                          gateDecision=dict(dict(gate="provenance", head=self.HEAD, held="The delivery provenance gate failed"), **kept))
+            self.assertIsNone(stop_rulings.remeasure_gate({}, 340, chosen, 5, release=lambda: "release-3"))
+
+
+class ProductQuestionTheGovernorRaisedOnAStop(unittest.TestCase):
+    """Task #341 as it stood: the Governor ruled ask-product-question on its stop, the Question was queued with only
+    its question, why it matters and its options, and the project's writer refused that body on every pass with its
+    reason cut from the log. The Task waited on a Question that was never filed and no owner was asked."""
+
+    def setUp(self):
+        from kit.runtime.stop_rulings import PRODUCT
+        from test_stop_rulings import harness, ruled, stopped_task
+        self.cfg, self.store = harness(self, stopped_task())
+        ruled(self.cfg, self.store, PRODUCT, closure="May the header change, or is it (a) kept or (b) renamed?", parent=lambda issue: 9)
+        self.identity = self.store.state["tasks"]["7"]["ownerDecision"]["productQuestion"]
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.store.state["owner"] = dict(self.store.state.get("owner") or {}, machine="m")
+        self.binding = dict(slug="r", root=folder.name, project=dict(labels=dict(area=["profile"], stream=["stream:web"], question="question")))
+        self.parent = dict(number=9, state="open", type=dict(name="Requirement"), milestone=dict(title="MVP"),
+                           labels=[dict(name="stream:web"), dict(name="enhancement")])
+
+    def writer(self, checked):
+        """The registered writer itself, asked to check what it is given and create nothing."""
+        from kit.runtime import debt_filing
+        from test_new_issue_options import SCRIPTS
+
+        def write(binding, identity, spec, kind, parent, row):
+            with unittest.mock.patch.object(debt_filing, "registered_program", return_value=str(SCRIPTS / "new-issue.sh")):
+                debt_filing.file_native(binding, identity, spec, kind, parent, row, check_only=True)
+            checked.append((kind, parent, spec["milestone"], spec["labels"], spec["body"]))
+            self.store.state.setdefault("filedProductQuestions", {})[
+                hashlib.sha256(canonical([spec["parent"], spec["title"], spec["body"]])).hexdigest()] = dict(number=55)
+            return 55
+        return write
+
+    def test_it_is_filed_under_the_tasks_requirement_with_every_section_the_writer_requires(self):
+        from kit.runtime import product_questions
+        checked = []
+        product_questions.advance_question_filing(self.cfg, self.store, self.binding, self.identity, lambda: True,
+                                                  self.writer(checked), read=lambda args: self.parent)
+        kind, parent, milestone, labels, body = checked[0]
+        self.assertEqual((kind, parent, milestone, labels), ("Question", 9, "MVP", ["question", "stream:web"]))
+        self.assertEqual(re.findall(r"(?m)^### (.+)$", body), ["Question", "Why it matters", "Options", "Synthetic example",
+                                                                 "What it blocks", "Earlier product-owner words", "Context"])
+        self.assertIn("### What it blocks\n\n#7\n", body)
+        self.assertIn("- Parent: #9\n- Status: Asked", body)
+        row = self.store.state["productQuestions"][self.identity]
+        self.assertEqual((row["status"], row["number"], row["parent"]), ("filed", 55, 9))
+
+    def test_a_refusal_for_its_arguments_is_said_once_with_the_writers_reason_and_not_sent_again_each_pass(self):
+        from kit.runtime import debt_filing, product_questions
+        said, calls = [], []
+
+        def filing(cfg, store, binding, identity, enabled, write):
+            calls.append(identity)
+            # The body as it was queued, without its completion: what the installed process sent on every pass.
+            raw = dict(product_questions.report_for(cfg, store.state["productQuestions"][identity]), milestone="MVP", labels=["question"])
+            self.writer([])(self.binding, identity, raw, "Question", 9, raw)
+
+        def checkout(_binding):
+            yield dict(root=self.binding["root"])
+        service = debt_filing.DebtService(dict(self.cfg, worktree=self.binding["root"]), self.store, lambda: True, None)
+        with unittest.mock.patch("kit.runtime.config.project_binding", return_value=self.binding), \
+                unittest.mock.patch("kit.runtime.pull_review.review_checkout", contextlib.contextmanager(checkout)), \
+                unittest.mock.patch.object(debt_filing, "advance_question_filing", filing), \
+                unittest.mock.patch.object(debt_filing, "board_action_enabled", return_value=False), \
+                unittest.mock.patch("builtins.print", side_effect=lambda *a, **k: said.append(" ".join(map(str, a)))):
+            for _ in range(5):
+                service.advance()
+            self.assertEqual((len(calls), len(said)), (1, 1), said)
+            self.assertIn('cannot be filed: registered product Question writer needs readback (exit 2): new-issue: body is '
+                          'missing section "### Synthetic example"', said[0])
+            self.assertIn("Product Question for Task #7", said[0])
+            self.assertTrue(said[0].endswith("This is a defect in the process"))
+            with unittest.mock.patch.object(debt_filing.time, "time", return_value=__import__("time").time() + debt_filing.QUESTION_RETRY + 1):
+                service.advance()
+            self.assertEqual((len(calls), len(said)), (2, 1), "tried again later, and the same reason is not said twice")

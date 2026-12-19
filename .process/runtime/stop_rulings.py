@@ -77,6 +77,36 @@ def examined(state,issue):
     return dict(kit=release[0] if release else None,mark=mark(state,issue))
 
 
+def kit_release():
+    """The digest of the kit release that runs, or None in a checkout that has no release."""
+    from .kit_refresh import manifest
+    release=manifest(Path(__file__).resolve().parents[1])
+    return release[0] if release else None
+
+
+GATE_MEASURED="its held delivery gate is measured again by the kit release that runs now"
+
+
+def remeasure_gate(state,issue,task,now,*,release=None):
+    """Return a Task whose delivery gate the process holds to its completion check when the gate was held under
+    another kit release than the one that runs: the release may measure what the earlier one failed, and that is
+    found out by measuring, not by a ruling. Once for each release and held gate; a gate that fails again is held
+    under this release and goes to the Governor as before. No Governor turn is spent. Returns what was done, or None."""
+    gate,own=task.get("gateDecision") or {},task.get("ownerDecision") or {}
+    from .adjudication import GATE_HELD
+    if (task.get("stage")!="owner-decision" or not gate.get("held") or gate.get("ownerAnswer") or task.get("active")
+            or str(gate["held"]).startswith(GATE_HELD[2]) or own.get("productQuestion") or own.get("ownerChoice")
+            or (task.get("publication") or {}).get("head")!=gate.get("head")):
+        return None
+    kit=(release or kit_release)()
+    if not kit or kit in (gate.get("kit"),(task.get("gateRemeasured") or {}).get("kit")):
+        return None
+    task.pop("gateDecision")
+    task.pop("ownerDecision",None)
+    task.update(stage="verify-task-completion",gateRemeasured=dict(kit=kit,gate=gate.get("gate"),head=gate.get("head"),at=now))
+    return f"{GATE_MEASURED}: the {gate.get('gate') or 'delivery'} gate of {str(gate.get('head'))[:12]} was held under an earlier one, and no Governor turn is spent on it"
+
+
 def entry_prefix(own):
     """The case prefix of an existing pull request's stop: its head, or the name a re-examination gave it."""
     return f"stop/pr/{own.get('asked') or str(own['pr'])+'-'+str(own['head'])}/"
@@ -103,8 +133,14 @@ def reexamine(state,issue,record,now,*,entry=False):
     """Open a defect hold again when the kit release or the Task's state changed since it was judged. The stop gets
     a new name, so the Governor is asked afresh within the same bounds. Returns what changed, or None."""
     own=record.get("ownerDecision") or {}
-    if not entry and kept_gate(record):
-        return remeasure_kept_gate(state,issue,record,now)
+    if not entry:
+        measured=remeasure_gate(state,issue,record,now)
+        if measured:
+            return measured
+        if kept_gate(record):
+            # A hold the Governor itself kept is not the release's to measure once: it is measured again when the
+            # release or the Task's state differs from what the Governor ruled on.
+            return remeasure_kept_gate(state,issue,record,now)
     if own.get("governor")!=STOP or not own.get("defect") or (entry and (own.get("pr"),own.get("head"))!=(record.get("pr"),record.get("head"))):
         return None
     seen=examined(state,issue)
@@ -439,8 +475,10 @@ def question_row(cfg,state,issue,parent,row,stopped):
     """Queue the Governor's product Question for filing and return its identity."""
     report=dict(parent=parent,title=short(f"Task #{issue}: {row['statement']}",200),
                 body=(f"### Question\n{short(row['statement'],3000)}\n\n### Why it matters\nWork on Task #{issue} stopped: "
-                      f"{short(stopped,1500)}. Going on needs this decision.\n\n### Options\n- Yes.\n- No; it becomes "
-                      "separate backlog work."))
+                      f"{short(stopped,1500)}. Going on needs this decision.\n\n### Options\n1. **It belongs to Task "
+                      f"#{issue}**: the answer becomes a requirement of this Task. Consequence: the Task goes on with it.\n"
+                      "2. **It does not belong to this Task**: Consequence: it becomes separate backlog work and the Task "
+                      "goes on without it.\n\nRecommended default: none."))
     digest=save_bytes(Path(cfg["witness"]).with_suffix(".incidental-evidence"),canonical(report))
     identity=hashlib.sha256(canonical([issue,digest])).hexdigest()
     state.setdefault("productQuestions",{}).setdefault(identity,dict(issue=issue,source=SOURCE+row["case"],status="pending",digest=digest))
@@ -626,7 +664,8 @@ def reopen(store,epoch,key,now,entry):
             store.append(tip,state)
         except Conflict:
             continue
-        print(f"{'Existing Task' if entry else 'Task'} #{key} was held as a process defect and is examined again: {what}",
+        print(f"Task #{key} was stopped at its delivery gate: {what}" if what.startswith(GATE_MEASURED) else
+              f"{'Existing Task' if entry else 'Task'} #{key} was held as a process defect and is examined again: {what}",
               file=sys.stderr,flush=True)
         return True
     return False

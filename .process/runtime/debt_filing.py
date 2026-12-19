@@ -397,8 +397,13 @@ def file_native(binding,identity,spec,kind,parent,row,*,check_only=False,plannin
         result=subprocess.run(args,cwd=root,env=env,
                               text=True,capture_output=True,timeout=900,stdin=subprocess.DEVNULL)
         if result.returncode:
-            said=" ".join(result.stderr.split())[-300:] if isinstance(getattr(result,"stderr",None),str) else ""
-            raise Refused(f"registered debt {kind} writer needs readback (exit {result.returncode})"+(": "+said if said else ""))
+            # The writer prints its reason first and its usage after it: the reason is what is kept.
+            said=" ".join(result.stderr.split(" usage: ")[0].split("\nusage: ")[0].split())[:300] if isinstance(getattr(result,"stderr",None),str) else ""
+            error=Refused(f"registered {'product' if kind=='Question' else 'debt'} {kind} writer needs readback "
+                          f"(exit {result.returncode})"+(": "+said if said else ""))
+            # Exit 2 is the writer's refusal of what it was given: the same arguments are refused again.
+            error.arguments=result.returncode==2
+            raise error
         if check_only:
             return
         found=re.findall(r"^(?:Created #(\d+):|Reused (?:debt|planned) Requirement #(\d+) \()",result.stdout,re.MULTILINE)
@@ -479,6 +484,10 @@ def advance_filing(cfg,store,binding,identity,enabled,*,write=file_native,child=
     checkpoint("status","filed")
 
 
+# How long a Question the writer refused for its arguments waits before the same filing is tried again.
+QUESTION_RETRY=1800
+
+
 class DebtService:
     def __init__(self,cfg,store,enabled,capacity,session_enabled=None):
         self.cfg,self.store,self.enabled,self.capacity=cfg,store,enabled,capacity
@@ -504,8 +513,13 @@ class DebtService:
                                       self.session_enabled,self.capacity)
                     except (OSError,ValueError,KeyError,RuntimeError,subprocess.SubprocessError) as error:
                         print("Question sweep pending",slot,type(error).__name__,file=sys.stderr,flush=True)
+        refused=self.__dict__.setdefault("refusedQuestions",{})
         for identity,item in state.get("productQuestions",{}).items():
             if item["status"]=="filed":
+                refused.pop(identity,None)
+                continue
+            if time.time()<refused.get(identity,("",0))[1]:
+                # The writer refused these arguments: they are not sent again unchanged each pass.
                 continue
             try:
                 binding=project_binding(self.cfg["worktree"])
@@ -513,7 +527,16 @@ class DebtService:
                     raise Refused("Question filing belongs to another project")
                 with review_checkout(binding) as source:
                     advance_question_filing(self.cfg,self.store,source,identity,self.enabled,file_native)
+                refused.pop(identity,None)
             except (OSError,ValueError,KeyError,RuntimeError,subprocess.SubprocessError) as error:
+                if getattr(error,"arguments",False):
+                    # Said once for each reason, and tried again later: a kit or tracker change can lift it.
+                    if refused.get(identity,("",0))[0]!=str(error):
+                        print(f"Product Question for Task #{item.get('issue')} ({identity[:12]}) cannot be filed: {error}. "
+                              f"Its Task waits on it and no owner is asked until it is filed; it is tried again every "
+                              f"{QUESTION_RETRY//60} minutes. This is a defect in the process",file=sys.stderr,flush=True)
+                    refused[identity]=(str(error),time.time()+QUESTION_RETRY)
+                    continue
                 print("Product Question filing pending",identity,type(error).__name__,*([str(error)] if isinstance(error,Refused) else []),
                       file=sys.stderr,flush=True)
         # Work an owner's answer needs is filed ahead of debt: a held Task waits on it.
