@@ -217,9 +217,25 @@ class FileQueue(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             binding, state = dict(root=root, project={}), two_waiters()
             self.assertEqual(file_deadlocks(state, binding), [])
-            # Without the rule that an idle claim behind an older waiter does not block it, this state is the deadlock.
+            # Without the rule that an idle claim behind an older waiter does not block it, the older one waits for
+            # the newer one's claim. The newer one is still not refused for the older one's place: a place in the
+            # line refuses nobody while its own wait cannot end, so the two never wait on each other.
             with patch.object(admission, "behind", return_value=False):
-                self.assertEqual(file_deadlocks(state, binding), [(361, 433)])
+                self.assertEqual(file_deadlocks(state, binding), [])
+                with patch.object(admission, "can_take", return_value=True), patch.object(admission, "claimed_files", return_value=[]):
+                    self.assertEqual(file_deadlocks(state, binding), [(361, 433)])
+
+    def test_a_holder_back_for_a_correction_and_two_waiters_all_reach_completion(self):
+        import tempfile
+        from liveness_world import file_triangle, run_triangle
+        with tempfile.TemporaryDirectory() as root:
+            state = file_triangle()
+            done, trail, seatings = run_triangle(state, dict(root=root, project={}), minutes=60)
+        # the holder's correction goes first; the files then go to the Task that can use them, and the one that
+        # waited longest takes its own when the repair that also edits them has ended
+        self.assertEqual(done, [361, 432, 433], trail)
+        # nobody was seated only to be told to wait: each Task took a seat once and developed
+        self.assertEqual(seatings, {361: 1, 433: 1, 432: 1}, trail)
 
 
 if __name__ == "__main__":
