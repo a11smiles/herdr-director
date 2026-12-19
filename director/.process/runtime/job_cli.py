@@ -187,7 +187,8 @@ def collect_job(cfg,store,state,binding,job,slot,now,*,read_queue,read_reviews,r
             return review_inventory(binding,Path(cfg["witness"]).with_suffix(".review-evidence"))
         return train_queue(state,binding,read_queue,read_riders if job == "train-build" else None,cfg)
     record = collect_delivery_queue(store,cfg["machine"],state["epoch"],job,slot,load)
-    if job == "train-build" and record.get("state") == "complete" and record.get("result") == "empty-train":
+    if (job == "train-build" and isinstance(record,dict) and record.get("state") == "complete"
+            and record.get("result") == "empty-train"):
         close_emptied_draft_train(binding,slot)
     return record
 
