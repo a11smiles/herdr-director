@@ -207,7 +207,12 @@ def delegate_criterion_repair(channel,issue,verdict):
     security=verdict["stage"]=="security"
     storage=Path(cfg["witness"]).with_suffix({ "delivery-review":".review-evidence","security":".pr-evidence",
                 "native-review":".native-reviews","qa":".qa-evidence"}[verdict["stage"]])
-    report=json.loads(read_plan(storage,verdict["assessment"]))
+    try:
+        report=json.loads(read_plan(storage,verdict["assessment"]))
+    except (OSError,ValueError) as error:
+        # A report the process stored and cannot read is named: a crash here would repeat on every pass.
+        raise Refused(f"the stored {verdict['stage']} report {str(verdict.get('assessment'))[:12]} of pull request "
+                      f"#{pull.get('pr')} cannot be read ({type(error).__name__}), so its repair cannot be assigned") from error
     if native:
         from .native_review_worker import verify_verdict
         from .native_review_permits import stopped_native

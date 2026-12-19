@@ -956,6 +956,9 @@ def service_lead(channel,state,lead):
     checks=channel.__dict__.setdefault("leadIdleChecks",{})
     if time.monotonic()>=checks.get(lead["id"],0):
         checks[lead["id"]]=time.monotonic()+60
+        from .seat_yield import fault,yield_idle_seat
+        said=channel.__dict__.setdefault("leadCheckSaid",{})
+        failure=None
         try:
             from .kit_refresh import replace_stale_lead
             if replace_stale_lead(channel,area,state,lead):
@@ -964,16 +967,23 @@ def service_lead(channel,state,lead):
                 return
             if send_owed_dispatch(channel,area,state,lead):
                 return
-            from .seat_yield import yield_idle_seat
-            try:
-                if yield_idle_seat(channel,area,state,lead):
-                    return
-            except (OSError,RuntimeError,ValueError,KeyError,TypeError,subprocess.SubprocessError) as error:
-                print("Idle seat check pending",lead["id"],type(error).__name__,str(error)[:80],file=sys.stderr,flush=True)
-            if remind_idle_lead(channel,area,state,lead):
+        except Exception as error:
+            # An error here must not switch off the idle seat rule for this lead: the seat is judged all the same.
+            failure=fault(error)
+        try:
+            if yield_idle_seat(channel,area,state,lead,failure=failure):
+                said.pop(lead["id"],None)
+                return
+            if failure is None and remind_idle_lead(channel,area,state,lead):
                 print("Idle lead",lead["id"],"reminded",file=sys.stderr,flush=True)
-        except (OSError,RuntimeError,ValueError,KeyError,TypeError,subprocess.SubprocessError) as error:
-            print("Idle lead check pending",lead["id"],type(error).__name__,file=sys.stderr,flush=True)
+        except Exception as error:
+            failure=failure or fault(error)
+        if said.get(lead["id"])!=failure:
+            # Said once per lead until it changes, with its place.
+            if failure:
+                print(f"Idle lead check of #{lead['issue']} pending: {failure}. The seat is judged by the idle rule "
+                      f"all the same. This is a defect in the process (lead {lead['id'][:12]})",file=sys.stderr,flush=True)
+            said[lead["id"]]=failure
 
 
 def reconcile_lead_exit(channel,state,lead,*,observe=launch_info):

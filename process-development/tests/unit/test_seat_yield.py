@@ -7,7 +7,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from kit.runtime import director, places, seat_yield
+# issue_team is loaded here, not first under a patch of herdr: it would keep the patched function for every later test.
+from kit.runtime import director, issue_team, places, seat_yield
 from kit.runtime.broker import CapacityFull
 
 STEP = "dispatch plan with process-director dispatch-role 7 plan-reviewer"
@@ -104,6 +105,27 @@ class SeatYieldTests(unittest.TestCase):
         self.assertFalse(self.check(), "the broker saw the Task's state change, though no turn recorded it")
         self.assertEqual((state["actions"]["lead"]["status"], self.closed), ("acknowledged", []))
         self.assertTrue(self.check(now=NOW + seat_yield.IDLE_AFTER))
+
+    def test_a_minute_check_the_process_fails_on_frees_the_seat_as_a_process_defect(self):
+        state = self.store.read()[1]
+        lead = state["actions"]["lead"]
+        said = []
+        run = lambda now: seat_yield.yield_idle_seat(self.channel, self.area, state, lead, clock=lambda: now, observe=lambda *a: IDLE,
+                                                     close=lambda *a: None, waiting=lambda area: False, out=said.append)
+        with patch.object(issue_team, "owed_step", side_effect=FileNotFoundError("report")), \
+                patch("kit.runtime.herdr.worker_launch_parent", return_value=None):
+            early, done = run(NOW - 800), run(NOW + 900)
+        task = self.store.state["tasks"]["7"]
+        own = task["ownerDecision"]
+        self.assertEqual((early, done, task["stage"], own["defect"]), (False, True, "owner-decision", True))
+        self.assertRegex(own["reason"], r"fails on the minute check of this seat with FileNotFoundError at \w+\.py:\d+")
+        self.assertIn("examined", own)
+        self.assertIn("held as a process defect and its seat is free", said[0])
+        self.assertEqual(self.store.state["actions"]["lead"]["disposition"], "owner-decision")
+        # An error earlier in the check is judged the same way, and a worker at its turn keeps the seat.
+        self.assertEqual(seat_yield.failed_check(self.channel, state, lead, "KeyError at x.py:1")["kind"], "defect")
+        state["actions"]["w"] = dict(id="w", issue=7, stage="development", status="acknowledged", epoch=1)
+        self.assertIsNone(seat_yield.failed_check(self.channel, state, lead, "KeyError at x.py:1"))
 
     def test_a_second_yield_at_the_same_step_with_nothing_changed_goes_to_the_governor(self):
         def reseat(state, name):
@@ -315,7 +337,6 @@ class ProcessWaitTests(unittest.TestCase):
         import contextlib
         import io
         from concurrent.futures import Future
-        from kit.runtime import issue_team
 
         def failed(text):
             job = Future()

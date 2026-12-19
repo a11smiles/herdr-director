@@ -223,18 +223,34 @@ def wrote_since(area):
     return newest
 
 
+def fault(error):
+    """An error of the process in words, with its place: `KeyError at issue_team.py:612`."""
+    import traceback
+    frames = traceback.extract_tb(error.__traceback__)
+    frames = [frame for frame in frames if "/runtime/" in frame.filename] or frames
+    place = f"{Path(frames[-1].filename).name}:{frames[-1].lineno}" if frames else "an unknown place"
+    return f"{type(error).__name__} at {place}"
+
+
 def idle_step(channel, state, lead):
-    """The step nobody is taking for this seat, in words, or None while the process holds the next move."""
+    """The step nobody is taking for this seat, in words, or None while the process holds the next move. An error
+    of the process is the caller's to name."""
     from .issue_team import owed_step, team_status, unowned_existing
-    try:
-        step = owed_step(channel, state, lead)
-        if step or held_elsewhere(state, lead):
-            return step
-        # A Task that has no step for anyone holds its seat for nothing as well.
-        return unowned_existing(state, lead["issue"], team_status(channel, state, lead["issue"]))
-    except (KeyError, TypeError, ValueError):
-        # What the Task owes could not be read: the seat is not judged on a guess.
+    step = owed_step(channel, state, lead)
+    if step or held_elsewhere(state, lead):
+        return step
+    # A Task that has no step for anyone holds its seat for nothing as well.
+    return unowned_existing(state, lead["issue"], team_status(channel, state, lead["issue"]))
+
+
+def failed_check(channel, state, lead, failure):
+    """The idle judgement of a seat whose minute check the process itself fails on. The lead cannot be reminded and
+    its dispatch cannot be sent while that lasts, so the seat is judged on the failure: after the idle bound the Task
+    is held as a process defect. A worker at its turn keeps the seat."""
+    if held_elsewhere(state, lead):
         return None
+    return dict(kind="defect", bound=IDLE_AFTER, ends=None,
+                step=f"the process fails on the minute check of this seat with {failure}, so its lead is neither reminded nor relieved")
 
 
 def still_since(lead, info):
@@ -281,11 +297,11 @@ def give_up(state, lead, step, now, *, kind="owed", bound=IDLE_AFTER, ends=(), c
     before = record.get("seatYields") or []
     # The same state twice is the cycle, whatever words the step has: a new turn of the same stage reads differently.
     again = bool(before) and before[-1].get("mark") == marked
-    scope = draft_scope(cfg, state, issue) if again and kind != "process" else []
+    scope = draft_scope(cfg, state, issue) if again and kind not in ("process", "defect") else []
     end_turns(state, lead, now, ends)
     record["seatYields"] = [*before[-4:], dict(at=now, step=key, mark=marked, lead=lead["id"], kind=kind, reason=reason(step, bound))]
-    if again and kind != "process":
-        stop(state, issue, record, step, now, scope=scope)
+    if kind == "defect" or (again and kind != "process"):
+        stop(state, issue, record, step, now, scope=scope, defect=kind == "defect")
         lead.update(status="settled", disposition="owner-decision", settledAt=now)
         return "stopped"
     record.update(slotWait=now, slotYielded=now)
@@ -295,11 +311,21 @@ def give_up(state, lead, step, now, *, kind="owed", bound=IDLE_AFTER, ends=(), c
     return "yielded"
 
 
-def stop(state, issue, record, step, now, *, scope=()):
+def stop(state, issue, record, step, now, *, scope=(), defect=False):
     """The Governor stop of a Task whose seat yielded twice in the same state. `scope` names the files its successor
-    plan needs beyond the recorded scope decision: the Governor can then grant them."""
+    plan needs beyond the recorded scope decision: the Governor can then grant them. `defect`: the process failed on
+    the seat itself, which no ruling repairs; the Task is held for repair and examined again when the kit changes."""
     from .stop_rulings import entry_stop, task_stop
     why = f"two leads in turn left the same step undone with nothing changed between: {' '.join(str(step).split())[:300]}"
+    if defect:
+        why = " ".join(str(step).split())[:300]
+        stop(state, issue, record, step, now)
+        from .stop_rulings import examined
+        own = record["ownerDecision"]
+        for key in ("noticed", "quiet"):
+            own.pop(key, None)
+        own.update(reason=why, stopped=why, defect=True, examined=examined(state, issue))
+        return
     if str(issue) in state.get("tasks", {}):
         stage = record.get("stage")
         receipt = hashlib.sha256(repr((state.get("project"), issue, "seat-yield", record["seatYields"][-1]["step"],
@@ -387,16 +413,26 @@ def _brief(rows):
             "and take the step it names now. If the same step is left undone again, the Task goes to the Governor.")
 
 
-def yield_idle_seat(channel, area, state, lead, *, clock=time.time, observe=None, close=None, waiting=None, out=None):
-    """Give up the seat of a lead that has left its owed step undone. True when the seat was given up."""
+def yield_idle_seat(channel, area, state, lead, *, clock=time.time, observe=None, close=None, waiting=None, out=None,
+                    failure=None):
+    """Give up the seat of a lead that has left its owed step undone. True when the seat was given up. `failure`
+    names an error the process made earlier in this lead's minute check: the seat is judged all the same."""
     if not channel.enabled() or lead.get("status") != "acknowledged":
         return False
     if waiting is None:
         from .issue_team import unanswered_request as waiting
     if waiting(area):
         return False
-    step = idle_step(channel, state, lead)
-    found = dict(kind="owed", bound=IDLE_AFTER, ends=None, step=step) if step else process_wait(channel, state, lead)
+    step = None
+    if not failure:
+        try:
+            step = idle_step(channel, state, lead)
+        except Exception as error:  # the step could not be computed: that is judged, not skipped
+            failure = fault(error)
+    if failure:
+        found = failed_check(channel, state, lead, failure)
+    else:
+        found = dict(kind="owed", bound=IDLE_AFTER, ends=None, step=step) if step else process_wait(channel, state, lead)
     if not found:
         return False
     step, how = found["step"], dict(bound=found["bound"], ends=found["ends"] or None if found["kind"] == "owed" else found["ends"])
@@ -428,7 +464,10 @@ def yield_idle_seat(channel, area, state, lead, *, clock=time.time, observe=None
         return False
     seen.pop(lead["id"], None)
     say = out or (lambda text: print(text, file=sys.stderr, flush=True))
-    if done == "stopped":
+    if done == "stopped" and found["kind"] == "defect":
+        say(f"Task #{lead['issue']} is held as a process defect and its seat is free: {' '.join(str(step).split())[:300]}. "
+            "This is a defect in the process")
+    elif done == "stopped":
         say(f"Task #{lead['issue']} yielded its seat twice at the same step with nothing changed: the Governor rules on it "
             f"and its seat is free. The step: {' '.join(str(step).split())[:200]}")
     else:

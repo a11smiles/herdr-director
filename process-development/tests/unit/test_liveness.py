@@ -12,11 +12,9 @@ from liveness_world import ISSUES, gates, matrix
 
 CRASH = "lead request crashes (KeyError)"
 BASE = "no gate forced (GitHub and Governor unreachable)"
-# An error other than a refusal in the minute check of a lead (issue_team.service_lead) skips the seat yield of
-# that pass; while it repeats, the seat is never given up.
-STUCK = {("adopted-failed-check.json", CRASH), ("adopted-scope-referral.json", CRASH),
-         # The stored review report its repair reads is absent here: the same unguarded error, from the process's own files.
-         ("adopted-scope-referral.json", BASE), ("adopted-scope-referral.json", "every settle refused")}
+# An error other than a refusal in the minute check of a lead (issue_team.service_lead) no longer skips the seat
+# yield: the seat is judged all the same and the Task is held as a process defect. Nothing is known stuck.
+STUCK = set()
 # A hold on an existing pull request's dispatch is lifted after its retry interval without the gate being asked
 # again (only the iteration gate is asked for a Task the process did not plan): its lead is seated for another
 # fifteen idle minutes each round.
