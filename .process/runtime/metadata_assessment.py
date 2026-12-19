@@ -352,12 +352,33 @@ def needs_writing(measurement,assess,body,notes=()):
                 and confidence.get("assessor")!=assess["confidence"]["assessor"]["id"]))
 
 
-def assess_task(cfg,state,issue,binding,pr,head,measurement,body,fence,*,write=write_block,log=None):
+UNATTRIBUTED="attribution.contributionBand is unknown: none of"
+UNCOMPUTED=(UNATTRIBUTED,"assessments.confidence.level is unknown: ")
+
+
+def name_lines(cfg,state,binding,pr,head,issue,measurement,fence,log,backfill=None):
+    """Record from the journal the notes of a head whose block is refused because nobody is named for its lines.
+    How many commits were noted; a failure is said and counts as none."""
+    if (UNATTRIBUTED not in (measurement.get("validationReport") or "") or issue is None or measurement.get("malformed")):
+        return 0
+    try:
+        noted=(backfill or backfill_notes)(cfg,state,binding,pr,head,issue,fence=fence)
+    except (Refused,OSError,ValueError,KeyError,subprocess.SubprocessError) as error:
+        log("PR #%d attribution not recorded from the journal: %s"%(pr,str(error)[:200] or fault(error)))
+        return 0
+    if noted:
+        log("PR #%d attribution recorded from the journal: %d commit(s) of its developer turns had no note"%(pr,noted))
+    return noted
+
+
+def assess_task(cfg,state,issue,binding,pr,head,measurement,body,fence,*,write=write_block,log=None,backfill=None):
     """Write a Task PR's assessed fields from the recorded verdicts when the hosted block lacks them. True when
     the description was written; a write that fails is logged and left to the correction path. When the recorded
     risk rationale names files the pull request does not change, nothing is written and the step that asks the
     conformance reviewer for a fresh verdict on this head is returned instead, once for each head."""
     log=log or announce
+    # Lines nobody is named for are named from the journal's developer turns first; the block is then written again.
+    noted=name_lines(cfg,state,binding,pr,head,issue,measurement,fence,log,backfill)
     try:
         assess,notes=recorded(cfg,state,issue,head,measurement["evidence"])
     except (OSError,KeyError,TypeError,ValueError) as error:
@@ -367,7 +388,7 @@ def assess_task(cfg,state,issue,binding,pr,head,measurement,body,fence,*,write=w
     task=state.get("tasks",{}).get(str(issue)) or {}
     if named and task and (task.get("riskRecheck") or {}).get("head")!=head:
         return dict(next="recheck-task-risk",named=named)
-    if not needs_writing(measurement,assess,body,notes):
+    if not noted and not needs_writing(measurement,assess,body,notes):
         return False
     try:
         # Nothing is written when the writer has nothing to change: what is left is for the correction path.
@@ -442,10 +463,72 @@ def hosted_body(binding,pr,read=None):
     return read(["pr","view",str(pr),"--repo",binding["slug"],"--json","body"])["body"] or ""
 
 
+def backfill_notes(cfg,state,binding,pr,head,issue,*,fence=lambda:None,run=subprocess.run):
+    """Record the attribution notes of an open pull request's developer turns from the journal and push them: how
+    many commits were noted. The commits are those of the Task's approved developer turns on the pull request's own
+    line, from where it left the default branch. Nothing is pushed when
+    every such commit has a note, or the journal records no developer turn of the Task."""
+    from .artifacts import record_rounds
+    from .worker_receipts import task_rounds
+    env={k:v for k,v in os.environ.items() if not k.startswith("GIT_")}
+    with tempfile.TemporaryDirectory(prefix="process-notes-") as scratch:
+        def git(*args,check=True):
+            done=run(["git","--no-replace-objects","-c","core.hooksPath=/dev/null","-C",scratch,*args],env=env,
+                     capture_output=True,text=True,stdin=subprocess.DEVNULL,timeout=300)
+            if done.returncode and check:
+                raise Refused("attribution notes could not be recorded: git %s failed"%args[0])
+            return done.stdout.strip()
+        remote=run(["git","-C",binding["root"],"remote","get-url","origin"],env=env,capture_output=True,text=True,
+                   stdin=subprocess.DEVNULL,timeout=60).stdout.strip()
+        if not remote:
+            raise Refused("attribution notes could not be recorded: the checkout has no origin")
+        git("init","--bare","--quiet")
+        git("remote","add","origin",remote)
+        branch=binding.get("branch")
+        git("fetch","--no-tags","--quiet","origin","+refs/pull/%d/head:refs/heads/pull"%pr,
+            *(["+refs/heads/%s:refs/heads/base"%branch] if branch else []))
+        if git("rev-parse","refs/heads/pull")!=head:
+            raise Refused("the pull request moved while its attribution notes were recorded")
+        if git("ls-remote","origin","refs/notes/agent"):
+            git("fetch","--no-tags","--quiet","origin","+refs/notes/agent:refs/notes/agent")
+        # The pull request's own line starts where it left the default branch. The head a Task was started at can
+        # be later than that (a Task taken up again from its open pull request), so it is used only without a base.
+        task=(state.get("tasks") or {}).get(str(issue)) or {}
+        start=git("merge-base","refs/heads/base","refs/heads/pull") if branch else (task.get("started") or {}).get("head")
+        if not start:
+            return 0
+        rounds,since=[],start
+        for turn in task_rounds(cfg,state,issue,start):
+            # A turn whose head the branch no longer holds (a line that was replaced) names nothing here; the turn
+            # after it is counted from the last one that does.
+            if run(["git","-C",scratch,"merge-base","--is-ancestor",turn["head"],head],env=env,capture_output=True,
+                   stdin=subprocess.DEVNULL,timeout=60).returncode==0:
+                rounds.append(dict(turn,since=since))
+                since=turn["head"]
+        before=set(git("notes","--ref=agent","list",check=False).splitlines())
+        record_rounds(git,start,rounds)
+        added=len(set(git("notes","--ref=agent","list",check=False).splitlines())-before)
+        if not added:
+            return 0
+        git("config","user.name","Process")
+        git("config","user.email","process@localhost")
+        fence()
+        shared=run([Path(__file__).resolve().parents[1]/"scripts/agent-note","push-notes","origin"],cwd=scratch,
+                   capture_output=True,stdin=subprocess.DEVNULL,timeout=110)
+        if shared.returncode or shared.stderr:
+            raise Refused("attribution notes were recorded and could not be pushed")
+        return added
+
+
 def repair_pull(cfg,state,binding,pr,head,issue,*,measure,write=write_block,log=announce,fence=lambda:None,
-                body=hosted_body):
-    """Validate one open Task PR's block and repair it through the writer when invalid. The outcome, for the log."""
+                body=hosted_body,backfill=None):
+    """Validate one open Task PR's block and repair it through the writer when invalid. The outcome, for the log.
+    Lines nobody is named for are first given their notes from the journal's developer turns; a field the process
+    still cannot compute is "incomplete": the pull request is kept off every train and its Task's completion is
+    measured again, so that the stage that owns the field supplies it."""
     measurement=measure(binding,pr,head)
+    if name_lines(cfg,state,binding,pr,head,issue,measurement,fence,log,backfill):
+        measurement=measure(binding,pr,head)
     if measurement.get("valid") and measurement.get("current"):
         # A block can be well formed and still explain its risk with files the pull request does not change.
         named=published_outside(body(binding,pr),measurement.get("evidence") or {})
@@ -481,8 +564,7 @@ def repair_pull(cfg,state,binding,pr,head,issue,*,measure,write=write_block,log=
             # The writer has nothing to change: what is left is a gate, not a field the process fills.
             if waits(before):
                 return "pending"
-            log("PR #%d metadata invalid: %s"%(pr,before))
-            return "invalid"
+            return incomplete(pr,before,log) or (log("PR #%d metadata invalid: %s"%(pr,before)) or "invalid")
         fence()
         write(binding,pr,head,assess)
     except Refused:
@@ -495,8 +577,18 @@ def repair_pull(cfg,state,binding,pr,head,issue,*,measure,write=write_block,log=
     left=first_reason(after["validationReport"])
     if waits(left):
         return "pending"
-    log("PR #%d metadata repaired: %s; still invalid: %s"%(pr,before,left))
-    return "invalid"
+    return incomplete(pr,left,log) or (log("PR #%d metadata repaired: %s; still invalid: %s"%(pr,before,left)) or "invalid")
+
+
+def incomplete(pr,reason,log):
+    """"incomplete" when what is left is a field the process cannot compute: said once with the stage that owns it."""
+    from .metadata_owners import STAGES,kind
+    stage=STAGES.get((kind(reason) or ("",))[0]) if any(mark in reason for mark in UNCOMPUTED) else None
+    if not stage:
+        return None
+    log("PR #%d is kept off the train: %s. The process could not compute it from the journal; its Task's completion is "
+        "measured again and %s supplies it"%(pr,reason,stage))
+    return "incomplete"
 
 
 def repair_train(binding,pr,head,*,run=subprocess.run,log=announce,fence=lambda:None,read=None):
@@ -652,7 +744,7 @@ class MetadataSweep:
                 if outcome in ("valid","repaired") and not is_train:
                     from .metadata_owners import end_defect
                     end_defect(self.cfg,pr)
-                if outcome=="ungrounded" and issue is not None:
+                if outcome in ("ungrounded","incomplete") and issue is not None:
                     self.flagged.add(str(issue))
                 results.append((pr,outcome))
         return results

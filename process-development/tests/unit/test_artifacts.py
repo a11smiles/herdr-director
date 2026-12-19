@@ -160,3 +160,88 @@ class DeveloperArtifactTests(unittest.TestCase):
             with self.subTest(message=message,value=str(value)[:20]),self.assertRaisesRegex(Refused,message):
                 import_head(self.root,self.source,second,scope=[],attribution=digest)
         self.assertFalse((self.root/("verified-"+second+".git")).exists())
+
+
+class HostedDeveloperNotes(unittest.TestCase):
+    """A hosted developer's checkout runs no note hook unless the project carries one, so its handoff names no note:
+    the process records the turn's own commits from the journal, and the metadata writer finds a developer."""
+    setUp, git, pack = DeveloperArtifactTests.setUp, DeveloperArtifactTests.git, DeveloperArtifactTests.pack
+
+    def metadata(self):
+        import importlib.util
+        from kit.runtime import artifacts
+        path = Path(artifacts.__file__).resolve().parents[1]/"scripts/pr-metadata.py"
+        spec = importlib.util.spec_from_file_location("pr_metadata_under_test", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    def measured(self, dest, commits):
+        """(the agents, the band) the metadata writer computes for these commits from the notes in `dest`."""
+        writer, here = self.metadata(), os.getcwd()
+        os.chdir(dest)
+        try:
+            found = writer.notes(("refs/notes/agent",))
+            authors = {commit: "Claude <noreply@example.test>" for commit in commits}
+            settings = dict(agentAuthors=[], enforceAttribution=False)
+            counts = {"src/feature.py": {commit: 3 for commit in commits}}
+            retained, _, _, counted = writer.retained_from(counts, authors, writer.agent_commits(authors, found, settings), False)
+            return writer.agents_of(authors, found, ledger=False), writer.band(retained["agentLines"], retained["humanLines"], counted)
+        finally:
+            os.chdir(here)
+
+    def change(self, text):
+        (self.repo/"src").mkdir(exist_ok=True)
+        (self.repo/"src/feature.py").write_text(text)
+        self.git("add","src/feature.py")
+        self.git("commit","-qm","change")
+        return self.git("rev-parse","HEAD").decode().strip()
+
+    def test_commits_without_a_note_are_unattributed_until_the_process_records_the_turn(self):
+        from kit.runtime.worker_receipts import developer_rounds
+        first = self.change("a\nb\nc\n")
+        self.pack()
+        empty = hashlib.sha256(b"{}").hexdigest()  # what every hosted developer handoff carried: no note at all
+        (self.root/"outbox"/(empty+".notes")).write_bytes(b"{}")
+        import_head(self.root,self.source,first,scope=["src"],attribution=empty)
+        agents, band = self.measured(self.root/("verified-"+first+".git"), [first])
+        self.assertEqual((agents, band), ({}, "unknown"))
+        # the journal's record of the turn: the registered developer target, as a correction turn that names no agent
+        cfg = dict(targets=dict(development=dict(harness="claude", role="developer", model="model-5")))
+        action = dict(id="d"*64, issue=123, stage="development", acknowledgedAt=1797685040)
+        second = self.change("a\nb\nc\nd\n")
+        self.pack()
+        rounds = developer_rounds(cfg, dict(tasks={}, actions={}), action, second)
+        import_head(self.root,self.source,second,scope=["src"],attribution=empty,rounds=rounds)
+        dest = self.root/("verified-"+second+".git")
+        agents, band = self.measured(dest, [first, second])
+        self.assertEqual((list(agents), band == "unknown"), (["developer-claude-code-model-5"], False))
+        entry = agents["developer-claude-code-model-5"]
+        self.assertEqual((entry["role"], entry["harness"], entry["commits"], entry["lines"], entry["sessions"]),
+                         ("developer", "Claude Code", 2, dict(added=4, removed=0), ["process-turn-"+"d"*16]))
+        note = json.loads(subprocess.check_output(["git","-C",dest,"notes","--ref=agent","show",second],text=True))
+        self.assertEqual((note["recordedBy"], note["session"]["started"], note["lines"]),
+                         ("process", "2026-12-19T12:57:20Z", dict(added=1, removed=0)))
+
+    def test_a_note_the_worker_wrote_stands_and_an_earlier_turn_is_recorded_as_its_own(self):
+        from kit.runtime.worker_receipts import developer_rounds
+        first = self.change("a\n")
+        second = self.change("a\nb\n")
+        self.pack()
+        own = json.dumps(dict(schemaVersion=1,agent=dict(role="developer",harness="codex",model="m"),session=dict(id="s"),
+                              lines=dict(added=1,removed=0),recordedAt="2026-12-19T00:00:00Z"))
+        data = json.dumps({second: own}).encode()
+        digest = hashlib.sha256(data).hexdigest()
+        (self.root/"outbox"/(digest+".notes")).write_bytes(data)
+        cfg = dict(targets=dict(development=dict(harness="claude", role="developer", model="model-5")))
+        earlier = dict(id="e"*64, issue=123, stage="development", status="settled", disposition="approved", head=first,
+                       settledAt=5, assignedAgent=dict(harness="codex", model="other"))
+        state = dict(tasks={"123": dict(started=dict(head=self.base))}, actions={"e"*64: earlier})
+        rounds = developer_rounds(cfg, state, dict(id="d"*64, issue=123, stage="development"), second)
+        self.assertEqual([(turn["since"], turn["head"], turn["agent"]["harness"], turn["agent"]["model"]) for turn in rounds],
+                         [(self.base, first, "codex", "other"), (None, second, "claude-code", "model-5")])
+        import_head(self.root,self.source,second,scope=["src"],attribution=digest,rounds=rounds)
+        dest = self.root/("verified-"+second+".git")
+        show = lambda commit: json.loads(subprocess.check_output(["git","-C",dest,"notes","--ref=agent","show",commit],text=True))
+        self.assertEqual((show(second), show(first)["agent"]["model"], show(first)["session"]["id"]),
+                         (json.loads(own), "other", "process-turn-"+"e"*16))

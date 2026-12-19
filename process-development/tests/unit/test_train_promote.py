@@ -122,6 +122,8 @@ class TrainPromoteTests(unittest.TestCase):
         self.g = self.tool["main"].__globals__
         self.g["effective_project"] = lambda value: value
         self.g["RUN"].update(state=None, description=None)
+        self.blocks = {}                                       # {pr: (exit, output)} of pr-metadata --validate
+        self.g["member_metadata"] = lambda number, head: self.blocks.get(number, (0, ""))
         # origin holds the heads of PRs 5 and 6 and the train's base on main; the clone is the working folder
         git(self.dir, "init", "-q", "--bare", "-b", "main", "origin.git")
         git(self.dir, "clone", "-q", "origin.git", "clone")
@@ -234,6 +236,22 @@ class TrainPromoteTests(unittest.TestCase):
         self.assertEqual(len(Path(more.split("(")[1].rstrip(")")).read_text().splitlines()), 12)
         self.assertIn("not promoted: 1 refused", out)
         self.assertEqual(self.commands(), [])
+
+    def test_a_train_that_carries_a_member_out_of_compliance_is_refused_naming_the_pull_request_and_field(self):
+        unknown = "assessments.confidence.level is unknown: nobody assessed the confidence of this head"
+        self.blocks = {5: (1, "pr-metadata: #5's pr-metadata block is invalid at x:\n- %s\n- another\n" % unknown),
+                       6: (3, "pr-metadata: gh failed")}
+        code, out, _ = self.promote()
+        self.assertEqual(code, 2)
+        self.assertIn("refused: PR #5 is out of compliance at %s: %s (and 1 more); rebuild the train without it"
+                      % (self.heads[5][:12], unknown), out)
+        self.assertIn("refused: PR #6's metadata could not be checked at %s (pr-metadata --validate exit 3)" % self.heads[6][:12], out)
+        self.assertIn("not promoted: 2 refused; nothing written", out)
+        self.assertEqual(self.commands(), [])
+        # every member compliant: the train is promoted as before
+        self.blocks = {}
+        self.assertEqual(self.promote()[0], 0)
+        self.assertEqual(self.commands(), [("pr", "edit"), ("pr", "ready"), ("pr", "merge")])
 
     def test_records_and_pull_requests_that_cannot_be_promoted_are_refused_or_fail(self):
         good = self.fake.pr["body"]

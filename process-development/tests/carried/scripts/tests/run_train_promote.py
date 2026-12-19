@@ -177,6 +177,10 @@ class Base(unittest.TestCase):
                      "train_record_block.py"):
             shutil.copy2(os.path.join(SCRIPTS, name), scripts)
         shutil.copy2(os.path.join(os.environ.get("TRAIN_PROMOTE_SOURCE", SCRIPTS), "train-promote.py"), scripts)
+        # Each included PR's block is checked through pr-metadata --validate; here every member is compliant.
+        with open(os.path.join(scripts, "pr-metadata"), "w", encoding="utf-8") as f:
+            f.write("#!/bin/sh\nexit 0\n")
+        os.chmod(os.path.join(scripts, "pr-metadata"), 0o755)
         with open(os.path.join(self.root, ".process", "project.json"), "w", encoding="utf-8") as f:
             json.dump(self.project, f)
         self.script = os.path.join(scripts, "train-promote")
