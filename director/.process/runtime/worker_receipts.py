@@ -972,8 +972,9 @@ def receive(cfg, store, action_id, *, enabled=None):
             break
         if op == "settle":
             # A referral for files outside the plan is the lead's plan scope decision, not a stop for the owner.
-            from .referral import lead_decides
+            from .referral import already_decided,lead_decides
             lead_decides(cfg,state,action,packet["request"])
+            already_decided(cfg,state,action,packet["request"])
         action = broker.apply(packet["request"],packet["signature"])
     if action["status"] == "settled":
         if action.get("repairPr") and action["disposition"]=="approved" and action.get("repairPublication")!="superseded":

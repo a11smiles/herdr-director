@@ -543,8 +543,9 @@ def apply_entry(cfg,store,epoch,issue,packet,result,now,*,debt=None):
             return None
         row=dict(ruling_row(packet,result,now),ran=ran(state,issue))
         if GRANT_SCOPE in packet["options"]:
-            # This head had its scope case: a hold after it is not reopened as one again.
+            # These files had their scope case: a hold that asks for the same ones is not reopened as one again.
             row["scopeCase"]=own["head"]
+            row["scopeFiles"]=sorted((json.loads(packet["evidence"]).get("scopeRequest") or {}).get("files") or [])
         parent=(entry.get("row") or {}).get("parent")
         if row.get("choice")==PRODUCT and type(parent) is not int:
             row=dict(stage=STOP,case=packet["action"],at=now,reason="the Task has no recorded parent to file the product Question under")
@@ -754,7 +755,12 @@ def rule(cfg,store,authority,*,evaluate=None,clock=time.time,parent=None,binding
             if waits(entry,clock) or own.get("ownerChoice"):
                 continue
             packet=build(cfg,state,issue,entry,own,entry=True,thread=thread)
-            result=bounded(entry,packet,decide(cfg,store,state,authority,evaluate,target,packet))
+            from . import referral
+            if json.loads(packet["evidence"]).get("scopeRequest") and referral.bound_reached(entry):
+                # Three scope decisions were made for this pull request: a fourth is the owner's, not a ratchet.
+                result=dict(route="owner",reason=f"{referral.CASES} scope decisions were already made for this pull request")
+            else:
+                result=bounded(entry,packet,decide(cfg,store,state,authority,evaluate,target,packet))
             if result["route"]=="await-evidence":
                 continue
             from .referral import ask_owner

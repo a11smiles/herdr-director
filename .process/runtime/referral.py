@@ -19,7 +19,6 @@ from .dispatch import Refused, check_epoch
 
 FILE = "referral.json"
 CLASSES = ("scope", "product", "other")
-LIMIT = 2
 MAX_FILES = 12
 SIZE = 65536
 FILE_NAME = re.compile(r"(?<![\w./-])((?:[\w.@-]+/)+[\w.@-]+\.[A-Za-z][\w]{0,7})(?![\w/-])")
@@ -106,13 +105,62 @@ def scope_referral(cfg, state, issue, entry, *, read=None):
     """The files the last referral of this pull request head asks for beyond the repair's scope, with the developer's
     finding and reason; None when the referral is no scope referral or the bound on grants is reached."""
     last = referred_turn(state, issue, entry)
-    if not last or len(entry.get("scopeGrants", [])) >= LIMIT:
+    if not last:
         return None
     said = (read or written)(cfg, last["id"])
     if said is None:
         return None
+    # Judged with every grant the rulings made, also one the record lost; and a turn that was issued without a
+    # granted scope asked blind: its correction is sent again with that scope before anything more is decided.
+    entry = dict(entry, scopeGrants=list(entry.get("scopeGrants", [])))
+    restore_grants(cfg, state, issue, entry, read=read)
+    if any(turn["id"] == last["id"] for turn, _ in withheld(cfg, state, issue, entry, read=read)):
+        return None
     found = classify(said, [*repair_scope(last), *granted(entry)])
-    return dict(found, turn=last["id"]) if found["class"] == "scope" else None
+    if found["class"] != "scope" or decided(entry, found["files"]):
+        # No scope referral, or the same files again: that set had its decision and gets no second case.
+        return None
+    return dict(found, turn=last["id"])
+
+
+CASES = 3
+
+
+def scope_rows(entry):
+    """The scope decisions made for this pull request, by the Governor or the owner: one for each set of files."""
+    return [row for row in (entry or {}).get("governorRulings", []) if row.get("scopeCase") and (row.get("choice") or row.get("owner"))]
+
+
+def decided(entry, files):
+    """The earlier decision on exactly these files, or None. A decision recorded before decisions named their files
+    is known by the files it granted."""
+    grants = {row.get("case"): row["files"] for row in (entry or {}).get("scopeGrants", [])}
+    for row in scope_rows(entry):
+        if set(row.get("scopeFiles") or row.get("files") or grants.get(row.get("case")) or ()) == set(files):
+            return row
+    return None
+
+
+def bound_reached(entry):
+    """Whether this pull request has had its three scope decisions: the next one is the owner's, in an Alert."""
+    return len(scope_rows(entry)) >= CASES
+
+
+def already_decided(cfg, state, action, request, *, read=None):
+    """Refuse the referral of an existing pull request's developer that asks again for exactly the files a scope
+    decision left outside the repair: the decision stands and the developer is told it, instead of a new case."""
+    entry = state.get("migrationInventory", {}).get(str(action.get("issue"))) or {}
+    if (action.get("stage") != "development" or request.get("target") != "referred-to-owner" or not action.get("repairPr")
+            or str(action.get("issue")) in state.get("tasks", {}) or not scope_rows(entry)):
+        return
+    said = (read or written)(cfg, action["id"])
+    found = classify(said, [*repair_scope(action), *granted(entry)]) if said is not None else None
+    row = decided(entry, found["files"]) if found and found["class"] == "scope" else None
+    if row:
+        raise Refused("these files were already decided for this pull request and stay outside its repair scope: "
+                      + ", ".join(found["files"][:10]) + ". The decision: "
+                      + " ".join(str(row.get("statement") or row.get("reason") or "they are left out").split())[:600]
+                      + " Deliver what your scope can deliver and settle with a head; do not refer these files again.")
 
 
 TASK_NOTE = (" When the correction is right and needs a file outside your plan scope, write "
@@ -220,9 +268,10 @@ def correct_withheld(cfg, state, issue, entry, now, *, read=None):
     return back, [turn["id"] for turn, _ in turns]
 
 
-def grant(entry, files, case, now):
-    if len(entry.get("scopeGrants", [])) >= LIMIT:
-        raise Refused(f"the repair scope of this pull request was already widened {LIMIT} times")
+def grant(entry, files, case, now, *, limit=CASES):
+    """Add files to this pull request's repair scope. The Governor's grants are bounded; the owner's are not."""
+    if limit is not None and len(entry.get("scopeGrants", [])) >= limit:
+        raise Refused(f"the repair scope of this pull request was already widened {limit} times")
     entry.setdefault("scopeGrants", []).append(dict(files=list(files), case=case, at=now))
 
 
@@ -345,7 +394,8 @@ def apply(state, rec, details, answer, *, clock=time.time):
     asked = own["scopeAsked"]
     files = ", ".join(asked["files"])
     where = "the plan's scope decision" if registered else "this pull request's repair scope"
-    row = dict(stage=STOP, case=details["action"], at=now, owner=True, **({} if registered else {"scopeCase": own["head"]}))
+    row = dict(stage=STOP, case=details["action"], at=now, owner=True,
+               **({} if registered else {"scopeCase": own["head"], "scopeFiles": sorted(asked["files"])}))
     if answer == GRANT_FILES:
         statement = f"The product owner granted these files to {where}: {files}."
         try:
@@ -358,7 +408,7 @@ def apply(state, rec, details, answer, *, clock=time.time):
                 finally:
                     record.update(stage="owner-decision")
             else:
-                grant(record, asked["files"], details["action"], now)
+                grant(record, asked["files"], details["action"], now, limit=None)
             row.update(choice=GRANT_SCOPE, statement=statement)
         except Refused as error:
             row.update(reason=f"the scope could not be granted: {error}")
@@ -418,9 +468,10 @@ def reopen(cfg, store, snapshot, enabled, *, write=None, clock=time.time, read=N
             continue
         own = entry.get("ownerDecision") or {}
         if (not own.get("defect") or own.get("governor") != "stop" or key in snapshot.get("tasks", {})
-                or key in snapshot.get("landedTasks", {}) or (own.get("pr"), own.get("head")) != (entry.get("pr"), entry.get("head"))
-                or any(row.get("scopeCase") == own.get("head") for row in entry.get("governorRulings", []))):
+                or key in snapshot.get("landedTasks", {}) or (own.get("pr"), own.get("head")) != (entry.get("pr"), entry.get("head"))):
             continue
+        # One scope case for each set of files (scope_referral leaves out a set that had its decision), not one for
+        # each head: a referral that asks for other files than those decided is a new decision.
         try:
             found = scope_referral(cfg, snapshot, int(key), entry, read=read)
         except (OSError, KeyError, TypeError, ValueError):
