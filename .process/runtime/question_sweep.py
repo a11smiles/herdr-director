@@ -2,6 +2,7 @@
 import hashlib
 import json
 import re
+import sys
 from datetime import datetime,timezone
 import os
 from pathlib import Path
@@ -138,23 +139,36 @@ def read_comments(binding,number,read):
     return thread
 
 
-def repair_candidates(binding,state,*,read=query,queue=status_queue):
+def repair_candidates(binding,state,*,read=query,queue=status_queue,say=None):
     """Asked Questions whose trailing follow-up is the defective kind, each once: the sweep assesses the Question again
-    from the owner's answers already given. A follow-up already reassessed, or a Question a sweep slot still holds, is left."""
+    from the owner's answers already given. A follow-up already reassessed, or a Question a sweep slot still holds, is left.
+    What was considered is said (`say`, stderr by default) whenever a Question had such a follow-up: how many Asked
+    Questions were read, which are taken, and why each other one is left."""
     done=state.get("questionRepairs",{})
-    busy={n for job in state.get("jobs",{}).values() if job["job"]=="question-sweep" and job["state"]!="complete"
+    busy={n:slot for slot,job in state.get("jobs",{}).items() if job["job"]=="question-sweep" and job["state"]!="complete"
           for n in job.get("issues",[])}
     found=[]
-    for item in queue(binding,"Asked",read=read)["items"]:
+    left=[]
+    rows=queue(binding,"Asked",read=read)["items"]
+    for item in rows:
         number=item["issue"]
-        if number in busy:
-            continue
         issue=read(["api",f"repos/{binding['slug']}/issues/{number}"])
         if issue.get("number")!=number or issue["state"]!="open" or (issue.get("type") or {}).get("name")!=binding["project"]["tracker"]["questions"]["type"]:
             continue
         defect=defective_follow_up(read_comments(binding,number,read))
-        if defect is not None and defect not in done.get(str(number),[]):
+        if defect is None:
+            continue
+        if defect in done.get(str(number),[]):
+            left.append(f"#{number} follow-up {defect} was already reassessed")
+        elif number in busy:
+            left.append(f"#{number} is held by the open sweep slot {busy[number]}")
+        else:
             found.append(dict(item,repair=defect))
+    if found or left:
+        text=(f"Question reassessment read {len(rows)} Asked: "+
+              (", ".join(f"#{r['issue']} (follow-up {r['repair']})" for r in found) or "none")+" taken"+
+              ("; left: "+"; ".join(left) if left else ""))
+        (say or (lambda line:print(line,file=sys.stderr,flush=True)))(text)
     return found
 
 
