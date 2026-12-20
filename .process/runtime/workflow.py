@@ -96,6 +96,12 @@ def draft_turn(state,issue):
     if last.get("disposition")=="not-delivered":
         return cause,"transport-retry/"+last["id"]
     ended=last_draft_turn(state,issue,cause)
+    if not ended and last and last.get("disposition")!="approved" and any(
+            cause in (state["actions"][key]["cause"],state["actions"][key].get("draftCause")) for key in history):
+        # The cause is back to one this stage already took a turn for (a return that was consumed, say) and the stage's
+        # newest turn, of whatever cause, delivered no plan: that turn is the one resumed. A new turn of the cause
+        # itself would be the turn it already had, which settled (dispatch.reserve), and be refused as supplied.
+        ended=last
     if ended and ended.get("status")!="settled":
         # The turn of this cause is still in flight: asking again is asking for that turn.
         return cause,ended["cause"]
