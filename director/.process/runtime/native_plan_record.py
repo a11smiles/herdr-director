@@ -3,9 +3,27 @@ from datetime import datetime, timezone
 import json
 import hashlib
 from pathlib import Path
+import re
 import runpy
 import subprocess
 import sys
+
+
+class CriteriaChanged(ValueError):
+    """The Task's written criteria on the tracker differ from those its approved plan was reviewed against. `criteria`
+    is what the tracker has now, so that the process can send the Task back to its plan with the difference."""
+
+    def __init__(self,criteria):
+        super().__init__("the Task criteria changed after plan approval")
+        self.criteria=criteria
+
+
+def same_criteria(recorded,found):
+    """Whether two lists of criterion texts say the same thing: their whitespace and a number the process put in
+    front of a criterion are not part of what was written, so numbering or re-wrapping a criterion is no change."""
+    def plain(text):
+        return re.sub(r"^\d+[.)]\s+",""," ".join(str(text).split()))
+    return [plain(text) for text in recorded]==[plain(text) for text in found]
 
 
 def adopted_scope_digest(record):
@@ -81,8 +99,8 @@ def prepared(request):
     native = runpy.run_path(request["program"])
     title, body = native["fetch_issue"](root,issue)
     criteria = native["parse_criteria"](issue,body)
-    if [line for _,line in criteria] != request["criteria"]:
-        raise ValueError("the Task criteria changed after plan approval")
+    if not same_criteria(request["criteria"],[line for _,line in criteria]):
+        raise CriteriaChanged([line for _,line in criteria])
     branch = native["issue_slug"](issue,title,body)
     subprocess.run(["git","-c","core.hooksPath=/dev/null","-C",root,"worktree","add","-b",branch,
                     tree,request["head"]],check=True,capture_output=True,timeout=300)
@@ -179,5 +197,5 @@ if __name__ == "__main__":
         print(json.dumps(verify_existing(request) if request.get("operation")=="verify-existing"
                          else dict(zip(("branch","remove"),prepared(request)))))
     except ValueError as error:
-        print(json.dumps({"refusal":str(error)}))
+        print(json.dumps(dict({"refusal":str(error)},**(dict(changedCriteria=error.criteria) if isinstance(error,CriteriaChanged) else {}))))
         sys.exit(2)

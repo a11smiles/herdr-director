@@ -14,6 +14,14 @@ from .task_completion import task_status
 from .train_source import git
 
 
+class CriteriaChanged(Refused):
+    """The Task's written criteria changed after its plan was approved; `criteria` is what the tracker has now."""
+
+    def __init__(self,criteria):
+        super().__init__("the Task criteria changed after plan approval")
+        self.criteria=criteria
+
+
 def parked(state):
     """The registered Tasks that hold no team seat and will take none until somebody else moves: stopped for their
     owner, for a Question, for another Task or as a defect of the process, with no turn out and not landed. The
@@ -74,9 +82,12 @@ def start_task(binding,state,issue,source,plans,storage,fence,*,current_status=t
         if prepared.returncode:
             if prepared.returncode==2:
                 try:
-                    reason=json.loads(prepared.stdout)["refusal"]
+                    refusal=json.loads(prepared.stdout)
+                    reason=refusal["refusal"]
                 except (ValueError,KeyError):
-                    reason=None
+                    refusal,reason=None,None
+                if reason and isinstance(refusal.get("changedCriteria"),list) and all(isinstance(line,str) for line in refusal["changedCriteria"]):
+                    raise CriteriaChanged(refusal["changedCriteria"])
                 if reason:
                     raise Refused(reason)
             log=save_bytes(storage,(prepared.stdout+"\n"+prepared.stderr).encode())
