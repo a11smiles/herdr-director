@@ -4,7 +4,7 @@ import unittest
 
 from kit.runtime import seat_yield
 from kit.runtime.dispatch import Refused
-from kit.runtime.task_publication import TaskPublication
+from kit.runtime.task_publication import RecordMoved, TaskPublication
 
 
 class Store:
@@ -39,8 +39,14 @@ class StartKeepsNoSeat(unittest.TestCase):
         store.state["tasks"]["7"]["dispatchWait"] = dict(kind="gate", reason="awaiting the start", since=100, at="dispatch")
         self.assertEqual(fence()[1]["tasks"]["7"]["slotWait"], 100)
         store.state["tasks"]["7"]["approvedPlan"] = "q"
-        with self.assertRaisesRegex(Refused, "lost its current task"):
+        with self.assertRaisesRegex(Refused, "Task record moved") as moved:
             fence()
+        self.assertIsInstance(moved.exception, RecordMoved)
+        # A Task that is gone, or a broker that no longer owns the project, is a loss and not a move.
+        store.state["owner"] = dict(machine="other", terminal="t9")
+        with self.assertRaisesRegex(Refused, "lost its current task or owner") as lost:
+            fence()
+        self.assertNotIsInstance(lost.exception, RecordMoved)
 
     def test_a_recorded_start_ends_the_rest_of_a_task_that_yielded_to_wait_for_it(self):
         import time

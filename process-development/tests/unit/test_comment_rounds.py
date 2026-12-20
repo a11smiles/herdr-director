@@ -93,6 +93,39 @@ class RoundRouteTests(CommentRoundFixture):
             self.assertNotIn("make no commit", gate_findings.instruction([dict(name="verify")], [dict(number=1)], "main"))
 
 
+class UnchangedHeadTests(CommentRoundFixture):
+    def checks_packet(self, *rows, threads=()):
+        return save_bytes(self.storage, json.dumps(dict(gate="checks", pr=7, head=HEAD, checks=list(rows), threads=list(threads))).encode())
+
+    def action(self, digest):
+        return dict(id="now", issue=1, stage="development", status="acknowledged", inputHead=HEAD, gateEvidence=digest)
+
+    def test_what_an_unchanged_head_still_owes_is_one_concrete_thing_or_nothing(self):
+        silent = dict(name="validate", excerpt="", failing=[])
+        said = dict(name="verify", excerpt="FAIL a.test.ts", failing=["FAIL a.test.ts"])
+        self.assertEqual(cr.gate_owed(self.cfg, self.action(self.checks_packet(silent))), dict(nothing=True))
+        owed = cr.gate_owed(self.cfg, self.action(self.checks_packet(silent, said)))
+        self.assertIn("commit the fix for the failures named under checks", owed["said"])
+        self.assertIn("(verify)", owed["said"])
+        owed = cr.gate_owed(self.cfg, self.action(self.packet("Guard it.", "Rename it.")))
+        self.assertIn("no answers.json is in your outbox with a reason for each of the 2 review comments", owed["said"])
+        self.assertIsNone(cr.gate_owed(self.cfg, self.action("f" * 64)))
+
+    def test_the_broker_refuses_an_unchanged_head_with_what_is_missing_and_takes_one_that_owes_nothing(self):
+        from kit.runtime.broker import Broker
+        from kit.runtime.governor import Refused
+        silent = dict(name="validate", excerpt="", failing=[])
+        said = dict(name="verify", excerpt="FAIL a.test.ts", failing=["FAIL a.test.ts"])
+        broker = Mock(verify_head=Mock(), premise_config=self.cfg)
+        action = self.action(self.checks_packet(silent))
+        Broker._verify_developer_head(broker, self.state, action, dict(head=HEAD))
+        broker.verify_head.assert_called_once()
+        with self.assertRaisesRegex(Refused, "delivery gate correction: the head aaaaaaaaaaaa is unchanged.*new commit on top of"):
+            Broker._verify_developer_head(broker, self.state, self.action(self.checks_packet(silent, said)), dict(head=HEAD))
+        with self.assertRaisesRegex(Refused, "delivery gate correction: .*write answers.json as"):
+            Broker._verify_developer_head(broker, self.state, self.action(self.packet("Guard it.")), dict(head=HEAD))
+
+
 class AnswersOnlyTests(CommentRoundFixture):
     def out(self, answers=None, **fields):
         digest = self.packet("Rename it.", "Harden it.")

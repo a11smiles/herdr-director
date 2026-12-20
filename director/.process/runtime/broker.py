@@ -584,9 +584,20 @@ class Broker:
             raise Refused("verified developer artifact required")
         if action.get("gateEvidence") and request["head"]==action.get("inputHead") and not action.get("answersOnly"):
             # A turn that answers every review comment with a reason changes no code (comment_rounds.note_answers).
-            raise Refused("delivery gate correction requires a new commit for independent verification; a turn that "
-                          "changes no code because every review comment is answered with a reason writes each reason "
-                          "to answers.json in its outbox first")
+            owed=None
+            if self.premise_config is not None:
+                from .comment_rounds import gate_owed
+                try:
+                    owed=gate_owed(self.premise_config,action)
+                except (OSError,ValueError,TypeError,KeyError,AttributeError):
+                    owed=None
+            # A correction that names nothing a developer can change is handed off unchanged: the process starts the
+            # hosted checks again itself (gate_findings.route). Any other unchanged head is refused with what is missing.
+            if not (owed and owed.get("nothing")):
+                raise Refused("delivery gate correction: "+owed["said"] if owed else
+                              "delivery gate correction requires a new commit for independent verification; a turn that "
+                              "changes no code because every review comment is answered with a reason writes each reason "
+                              "to answers.json in its outbox first")
         if "attribution" in request:
             self.verify_head(state, action, request["head"],request["attribution"])
             action["attribution"]=request["attribution"]

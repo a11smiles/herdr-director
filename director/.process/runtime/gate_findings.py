@@ -9,6 +9,7 @@ import json
 import re
 import subprocess
 import sys
+import time
 
 from .authority import canonical
 from .dispatch import Refused
@@ -238,11 +239,36 @@ def parked(state,task):
     published=task.get("publication") or {}
     artifact=state.get("actions",{}).get(task.get("artifact")) or {}
     owed=(check.get("next") in {"resolve-task-gates","await-task-blocker"}
-          or (check.get("next")=="await-task-checks" and check.get("rerun")))
+          or (check.get("next")=="await-task-checks" and (check.get("rerun") or check.get("reopened"))))
     return bool(owed and not task.get("ownerDecision") and task.get("stage") not in SETTLED_STAGES and not task.get("active") and published.get("pr")
                 and not published.get("merged") and check.get("head")==published.get("head")==artifact.get("head")
                 and any(name in FINDING_GATES for name in check.get("failed",[]))
                 and not (task.get("gateCorrection") or task.get("correction") or task.get("gateDecision")))
+
+
+# How long the checks of a pull request the process opened again may take to start before they count as failed again.
+REOPEN_WAIT=900
+
+
+def reopen_pull(slug,pr,*,run=subprocess.run):
+    """Close the Task's pull request and open it again: GitHub starts the hosted checks afresh on the same head, which
+    needs no developer and no new commit. A pull request left closed is opened again by the next try."""
+    def state(value):
+        return run(["gh","api","-X","PATCH",f"repos/{slug}/pulls/{pr}","-f","state="+value],text=True,capture_output=True,
+                   stdin=subprocess.DEVNULL,timeout=90)
+    closed=state("closed")
+    if closed.returncode:
+        raise Refused("the pull request could not be closed to start its hosted checks again: "+" ".join(closed.stderr.split())[:300])
+    for _ in range(3):
+        opened=state("open")
+        if not opened.returncode:
+            return
+    raise Refused("the pull request could not be opened again: "+" ".join(opened.stderr.split())[:300])
+
+
+def told(row):
+    """Whether a failed check carries text a developer can act on: the failing names or lines of its log."""
+    return bool(row.get("excerpt") or row.get("failing"))
 
 
 class Unretriable(Refused):
@@ -349,12 +375,13 @@ def instruction(checks,threads,branch):
                                 +(": "+", ".join(row["failing"][:6]) if row.get("failing") else "") for row in checks)
                      +". The failing lines of each log are under checks in correction.json. Reproduce the failure "
                      "with the project's own command, fix its cause in the code or its tests, and run the project's "
-                     "full checks before you commit.")
-        stuck=[row["name"] for row in checks if row.get("unretried")]
-        if stuck:
-            parts.append(f"GitHub would not run {', '.join(stuck)} again, and its log gives no reason beyond the failure. "
-                         f"Look at its link; if nothing in your change explains it, merge the current {branch} into your "
-                         "head as a merge commit so the hosted checks start afresh on the new head.")
+                     "full checks before you commit. There is one way to finish this: a new commit on top of your head that fixes "
+                     "what the log lines name; the same head cannot be handed off again.")
+        silent=[row["name"] for row in checks if not told(row)]
+        if silent:
+            parts.append(f"{', '.join(silent)} failed with no failure text on GitHub: nothing in them says what to change, "
+                         "so there is nothing for you to fix in them, and the process starts them again itself. Fix "
+                         "only the checks above that name a failure.")
         outside=[row["name"] for row in checks if row.get("outside")]
         if outside:
             parts.append(f"The test that failed in {', '.join(outside)} is in a file your pull request does not change, "
@@ -384,7 +411,7 @@ def summary(packet):
 
 
 def route(binding,state,issue,storage,result,*,measure=failed_checks,rerun=rerun_failed,comments=thread_comments,
-          reran=None,files=changed_files,find=debt_tasks,ready=None,answers=None):
+          reran=None,files=changed_files,find=debt_tasks,ready=None,answers=None,reopen=None,now=None):
     """The journal changes for a Task whose completion check failed on hosted checks or review threads: wait on a
     re-run, return to development with the finding, or go to the delivery-gate decision once its corrections are
     spent. None when neither gate failed or the Task already has a correction in hand."""
@@ -479,6 +506,27 @@ def route(binding,state,issue,storage,result,*,measure=failed_checks,rerun=rerun
                 threads=threads,instruction=instruction(checks,threads,binding["branch"]),
                 **({"numbered":True} if threads else {}),**({"answeredBefore":before} if before else {}))
     digest=save_bytes(storage,canonical(packet))
+    if checks and not threads and not any(told(row) for row in checks):
+        # Hosted checks that failed with no text anywhere, and that GitHub will not run again, give a developer nothing to
+        # change and no commit that is more than an empty one. The process opens the pull request again, which starts
+        # them afresh on the same head; if they fail again the same way, the delivery-gate decision has them.
+        stamp=int(time.time() if now is None else now)
+        opened=task.get("checksReopened") or {}
+        if opened.get("head")!=head:
+            (reopen or reopen_pull)(binding["slug"],published.get("pr"))
+            opened=dict(head=head,at=stamp)
+            print(f"Task #{issue} hosted checks {', '.join(row['name'] for row in checks)} failed with no failure text and "
+                  f"GitHub will not run them again: the process opened PR #{published.get('pr')} again to start them afresh",
+                  file=sys.stderr,flush=True)
+        if stamp-opened["at"]<REOPEN_WAIT:
+            return dict(checksReopened=opened,completionCheck=dict(
+                next="await-task-checks",head=head,pr=published.get("pr"),checks=sorted(row["name"] for row in checks),
+                reopened=opened["at"],failed=result.get("failed",[]),evidence=result.get("evidence"),outside=[]))
+        names=", ".join(row["name"] for row in checks)
+        return dict(stage="adjudicate-delivery-gate",gateDecision=dict(
+            gate="checks",head=head,digest=digest,receipt=task.get("prReceipt"),exhausted=[],kit=release(),
+            reason=f"delivery gates stayed failed: checks ({names} failed again with no failure text after the process "
+                   "opened the pull request again)"))
     earlier=list(task.get("gateFindings",[]))
     asked=comment_rounds.owed(state,issue,task,packet,digest,storage)
     if asked:

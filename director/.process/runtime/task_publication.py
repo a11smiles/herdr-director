@@ -37,6 +37,14 @@ from .seat_yield import fault
 START_BOUND=600
 SEAT=("seatYields","slotWait","slotYielded","slotResumed","dispatchWait")
 PUBLICATION_BOUND=1800
+# How old this pass's reading of the journal may be before a Task's step starts: the passes are long, and the record of a
+# Task that moves while an earlier Task is measured is read again, not refused against.
+FRESH_AFTER=5
+
+
+class RecordMoved(Refused):
+    """The Task's record changed in the journal while its step ran. Nothing was lost: the next pass reads the record as it
+    is now and takes the step from there, so this is no refusal to say and no failure to count."""
 
 
 class _Turn:
@@ -439,7 +447,19 @@ class TaskPublication:
                 complete = partial(complete_task,assess=partial(assess_task,self.cfg))
             funcs = dict(publish=publish,materialize=materialize,complete=complete,start=start)
             base = {}
+            read_at=time.monotonic()
             for key,task in state.get("tasks",{}).items():
+                if time.monotonic()-read_at>FRESH_AFTER:
+                    # An earlier Task's step took long: this Task is taken from the journal as it is now, so the fence
+                    # of its step compares against what the step read.
+                    _,again=self.store.read()
+                    read_at=time.monotonic()
+                    if not again or (again.get("owner") or {}).get("machine")!=self.cfg["machine"]:
+                        return
+                    state=again
+                    task=state.get("tasks",{}).get(key)
+                    if task is None:
+                        continue
                 starting = (task["stage"]=="development" and not task.get("active")
                             and (task.get("launchAdmission") or {}).get("requiresStart")
                             and (task.get("started") or {}).get("plan")!=task.get("approvedPlan"))
@@ -495,6 +515,8 @@ class TaskPublication:
                             continue
                         if task.get("publicationError"):
                             changes["publicationError"]=None
+                    except RecordMoved:
+                        continue
                     except Exception as error:
                         # Native project commands can supply their own refusal types. One task cannot starve its peers.
                         detail = save_bytes(witness.with_suffix(".pr-evidence"),str(error).encode())
@@ -537,9 +559,11 @@ class TaskPublication:
         def fence():
             tip,live = self.store.read()
             check_epoch(live,state["epoch"])
-            if (not self.enabled() or live["owner"]!=state["owner"] or work(live["tasks"].get(key))!=work(task)
-                    or key in live.get("landedTasks",{})):
+            if (not self.enabled() or live["owner"]!=state["owner"] or key in live.get("landedTasks",{})
+                    or key not in live.get("tasks",{})):
                 raise Refused("PR publication lost its current task or owner")
+            if work(live["tasks"].get(key))!=work(task):
+                raise RecordMoved("PR publication's Task record moved while the step ran; the next pass takes it from the record as it is")
             return tip,live
         return fence
 
@@ -575,6 +599,8 @@ class TaskPublication:
                     print(f"Task #{key}: {len(closed)} review comment{'' if len(closed)==1 else 's'} on PR "
                           f"#{published['pr']} closed by the answering head {pushed[:12]}",file=sys.stderr,flush=True)
                     return self._record(turn,changes)
+        except RecordMoved:
+            return
         except Exception as error:
             text=fault(error)+" "+" ".join(str(error).split())[:300]
             said=self.held.get("comments/"+key)
@@ -876,13 +902,17 @@ class TaskPublication:
         def rerun(slug,run_id):
             turn.fence()
             gate_findings.rerun_failed(slug,run_id)
+        def reopen(slug,pr):
+            # A hosted write: only the broker that still owns the Task's publication makes it.
+            turn.fence()
+            gate_findings.reopen_pull(slug,pr)
         def ready(slug,pr):
             # A hosted write: only the broker that still owns the Task's publication makes it.
             turn.fence()
             return gate_findings.mark_ready(slug,pr)
         try:
             changes = gate_findings.route(turn.binding,turn.state,turn.issue,storage,result,rerun=rerun,reran=self.reruns,
-                                          ready=ready)
+                                          ready=ready,reopen=reopen)
             if changes is None and stall:
                 changes = gate_findings.stalled(turn.state,turn.issue,storage,result,self.stalled,time.monotonic())
         except Exception as error:

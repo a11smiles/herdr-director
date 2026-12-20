@@ -47,12 +47,12 @@ def state_of(**task):
 
 
 def routed(state, storage, failed=("checks",), rows=(), threads=(), reran=None, evidence=None,
-           files=("apps/mobile/src/appEntry.test.tsx", "apps/mobile/App.tsx")):
+           files=("apps/mobile/src/appEntry.test.tsx", "apps/mobile/App.tsx"), reopen=None, now=None):
     rerun = Mock()
     result = dict(next="resolve-task-gates", head=HEAD, failed=list(failed), **({"evidence": evidence} if evidence else {}))
     changes = gates.route(dict(slug="o/n", branch="main"), state, 159, storage, result, measure=Mock(return_value=list(rows)),
                           rerun=rerun, comments=Mock(return_value=list(threads)), reran=reran,
-                          files=Mock(return_value=list(files)))
+                          files=Mock(return_value=list(files)), reopen=reopen or Mock(), now=now)
     return changes, rerun
 
 
@@ -174,7 +174,8 @@ class RouteTests(unittest.TestCase):
         rerun.assert_called_once_with("o/n", 50)
         spent, rerun = routed(state_of(), self.storage, rows=[dict(flaky, attempt=3)], reran=reran)
         rerun.assert_not_called()
-        self.assertEqual(spent["stage"], "development")
+        # Re-runs spent and no text anywhere: no developer is sent; the process opens the pull request again.
+        self.assertEqual((spent["checksReopened"]["head"], spent["completionCheck"]["next"]), (HEAD, "await-task-checks"))
         # A real failure beside a flaky one is a finding at once: nothing is run again.
         mixed, rerun = routed(state_of(), self.storage, rows=[flaky, check(name="unit")])
         rerun.assert_not_called()
@@ -186,25 +187,61 @@ class RouteTests(unittest.TestCase):
         state = state_of()
         rerun = Mock(side_effect=gates.Unretriable("the hosted check could not be run again by any means"))
         result = dict(next="resolve-task-gates", head=HEAD, failed=["checks"])
+        reopen = Mock()
         with contextlib.redirect_stderr(io.StringIO()):
             changes = gates.route(dict(slug="o/n", branch="main"), state, 159, self.storage, result,
                                   measure=Mock(return_value=[flaky]), rerun=rerun, comments=Mock(), reran=reran,
-                                  files=Mock(return_value=[]))
+                                  files=Mock(return_value=[]), reopen=reopen, now=1000)
         rerun.assert_called_once_with("o/n", 50)
-        self.assertEqual(changes["stage"], "development")
-        packet = json.loads(read_plan(self.storage, changes["correction"]))
-        self.assertTrue(packet["checks"][0]["unretried"])
-        self.assertIn("GitHub would not run verify again", packet["instruction"])
-        # The refusal is remembered: the next pass does not ask GitHub again.
+        # GitHub's refusal is no finding for a developer when no log says what failed: the process starts the checks afresh.
+        reopen.assert_called_once_with("o/n", 587)
+        self.assertEqual(changes["checksReopened"], dict(head=HEAD, at=1000))
+        self.assertEqual(changes["completionCheck"]["next"], "await-task-checks")
         self.assertIn(("refused", 50), reran)
-        state2 = state_of()
+        # The next pass, before the new runs report, waits and opens nothing again.
+        state2 = state_of(checksReopened=changes["checksReopened"])
         again = Mock()
         with contextlib.redirect_stderr(io.StringIO()):
             second = gates.route(dict(slug="o/n", branch="main"), state2, 159, self.storage, result,
                                  measure=Mock(return_value=[flaky]), rerun=again, comments=Mock(), reran=reran,
-                                 files=Mock(return_value=[]))
+                                 files=Mock(return_value=[]), reopen=reopen, now=1100)
         again.assert_not_called()
-        self.assertEqual(second["stage"], "development")
+        reopen.assert_called_once()
+        self.assertEqual(second["completionCheck"]["next"], "await-task-checks")
+
+    def test_checks_that_fail_again_with_no_text_after_the_pull_request_was_opened_again_go_to_the_decision(self):
+        silent = check(real=False, conclusion="failure", run=50, attempt=3)
+        state = state_of(checksReopened=dict(head=HEAD, at=1000))
+        reopen = Mock()
+        changes, _ = routed(state, self.storage, rows=[silent], reopen=reopen, now=1000 + gates.REOPEN_WAIT)
+        reopen.assert_not_called()
+        self.assertEqual(changes["stage"], "adjudicate-delivery-gate")
+        self.assertNotIn("correction", changes)
+        self.assertEqual((changes["gateDecision"]["gate"], changes["gateDecision"]["head"]), ("checks", HEAD))
+        self.assertIn("no failure text", changes["gateDecision"]["reason"])
+
+    def test_a_mixed_failure_names_the_one_way_to_finish_and_says_the_silent_check_is_the_process_own(self):
+        silent = check(name="validate", real=False, conclusion="failure", run=51, attempt=3)
+        changes, _ = routed(state_of(), self.storage, rows=[check(), silent])
+        packet = json.loads(read_plan(self.storage, changes["correction"]))
+        self.assertIn("validate failed with no failure text on GitHub", packet["instruction"])
+        self.assertIn("There is one way to finish this: a new commit", packet["instruction"])
+        self.assertNotIn("merge the current", packet["instruction"])
+
+    def test_the_pull_request_is_closed_and_opened_again_and_a_closed_one_is_not_left_closed(self):
+        calls = []
+
+        def host(fail_open):
+            def run(command, **kwargs):
+                calls.append(command[-1])
+                return SimpleNamespace(returncode=1 if command[-1] == "state=open" and fail_open else 0, stdout="", stderr="gh: 502")
+            return run
+        gates.reopen_pull("o/n", 456, run=host(False))
+        self.assertEqual(calls, ["state=closed", "state=open"])
+        del calls[:]
+        with self.assertRaisesRegex(Refused, "could not be opened again"):
+            gates.reopen_pull("o/n", 456, run=host(True))
+        self.assertEqual(calls, ["state=closed", "state=open", "state=open", "state=open"])
 
     def test_a_failing_test_outside_the_diff_is_run_again_before_the_developer_is_told_it_may_be_the_base(self):
         row = check(failing=("apps/mobile test: FAIL src/screens/SessionScreen.test.tsx (10.687 s)",))
@@ -497,7 +534,7 @@ class FencedWrites(unittest.TestCase):
         turn = SimpleNamespace(witness=Path("/w/head"), binding=dict(slug="o/r"), state={}, issue=7, key="7",
                                fence=lambda: order.append("fence"))
         service = SimpleNamespace(reruns=set(), stalled={}, held={})
-        def route(binding, state, issue, storage, result, *, rerun, reran, ready):
+        def route(binding, state, issue, storage, result, *, rerun, reran, ready, reopen):
             ready("o/r", 9)
             return dict(stage="verify-task-completion")
         with patch.object(tp.gate_findings, "route", route), \

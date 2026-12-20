@@ -4,6 +4,7 @@ from contextlib import contextmanager
 import json
 from pathlib import Path
 import subprocess
+import io
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
@@ -320,6 +321,28 @@ class AdvanceTests(unittest.TestCase):
         self.job(admission=admission, check_start=Mock()).advance(materialize=source)
         task = self.store.state["tasks"]["7"]
         self.assertEqual((task["launchAdmission"]["at"], task["recheckClaims"], held), (["in"], False, ["in", "out"]))
+
+    def test_a_task_whose_record_moves_during_the_pass_is_taken_from_the_record_as_it_is_and_never_counted_as_refused(self):
+        self.task()
+        self.store.state["tasks"]["8"] = dict(stage="publish-task-pr", active=None)
+        job = self.job()
+        source = Mock()
+
+        def first(*args, **kwargs):
+            # Another writer settles a stage of Task #8 while Task #7 is published.
+            self.store.state["tasks"]["8"]["ownerTurns"] = dict(qa=1)
+            return dict(pr=44, head=HEAD, merged=False)
+        published = Mock(side_effect=lambda binding, state, issue, *a, **k: first() if issue == 7 else dict(pr=45, head=HEAD, merged=False))
+        with patch.object(tp, "FRESH_AFTER", -1):
+            job.advance(publish=published, materialize=source)
+        self.assertEqual([self.store.state["tasks"][key]["publication"]["pr"] for key in ("7", "8")], [44, 45])
+        # A step that finds its record moved is neither said nor recorded as an error: the next pass reads it again.
+        del self.store.state["tasks"]["8"]
+        moved = Mock(side_effect=tp.RecordMoved("PR publication's Task record moved while the step ran"))
+        self.task(stage="publish-task-pr")
+        with patch("sys.stderr", io.StringIO()) as log:
+            job.advance(publish=moved, materialize=source)
+        self.assertEqual((log.getvalue(), self.store.state["tasks"]["7"].get("publicationError")), ("", None))
 
     def turn(self, job, key="7", funcs=None):
         state = self.store.read()[1]
