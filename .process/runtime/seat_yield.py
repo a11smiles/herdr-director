@@ -175,9 +175,10 @@ def gates_measured(state, issue):
             "process owns that, which needs no team")
 
 
-def no_team_reason(state, issue, now=None):
+def no_team_reason(state, issue, now=None, *, asking=False):
     """Why no team step is owed to this Task now, or None while one is: the one predicate for whether the Task is
-    queued for a seat, is launched a lead, and is kept a slot as a blocker. A Task with nothing for a team to take
+    queued for a seat, is launched a lead, and is kept a slot as a blocker. A lead that asks for admission (`asking`)
+    is not refused for a recorded hold: the dispatch gate asks the hold again there, so a stale hold can lift. A Task with nothing for a team to take
     waits where it stands, takes no seat and costs none; it is queued again by the event that gives it a step (a
     review comment, a failed gate with a finding, a lifted hold, its files free)."""
     task = state.get("tasks", {}).get(str(issue))
@@ -195,9 +196,11 @@ def no_team_reason(state, issue, now=None):
     if stage == "verify-task-completion" and check.get("next") == "complete":
         return "the Task is verified complete and waits for its train, which needs no team"
     from .dispatch_wait import standing
-    wait = standing(state, issue)
+    wait = None if asking else standing(state, issue)
     if wait:
         return "the process holds its dispatch: " + " ".join(str(wait.get("reason")).split())[:200]
+    if asking:
+        return None
     last = (task.get("seatYields") or [{}])[-1]
     if last.get("kind") == "files" and last.get("blockers") and any(holds_files(state, number) for number in last["blockers"]):
         return "its dispatch waits for files Task " + ", ".join(f"#{n}" for n in last["blockers"]) + " still edits"
