@@ -3,6 +3,7 @@ import hashlib
 import json
 from pathlib import Path
 import subprocess
+import time
 
 from .authority import canonical
 from .admission import LaunchHeld
@@ -141,15 +142,33 @@ def task_review(cfg,store,binding,issue,enabled,capacity,*,ready=task_readiness,
     return result
 
 
+READINESS_READS=3
+
+
+def measured_readiness(*args,sleep=time.sleep,**kwargs):
+    """The Task's readiness result. Evidence the tracker could not give (a listing that changed between its pages) is
+    read again here, a few times: that restore is the process's own. A result that is still that hold is marked
+    `reread`, so nothing keeps it between passes."""
+    for attempt in range(READINESS_READS):
+        result=task_review(*args,**kwargs)
+        if result["ready"] or result.get("next")!="restore-readiness-evidence":
+            return result
+        if attempt+1<READINESS_READS:
+            sleep(attempt+1)
+    return dict(result,reread=True)
+
+
 def require_task_review(*args,**kwargs):
-    result=task_review(*args,**kwargs)
+    result=measured_readiness(*args,**kwargs)
     if not result["ready"]:
         detail=", ".join(f"#{gap['issue']} {gap['reason']}"+
                          (" ("+" / ".join(gap["outcomes"])+")" if gap.get("outcomes") else "")
                          for gap in result.get("gaps",[]))
         requirement=result.get("requirement")
         parent=f" under Requirement #{requirement}" if requirement else ""
-        raise LaunchHeld(f"Task #{result['issue']}{parent} requires {result['next']}"+(f" ({detail})" if detail else ""))
+        held=LaunchHeld(f"Task #{result['issue']}{parent} requires {result['next']}"+(f" ({detail})" if detail else ""))
+        held.reread=bool(result.get("reread"))
+        raise held
     return result
 
 

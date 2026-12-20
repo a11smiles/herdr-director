@@ -670,6 +670,12 @@ class ReviewService:
                 if state:
                     deliver_branches(self.cfg,state,self.authority)
             step("Governor branches",branches)
+            def held_verdicts():
+                from .workflow import carry_held_verdicts
+                for key,passed in carry_held_verdicts(self.store,self.cfg["machine"]).items():
+                    print(f"Task #{key} already holds the approving {' and '.join(passed)} verdict"+("s" if len(passed)>1 else "")+
+                          " on its delivered head and plan: it stands at the stage after them",file=sys.stderr,flush=True)
+            step("held verdicts",held_verdicts)
             step("review rulings",lambda:adjudicate_one(self.cfg,self.store,self.authority,evaluate))
             def converge():
                 from .convergence import rule

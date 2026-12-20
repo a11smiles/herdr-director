@@ -1,4 +1,5 @@
 """Keep an issue architect and its bounded command mailbox alive across specialist turns."""
+import copy
 import hashlib
 import json
 import re
@@ -345,6 +346,12 @@ def team_status(channel,state,issue):
     prior=state.get("migrationInventory",{}).get(str(issue),{})
     answering=False
     rows=[a for a in state["actions"].values() if a["issue"]==issue and a["stage"]!="issue-team"]
+    from .workflow import advance_held
+    if task:
+        # The stage this Task stands at is the first one with no verdict on its delivered head: read from a copy, so
+        # the lead is never named a stage that the dispatch's admission (which advances the same way) would refuse.
+        task=copy.deepcopy(task)
+        advance_held(state,issue,task)
     stage=task.get("stage")
     if stage=="verify-task-completion" and (task.get("completionCheck") or {}).get("next")=="review-task-security":
         stage="security"
@@ -444,13 +451,38 @@ def team_status(channel,state,issue):
     if not next_action and stage=="development" and not task.get("active") and (task.get("launchAdmission") or {}).get("requiresStart"):
         next_action=development_handoff(task,issue,role)
     return dict(issue=issue,stage=stage,role=role,
-                nextAction=next_action,
+                nextAction=next_action,wait=admission_wait(channel,state,issue,stage,role) if not next_action else None,
                 selfStage=local,assignment=own,reviewVerdict=(state["actions"].get(
                     state.get("issueTeams",{}).get(str(issue)),{})).get("reviewVerdict"),
                 pr=publication.get("pr"),head=publication.get("head") or artifact.get("head"),
                 criteria=task.get("criteria") or granted_criteria(channel.cfg,state,issue,rows),
                 actions=[{k:a[k] for k in ("id","stage","status","disposition","terminal","inputHead","head","finding")
                           if k in a} for a in rows])
+
+
+def admission_wait(channel,state,issue,stage,role):
+    """What the Task waits for when the dispatch this status would name is refused by the dispatch's own admission, or
+    None when the dispatch is admitted (or no dispatch is named). The lead is not asked for a step it would be refused:
+    it is told what is owed and by whom. The refusal is read from director_channel.dispatch_refusal, which runs
+    workflow.authorize_stage, the rule the router's stage was chosen with."""
+    task=state.get("tasks",{}).get(str(issue))
+    if not task or task.get("active") or not role or stage not in channel.cfg.get("targets",{}):
+        return None
+    from .director_channel import dispatch_refusal
+    refused=dispatch_refusal(channel,state,issue,stage)
+    if not refused:
+        return None
+    if "restore-readiness-evidence" in refused:
+        owed_by,owed="the process","it reads the Task's readiness evidence again on its next pass"
+    elif "Governor" in refused:
+        owed_by,owed="the Governor","its ruling on the disputed finding"
+    elif "review receipt" in refused:
+        owed_by,owed="the process","its correction or dispute of the head's rejecting verdict"
+    else:
+        owed_by,owed="the process","the hold named here to lift"
+    return dict(next="await-admission",issue=issue,stage=stage,owedBy=owed_by,owed=owed,refusal=refused,
+                reason=f"dispatching {stage} is refused ({refused}); {owed_by} owes {owed}. Nothing is owed by you: do "
+                       f"not dispatch {stage}.")
 
 
 def granted_criteria(cfg,state,issue,rows):
@@ -684,13 +716,11 @@ def owed_step(channel,state,lead):
                    f"{time.strftime('%H:%M:%SZ',time.gmtime(last.get('settledAt',0)+launch_delay(failed)))})")
         return text
     if status["role"] and status["stage"] in channel.cfg.get("targets",{}):
-        from .director_channel import dispatch_refusal
-        refused=dispatch_refusal(channel,state,issue,status["stage"])
-        if refused:
-            # A dispatch the broker would refuse is never asked for. A lead is not reminded of a step it cannot
-            # take: that the Task cannot move is a defect of the process, and it is said once in the log.
-            step_disagreement(issue,status["stage"],refused)
-            no_admissible_step(issue,status["stage"],refused)
+        wait=status.get("wait")
+        if wait:
+            # A dispatch the broker would refuse is never asked for: the Task waits, and the wait is named. That it cannot
+            # move for long is a defect of the process, said once in the log.
+            no_admissible_step(issue,status["stage"],wait["refusal"])
             return None
         step=f"dispatch {status['stage']} with process-director dispatch-role {issue} {status['role']}"
         task=state.get("tasks",{}).get(str(issue)) or {}

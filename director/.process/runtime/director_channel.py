@@ -105,8 +105,8 @@ def request_at(path):
 
 def bound_stage(state,issue,task):
     """The stage a dispatch of this Task is bound to: the turn in flight, or the stage the Task is at."""
-    from .workflow import draft_cause
-    stage = state["actions"][task["active"]]["stage"] if task.get("active") else task["stage"]
+    from .workflow import draft_cause,held_stage
+    stage = state["actions"][task["active"]]["stage"] if task.get("active") else held_stage(state,issue,task)
     if stage=="recover-development":
         stage="development"
     if not task.get("active") and draft_cause(state,issue):
