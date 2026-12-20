@@ -790,7 +790,8 @@ def debt_report(issue,pr,comment,statement):
 
 
 def close_comment(binding,pr,head,thread,text,fence=lambda:None,*,read=None,body=None):
-    """Reply to one review comment with the ruling and resolve it. False when it left this open pull request head."""
+    """Reply to one review comment with the ruling and resolve it. False when it left this open pull request head.
+    A head of None is a comment of a draft train: it is checked against the train's open pull request only."""
     from .security_threads import RESOLVE,TAIL
     from .tracker import query
     read=read or query
@@ -800,7 +801,7 @@ def close_comment(binding,pr,head,thread,text,fence=lambda:None,*,read=None,body
     opened=((node.get("first") or {}).get("nodes") or [{}])[0]
     latest=((node.get("last") or {}).get("nodes") or [{}])[0]
     if (reply.get("errors") or node.get("id")!=thread or pull.get("number")!=pr or pull.get("state")!="OPEN"
-            or pull.get("headRefOid")!=head or not opened.get("fullDatabaseId")):
+            or (head is not None and pull.get("headRefOid")!=head) or not opened.get("fullDatabaseId")):
         return False
     if not node["isResolved"]:
         fence()

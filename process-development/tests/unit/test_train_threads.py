@@ -1,116 +1,99 @@
-import json
-import tempfile
+"""A draft train's open review threads are owed by the member Task that changed the file, and none is carried away."""
+import io
 import unittest
-from pathlib import Path
 from unittest.mock import Mock
 
-from kit.runtime import train_threads
+from kit.runtime import review_threads, security_threads, train_threads
 from kit.runtime.dispatch import Refused
-from kit.runtime.plans import read_plan
 from test_effects import MemoryStore
 
-
-def node(thread, path, *, line=4, resolved=False, last=None, author="copilot-pull-request-reviewer"):
-    first = dict(fullDatabaseId="9" + thread, url="https://github.com/o/r/pull/17#discussion_r" + thread,
-                 body="Handle the empty token.", author=dict(login=author) if author else None)
-    return dict(id=thread, isResolved=resolved, path=path, line=line, originalLine=2, first=dict(nodes=[first]),
-                last=dict(nodes=[last or first]))
+HEAD, NEXT = "a" * 40, "b" * 40
 
 
-class Hosted:
-    """A pull request's threads and the files each member pull request changed."""
-    def __init__(self, nodes, files, *, unresolvable=()):
-        self.nodes, self.files, self.unresolvable, self.calls = nodes, files, set(unresolvable), []
+def node(thread, path, *, resolved=False, body="Handle the empty token."):
+    first = dict(fullDatabaseId="9" + thread, url="https://example.test/" + thread, body=body, author=dict(login="reviewer"))
+    return dict(id=thread, isResolved=resolved, path=path, line=4, originalLine=2, first=dict(nodes=[first]),
+                last=dict(nodes=[first]))
 
-    def __call__(self, argv):
-        self.calls.append(argv)
-        if argv[:2] == ["api", "graphql"] and argv[3].startswith("query=query"):
-            return dict(data=dict(repository=dict(pullRequest=dict(reviewThreads=dict(
-                pageInfo=dict(hasNextPage=False, endCursor=None), nodes=self.nodes)))))
+
+def hosted(nodes, files):
+    def read(argv):
         if argv[:2] == ["api", "graphql"]:
-            thread = argv[-1][len("id="):]
-            if thread in self.unresolvable:
-                raise Refused("GitHub Project inventory unavailable")
-            next(row for row in self.nodes if row["id"] == thread)["isResolved"] = True
+            return dict(data=dict(repository=dict(pullRequest=dict(reviewThreads=dict(
+                pageInfo=dict(hasNextPage=False, endCursor=None), nodes=nodes)))))
+        return [[dict(filename=name) for name in files[int(argv[3].split("/")[4])]]]
+    return Mock(side_effect=read)
+
+
+MEMBERS = [dict(pr=456, issue=123), dict(pr=789, issue=124)]
+BINDING = dict(slug="o/r")
+
+
+class AssignmentTests(unittest.TestCase):
+    def test_a_thread_is_owed_by_the_member_that_changed_its_file_and_a_thread_no_member_changed_by_the_first_member(self):
+        read = hosted([node("T1", "api/a.ts"), node("T2", "web/b.ts"), node("T3", "docs/none.md"), node("T4", "api/a.ts", resolved=True)],
+                      {456: ["api/a.ts"], 789: ["web/b.ts"]})
+        found = train_threads.assign(BINDING, 321, MEMBERS, read=read)
+        self.assertEqual({pr: [row["thread"] for row in rows] for pr, rows in found.items()}, {456: ["T1", "T3"], 789: ["T2"]})
+        self.assertEqual(found[456][0]["train"], dict(pr=321))
+
+    def test_the_drafts_are_read_once_in_a_while_and_a_failed_read_keeps_the_last_good_one(self):
+        now, out = [0], io.StringIO()
+        trains = [dict(number=321, isDraft=True, body="b")]
+        state = dict(tasks={"123": dict(publication=dict(pr=456))})
+        reader = train_threads.DraftThreads(clock=lambda: now[0], out=out)
+        from unittest.mock import patch
+        with patch("kit.runtime.train_cleanup.open_trains", return_value=trains) as opened, \
+                patch("kit.runtime.train_cleanup.members", return_value=[456]), \
+                patch.object(train_threads, "assign", return_value={456: [dict(thread="T1")]}):
+            self.assertEqual(reader(BINDING, state), {456: [dict(thread="T1")]})
+            now[0] = 100
+            reader(BINDING, state)
+            self.assertEqual(opened.call_count, 1)
+            now[0] = 400
+            opened.side_effect = Refused("GitHub returned an incomplete list of open trains")
+            self.assertEqual(reader(BINDING, state), {456: [dict(thread="T1")]})
+        self.assertIn("Draft train review threads not read", out.getvalue())
+
+    def test_a_train_thread_is_recorded_as_a_comment_its_member_task_owes(self):
+        store = MemoryStore()
+        store.state.update(epoch=1, owner=dict(machine="m"), project="o/r", tasks={"123": dict(stage="complete", publication=dict(pr=456, head=HEAD))})
+        row = dict(thread="T1", path="api/a.ts", line=4, author="reviewer", finding=False, train=dict(pr=321))
+        read = Mock(return_value=dict(head=HEAD, state="OPEN", threads=[]))
+        out = io.StringIO()
+        review_threads.observe(store, BINDING, store.read()[1], lambda: True, {}, read=read, clock=lambda: 1000, out=out,
+                               extra=lambda binding, state: {456: [row]})
+        self.assertEqual(review_threads.recorded(store.read()[1], 456, HEAD), [row])
+        self.assertIn("Task #123 owes each a correction or a reason", out.getvalue())
+        self.assertIn("1 on its draft train", out.getvalue())
+
+
+class AnswerTests(unittest.TestCase):
+    def test_an_answered_train_thread_is_replied_to_and_resolved_on_the_train_and_never_with_a_backlog_note(self):
+        calls = []
+        def read(argv):
+            calls.append(argv)
+            if argv[1] == "user":
+                return dict(login="process")
+            if argv[3].startswith("query=query($id"):
+                return dict(data=dict(node=dict(id="T1", isResolved=False, pullRequest=dict(number=321, state="OPEN", headRefOid=NEXT),
+                                                first=dict(nodes=[dict(fullDatabaseId=77)]), last=dict(nodes=[dict(body="x", author=dict(login="r"))]))))
             return dict(data={})
-        if argv[1] == "--paginate":
-            return [[dict(filename=name) for name in self.files[int(argv[3].split("/")[4])]]]
-        comment = argv[3].split("/")[-2]
-        row = next(row for row in self.nodes if row["first"]["nodes"][0]["fullDatabaseId"] == comment)
-        row["last"] = dict(nodes=[dict(body=argv[-1][len("body="):], author=dict(login="process"))])
-        return {}
+        row = dict(thread="T1", path="a.ts", train=dict(pr=321))
+        closed = security_threads.resolve_answered(BINDING, 456, HEAD, [row], {1: "not an issue - already handled"}, lambda: None, read=read)
+        self.assertEqual(closed, ["T1"])
+        reply = next(call for call in calls if "--method" in call)
+        self.assertIn("pulls/321/comments/77/replies", reply[-3])
+        self.assertIn("already handled", reply[-1])
+        self.assertNotIn("backlog", reply[-1])
+        self.assertFalse(hasattr(train_threads, "carry_review_threads"))
 
-    def replies(self):
-        return [call for call in self.calls if "--method" in call]
-
-
-class TrainThreadTests(unittest.TestCase):
-    def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.cfg = dict(machine="local", witness=str(Path(self.tmp.name) / "witness"))
-        self.store = MemoryStore()
-        self.store.state.update(project="o/r", owner=dict(machine="local"))
-        self.binding = dict(slug="o/r")
-        self.train = dict(pr=17, head="a" * 40)
-        self.members = [dict(pr=3, issue=157), dict(pr=5, issue=None), dict(pr=4, issue=159)]
-        self.fence = Mock()
-
-    def carry(self, hosted):
-        return train_threads.carry_review_threads(self.cfg, self.store, self.binding, self.train, self.members, self.fence,
-                                                  read=hosted)
-
-    def findings(self):
-        return self.store.state.get("incidentalFindings", {})
-
-    def test_each_open_thread_is_recorded_against_the_task_that_changed_its_file_answered_and_resolved_once(self):
-        hosted = Hosted([node("T1", "api/push.ts"), node("T2", "tools/check.mjs", line=None), node("T3", "docs/other.md"),
-                         node("T4", "api/push.ts", resolved=True)],
-                        {3: ["tools/check.mjs"], 4: ["api/push.ts"], 5: ["docs/other.md"]})
-        self.assertEqual(self.carry(hosted), ["T1", "T2", "T3"])
-        rows = {item["thread"]: item for item in self.findings().values()}
-        # T3's file belongs to a member without a Task, so it falls back to the train's first Task.
-        self.assertEqual({thread: item["issue"] for thread, item in rows.items()}, {"T1": 159, "T2": 157, "T3": 157})
-        self.assertEqual({item["status"] for item in rows.values()}, {"awaiting-architect"})
-        archive = Path(self.cfg["witness"]).with_suffix(".incidental-evidence")
-        observation = json.loads(read_plan(archive, rows["T1"]["digest"]))
-        self.assertEqual(set(observation), {"title", "observed", "outcome"})
-        self.assertIn("copilot-pull-request-reviewer commented on api/push.ts line 4 of train pull request #17 "
-                      "(https://github.com/o/r/pull/17#discussion_rT1): Handle the empty token.", observation["observed"])
-        self.assertIn("tools/check.mjs line 2 ", json.loads(read_plan(archive, rows["T2"]["digest"]))["observed"])
-        self.assertEqual([call[-1] for call in hosted.replies()],
-                         ["body=" + train_threads.NOTE % issue for issue in (159, 157, 157)])
-        self.assertNotIn("\n", train_threads.NOTE)
-        self.assertTrue(all(row["isResolved"] for row in hosted.nodes))
-        self.assertEqual(self.fence.call_count, 3)
-        self.assertEqual(self.carry(hosted), [])
-        self.assertEqual(len(self.findings()), 3)
-
-    def test_a_thread_that_cannot_be_resolved_stays_recorded_once_and_is_not_answered_twice(self):
-        hosted = Hosted([node("T1", "api/push.ts", author=None)], {3: ["api/push.ts"], 4: [], 5: []}, unresolvable={"T1"})
-        self.assertEqual(self.carry(hosted), ["T1"])
-        self.assertEqual(self.carry(hosted), ["T1"])
-        (item,) = self.findings().values()
-        self.assertEqual((item["issue"], item["thread"], item["source"]), (157, "T1", "train-thread/T1"))
-        self.assertEqual(len(hosted.replies()), 1)
-        # A lost owner or fence leaves the thread for the next pass without a reply.
-        late = Hosted([node("T2", "api/push.ts")], {3: [], 4: [], 5: []})
-        self.fence.side_effect = Refused("promotion lost its source or owner before publication")
-        self.assertEqual(self.carry(late), ["T2"])
-        self.assertEqual((late.replies(), late.nodes[0]["isResolved"]), ([], False))
-        self.assertEqual(len(self.findings()), 2)
-
-    def test_a_train_without_a_task_keeps_its_comment_and_an_unreadable_inventory_is_refused(self):
-        self.members = [dict(pr=5, issue=None)]
-        hosted = Hosted([node("T1", "api/push.ts")], {5: ["api/push.ts"]})
-        self.assertEqual(self.carry(hosted), ["T1"])
-        self.assertEqual((self.findings(), hosted.replies()), ({}, []))
-        with self.assertRaisesRegex(Refused, "incomplete review threads"):
-            self.carry(lambda argv: dict(errors=[dict(message="partial")]))
-        self.store.state["owner"] = dict(machine="elsewhere")
-        self.members = [dict(pr=3, issue=157)]
-        with self.assertRaisesRegex(Refused, "lost its project owner"):
-            self.carry(Hosted([node("T9", "a.ts")], {3: []}))
+    def test_a_correction_answers_a_train_thread_only_once_the_train_carries_the_corrected_head(self):
+        row = dict(thread="T1", path="a.ts", train=dict(pr=321))
+        for ahead, carried in (("diverged", False), ("ahead", True)):
+            read = Mock(side_effect=lambda argv: dict(head=dict(sha=NEXT)) if argv[1].endswith("/pulls/321") else dict(status=ahead))
+            self.assertIs(review_threads.on_train(BINDING, HEAD, [row], read=read), carried)
+        self.assertTrue(review_threads.on_train(BINDING, HEAD, [dict(thread="T2")], read=Mock()))
 
 
 if __name__ == "__main__":
