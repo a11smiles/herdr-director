@@ -97,10 +97,8 @@ class WordingTests(unittest.TestCase):
         self.assertNotIn("your answer", task["ownerDecision"]["reason"])
         self.assertTrue(await_answer(state, set()))
         self.assertIn("waits on your answer", task["ownerDecision"]["reason"])
-
-    def test_a_hold_recorded_with_the_old_wording_is_corrected_on_the_next_pass(self):
-        state, task = held_state()
-        task["ownerDecision"].update(ask=False, answering=True)      # as the live record stands: answered, old reason
+        # A hold recorded with the old wording (answered, old reason) is corrected on the next pass.
+        task["ownerDecision"].update(ask=False, answering=True)
         self.assertIn("waits on your answer", task["ownerDecision"]["reason"])
         self.assertTrue(await_answer(state, {518}))
         self.assertIn("is being applied by the process", task["ownerDecision"]["reason"])
