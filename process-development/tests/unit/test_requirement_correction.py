@@ -300,3 +300,62 @@ class TaskVerdictTests(unittest.TestCase):
         self.assertEqual((found["ready"], found["next"], found["gaps"], len(filed)), (True, "ready", [], 1))
         self.assertEqual([(gap["issue"], gap.get("criterion")) for gap in self.review(601, unowned)[0]["gaps"]], [(32, 2)])
         self.assertEqual([(gap["issue"], gap.get("criterion")) for gap in self.review(158, unowned)[0]["gaps"]], [(518, None)])
+
+
+class ConflictQuestionTests(unittest.TestCase):
+    TIMED = dict(issue=123, criterion=2, conflict="contradiction", affected=[123],
+                 reason="Criterion 2 requires timed sets, but the prototype has none.")
+    COMMA = dict(issue=123, criterion=5, conflict="contradiction", affected=[123],
+                 reason="Criterion 5 requires the Oxford comma, but the prototype omits it.")
+
+    def test_only_contradictions_that_name_no_question_are_conflicts_one_for_each_reason(self):
+        other = dict(issue=123, reason="No Task criterion owns criterion 5.")
+        duplicate = dict(self.TIMED, criterion=6)
+        asked = dict(issue=456, criterion=1, conflict="contradiction", reason="Questions disagree.")
+        verdict = dict(gaps=[self.TIMED, duplicate, other, asked, dict(self.COMMA, conflict="dependency-conflict")],
+                       questionRoutes=[dict(issue=456)])
+        self.assertEqual(rc.conflicts(verdict), [self.TIMED])
+
+    def test_one_conflict_keeps_its_key_and_its_question_carries_the_options(self):
+        self.assertEqual(rc.conflict_key(123, self.TIMED), rc.conflict_key(123, dict(self.TIMED, criterion=6)))
+        self.assertNotEqual(rc.conflict_key(123, self.TIMED), rc.conflict_key(123, self.COMMA))
+        question = rc.conflict_question(123, 789, self.TIMED)
+        self.assertTrue(question["title"].startswith("Requirement #123: Criterion 2 requires timed sets"))
+        self.assertIn("### Options\nA. Criterion 2 of #123 stands as written", question["body"])
+        self.assertIn("C. Other: answer in your own words.", question["body"])
+
+    def test_each_conflict_is_queued_once_for_the_waiting_task_and_stops_waiting_when_answered(self):
+        store = MemoryStore()
+        store.state.update(project="o/r", owner=dict(machine="m"), productQuestions={}, questionPublications={})
+        queued = []
+
+        def raised(cfg, store, binding, enabled, issue, receipt, packet, question, *, conflict=None):
+            queued.append((issue, packet["requirement"]["number"], conflict))
+            key = "q" + conflict[:6]
+            store.state["productQuestions"].setdefault(key, dict(issue=issue, status="pending", conflict=conflict))
+            return key
+        with patch.object(rc, "owned_state", lambda cfg, store, binding, enabled: store.read()):
+            waiting = rc.file_conflicts({}, store, {}, lambda: True, 123, 789, dict(receipt="r", gaps=[self.TIMED, self.COMMA]),
+                                        raise_question=raised)
+            self.assertEqual([gap for gap, number in waiting], [self.TIMED, self.COMMA])
+            self.assertEqual({issue for issue, _, _ in queued}, {789})
+            row = store.state["productQuestions"]["q" + rc.conflict_key(123, self.TIMED)[:6]]
+            row.update(status="filed", number=456, applied=True)
+            waiting = rc.file_conflicts({}, store, {}, lambda: True, 123, 789, dict(receipt="r", gaps=[self.TIMED, self.COMMA]),
+                                        raise_question=raised)
+        self.assertEqual(waiting, [(self.COMMA, None)])
+
+    def test_the_same_conflict_worded_again_is_the_question_already_queued(self):
+        from kit.runtime import description_rewrite
+        store = MemoryStore()
+        store.state.update(project="o/r", owner=dict(machine="m"), productQuestions={})
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        cfg = dict(witness=str(Path(temp.name) / "head"))
+        packet = dict(requirement=dict(number=123))
+        with patch.object(description_rewrite, "owned_state", lambda cfg, store, binding, enabled: store.read()):
+            first = description_rewrite.raise_question(cfg, store, {}, lambda: True, 789, "r1", packet,
+                                                       dict(title="A", body="one"), conflict="k")
+            second = description_rewrite.raise_question(cfg, store, {}, lambda: True, 789, "r2", packet,
+                                                        dict(title="B", body="two"), conflict="k")
+        self.assertEqual((first, len(store.state["productQuestions"])), (second, 1))

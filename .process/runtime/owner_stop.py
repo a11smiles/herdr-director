@@ -305,9 +305,9 @@ def question(cfg,store,state,issue,task,own):
         from .operational import question as verification
         return verification(cfg,store,state,issue,task,own)
     if own.get("waitsOn"):
-        from .question_hold import alert
-        return queue_question(cfg,store,state["epoch"],alert(state,issue,task,own),
-                              dict(route="owner",reason=f"Task #{issue} is held: {own['reason']}"))
+        # One Alert for each Question: the Task points at the Question's own Alert instead of raising another.
+        from .question_alerts import ask_for
+        return ask_for(cfg,store,state,own["waitsOn"])
     return queue_question(cfg,store,state["epoch"],packet(state,issue,task,own),
                           dict(route="owner",reason=f"Task #{issue} is parked: {own['reason']}"))
 

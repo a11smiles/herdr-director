@@ -487,6 +487,59 @@ def advance(cfg,store,binding,requirement,enabled,result=None,*,read=query,revie
 PLACEMENT=("Iteration has ","Recorded sequential work on ","Requirement sizing failed (")
 
 
+# A contradiction the review found between written sources (criteria, or a criterion and the product's own content) is a
+# product decision only the owner can make: it is asked of him as a Question, never guessed by the analyst.
+def conflicts(result):
+    """The contradictions the review cites against the Requirement or its Tasks, one entry for each distinct reason."""
+    routed={route["issue"] for route in result.get("questionRoutes",[])}
+    found={}
+    for gap in result.get("gaps",[]):
+        if gap.get("conflict")=="contradiction" and gap.get("issue") not in routed:
+            found.setdefault(" ".join(str(gap.get("reason","")).split()),gap)
+    return list(found.values())
+
+
+def conflict_key(requirement,gap):
+    """One conflict stays one Question however many of its criteria the review cites: the Requirement and its reason."""
+    return hashlib.sha256(canonical([requirement," ".join(str(gap["reason"]).split())])).hexdigest()
+
+
+def conflict_question(requirement,issue,gap):
+    """The Question for one conflict: the review's own words, and the two ways it can go with an open answer."""
+    reason=" ".join(gap["reason"].split())
+    number=gap.get("criterion")
+    where=f"Criterion {number} of #{gap['issue']}" if number else f"The written criterion of #{gap['issue']}"
+    title=f"Requirement #{requirement}: "+(re.split(r"(?<=[.])\s",reason)[0] if len(reason)>110 else reason)
+    options=(f"A. {where} stands as written, and the other source it conflicts with is changed to match it.",
+             f"B. The other source wins, and {where[0].lower()+where[1:]} is amended to match it.",
+             "C. Other: answer in your own words.")
+    return dict(title=title[:200].rstrip(),
+                body=f"### Question\n{reason}\n\n### Why it matters\nThe review of Requirement #{requirement} found its written "
+                     f"criteria in conflict, and Task #{issue} cannot start until the owner rules.\n\n### Options\n"+"\n".join(options))
+
+
+def file_conflicts(cfg,store,binding,enabled,requirement,issue,verdict,*,raise_question=None):
+    """Queue one Question under the Requirement for each product conflict the review found that has none, for the Task
+    that waits on it. The Question writer files it; the Question's own Alert asks the owner. Returns the conflicts whose
+    Question the owner has not answered yet, each with its Question's number (None until the writer has filed it): the Task
+    waits on those, and an answered one is written into the criteria."""
+    if raise_question is None:
+        from .description_rewrite import raise_question
+    found={}
+    for gap in conflicts(verdict):
+        key=conflict_key(requirement,gap)
+        found[key]=(gap,raise_question(cfg,store,binding,enabled,issue,verdict.get("receipt"),dict(requirement=dict(number=requirement)),
+                                       conflict_question(requirement,issue,gap),conflict=key))
+    _,state=owned_state(cfg,store,binding,enabled)
+    unanswered=[]
+    for gap,identity in found.values():
+        row=state.get("productQuestions",{}).get(identity) or {}
+        published=state.get("questionPublications",{}).get(str(row.get("number"))) or {}
+        if not row.get("applied") and published.get("destination")!="Resolved":
+            unanswered.append((gap,row.get("number")))
+    return unanswered
+
+
 def blocking(result,issue,tasks):
     """The verdict as it holds this Task. A Task is held for what is wrong with itself, with the Requirement
     criteria it delivers, with a Question that governs them, and by a Requirement that has no usable criteria at

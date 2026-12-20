@@ -82,6 +82,31 @@ class TaskReviewHoldTests(unittest.TestCase):
             return dict(ready=True, taskCriteria={"7": digest})
         self.held("use-split-delivery-tasks", review=transfers)
 
+    def test_a_task_held_on_a_question_has_one_question_for_each_conflict_its_hold_cites(self):
+        conflict = dict(issue=2, criterion=2, reason="Criterion 2 requires timed sets, but the prototype has none.", conflict="contradiction", affected=[2])
+        again = dict(conflict, criterion=6)
+        plain = dict(issue=2, criterion=5, reason="No Task criterion owns criterion 5.")
+        verdict = dict(requirement=2, ready=False, next="correct-requirement", receipt="r1", gaps=[conflict, again, plain], findings=[],
+                       delivers={"7": [2, 5, 6]}, taskCriteria={"7": "x"})
+        asked = []
+
+        def raised(cfg, store, binding, enabled, requirement, issue, found):
+            asked.append((requirement, issue, found["gaps"]))
+            return [(gap, 456) for gap in found["gaps"]]
+        held = r"requires await-product-question .*timed sets, but the prototype has none\. \(Question #456\), #2 .*timed sets.*\(Question #456\)"
+        ready = Mock(return_value=dict(ready=True, size=dict(requirement=2), gaps=[]))
+        with self.assertRaisesRegex(LaunchHeld, held):
+            analyst.require_task_review(self.cfg, self.store, self.binding, 7, lambda: True, None, ready=ready,
+                                        review=Mock(return_value=dict(verdict)), correct=Mock(return_value="await-product-question"),
+                                        conflict=raised)
+        self.assertEqual(asked, [(2, 7, [conflict])])
+        # no Question is pending: the analyst corrects, and nobody is asked
+        with self.assertRaisesRegex(LaunchHeld, "requires await-requirement-review"):
+            analyst.require_task_review(self.cfg, self.store, self.binding, 7, lambda: True, None, ready=ready,
+                                        review=Mock(return_value=dict(verdict)), correct=Mock(return_value="await-requirement-review"),
+                                        conflict=raised)
+        self.assertEqual(len(asked), 1)
+
 
 class TransferTests(unittest.TestCase):
     def setUp(self):

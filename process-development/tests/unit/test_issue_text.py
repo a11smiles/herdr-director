@@ -65,3 +65,26 @@ class IssueTextTests(unittest.TestCase):
         with self.assertRaisesRegex(LaunchHeld, "issue #123 could not be read"):
             issue_text.require_readable(SLUG, 123, [], read=fake({}), sleep=lambda seconds: None)
         issue_text.require_readable(SLUG, 123, [], read=fake(table), sleep=lambda seconds: None)
+
+
+class PlanningTurnTests(unittest.TestCase):
+    PACKET = b'{"context":{"questions":[{"number":456,"body":"Option 2 of #789"}]},"requirement":{"number":123,"body":"see #321"}}'
+
+    def test_a_planning_turn_gets_its_issue_the_questions_under_it_with_comments_and_the_issues_the_packet_names(self):
+        table = {number: dict(title=f"T{number}", state="open", type="Question" if number == 456 else "Task", body=f"body {number}")
+                 for number in (123, 456, 789, 321)}
+        comments = {456: [dict(user="po", at="2026-12-01", body="Option 2")]}
+        folder = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: __import__("shutil").rmtree(folder, ignore_errors=True))
+        lines = issue_text.attach_planning(folder, SLUG, 123, self.PACKET, read=fake(table), comments=lambda repo, number: comments[number],
+                                           sleep=lambda seconds: None)
+        self.assertEqual(lines[:3], ["123.md: read", "456.md: read with its comments", "789.md: read"])
+        self.assertIn("Option 2", (folder / "issues/456.md").read_text().split("## Comments")[1])
+        self.assertNotIn("## Comments", (folder / "issues/789.md").read_text())
+        self.assertEqual(sorted(path.name for path in (folder / "issues").iterdir()), ["123.md", "321.md", "456.md", "789.md", "index.md"])
+
+    def test_the_planning_turns_and_the_comment_read_failure_are_named(self):
+        self.assertEqual(issue_text.PLANNING, {"requirement-review", "prior-work-review", "iteration-conflict-review"})
+        self.assertIn("refinement", issue_text.STAGES)
+        self.assertIn("could not read", issue_text.render_comments(None))
+        self.assertIn("None.", issue_text.render_comments([]))
