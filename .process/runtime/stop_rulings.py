@@ -116,6 +116,7 @@ def entry_prefix(own):
 
 
 START_REFUSED="the project's start of the approved plan has been refused"
+START_UNMADE="the project's start of the approved plan has not been made"
 
 
 def refused_step(own):
@@ -125,7 +126,7 @@ def refused_step(own):
     if own.get("refused"):
         return own["refused"]
     said=str(own.get("stopped") or own.get("reason") or "")
-    if said.startswith(START_REFUSED):
+    if said.startswith((START_REFUSED,START_UNMADE)):
         return "start"
     # A stop of an earlier release that lost the record: the words of task_publication._stop_start name the step.
     step=re.match(r"(publish-task-pr|verify-task-completion) has been refused for \d+ minutes",said)

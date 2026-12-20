@@ -386,6 +386,21 @@ class AdvanceTests(unittest.TestCase):
                 job.advance(start=start, materialize=Mock())
         self.assertEqual(self.store.state["tasks"]["7"]["started"]["branch"], "issue-7")
 
+    def test_a_start_behind_files_another_task_edits_waits_by_name_and_is_never_stopped(self):
+        import contextlib
+        import io
+        from kit.runtime.admission import FilesHeld
+        self.task(stage="development", launchAdmission=dict(requiresStart=True), approvedPlan="p")
+        refuse = Mock(side_effect=FilesHeld("write scope overlaps task #456", {"a"}))
+        job, heard, clock = self.job(check_start=Mock()), io.StringIO(), [1000]
+        with patch.object(tp.time, "time", side_effect=lambda: clock[0]), contextlib.redirect_stderr(heard):
+            for clock[0] in (1000, 1000 + tp.START_BOUND, 1000 + 5 * tp.START_BOUND):
+                job.advance(start=refuse, materialize=Mock())
+        task = self.store.state["tasks"]["7"]
+        self.assertEqual((refuse.call_count, task["stage"], task["publicationError"]["since"]), (3, "development", 1000))
+        self.assertIn("write scope overlaps task #456", heard.getvalue())
+        self.assertNotIn("stopped for a Governor ruling", heard.getvalue())
+
     def test_completion_checks_advance_complete_and_security(self):
         self.task(stage="verify-task-completion", prReceipt="r")
         security = Mock(return_value=dict(securityReview=True))
