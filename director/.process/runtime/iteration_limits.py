@@ -138,3 +138,10 @@ def for_project(binding, environ=None, home=None):
             raw = {}
     kit = kit_defaults()
     return resolve(raw, machine_limits(binding["slug"], environ, home), {key: effective.get(key, kit[key]) for key in KEYS})
+
+
+def furthest(titles, rank):
+    """The latest of the iteration titles by rank(title), None among them ignored; None when there is none. This is
+    the Feature step of new-issue (a Feature's iteration is its furthest Requirement's) in one place: new_issue.py
+    and the rebalance both decide it here."""
+    return max((title for title in titles if title is not None), key=rank, default=None)
