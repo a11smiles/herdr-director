@@ -8,6 +8,7 @@ environment cannot verify, or a product Question. Rulings are bounded too: after
 team and a process defect is logged."""
 import hashlib
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -29,6 +30,14 @@ GRANT_TURNS,DISMISS,UNVERIFIABLE,PRODUCT="grant-turns","dismiss-finding","dismis
 OPTIONS=[GRANT_TURNS,DISMISS,UNVERIFIABLE,PRODUCT]
 DISMISSALS=(DISMISS,UNVERIFIABLE)
 SOURCE="governor-ruling/"
+# A step the Governor names by a code ("route OP-TRACKER to the analyst"). No role performs a step by such a name, so a
+# ruling that rests on one cannot be carried out: it is a gap in the process, never a task for the owner.
+STEP=re.compile(r"\bOP-[A-Z0-9][A-Z0-9-]*\b")
+
+
+def unperformable(text):
+    """The step names in this ruling statement that no role can perform, in order."""
+    return list(dict.fromkeys(STEP.findall(str(text or ""))))
 DIFF_LIMIT=60000
 QUESTION=("Development and the %s review used their turns without converging. Choose one option for the open finding. "
           +GRANT_TURNS+": a named written criterion requires what the finding asks and the head does not meet it yet; "
@@ -42,7 +51,8 @@ QUESTION=("Development and the %s review used their turns without converging. Ch
           +PRODUCT+": the written criterion is genuinely ambiguous about whether the product must do this; closure is "
           "the question for the product owner, then ' Options: ' and the options you see for the answer in your own "
           "words, parted by ' | '. Quote decidingEvidence from one sentence of a finding or criterion "
-          "that has no quotation mark or line break in it.")
+          "that has no quotation mark or line break in it. Name no step by a code such as OP-TRACKER: no role performs one, and a ruling "
+          "that rests on one is held as a gap in the process.")
 
 
 def ruling_target(cfg):
@@ -124,7 +134,7 @@ def ruling_stop(state,issue,task,last,now):
         return None
     rows=stage_rulings(task,review["stage"])
     spent=(task.get("spentStage") or {}).get("stage") or review["stage"]
-    defect=len([row for row in rows if row.get("choice")])>=RULINGS or len(rows)>=CASES
+    defect=len([row for row in rows if row.get("choice")])>=RULINGS or len(rows)>=CASES or any(row.get("unperformable") for row in rows)
     receipt=hashlib.sha256(canonical([state["project"],issue,"governor-ruling",review["id"],len(rows)])).hexdigest()
     reason=(f"development and the {review['stage']} review did not converge after {len(rows)} Governor cases" if defect
             else f"development answered the {review['stage']} finding twice without changing the head, and the Governor rules on it"
@@ -536,7 +546,11 @@ def apply_ruling(cfg,store,epoch,issue,packet,result,now,*,load=None,parent=None
         if choice==PRODUCT and parent is None:
             choice=None
             result=dict(reason="the Task's parent could not be read to file the product Question")
-        if choice:
+        if choice and (steps:=unperformable(result.get("closure"))):
+            choice=None
+            row.update(reason="the ruling rests on "+", ".join(steps)+", a step no role performs: a gap in the process, held for "
+                       "its repair",unperformable=steps,statement=" ".join(result["closure"].split()))
+        elif choice:
             row.update(choice=choice,criterion=result["criterion"],statement=" ".join(result["closure"].split()))
         else:
             row["reason"]=result.get("reason") or "the Governor returned no ruling"

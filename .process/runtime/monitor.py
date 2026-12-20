@@ -470,6 +470,8 @@ class DeliveryWatch:
             from .owner_closed import sweep as owner_closed
             self.step("Owner closed",lambda:owner_closed(self.director))
             self.step("Task recovery",lambda:reconcile_task_actions(self.director))
+            from .tracker_mirror import sweep as tracker_criteria
+            self.step("Tracker criteria",lambda:tracker_criteria(self.director))
             if self.session_timers() and state.get("repairQueue"):
                 from .review_repair import route_existing
                 self.step("Existing PR routing",lambda:route_existing(self.director))
