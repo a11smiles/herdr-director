@@ -147,8 +147,16 @@ def task_place(state,issue,*,cap=None,seated=None):
         stage=task.get("stage")
         own=task.get("ownerDecision") or {}
         if stage=="owner-decision" or (own and parked(task)):
-            if own.get("governor") or own.get("process"):
+            from .stop_kinds import process_fault
+            if own.get("governor") or own.get("process") or process_fault(own):
                 return "parked","waits for the process, not the owner: "+str(own.get("reason"))+held_note(own),None
+            from .owner_stop import alert_live
+            if not (own.get("waitsOn") or own.get("waitsOnTasks") or own.get("waitsOnFiling") or own.get("held") or own.get("verify")
+                    or (own.get("ask") and (own.get("question") or alert_live(state,own)) and not own.get("alertGap"))):
+                # Only an Alert that exists or is queued puts a Task on its owner; a decision still being made or
+                # recorded (a scope decision, a Governor stop, an Alert not yet raised) is the process's.
+                why=own.get("reason") or ("its Alert is being raised" if own.get("ask") else "its next step is being decided and recorded")
+                return "parked","waits for the process, not the owner: "+str(why),None
             return "parked","waits for the owner: "+str(own.get("reason") or own.get("question") or "an owner decision"),None
         if released and issue in waiting:
             return "queued","released and waits for a free team slot"+place_note(task),waiting.index(issue)+1
@@ -173,7 +181,8 @@ def task_place(state,issue,*,cap=None,seated=None):
     if entry:
         own=entry.get("ownerDecision") or {}
         if parked(entry):
-            if own.get("governor"):
+            from .stop_kinds import process_fault
+            if own.get("governor") or process_fault(own):
                 return "parked","waits for the process, not the owner: "+str(own.get("reason"))+held_note(own),None
             return "parked","waits for the owner: "+str(own.get("reason") or "an owner decision"),None
         if released and issue in waiting:

@@ -19,6 +19,7 @@ from .dispatch import BudgetExhausted,Refused,check_epoch
 from .journal import Conflict
 from .plans import save_bytes
 from .seat_yield import fault
+from .stop_kinds import asks_owner_of,process_fault
 
 STOP="stop"
 RESUME_TURNS,DISMISS,PRODUCT,HOLD="resume-with-turns","dismiss-as-debt","ask-product-question","hold-for-process-repair"
@@ -176,11 +177,34 @@ def spent_stage(own):
     return (found[1] or found[2]) if found else None
 
 
+def fault_hold(state,issue,kept,receipt,asked,stopped,now):
+    """The stop of a fault of the process: held for its repair, with no Governor case, no Alert and no owner park. It is
+    examined again when the kit release or the Task's state changes (reexamine)."""
+    found=dict(kept,receipt=receipt,asked=asked,stopped=stopped,at=now,ask=False,governor=STOP,defect=True,
+               reason=f"{stopped}, and the process holds it for its own repair: the Governor cannot repair it and the owner is not asked")
+    # The hold is judged on the Task as it stands once parked: its writer sets the stage to owner-decision after this.
+    from .seat_yield import record_of
+    record=record_of(state,issue)
+    had="stage" in record
+    before=record.get("stage")
+    record["stage"]="owner-decision"
+    try:
+        return held(found,state,issue)
+    finally:
+        record["stage"]=before
+        if not had:
+            record.pop("stage")
+
+
 def owner_end(state,issue,task,kept,receipt,asked,stopped,now):
     """The park of a stop the Governor has no turn left to rule on: its owner is asked, once, with the counts. The
     stage's turns and the Governor's are both spent, counted without the turns lost to a fault of the process, so
     nobody in the process can move it and nothing is a defect: more turns, or none, is the owner's to give."""
     from .dispatch import refunded_turns,turns_used
+    if process_fault(stopped=stopped,refused=kept.get("refused")):
+        # The one place a stop asks its owner: a fault of the process never does, whatever the Governor has left. It is held
+        # for the process's repair, as a stop the Governor held is.
+        return fault_hold(state,issue,kept,receipt,asked,stopped,now)
     counts=[]
     for stage in ("refinement","plan","development","conformance","qa","completion","governor"):
         used=turns_used(state,f"{issue}/{stage}")
@@ -258,6 +282,14 @@ def reexamine(state,issue,record,now,*,entry=False,declares=None):
         record.pop("slotResumed",None)
         record.update(slotWait=now,publicationError=None)
         return what+": its refused "+("project start" if step=="start" else step)+" is run again, and no Governor turn is spent on it"
+    if not entry and process_fault(stopped=own.get("stopped") or own["reason"]):
+        # A fault of the process that no rule above re-runs by name: the Task goes on from where it stood, so the step it
+        # could not take is taken again under the release as it reads now; a stop that stands again is a new one.
+        from .owner_stop import resume
+        resume(state,issue,record,grant=0)
+        record.pop("slotResumed",None)
+        record.update(slotWait=now)
+        return what+": the step the process could not take is taken again, and no Governor turn is spent on it"
     base=own.get("asked") or (f"{own['pr']}-{own['head']}" if entry else own["receipt"])
     again=dict({key:value for key,value in own.items() if key not in ("defect","examined","reason")},
                asked=hashlib.sha256(canonical([base,seen["kit"],seen["mark"]])).hexdigest(),reason=own.get("stopped") or own["reason"])
@@ -351,6 +383,14 @@ def asks_owner(own):
     return bool(own) and not any(own.get(key) for key in ("governor","held","waitsOn","waitsOnTasks","waitsOnFiling","gate"))
 
 
+def fault_asked(own):
+    """Whether this park asks its owner although its cause is a fault of the process: one an earlier release wrote. It is
+    held for the process's repair and its Alert is withdrawn (owner_stop.restore_fault_hold)."""
+    return bool(own and own.get("ask") and not own.get("governor") and not own.get("held") and not own.get("waitsOn")
+                and not own.get("waitsOnTasks") and not own.get("waitsOnFiling") and not own.get("gate")
+                and process_fault(own,defect=False))
+
+
 def task_stop(state,issue,task,own,now):
     """The stop of a registered Task that the Governor decides, from the stop that would have asked its owner."""
     asked=own.get("asked") or own["receipt"]
@@ -362,6 +402,9 @@ def task_stop(state,issue,task,own,now):
     if "scopeHandoff" in own:
         # The scope a refused developer handoff asked for stays with its stop until it is decided.
         kept["scope"]=list(own.get("scope") or [])
+    if process_fault(own,stopped=own.get("stopped") or own["reason"]):
+        # A fault of the process spends no Governor turn: the Governor cannot repair the kit.
+        return fault_hold(state,issue,kept,receipt,asked,own.get("stopped") or own["reason"],now)
     ruled=unmoved(state,issue,task,f"stop/task/{asked}/") or closed_case(task,f"stop/task/{asked}/")
     if ruled and not ruled.get("choice") and ruled.get("reason")==NO_TURNS:
         return owner_end(state,issue,task,kept,receipt,asked,own.get("stopped") or own["reason"],now)
@@ -429,6 +472,9 @@ def entry_stop(state,issue,entry,own,now):
     """The same for an existing pull request. A new `at` makes an Alert that asked about the park stale."""
     kept={key:own[key] for key in ("pr","head","stage","rejection","asked") if key in own}
     stopped=own.get("stopped") or own["reason"]
+    if process_fault(own,stopped=stopped):
+        end=fault_hold(state,issue,kept,None,own.get("asked"),stopped,now)
+        return {key:value for key,value in end.items() if key not in ("receipt","ask") and value is not None}
     ruled=unmoved(state,issue,entry,entry_prefix(own)) or closed_case(entry,entry_prefix(own))
     if ruled and not ruled.get("choice") and ruled.get("reason")==NO_TURNS:
         # Nobody in the process can move it: its owner is asked once (owner_park), as for a registered Task.

@@ -157,8 +157,9 @@ class IssueTeamTests(unittest.TestCase):
             self.state["tasks"]={"413":{"stage":"development","approvedPlan":"abc","launchAdmission":{"requiresStart":True}}}
             self.assertEqual(team_status(self.channel,self.state,413)["nextAction"]["next"],"await-task-start")
             self.state["tasks"]["413"]["started"]={"plan":"abc"}
-            self.assertEqual(team_status(self.channel,self.state,413)["nextAction"],
-                             dict(next="dispatch-role",issue=413,role="developer",approvedPlan="abc"))
+            with patch("kit.runtime.director_channel.dispatch_refusal",return_value=None):
+                self.assertEqual(team_status(self.channel,self.state,413)["nextAction"],
+                                 dict(next="dispatch-role",issue=413,role="developer",approvedPlan="abc"))
             for _ in range(2):
                 wake_architect(self.channel,Path(tmp),self.state,lead)
             self.assertEqual(send.call_count,2)

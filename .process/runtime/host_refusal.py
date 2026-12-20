@@ -204,6 +204,66 @@ def sweep(cfg,store,binding,*,rerun,reopen,member,queue=None,read=None,clock=tim
     say(f"Task #{key}: PR #{published['pr']} is probed with its check run again to see whether GitHub starts jobs")
 
 
+def refused_packet(storage,slug,digest,*,read=None,load=read_plan):
+    """Whether this gate-finding packet is failed checks the host never started: every check of it is such a job and it
+    has no review comment."""
+    try:
+        found=json.loads(load(storage,digest))
+    except (OSError,ValueError,TypeError,Refused):
+        return False
+    checks=found.get("checks") or []
+    if found.get("gate")!="checks" or found.get("threads") or not checks or any(row.get("excerpt") or row.get("failing") for row in checks):
+        return False
+    for row in checks:
+        job=str(row.get("url") or "").rsplit("/job/",1)
+        if len(job)!=2 or not job[1].isdigit() or not refusal(slug,int(job[1]),read=read):
+            return False
+    return True
+
+
+def refused_rounds(state,key,task,storage,slug,*,read=None,load=read_plan):
+    """The turns of every round this Task spent on a gate finding whose checks the host never started, in all stages: the
+    development turn that was sent for them and each review and completion turn on the head it delivered. Their
+    Governor rulings follow (dispatch.process_fault_turns). Turns already noted are not named again."""
+    noted=set(task.get("processFaultTurns") or [])
+    found=[]
+    for name in state.get("stages",{}).get(f"{key}/development",[]):
+        row=state["actions"][name]
+        cause=str(row.get("cause") or "")
+        if not cause.startswith("correction/") or not refused_packet(storage,slug,cause.split("/",1)[1],read=read,load=load):
+            continue
+        found.append(name)
+        for stage in ("conformance","qa","completion"):
+            found+=[turn for turn in state.get("stages",{}).get(f"{key}/{stage}",[])
+                    if row.get("head") and state["actions"][turn].get("inputHead")==row["head"]]
+    return [name for name in dict.fromkeys(found) if name not in noted]
+
+
+def credit_rounds(cfg,store,binding,storage,*,read=None,out=None):
+    """Count, as turns lost to a fault of the process, every round opened by failed checks the host never started. Stage
+    limits and the Governor's budget are then counted after the credit, and a park that only existed because of the
+    uncounted turns is undone (owner_stop.credited_stage)."""
+    say=out or (lambda text:print(text,file=sys.stderr,flush=True))
+    _,state=store.read()
+    if not state or (state.get("owner") or {}).get("machine")!=cfg["machine"]:
+        return
+    for key,task in sorted(state.get("tasks",{}).items()):
+        if key in state.get("landedTasks",{}):
+            continue
+        found=refused_rounds(state,key,task,storage,binding["slug"],read=read)
+        if not found:
+            continue
+        def note(live,key=key,found=found):
+            current=live["tasks"][key]
+            new=[name for name in found if name not in (current.get("processFaultTurns") or [])]
+            if not new:
+                return False
+            current["processFaultTurns"]=[*(current.get("processFaultTurns") or []),*new]
+        if _update(cfg,store,note):
+            say(f"Task #{key}: {len(found)} turns of rounds opened by hosted checks GitHub never started are credited as the "
+                "process's own fault")
+
+
 def stranded(state,key,task,storage,slug,*,read=None,load=read_plan):
     """The digest of a correction or delivery-gate decision this Task was sent for failed checks the host never started,
     else None: every check of the packet is such a job and the packet has no review comment."""

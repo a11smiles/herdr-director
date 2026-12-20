@@ -1342,6 +1342,7 @@ class StepThatIsOneDispatchWithItsRoleKnown(unittest.TestCase):
         idle = dict(state="live", address=lead["terminal"], status=dict(state="idle"), status_ms=9_000_000)
         with unittest.mock.patch.object(issue_team, "member_request", side_effect=lambda c, a, s, l, packet: asked.append(packet) or dict(id="turn" + "0" * 60)), \
                 unittest.mock.patch.object(issue_team, "worker_launch_parent", return_value=None), \
+                unittest.mock.patch("kit.runtime.director_channel.dispatch_refusal", return_value=None), \
                 unittest.mock.patch("builtins.print", side_effect=lambda *a, **k: said.append(a[0])):
             step = issue_team.owed_step(channel, state, lead)
             done = issue_team.send_owed_dispatch(channel, area, state, lead, clock=lambda: 10_000, observe=lambda *a: idle)

@@ -305,7 +305,8 @@ def park_exhausted(cfg,store,binding,snapshot,enabled,*,post=post_notice,head=li
                                   f"({turns_used(snapshot,key+'/'+own['stage'])} used); a launch that never started is not a turn",
                                   file=sys.stderr,flush=True)
                     continue
-                if asks_owner(own) and not own.get("governorSpent"):
+                from .stop_kinds import process_fault
+                if (asks_owner(own) and not own.get("governorSpent")) or (own.get("governorSpent") and process_fault(own)):
                     # Parked by a release that asked the owner to resume it: the question is withdrawn and the
                     # Governor decides how it goes on.
                     def withdraw(state,live):
@@ -322,7 +323,7 @@ def park_exhausted(cfg,store,binding,snapshot,enabled,*,post=post_notice,head=li
                     post(binding,issue,notice(entry,own,snapshot["actions"].get(own.get("rejection"))))
                     changed|=_write(store,snapshot,enabled,key,entry,lambda state,live:live["ownerDecision"].update(noticed=True))
                 else:
-                    if not own.get("alert") and not own.get("governor"):
+                    if not own.get("alert") and not own.get("governor") and not process_fault(own):
                         # A park is never only a comment on the issue: its owner is asked once in Herdr as well.
                         question=ask(cfg,store,snapshot,issue,own)
                         if question:

@@ -66,6 +66,8 @@
   "runtime/comment_rounds.py",
   "runtime/convergence.py",
   "runtime/stop_rulings.py",
+  "runtime/stop_kinds.py",
+  "runtime/question_duplicates.py",
   "policy/events.json",
   "policy/project.schema.json",
   "policy/journal.schema.json",

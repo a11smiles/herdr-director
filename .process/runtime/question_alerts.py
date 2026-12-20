@@ -18,6 +18,7 @@ from .authority import canonical
 from .dispatch import Refused
 from .owner_stop import OwnerStops
 from .plans import read_plan
+from .question_duplicates import duplicate_of
 from .seat_yield import fault
 from .tracker import query,status_queue
 
@@ -115,7 +116,7 @@ def ask_for(cfg,store,state,numbers,*,read=None,queue=None,binding=None):
         if number not in asked:
             continue
         found=reading(binding,number,read)
-        if found and not answered(found[1]):
+        if found and not answered(found[1]) and not duplicate_of(cfg,state,number,found[0],asked):
             keys.append(raise_alert(cfg,store,state,binding,number,found[0],found[1]))
     return keys[0] if keys else None
 
@@ -231,11 +232,15 @@ class QuestionAlerts(OwnerStops):
 def sweep_once(cfg,store,state,binding,enabled,*,read=query,queue=status_queue,write=None):
     """Raise each Asked Question's Alert, record answers, withdraw what is over. Returns the Alerts now wanted by key."""
     wanted,unread={},set()
+    asked={item["issue"] for item in queue(binding,"Asked",read=read)["items"]}
     for item in queue(binding,"Asked",read=read)["items"]:
         number=item["issue"]
         try:
             found=reading(binding,number,read)
             if not found or answered(found[1]):
+                continue
+            if duplicate_of(cfg,state,number,found[0],asked):
+                # The same conflict as an older open Question: that one is asked of the owner, this one never is.
                 continue
             wanted[raise_alert(cfg,store,state,binding,number,found[0],found[1])]=action_of(number,found[1])
         except (OSError,KeyError,TypeError,ValueError,RuntimeError,Refused,subprocess.SubprocessError) as error:

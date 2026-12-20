@@ -123,6 +123,11 @@ def raise_question(cfg,store,binding,enabled,issue,receipt,packet,question,*,con
         if identity in pending:
             return identity
         same=next((key for key,row in sorted(pending.items()) if conflict and row.get("conflict")==conflict),None)
+        if not same:
+            # The review words a conflict it has already put to the owner differently: one that cites an open Question, or
+            # names the same criterion of the same Requirement as one, is that Question (question_duplicates).
+            from .question_duplicates import matching
+            same=matching(cfg,state,packet["requirement"]["number"],question["title"],question["body"])
         if same:
             # The review words the same conflict again: it is the Question already queued, answered or not.
             return same

@@ -590,6 +590,7 @@ class TaskPublication:
             self._reopen_marked(turn,binding["slug"],turn.task["publication"]["pr"])
         try:
             host_refusal.return_stranded(self.cfg,self.store,binding,storage)
+            host_refusal.credit_rounds(self.cfg,self.store,binding,storage)
             host_refusal.sweep(self.cfg,self.store,binding,rerun=rerun,reopen=reopen,
                                member=lambda live,task:self._on_train(live,task))
         except (Refused,OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError,Conflict) as error:

@@ -92,16 +92,16 @@ class ReferralTests(unittest.TestCase):
         self.assertEqual(self.task["rechecks"], dict(conformance=action["id"], qa=action["id"]))
         self.assertEqual(self.state["reviewAssignments"], {})
         with self.subTest("the lead is routed to that review, never back to development"):
-            self.task["scope_evidence"] = "s"
+            self.task.update(scope_evidence="s", historyBaseline=dict(remaining=dict(conformance=5, qa=5)))
             carried = carried_review(self.state, 31, self.task)
             self.assertEqual((carried["stage"], carried["head"], carried["receipt"]), ("conformance", HEAD, action["id"]))
             self.assertIsNone(correction_for_head(self.state, 31, self.task))
-            channel = Mock(cfg=dict(targets=dict(conformance=dict(role="reviewer"))))
+            channel = Mock(cfg=dict(targets=dict(conformance=dict(role="reviewer"))), broker=None)
             status = lead_view(channel, self.state)
             self.assertEqual((status["stage"], status["role"], status["nextAction"]["next"], status["nextAction"]["head"]),
                              ("conformance", "reviewer", "dispatch-review-of-delivered-head", HEAD))
             self.assertIn("do not dispatch development", status["nextAction"]["reason"])
-            del self.task["scope_evidence"]
+            del self.task["scope_evidence"], self.task["historyBaseline"]
         with self.subTest("the same head is reviewed once more and the reviewer is told which check was not shown"):
             again = review_again(self.state, "c1")
             self.assertEqual(again["unverifiedChecks"][0]["check"], "android-mapping-upload")
@@ -119,11 +119,11 @@ class ReferralTests(unittest.TestCase):
             with self.assertRaises(Refused):
                 review_again(self.state, "c2")
         with self.subTest("a disputed finding awaiting the Governor's ruling owes the lead no dispatch"):
-            self.task.update(scope_evidence="s", disputeCase=dict(state="pending", receipt=again["id"], first="r0", head=HEAD,
+            self.task.update(scope_evidence="s", historyBaseline=dict(remaining=dict(conformance=5, qa=5)), disputeCase=dict(state="pending", receipt=again["id"], first="r0", head=HEAD,
                                                                   development=self.task["artifact"], stage="conformance"))
-            status = lead_view(Mock(cfg=dict(targets=dict(conformance=dict(role="reviewer")))), self.state)
+            status = lead_view(Mock(cfg=dict(targets=dict(conformance=dict(role="reviewer"))), broker=None), self.state)
             self.assertEqual(status["nextAction"]["next"], "await-dispute-ruling")
-            del self.task["scope_evidence"], self.task["disputeCase"]
+            del self.task["scope_evidence"], self.task["historyBaseline"], self.task["disputeCase"]
         with self.subTest("a later head is reviewed with the check still named"):
             self.state["actions"][self.task["artifact"]]["head"] = "f" * 40
             self.assertEqual(review_again(self.state, "c3")["unverifiedChecks"][0]["check"], "android-mapping-upload")

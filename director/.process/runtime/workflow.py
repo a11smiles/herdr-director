@@ -443,6 +443,18 @@ def held_stage(state,issue,task):
     return moved["stage"]
 
 
+def closed_development(state,issue,task):
+    """Whether this Task stands at a development stage that is closed: its last turn was approved, its head is the one
+    published, and no correction or gate finding is bound to reopen it. The stage has nothing to give; what the published
+    head owes is the completion check, which measures its gates again (and binds a finding if one stands)."""
+    published=task.get("publication") or {}
+    artifact=state["actions"].get(task.get("artifact")) or {}
+    if (task.get("stage")!="development" or task.get("active") or task.get("correction") or task.get("gateCorrection")
+            or not published.get("head") or published.get("merged") or published["head"]!=artifact.get("head")):
+        return False
+    return stage_refusal(state,issue,"development")=="stage is closed"
+
+
 def stage_refusal(state,issue,stage):
     """Why the stage's own rules refuse a dispatch of this Task's stage now, or None: its authorization, run on a
     scratch copy, and the rule that closes a head its stage already judged.

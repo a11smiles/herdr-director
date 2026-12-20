@@ -450,14 +450,30 @@ def team_status(channel,state,issue):
         next_action=finding_step(channel.cfg,task,issue,role)
     if not next_action and stage=="development" and not task.get("active") and (task.get("launchAdmission") or {}).get("requiresStart"):
         next_action=development_handoff(task,issue,role)
+    named=dispatch_named(next_action,stage)
+    # Every dispatch the lead would be told to send is first put to the admission that will judge it: a step the process
+    # would refuse is not named, whatever rule named it; the Task waits and the wait says what is owed.
+    wait=admission_wait(channel,state,issue,named or stage,role) if (not next_action or named) else None
+    if wait and named:
+        next_action=None
     return dict(issue=issue,stage=stage,role=role,
-                nextAction=next_action,wait=admission_wait(channel,state,issue,stage,role) if not next_action else None,
+                nextAction=next_action,wait=wait,
                 selfStage=local,assignment=own,reviewVerdict=(state["actions"].get(
                     state.get("issueTeams",{}).get(str(issue)),{})).get("reviewVerdict"),
                 pr=publication.get("pr"),head=publication.get("head") or artifact.get("head"),
                 criteria=task.get("criteria") or granted_criteria(channel.cfg,state,issue,rows),
                 actions=[{k:a[k] for k in ("id","stage","status","disposition","terminal","inputHead","head","finding")
                           if k in a} for a in rows])
+
+
+DISPATCHING=("dispatch-role","dispatch-review-of-delivered-head")
+
+
+def dispatch_named(step,stage):
+    """The stage a named step has its lead dispatch, or None when the step dispatches nothing."""
+    if not step or step.get("next") not in DISPATCHING:
+        return None
+    return step.get("stage") or stage
 
 
 def admission_wait(channel,state,issue,stage,role):

@@ -217,6 +217,83 @@ def restore_faulted(state,issue,task,last):
     moved_on(state,issue,task)
 
 
+ALERT_GAP=120
+LIVE_ALERT=("pending","reserved","open")
+
+
+def alert_live(state,own):
+    """Whether the Alert of this park is queued or open: one that is answered, withdrawn or never made is not."""
+    action="owner-stop/"+str(own.get("receipt"))
+    return any(rec.get("action")==action and rec.get("state") in LIVE_ALERT and not rec.get("withdrawn")
+               for rec in state.get("questions",{}).values())
+
+
+def alert_owed(task):
+    """Whether this Task's own record has it wait on its owner through an Alert of its own."""
+    from .stop_kinds import asks_owner_of
+    own=task.get("ownerDecision") or {}
+    return bool(task.get("stage")=="owner-decision" and not task.get("active") and asks_owner_of(own)
+                and not own.get("waitsOn") and not own.get("verify"))
+
+
+def requeue_alert(state,issue,task,now):
+    """Name the park anew so that its Alert is a new one: the earlier key was answered, closed or never launched."""
+    own=task["ownerDecision"]
+    rounds=own.get("alertFaults",0)+1
+    own.update(alertFaults=rounds,receipt=hashlib.sha256(canonical([own["receipt"],"alert-fault",rounds])).hexdigest())
+    for name in ("question","alertGap"):
+        own.pop(name,None)
+
+
+def check_alerts(store,snapshot,enabled,clock):
+    """Every Task the record says waits on its owner has an Alert within ALERT_GAP seconds, or it is raised again under a
+    fresh key and the fault is logged: a panel that says "waiting on you" with nothing to answer is the process's fault."""
+    changed=False
+    for key,task in snapshot.get("tasks",{}).items():
+        if key in snapshot.get("landedTasks",{}) or not alert_owed(task):
+            continue
+        own=task["ownerDecision"]
+        now=int(clock())
+        if alert_live(snapshot,own):
+            if own.get("alertGap"):
+                changed|=_write(store,snapshot,enabled,key,task,lambda state,live:live["ownerDecision"].pop("alertGap",None))
+        elif not own.get("alertGap"):
+            changed|=_write(store,snapshot,enabled,key,task,lambda state,live:live["ownerDecision"].update(alertGap=now))
+        elif now-own["alertGap"]>=ALERT_GAP:
+            print(f"Alert fault: Task #{key} waits on its owner and has had no live Alert for {now-own['alertGap']} seconds; "
+                  "it is raised again under a fresh key",file=sys.stderr,flush=True)
+            changed|=_write(store,snapshot,enabled,key,task,lambda state,live:requeue_alert(state,int(key),live,now))
+    return changed
+
+
+def restore_fault_hold(state,issue,task,now):
+    """A park an earlier release made for its owner on a fault of the process is held for the process's repair instead: no
+    Governor turn, no Alert (this stop has a new receipt, so the Alert asked about the old one goes stale and is withdrawn)."""
+    from .stop_rulings import task_stop
+    own=task["ownerDecision"]
+    state.get("reviewAssignments",{}).pop(own.get("receipt"),None)
+    held={key:value for key,value in task_stop(state,issue,task,own,now).items() if key not in ("noticed","question")}
+    held["receipt"]=hashlib.sha256(canonical([own["receipt"],"process-fault-held"])).hexdigest()
+    task["ownerDecision"]=held
+
+
+def credited_stage(state,issue,task):
+    """Whether this park asks the owner because a stage had no turn left, although counted without the turns the process
+    lost (host-refused rounds, process-defect rounds) the stage has one: the park is undone."""
+    from .stop_rulings import spent_stage
+    own=task.get("ownerDecision") or {}
+    stage=spent_stage(own)
+    return bool(stage and own.get("ask") and own.get("governorSpent") and not own.get("held") and not task.get("active")
+                and not exhausted_stages(state,task,issue,[stage]))
+
+
+def restore_credited_stage(state,issue,task,now):
+    """Undo that park: the Task goes on from where it stood, its Alert is withdrawn, no turn is granted."""
+    resume(state,issue,task,grant=0)
+    task.pop("slotResumed",None)
+    task.update(slotWait=now)
+
+
 def governor_credited(state,issue,task):
     """Whether this park asks the owner because the Governor's turns were spent, although counted without the turns
     the process lost the Governor has one left: the ruling is the Governor's, not the owner's."""
@@ -527,7 +604,9 @@ class OwnerStops:
 def advance(cfg,store,binding,snapshot,enabled,*,post=post_notice,ask=question,clock=time.time):
     """Move every Task at owner-decision one step: forward or park it, post its notice, then queue its Alert."""
     from .convergence import owed_ruling,reroute,stop_unchanged,unchanged_loop
-    from .stop_rulings import gate_ruling_owed as owed_gate,replace_lead,replaceable,owe_gate_ruling as owe_gate,park_review_loop,review_loop,review_words
+    from .stop_kinds import asks_owner_of
+    from .workflow import closed_development
+    from .stop_rulings import fault_asked,gate_ruling_owed as owed_gate,replace_lead,replaceable,owe_gate_ruling as owe_gate,park_review_loop,review_loop,review_words
     changed=False
     try:
         if credit_unsupplied(cfg,store,snapshot,enabled):
@@ -535,12 +614,24 @@ def advance(cfg,store,binding,snapshot,enabled,*,post=post_notice,ask=question,c
             changed=True
     except (OSError,KeyError,TypeError,ValueError,RuntimeError,subprocess.SubprocessError) as error:
         print(f"Process-fault credit pending: {fault(error)}: {error}",file=sys.stderr,flush=True)
+    try:
+        if check_alerts(store,snapshot,enabled,clock):
+            snapshot=store.read()[1]
+            changed=True
+    except (OSError,KeyError,TypeError,ValueError,RuntimeError,subprocess.SubprocessError) as error:
+        print(f"Alert check pending: {fault(error)}: {error}",file=sys.stderr,flush=True)
     for key,task in snapshot.get("tasks",{}).items():
         issue=int(key)
         try:
             if task.get("stage")!="owner-decision":
                 if task.get("ownerDecision"):
                     changed|=_write(store,snapshot,enabled,key,task,lambda state,live:moved_on(state,issue,live))
+                elif key not in snapshot.get("landedTasks",{}) and closed_development(snapshot,issue,task):
+                    # Standing at a development stage the process refuses to dispatch (it is closed): the published head
+                    # owes its completion check, not a development turn nobody can give.
+                    changed|=_write(store,snapshot,enabled,key,task,
+                                    lambda state,live:live.update(stage="verify-task-completion",active=None)
+                                    if closed_development(state,issue,live) else None)
                 elif key not in snapshot.get("landedTasks",{}) and closed_rejection(snapshot,task):
                     # Resumed before this rule: the correction its lead is told to dispatch is admitted from now on.
                     changed|=_write(store,snapshot,enabled,key,task,lambda state,live:reopen_rejection(state,live))
@@ -573,6 +664,11 @@ def advance(cfg,store,binding,snapshot,enabled,*,post=post_notice,ask=question,c
                 # is withdrawn, and the review runs again with the text attached.
                 changed|=_write(store,snapshot,enabled,key,task,
                                 lambda state,live:restore_faulted(state,issue,live,state["actions"][faulted["id"]]))
+            elif own and fault_asked(own):
+                # An earlier release asked the owner about a fault of the process: held for repair, Alert withdrawn.
+                changed|=_write(store,snapshot,enabled,key,task,lambda state,live:restore_fault_hold(state,issue,live,int(clock())))
+            elif own and credited_stage(snapshot,issue,task):
+                changed|=_write(store,snapshot,enabled,key,task,lambda state,live:restore_credited_stage(state,issue,live,int(clock())))
             elif own and governor_credited(snapshot,issue,task):
                 # The Governor's turns were counted without those the process lost: the park that asked the owner is
                 # withdrawn and the Governor rules.
@@ -599,7 +695,7 @@ def advance(cfg,store,binding,snapshot,enabled,*,post=post_notice,ask=question,c
                           "This is a defect in the process",file=sys.stderr,flush=True)
                 post(binding,issue,notice(own))
                 changed|=_write(store,snapshot,enabled,key,task,lambda state,live:live["ownerDecision"].update(noticed=True))
-            elif own.get("ask") and not own.get("held") and (not own.get("question") or asked_before(snapshot,own)):
+            elif asks_owner_of(own) and (not own.get("question") or asked_before(snapshot,own)):
                 fresh=snapshot
                 if asked_before(snapshot,own):
                     if not _write(store,snapshot,enabled,key,task,lambda state,live:ask_again(state,issue,live)):
