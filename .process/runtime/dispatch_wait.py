@@ -322,13 +322,63 @@ def changes(channel, state, now):
     return sorted(found)
 
 
-def sweep(channel, *, clock=time.time, out=None, close=None):
-    """Note, lift and bound the waits of this project. Returns what was done."""
+def closed_by_owner(state, issue):
+    """Whether the owner closed this Task's issue on the tracker. An issue that cannot be read is not closed."""
+    from .tracker import query
+    try:
+        return str(query(["api", f"repos/{state['project']}/issues/{issue}"]).get("state")).lower() == "closed"
+    except (Refused, KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError):
+        return False
+
+
+def finish(state, issue, now):
+    """Close a held Task its owner finished: the hold, its seat and the files it claims are let go, and it is done in
+    the process with the owner's closing as the record. Returns the lead whose terminal is to be closed, or None."""
+    from .admission import claimed_files, release_claims
+    task = state["tasks"][str(issue)]
+    lead = seated_lead(state, issue)
+    if lead:
+        stand_down(state, lead, now)
+    task.pop("dispatchWait", None)
+    task.pop("ownerDecision", None)
+    task.update(stage="done", active=None)
+    state.setdefault("landedTasks", {})[str(issue)] = dict(record=dict(closedByOwner=now), status="closed-by-owner")
+    files = claimed_files(task)
+    if files:
+        try:
+            release_claims(task, files, "abandoned", f"closed-by-owner/{issue}")
+        except Refused:
+            pass
+    return dict(lead) if lead else None
+
+
+def sweep(channel, *, clock=time.time, out=None, close=None, closed=None):
+    """Note, lift and bound the waits of this project. Returns what was done. A held Task whose issue its owner has
+    closed is finished instead: one line says so."""
     if not channel.enabled():
         return []
     say = out or (lambda text: print(text, file=sys.stderr, flush=True))
     now = int(clock())
     tip, state = channel.store.read()
+    ended = [int(key) for key, task in state.get("tasks", {}).items()
+             if task.get("dispatchWait") and key not in state.get("landedTasks", {}) and task.get("stage") not in ("complete", "done")
+             and (closed or closed_by_owner)(state, int(key))]
+    if ended:
+        gone = [finish(state, issue, now) for issue in ended]
+        try:
+            channel.store.append(tip, state)
+        except Conflict:
+            return []
+        for issue in ended:
+            say(f"Task #{issue} was finished by its owner (its issue is closed): its hold, its seat and its claimed files are let go")
+        for lead in filter(None, gone):
+            try:
+                if close is None:
+                    from .owner_stop import close_lead as close
+                close(channel.cfg, state, lead)
+            except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+                pass
+        return [(issue, "finished") for issue in ended]
     planned = changes(channel, state, now)
     if not planned:
         return []
