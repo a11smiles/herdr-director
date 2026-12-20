@@ -222,7 +222,8 @@ def governor_credited(state,issue,task):
     the process lost the Governor has one left: the ruling is the Governor's, not the owner's."""
     own=task.get("ownerDecision") or {}
     return bool(own.get("ask") and own.get("governorSpent") and not own.get("governor") and not own.get("held")
-                and task.get("processFaultTurns") and not task.get("active") and own.get("asked")
+                and refunded_turns(state,issue,"governor") and not task.get("active")
+                and (own.get("asked") or own.get("resume") in ("conformance","qa"))
                 and not exhausted_stages(state,task,issue,["governor"]))
 
 
@@ -232,6 +233,17 @@ def restore_governor(state,issue,task,now):
     from .stop_rulings import NO_TURNS,rows
     own=task["ownerDecision"]
     state.get("reviewAssignments",{}).pop(own.get("receipt"),None)
+    if not own.get("asked"):
+        # A review loop that used the Governor's turns (convergence.restop): its case opens again, with its ruling.
+        from .convergence import SPENT,ruling_stop
+        for row in task.get("governorRulings",[]):
+            if str(row.get("case","")).startswith("convergence/") and row.get("reason")==SPENT:
+                row["credited"]=True
+        again=ruling_stop(state,issue,task,None if task.get("spentStage") else stopping_action(state,issue,task),now)
+        if again:
+            task["ownerDecision"]={key:value for key,value in again.items() if key!="noticed"}
+            task["ownerDecision"]["receipt"]=hashlib.sha256(canonical([own["receipt"],"governor-credited"])).hexdigest()
+        return
     for row in rows(task):
         if str(row.get("case","")).startswith(f"stop/task/{own['asked']}/") and row.get("reason")==NO_TURNS:
             row["credited"]=True
