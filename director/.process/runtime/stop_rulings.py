@@ -143,14 +143,19 @@ def admitted_again(state,issue,task,stage):
     resumed on a copy: nothing is written."""
     import copy
     from .owner_stop import resume
-    from .workflow import draft_turn,stage_refusal
+    from .dispatch import Refused
+    from .workflow import authorize_draft,stage_refusal
     scratch=copy.deepcopy(state)
     held=scratch["tasks"].get(str(issue))
     if not held or not held.get("ownerDecision"):
         return False
     resume(scratch,issue,held,grant=0)
     if stage=="refinement":
-        owed=bool(draft_turn(scratch,issue))
+        try:
+            authorize_draft(scratch,issue,scratch.get("epoch"))
+            owed=True
+        except Refused:
+            owed=False
     else:
         owed=held.get("stage")==stage
     return owed and stage_refusal(scratch,issue,stage) is None

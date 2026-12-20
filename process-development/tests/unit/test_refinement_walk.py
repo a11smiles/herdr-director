@@ -96,6 +96,19 @@ class RefinementWalkTests(Walking):
         self.dispatch(state)
         self.assertEqual(self.turn["cause"], "resume-interruption/" + state["stages"]["123/refinement"][0])
 
+    def test_a_draft_whose_return_was_consumed_is_resumed_not_called_supplied(self):
+        state = self.start(returned=False)
+        self.end(state, "interrupted", 1)
+        state["tasks"]["123"]["planReturn"] = dict(kind="release", kit="k1", receipt="r1")
+        self.end(state, "revision-required", 2)
+        self.end(state, "revision-required", 3)
+        state["tasks"]["123"].pop("planReturn")
+        self.named(state)
+        self.assertEqual(self.cause, "initial")
+        self.dispatch(state)
+        self.assertIsNone(self.refused)
+        self.assertEqual(self.turn["cause"], "resume-interruption/" + state["stages"]["123/refinement"][2])
+
     def test_a_hold_written_for_a_draft_called_supplied_is_lifted_with_no_governor_turn(self):
         state = self.start(returned=True)
         self.end(state, "revision-required", 1)
