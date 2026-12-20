@@ -1,0 +1,115 @@
+"""The owner's ruling on a Resolved Question is a decided input of every correction: it is attached as binding text, a
+Question it already decides is never raised again, and one already filed that cites it is closed as its duplicate."""
+import io
+import json
+from pathlib import Path
+import tempfile
+import unittest
+
+from kit.runtime import description_rewrite, requirement_correction as rc, rulings
+from kit.runtime.authority import canonical
+from kit.runtime.plans import read_plan, save_bytes
+from test_effects import MemoryStore
+from test_requirement_correction import CorrectionCase, NUMBERED, UNNUMBERED, verdict
+
+OWNER_WORDS = "match the prototype, and keep the timed-sets line in the Training section"
+
+
+def resolved(root, store, number, parent, title, body, *, conflict=None, key=None):
+    """Question `number` as the sweep recorded it: assessed, published Resolved, with the owner's answer."""
+    archive = Path(root + "/head").with_suffix(".question-evidence")
+    action = "act%d" % number
+    packet = save_bytes(archive, canonical(dict(issue=number, title=title, body=body, parent=parent,
+                                                answer=dict(id=9, body=OWNER_WORDS))))
+    report = save_bytes(archive, canonical(dict(issue=number, answer=9, route="resolve", evidence=OWNER_WORDS,
+                                                text="Criterion 2 no longer requires timed sets; the line stays in Training.")))
+    store.state["actions"][action] = dict(id=action, issue=number, stage="question-sweep", status="settled", epoch=1,
+                                          evidence=packet, assessment=report, disposition="approved")
+    store.state.setdefault("questionPublications", {})[str(number)] = dict(action=action, destination="Resolved", parent=parent)
+    if key:
+        store.state.setdefault("productQuestions", {})[key] = dict(issue=789, number=number, parent=parent, status="filed",
+                                                                 applied=True, **({"conflict": conflict} if conflict else {}))
+
+
+class RulingTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = temp.name
+        self.cfg = dict(project="o/r", machine="m", witness=temp.name + "/head")
+        self.store = MemoryStore()
+        self.store.state.update(project="o/r", owner=dict(machine="m"), epoch=1)
+        resolved(self.root, self.store, 456, 123, "Requirement #123: criterion 2 requires timed sets", "Criterion 2 of #123 says timed sets.",
+                 conflict="k1", key="q456")
+        resolved(self.root, self.store, 700, 999, "Another Requirement's Question", "Criterion 2.")
+
+    def test_a_requirements_rulings_are_its_resolved_questions_with_the_owners_words_and_cover_what_cites_them(self):
+        rows = rulings.ruling_rows(self.cfg, self.store.state, 123)
+        self.assertEqual([(row["number"], row["evidence"], row["conflict"]) for row in rows], [(456, OWNER_WORDS, "k1")])
+        self.assertEqual(set(rulings.public(rows)[0]), {"number", "title", "text", "evidence", "answer"})
+        self.assertEqual(rulings.ruling_rows(self.cfg, self.store.state, 555), [])
+        for title, body, conflict, strict, covered in (("Ask again", "Questions #456 and #789 raised this.", None, True, True),
+                                                       ("Ask again", "Criterion 2 vs criterion 6.", None, False, True),
+                                                       ("Ask again", "Criterion 2 vs criterion 6.", None, True, False),
+                                                       ("Ask again", "Criterion 5 is vague.", None, False, False),
+                                                       ("Reworded", "Nothing cited.", "k1", True, True)):
+            with self.subTest(body=body, conflict=conflict, strict=strict):
+                self.assertEqual(bool(rulings.covering(rows, title, body, conflict, strict=strict)), covered)
+
+    def test_a_question_a_ruling_decides_is_refused_with_the_ruling_and_the_next_packet_says_so(self):
+        packet = dict(requirement=dict(number=123))
+        with self.assertRaises(rulings.RulingCovers) as caught:
+            description_rewrite.raise_question(self.cfg, self.store, dict(slug="o/r"), lambda: True, 789, "r1", packet,
+                                               dict(title="Record the ruling on timed sets", body="Questions #456 and #789 raised this."))
+        self.assertIn("Question #456 already decided this", str(caught.exception))
+        self.assertIn(OWNER_WORDS, str(caught.exception))
+        self.assertEqual(list(self.store.state["productQuestions"]), ["q456"])          # nothing was queued
+        self.assertEqual(rulings.refused_by(self.store.state, 789), [456])
+        description_rewrite.raise_question(self.cfg, self.store, dict(slug="o/r"), lambda: True, 789, "r2", packet,
+                                           dict(title="A different decision", body="Where does the footer link go?"))
+        self.assertEqual(len(self.store.state["productQuestions"]), 2)                    # an unrelated Question is filed
+
+    def test_a_duplicate_already_filed_is_closed_with_the_ruling_and_the_correction_gets_its_turn_back(self):
+        self.store.state["productQuestions"]["q824"] = dict(issue=789, number=824, parent=123, status="filed", digest="d")
+        self.store.state["requirementCorrections"] = {"123": dict(status="question", anchor=789, turns=2)}
+        edits, out = [], io.StringIO()
+        live = dict(number=824, state="open", title="Record the ruling", body="Questions #456 and #819 raised this.")
+        args = dict(read=lambda a: live, queue=lambda b, s: dict(items=[dict(issue=824)]), edit=lambda b, n, t: edits.append((n, t)), out=out)
+        self.assertEqual(rulings.close_duplicates(self.cfg, self.store, dict(slug="o/r"), lambda: True, **args), [824])
+        self.assertEqual([n for n, _ in edits], [824])
+        self.assertIn("Question #456 (Resolved)", edits[0][1])
+        self.assertIn(OWNER_WORDS, edits[0][1])
+        row = self.store.state["productQuestions"]["q824"]
+        self.assertEqual((row["applied"], row["duplicateOf"]), (True, 456))
+        self.assertEqual({k: self.store.state["requirementCorrections"]["123"][k] for k in ("status", "turns")}, dict(status="closed", turns=1))
+        self.assertIn("closed as a duplicate of Question #456", out.getvalue())
+        self.assertEqual(rulings.close_duplicates(self.cfg, self.store, dict(slug="o/r"), lambda: True, **args), [])
+        self.assertEqual(len(edits), 1)
+
+
+class CorrectionRulingTests(unittest.TestCase):
+    def test_the_correction_is_given_every_ruling_and_a_question_it_decides_is_dropped_and_the_next_turn_says_so(self):
+        case = CorrectionCase(methodName="step")
+        case.setUp()
+        self.addCleanup(case.doCleanups)
+        resolved(Path(case.cfg["witness"]).parent.as_posix(), case.store, 456, 32, "Requirement #32: criterion 2 requires timed sets",
+                 "Criterion 2 of #32 says timed sets.", key="q456")
+        case.store.state["productQuestions"]["q456"]["issue"] = 999            # raised for another Task: the old packet missed it
+        case.step(verdict())
+        packet = case.sent[0]["packet"]
+        self.assertEqual([row["number"] for row in packet["rulings"]], [456])
+        self.assertIn(456, [row["number"] for row in packet["questions"]])
+        self.assertNotIn("refused", packet)
+        self.assertIn("packet.rulings", rc.BRIEF)
+        case.settle(dict(requirement=32, question=dict(title="Record the ruling on timed sets", body="Question #456 raised this.")))
+        self.assertEqual(case.step(), rc.CORRECTING)
+        self.assertEqual(case.asked, [])
+        self.assertEqual([row["number"] for row in case.store.state["productQuestions"].values()], [456])
+        self.assertIn("correction's question was refused", case.out.getvalue())
+        case.step(verdict())
+        self.assertEqual(len(case.sent), 2)
+        self.assertEqual(case.sent[1]["packet"]["refused"], [456])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -389,6 +389,7 @@
   "runtime/reviewer_launch.py",
   "runtime/receipts.py",
   "runtime/reviews.py",
+  "runtime/rulings.py",
   "runtime/scheduler.py",
   "runtime/skills.py",
   "runtime/tracker.py",

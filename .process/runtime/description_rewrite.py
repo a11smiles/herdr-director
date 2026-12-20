@@ -16,6 +16,7 @@ from .journal import Conflict
 from .plans import read_plan,save_bytes
 from .task_links import owned_state
 from .tracker import query
+from .rulings import RulingCovers,as_questions as rulings_as,covering_ruling,note_refusal,public as rulings_public,refused_by,ruling_rows
 
 ATTEMPTS=2
 SUBJECT="description"
@@ -28,7 +29,10 @@ CRITERION=re.compile(r"^- \[ \] ([1-9][0-9]*)\. \S")
 BRIEF="""Acknowledge your assignment with process-worker ack. Read /run/process-grant/packet.json. packet.task is a Task
 whose description the process cannot start work from, and packet.problem names the readiness condition that fails.
 packet.requirement is its parent and packet.feature that parent's Feature. packet.questions lists the product Questions
-already raised for this Task with any recorded answer: an answer is binding. Rewrite the Task description so it conforms:
+already raised for this Task with any recorded answer: an answer is binding. packet.rulings holds the owner's decided
+rulings on the Questions under the Requirement (their text and the owner's own words): they are decided, never ask them
+again, and apply each to the criteria. When packet.refused is present, a Question you raised before was refused because a
+ruling already decides it. Rewrite the Task description so it conforms:
 keep every section and every statement of the original that still holds, state the one outcome this Task delivers
 within its parent Requirement, and end with a "### Acceptance criteria" section holding one line per criterion in the
 form "- [ ] 1. <observable result>", numbered from 1 in order, each one checkable by a test or an inspection and each
@@ -40,7 +44,7 @@ the options, and what each changes>"}} instead. Submit with process-worker settl
 The worker has no network. Nobody answers questions in this terminal, so never wait for an answer."""
 
 
-def context(binding,issue,problem,state=None,*,read=query,head=None,answer=None):
+def context(binding,issue,problem,state=None,*,read=query,head=None,answer=None,rulings=None,refused=()):
     """What the analyst rewrites from: the Task, its parent Requirement, that parent's Feature, and the Questions
     already raised for the Task."""
     prefix=f"repos/{binding['slug']}/issues/"
@@ -61,6 +65,13 @@ def context(binding,issue,problem,state=None,*,read=query,head=None,answer=None)
         from .base_merge import default_head as head
     packet=dict(description=issue,problem=problem,task=shape(task),requirement=shape(parent),
                 feature=shape(feature) if feature and feature.get("number") else None,questions=questions)
+    ruled=rulings(parent["number"]) if rulings else []
+    if ruled:
+        known={row["number"] for row in questions}
+        packet.update(rulings=rulings_public(ruled),questions=[*questions,*(q for q in rulings_as(ruled,parent["number"])
+                                                                           if q["number"] not in known)])
+    if refused:
+        packet["refused"]=list(refused)
     return dict(packet,digest=hashlib.sha256(canonical(packet)).hexdigest(),revision=head(binding))
 
 
@@ -126,6 +137,11 @@ def raise_question(cfg,store,binding,enabled,issue,receipt,packet,question,*,con
         if same:
             # The review words the same conflict again: it is the Question already queued, answered or not.
             return same
+        ruling=covering_ruling(cfg,state,packet["requirement"]["number"],question["title"],question["body"],conflict)
+        if ruling:
+            # The owner already decided it: nothing is filed, and the worker's next turn is given the ruling.
+            note_refusal(cfg,store,binding,enabled,issue,ruling["number"])
+            raise RulingCovers(ruling)
         pending[identity]=dict(issue=issue,source=receipt,status="pending",digest=digest,**({"conflict":conflict} if conflict else {}))
         try:
             store.append(tip,state)
@@ -182,7 +198,8 @@ def rewrite(cfg,store,binding,issue,problem,enabled,capacity,*,observe=context,r
     if answer is None:
         from .question_hold import recorded_answer
         answer=lambda row:recorded_answer(cfg,state,row)
-    packet=observe(binding,issue,problem,state,answer=answer)
+    given=dict(rulings=lambda number:ruling_rows(cfg,state,number),refused=refused_by(state,issue)) if observe is context else {}
+    packet=observe(binding,issue,problem,state,answer=answer,**given)
     tried=attempts(state,issue)
     last=tried[-1] if tried else None
     current=bool(last and (last["status"]!="settled" or (last["contextDigest"]==packet["digest"] and last.get("assessment"))))

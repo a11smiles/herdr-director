@@ -1,0 +1,170 @@
+"""The owner's rulings on Resolved Questions are decided inputs: they reach every correction as binding text, a Question
+that a ruling already covers is never raised again, and one already filed that cites a ruling is closed as its duplicate.
+
+A Question is Resolved when the sweep's assessment of the owner's answer was published. The assessment's text and the
+verbatim words of the owner it rests on are the ruling. A Requirement's rulings are those of the Questions filed under it."""
+import json
+from pathlib import Path
+import re
+import sys
+import time
+
+from .dispatch import Refused
+from .journal import Conflict
+from .plans import read_plan
+from .tracker import query
+
+CRITERIA=re.compile(r"\bcriteri(?:on|a)\s+(\d+(?:\s*(?:,|and|&)\s*\d+)*)",re.I)
+NUMBER=re.compile(r"(?<![\w/&#])#([1-9][0-9]{0,6})\b")
+APPLY=("The product owner already ruled on this in Question #{number} ({title}): {text} The owner's words: \"{evidence}\". "
+       "The ruling is decided: apply it to the written criteria and do not ask it again.")
+
+
+class RulingCovers(Refused):
+    """A Question that an owner ruling already decides. `ruling` is that ruling, for the worker to apply."""
+    def __init__(self,ruling):
+        self.ruling=ruling
+        super().__init__("Question #%d already decided this: %s"%(ruling["number"],APPLY.format(**ruling)))
+
+
+def cited(text):
+    return {int(n) for found in CRITERIA.findall(text or "") for n in re.findall(r"\d+",found)}
+
+
+def numbers(text):
+    return {int(n) for n in NUMBER.findall(text or "")}
+
+
+def ruling_rows(cfg,state,parent):
+    """The rulings under this Requirement, oldest Question first: number, title, body, text, evidence, answer comment and
+    the conflict key its Question was filed for. Only a Question whose assessment resolved it on the owner's own words."""
+    archive=Path(cfg["witness"]).with_suffix(".question-evidence")
+    conflicts={row.get("number"):row.get("conflict") for row in state.get("productQuestions",{}).values()}
+    found=[]
+    for number,published in sorted((state.get("questionPublications") or {}).items(),key=lambda item:int(item[0])):
+        if published.get("destination")!="Resolved" or published.get("parent")!=parent:
+            continue
+        action=state.get("actions",{}).get(published.get("action")) or {}
+        if not action.get("assessment") or not action.get("evidence"):
+            continue
+        report=json.loads(read_plan(archive,action["assessment"]))
+        packet=json.loads(read_plan(archive,action["evidence"]))
+        if report.get("route")!="resolve" or not str(report.get("evidence") or "").strip():
+            continue
+        found.append(dict(number=int(number),title=" ".join(str(packet.get("title") or "").split()),body=str(packet.get("body") or ""),
+                          text=" ".join(str(report["text"]).split()),evidence=str(report["evidence"]),
+                          answer=report.get("answer"),conflict=conflicts.get(int(number))))
+    return found
+
+
+def public(rows):
+    """What a worker reads: the ruling without the Question's own body."""
+    return [{key:row[key] for key in ("number","title","text","evidence","answer")} for row in rows]
+
+
+def as_questions(rows,parent):
+    """The rulings as answered Questions of a packet, so each attaches with its comments and may source a criterion."""
+    return [dict(number=row["number"],answer=dict(number=row["number"],title=row["title"],text=row["text"],parent=parent,
+                                                  url=None)) for row in rows]
+
+
+def covering(rows,title,body,conflict=None,*,strict=False):
+    """The ruling that decides this Question, or None: the Question cites it, or is filed for its conflict, or (unless
+    strict) cites the same criteria of the same Requirement."""
+    text=f"{title}\n{body}"
+    cites,criteria=numbers(text),cited(text)
+    for row in rows:
+        if row["number"] in cites or (conflict and row.get("conflict")==conflict):
+            return row
+        if not strict and criteria:
+            theirs=cited(f"{row['title']}\n{row['body']}")
+            if theirs and (criteria<=theirs or theirs<=criteria):
+                return row
+    return None
+
+
+def covering_ruling(cfg,state,parent,title,body,conflict=None,*,strict=False):
+    return covering(ruling_rows(cfg,state,parent),title,body,conflict,strict=strict)
+
+
+def refused_by(state,key):
+    return sorted((state.get("rulingRefusals") or {}).get(str(key),[]))
+
+
+def note_refusal(cfg,store,binding,enabled,key,number):
+    """Remember that a worker asked what this ruling decided, so its next packet says so and differs from the last."""
+    from .task_links import owned_state
+    for _ in range(8):
+        tip,state=owned_state(cfg,store,binding,enabled)
+        row=state.setdefault("rulingRefusals",{}).setdefault(str(key),[])
+        if number in row:
+            return
+        row.append(number)
+        try:
+            store.append(tip,state)
+            return
+        except Conflict:
+            continue
+    raise Conflict("ruling refusal needs journal reconciliation")
+
+
+def duplicate_comment(row):
+    return ("Closed as a duplicate by the process. The product owner already decided this in Question #%d (Resolved). "
+            "Ruling: %s\n\nThe owner's words: \"%s\"\n\nThe criteria are corrected from that ruling; nobody is asked again."
+            %(row["number"],row["text"],row["evidence"]))
+
+
+def close_duplicates(cfg,store,binding,enabled,*,read=query,queue=None,edit=None,out=None,clock=time.time):
+    """Close each open, unanswered Question that cites a Resolved Question's ruling (or was filed for its conflict) as a
+    duplicate, with a comment naming the ruling. Its Alert is withdrawn by the Alert sweep once it is closed, and the
+    Requirement's correction is given its turn back to be dispatched again with the ruling. Returns the numbers closed."""
+    from .question_hold import change
+    from .task_links import owned_state
+    from .tracker import status_queue
+    out=out or sys.stderr
+    _,state=owned_state(cfg,store,binding,enabled)
+    pending=[(key,row) for key,row in sorted(state.get("productQuestions",{}).items())
+             if row.get("status")=="filed" and row.get("number") and not row.get("applied") and row.get("parent")]
+    if not pending:
+        return []
+    asked={item["issue"] for item in (queue or status_queue)(binding,"Asked")["items"]}
+    closed=[]
+    for key,row in pending:
+        number=row["number"]
+        if number not in asked or (state.get("questionPublications") or {}).get(str(number)):
+            continue
+        rows=[r for r in ruling_rows(cfg,state,row["parent"]) if r["number"]!=number]
+        if not rows:
+            continue
+        live=read(["api",f"repos/{binding['slug']}/issues/{number}"])
+        if live.get("number")!=number or live.get("state")!="open":
+            continue
+        ruling=covering(rows,live.get("title") or "",live.get("body") or "",row.get("conflict"),strict=True)
+        if not ruling:
+            continue
+        edit=edit or _edit
+        edit(binding,number,duplicate_comment(ruling))
+        def mark(live_state,key=key,ruling=ruling):
+            held=live_state["productQuestions"][key]
+            if held.get("applied"):
+                return False
+            held.update(applied=True,appliedAt=int(clock()),duplicateOf=ruling["number"])
+            correction=live_state.get("requirementCorrections",{}).get(str(held["parent"]))
+            if correction and correction.get("status") in {"question","dispatched","written"} and correction.get("anchor")==held["issue"]:
+                # The turn that raised the duplicate was spent on a ruling it was never given.
+                correction.update(status="closed",turns=max(0,correction.get("turns",0)-1))
+            return True
+        change(store,state,enabled,mark)
+        closed.append(number)
+        print(f"Question #{number} closed as a duplicate of Question #{ruling['number']}: the owner's ruling there decides it "
+              "and is applied by the process; its Alert is withdrawn and the correction is dispatched again with the ruling",
+              file=out,flush=True)
+    return closed
+
+
+def _edit(binding,number,text):
+    from .planning_filing import edit_issue
+    from .pull_review import review_checkout
+    with review_checkout(binding) as source:
+        edit_issue(source,"comment",number,text=text)
+        edit_issue(source,"close",number)
