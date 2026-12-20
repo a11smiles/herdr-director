@@ -124,7 +124,8 @@ def close_duplicates(cfg,store,binding,enabled,*,read=query,queue=None,edit=None
     out=out or sys.stderr
     _,state=owned_state(cfg,store,binding,enabled)
     pending=[(key,row) for key,row in sorted(state.get("productQuestions",{}).items())
-             if row.get("status")=="filed" and row.get("number") and not row.get("applied") and row.get("parent")]
+             if row.get("status")=="filed" and row.get("number") and not row.get("applied") and not row.get("duplicateOf")
+             and row.get("parent")]
     if not pending:
         return []
     asked={item["issue"] for item in (queue or status_queue)(binding,"Asked")["items"]}
@@ -146,9 +147,11 @@ def close_duplicates(cfg,store,binding,enabled,*,read=query,queue=None,edit=None
         edit(binding,number,duplicate_comment(ruling))
         def mark(live_state,key=key,ruling=ruling):
             held=live_state["productQuestions"][key]
-            if held.get("applied"):
+            if held.get("applied") or held.get("duplicateOf"):
                 return False
-            held.update(applied=True,appliedAt=int(clock()),duplicateOf=ruling["number"])
+            # Not applied here: a Task held on it takes the ruling as the answer (question_hold.recorded_answer follows
+            # duplicateOf), and a Question closed with no Task is applied by the correction's own wait on it.
+            held.update(duplicateOf=ruling["number"])
             correction=live_state.get("requirementCorrections",{}).get(str(held["parent"]))
             if correction and correction.get("status") in {"question","dispatched","written"} and correction.get("anchor")==held["issue"]:
                 # The turn that raised the duplicate was spent on a ruling it was never given.

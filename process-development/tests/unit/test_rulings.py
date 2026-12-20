@@ -80,7 +80,12 @@ class RulingTests(unittest.TestCase):
         self.assertIn("Question #456 (Resolved)", edits[0][1])
         self.assertIn(OWNER_WORDS, edits[0][1])
         row = self.store.state["productQuestions"]["q824"]
-        self.assertEqual((row["applied"], row["duplicateOf"]), (True, 456))
+        self.assertEqual((row.get("applied"), row["duplicateOf"]), (None, 456))
+        # the ruling is the closed Question's answer, so a Task held on it is given the ruling and released
+        from kit.runtime.question_hold import recorded_answer
+        answer = recorded_answer(self.cfg, self.store.state, row)
+        self.assertEqual((answer["number"], answer["parent"]), (456, 123))
+        self.assertEqual(answer["text"], OWNER_WORDS)
         self.assertEqual({k: self.store.state["requirementCorrections"]["123"][k] for k in ("status", "turns")}, dict(status="closed", turns=1))
         self.assertIn("closed as a duplicate of Question #456", out.getvalue())
         self.assertEqual(rulings.close_duplicates(self.cfg, self.store, dict(slug="o/r"), lambda: True, **args), [])
