@@ -168,3 +168,47 @@ def _edit(binding,number,text):
     with review_checkout(binding) as source:
         edit_issue(source,"comment",number,text=text)
         edit_issue(source,"close",number)
+
+
+FAULT_AFTER=900
+FAULT_EVERY=600
+
+
+def unamended(cfg,state,parent):
+    """The rulings under this Requirement that its latest review lists as applying to criteria and finds written into none,
+    each with the time the Question was resolved. Nothing is said before the Requirement has been reviewed."""
+    archive=Path(cfg["witness"]).with_suffix(".requirement-evidence")
+    reviews=[state["actions"][key] for key in state.get("stages",{}).get(f"{parent}/requirement-review",[])]
+    last=next((row for row in reversed(reviews) if row.get("assessment") and not row.get("planningSubject")),None)
+    if not last:
+        return []
+    report=json.loads(read_plan(archive,last["assessment"]))
+    listed={q.get("issue"):q for q in report.get("questions",[])}
+    # The review names the Question in a finding it still holds against the criteria: a review that passes over it is no fault.
+    named=set()
+    for gap in report.get("gaps",[]):
+        named|=numbers(str(gap.get("reason") or ""))|{gap.get("issue")}
+    found=[]
+    for row in ruling_rows(cfg,state,parent):
+        entry=listed.get(row["number"])
+        if entry and entry["issue"] in named and entry.get("criteria") and not ((entry.get("answer") or {}).get("incorporated")):
+            published=state["actions"][state["questionPublications"][str(row["number"])]["action"]]
+            found.append((row,published.get("settledAt") or 0))
+    return found
+
+
+def ruling_faults(cfg,state,said,now,*,out=None):
+    """The invariant of a ruling: the criterion it decides is amended by the process soon after the Question is Resolved.
+    One that is not, FAULT_AFTER seconds on, is a fault of the process, said every ten minutes until it is. Returns the
+    Question numbers named."""
+    say=out or (lambda text:print(text,file=sys.stderr,flush=True))
+    named=[]
+    for parent in sorted({pub.get("parent") for pub in (state.get("questionPublications") or {}).values()
+                          if pub.get("destination")=="Resolved"} - {None}):
+        for row,at in unamended(cfg,state,parent):
+            number=row["number"]
+            if at and now-at>=FAULT_AFTER and now-said.get(number,0)>=FAULT_EVERY:
+                said[number]=now
+                named.append(number)
+                say(f"Ruling fault: Question #{number} resolved {int((now-at)//60)} minutes ago and criterion not amended")
+    return named

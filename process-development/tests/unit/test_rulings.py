@@ -86,6 +86,26 @@ class RulingTests(unittest.TestCase):
         self.assertEqual(rulings.close_duplicates(self.cfg, self.store, dict(slug="o/r"), lambda: True, **args), [])
         self.assertEqual(len(edits), 1)
 
+    def test_a_ruling_whose_criterion_the_review_finds_unwritten_is_a_named_fault_every_ten_minutes_until_it_is_amended(self):
+        archive = Path(self.root + "/head").with_suffix(".requirement-evidence")
+        self.store.state["actions"]["act456"]["settledAt"] = 1000
+        review = lambda answer: save_bytes(archive, canonical(dict(
+            questions=[dict(issue=456, criteria=[2], reason="r", answer=answer)],
+            gaps=[dict(issue=123, reason="Criterion 2 ignores the ruling on #456.")])))
+        self.store.state["actions"]["rv"] = dict(id="rv", issue=123, stage="requirement-review", assessment=review(None))
+        self.store.state["stages"] = {"123/requirement-review": ["rv"]}
+        said, memory = [], {}
+        for now in (1000 + 600, 1000 + 900, 1000 + 1000, 1000 + 1500, 1000 + 1600):
+            rulings.ruling_faults(self.cfg, self.store.state, memory, now, out=said.append)
+        self.assertEqual(said, ["Ruling fault: Question #456 resolved 15 minutes ago and criterion not amended",
+                                "Ruling fault: Question #456 resolved 25 minutes ago and criterion not amended"])
+        self.store.state["actions"]["rv"]["assessment"] = review(dict(comment=9, quote="q", incorporated=[dict(criterion=2, quote="x")]))
+        self.assertEqual(rulings.ruling_faults(self.cfg, self.store.state, {}, 99999, out=said.append), [])
+        # a review that holds no finding against the ruling is no fault, written or not
+        self.store.state["actions"]["rv"]["assessment"] = save_bytes(archive, canonical(dict(
+            questions=[dict(issue=456, criteria=[2], reason="r", answer=None)], gaps=[dict(issue=123, reason="Unrelated.")])))
+        self.assertEqual(rulings.ruling_faults(self.cfg, self.store.state, {}, 99999, out=said.append), [])
+
 
 class CorrectionRulingTests(unittest.TestCase):
     def test_the_correction_is_given_every_ruling_and_a_question_it_decides_is_dropped_and_the_next_turn_says_so(self):

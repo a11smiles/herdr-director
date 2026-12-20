@@ -586,6 +586,8 @@ class DebtService:
             try:
                 from .rulings import close_duplicates
                 close_duplicates(self.cfg,self.store,project_binding(self.cfg["worktree"]),self.enabled)
+                from .rulings import ruling_faults
+                ruling_faults(self.cfg,self.store.read()[1],self.__dict__.setdefault("rulingFaults",{}),time.time())
             except (OSError,ValueError,KeyError,RuntimeError,subprocess.SubprocessError) as error:
                 print("Duplicate Question check pending",fault(error)," ".join(str(error).split())[:300],file=sys.stderr,flush=True)
         refused=self.__dict__.setdefault("refusedQuestions",{})
