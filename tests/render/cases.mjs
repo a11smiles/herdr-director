@@ -274,6 +274,25 @@ s1.f.licenses.set_value("Bad line"); try { s1.collect(); console.log("FAIL bad l
   delete I.status["mac-mini"];
   delete globalThis.__machines;
 }
+// The control panel: a Task under work with no session is its own waiting row and never counts as a session.
+{
+  const { control } = await import(new URL("../../mods/director/views/control.js", import.meta.url).href);
+  setCfg({ repos: [], types: { question: "Question", bug: "Bug" }, statuses: { question: { asked: "Asked", resolved: "Resolved" }, work: ["Complete"] }, projects: [], usage: [], branchIssuePattern: "(?:^|[/_-])(\\d+)(?:[-_]|$)" });
+  globalThis.__machines = [];
+  H.sessionData.spaces = [{ id: "sp1", name: "issue-123", branch: "issue-123", status: "working", folder: "/w" }];
+  H.sessionData.agents = [{ address: "t1", space: "sp1", status: "working", program: { name: "Claude Code" } }];
+  store.S.repoOf.sp1 = { repo: "o/app" };
+  store.S.underWork = { "o/app": [{ issue: 123, place: "seated", who: "lead", reason: "lead 1", since: null },
+    { issue: 456, place: "parked", who: "Question #789", reason: "waits for the answer to its Question", since: Math.floor(now / 1000) - 7200 }] };
+  let tree;
+  render({ render() { this.cpW = 1000; tree = control.render.call(this, cx); return tree; } }, "control panel: a waiting row");
+  const texts = []; walk(tree, (st) => { for (const k of st.kids) if (typeof k === "string") texts.push(k); });
+  const text = texts.join(" | "), ids = []; walk(tree, (st) => { if (/^cp-(wait-)?o\/app/.test(st.id ?? "") || /^cp-sp1$/.test(st.id ?? "")) ids.push(st.id); });
+  const ok = text.includes("Waiting on Question #789 · 2h ago") && text.includes("1 session · 1 waiting") && !text.includes("#123 | Waiting") && ids.length === 2;
+  console.log((ok ? "ok   " : "FAIL ") + `control panel waiting row: ${ok ? "one session and one waiting row" : text.slice(0, 400) + " ids " + ids}`);
+  if (!ok) failures++;
+  H.sessionData.spaces = []; H.sessionData.agents = []; delete store.S.underWork; delete globalThis.__machines;
+}
 // The automation form's model and reasoning controls: suggestions and levels per agent, picking them, what's saved,
 // that switching agent clears them (they belong to the agent), and that a bad model name is refused.
 {

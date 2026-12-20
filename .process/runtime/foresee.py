@@ -221,3 +221,45 @@ def report(cfg, store, capacity=None, *, iteration=None, now=None):
     lines += ["Gates not run because they are not read-only:", *("    " + name for name in SKIPPED)]
     return dict(project=binding["slug"], epoch=state.get("epoch"), rows=rows, lines=lines, skipped=list(SKIPPED),
                 refused=[row["issue"] for row in rows if any(gate.get("refused") for gate in row["gates"])])
+
+
+def waiting(state, now):
+    """One row per Task the process has under work: where it stands for a seat, who it waits on and since when. Only
+    the journal is read, so this is cheap and writes nothing; it is what the Director's control panel shows for a Task
+    that has no terminal. `who` is one of: lead, owner, process, Task #N, Question #N."""
+    from .places import PROCESS_STAGES
+    rows = []
+    for key in sorted({*state.get("tasks", {}), *state.get("migrationInventory", {})}, key=int):
+        task = state.get("tasks", {}).get(key)
+        entry = state.get("migrationInventory", {}).get(key) or {}
+        if key in state.get("landedTasks", {}) or (task or {}).get("stage") in FINISHED:
+            continue
+        if not task and entry.get("next") != "resume-existing-pr":
+            continue
+        record = task or entry
+        place, detail = standing(state, int(key), now, None)
+        own = record.get("ownerDecision") or {}
+        wait = record.get("dispatchWait") or {}
+        stage = record.get("stage") or record.get("next")
+        if place == "parked":
+            numbers = lambda name: ", ".join("#%d" % n for n in own.get(name) or [])
+            who = ("process" if own.get("governor") or own.get("process") or own.get("waitsOnFiling") else
+                   "Task " + numbers("waitsOnTasks") if own.get("waitsOnTasks") else
+                   "Question " + numbers("waitsOn") if own.get("waitsOn") else "owner")
+            since = own.get("at")
+        elif place == "seated":
+            who, since = "lead", None
+        else:
+            who, since = "process", wait.get("since") or (task or {}).get("slotWait")
+            if place == "unseated" and stage in PROCESS_STAGES:
+                detail = "the process takes its %s step itself" % stage
+        rows.append(dict(issue=int(key), stage=stage, place=place, who=who, reason=detail, since=since))
+    return rows
+
+
+def under_work(store, *, now=None):
+    """The broker's read-only `under-work` command: the waiting of every Task under work, from the journal alone."""
+    _, state = store.read()
+    if not state:
+        raise Refused("the journal holds no state")
+    return dict(project=state.get("project"), epoch=state.get("epoch"), rows=waiting(state, int(time.time() if now is None else now)))

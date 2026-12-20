@@ -16,6 +16,7 @@ import { buildWanted, refreshBuilt } from "./models.js";
 import { refreshIterations } from "./iterations.js";
 import { automationOfSpace, automationOfTerminal, refreshAutomations, terminalInSpace } from "./automations.js";
 import { refreshInference } from "./inference.js";
+import { UNDER_WORK_SCRIPT, parseUnderWork, waitingRows } from "./waiting.js";
 import { roiTick } from "./roi.js";
 import { complianceTick } from "./compliance-state.js";
 import { createSync, mergedSince, dependencyEdges } from "./ghsync.js";
@@ -1122,6 +1123,14 @@ function keepReading(next, name, text) {
   } catch { /* a helper mid-write */ }
 }
 
+/** Tasks the process has under work that have no terminal now, from the broker's `under-work` reading. A failed
+ *  reading keeps the last good one: a Task must not disappear from the panel because one read failed. */
+export async function refreshUnderWork() {
+  const r = await exec("sh", ["-c", UNDER_WORK_SCRIPT], { timeout: 20000 });
+  if (r.code === 0) S.underWork = parseUnderWork(r.stdout);
+}
+export const waitingTasks = () => waitingRows(S.underWork, sessionList(), (repo, n) => findIssue(repo, n)?.title);
+
 export async function refreshContext() {
   const dir = `${dirHome()}/context`;
   const next = {};
@@ -1448,6 +1457,7 @@ export function startLoops(cx) {
     const jobs = [];
     if (due("repos", 30)) { S.last.repos = Date.now(); jobs.push(resolveRepos()); }
     if (due("ctx", 5)) { S.last.ctx = Date.now(); jobs.push(refreshContext().then(() => trackHistory()).catch(() => {})); }
+    if (due("underWork", 15)) { S.last.underWork = Date.now(); jobs.push(refreshUnderWork().catch(() => {})); }
     if (due("automations", 5)) { S.last.automations = Date.now(); jobs.push(refreshAutomations().catch(() => {})); }
     if (due("machines", r.machines)) { S.last.machines = Date.now(); jobs.push(refreshMachines()); }
     if (due("usage", r.usage)) { S.last.usage = Date.now(); S.last.usageLocal = Date.now(); jobs.push(refreshUsage(true)); }
