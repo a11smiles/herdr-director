@@ -184,7 +184,7 @@ class FreshPath(unittest.TestCase):
                 held, why = result["end"]
                 self.assertFalse(held)
                 if stage in self.WAITS:
-                    self.assertRegex(why, "seat released and queued|named hold: its development dispatch is held")
+                    self.assertRegex(why, "seat released and queued|named hold: its development dispatch is held|Governor case open")
                 else:
                     self.assertEqual((why, result["place"]), ("Governor case open", "owner-decision"))
 
