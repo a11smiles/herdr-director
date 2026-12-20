@@ -97,8 +97,16 @@ class HeavyLaneRunTests(RunCase):
         seen = []
         self.g.update(SCRIPT="project/h.py", HOOKS={"graceful_cancellation": lambda command: seen.append(command) or True})
         with patch.dict(self.g, cancel_group=Mock()):
-            with patch.object(subprocess.Popen, "wait", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            started, wait = [], subprocess.Popen.wait
+
+            def interrupted(process, *args, **kwargs):
+                started.append(process)
+                raise KeyboardInterrupt
+
+            with patch.object(subprocess.Popen, "wait", interrupted), self.assertRaises(KeyboardInterrupt):
                 lane["run_group"](["/bin/sh", "-c", "exit 0"], [held], ["x"])
+            for process in started:  # cancel_group is a mock here: reap the real child so no Popen is dropped running
+                wait(process)
             self.g["cancel_group"].assert_called_once()
             self.assertIs(self.g["cancel_group"].call_args.args[1], True)
         self.assertEqual(seen, [["/bin/sh", "-c", "exit 0"]])
