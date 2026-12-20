@@ -96,7 +96,16 @@ def draft_turn(state,issue):
     if ended and ended.get("status")!="settled":
         # The turn of this cause is still in flight: asking again is asking for that turn.
         return cause,ended["cause"]
-    if ended and ended.get("disposition")=="interrupted":
+    if ended and ended.get("disposition") in ("referred-to-owner","exhausted"):
+        if ended["id"] in state["tasks"][str(issue)].get("ownerReopened",()):
+            # Its owner resumed the Task past the turn that stopped it: that turn no longer closes the stage, and the
+            # draft is owed by a turn that follows it (dispatch.reopens).
+            return cause,"resume-interruption/"+ended["id"]
+        # The turn that stopped this Task closes its stage until its owner or a ruling resumes it: no draft is owed.
+        return None
+    if ended:
+        # Any other end of a turn (interrupted, a settlement that delivered no plan) supplied nothing: the draft is
+        # owed, by a turn that resumes it.
         return cause,"resume-interruption/"+ended["id"]
     return cause,cause
 
@@ -114,7 +123,10 @@ def authorize_draft(state,issue,epoch):
         raise Refused("Task does not need a new plan draft")
     if draft_supplied(state,issue,cause):
         raise Refused("the architect already supplied this draft")
-    base,turn=draft_turn(state,issue)
+    owed=draft_turn(state,issue)
+    if not owed:
+        raise Refused("Task does not need a new plan draft")
+    base,turn=owed
     if turn.startswith("transport-retry/"):
         cause=turn
     action=reserve(state,issue,"refinement",turn,epoch,approved_correction=turn!="initial")
