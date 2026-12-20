@@ -61,5 +61,16 @@ class OwedStepTests(unittest.TestCase):
         self.assertIn(123, queue(state))
 
 
+class AskingTests(unittest.TestCase):
+    def test_a_lead_that_asks_is_not_refused_for_a_recorded_hold_so_a_stale_hold_can_lift(self):
+        from kit.runtime import seat_yield
+        state = project()
+        state["tasks"]["789"] = waiting("development", correction="c", dispatchWait=dict(kind="gate", reason="owner direction holds", at="dispatch", since=1))
+        self.assertIn("owner direction holds", seat_yield.no_team_reason(state, 789))
+        self.assertIsNone(seat_yield.no_team_reason(state, 789, asking=True))
+        # What is no team's at all stays refused for a lead.
+        self.assertIn("waits for its train", seat_yield.no_team_reason(state, 123, asking=True))
+
+
 if __name__ == "__main__":
     unittest.main()
