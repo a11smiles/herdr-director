@@ -9,6 +9,7 @@ import sys
 import threading
 import time
 
+from . import dependency_wait
 from .authority import canonical
 from .dispatch import Refused,check_epoch,exhausted_stages,last_turn,refunded_turns,turns_used
 from .journal import Conflict
@@ -290,6 +291,21 @@ def forward_or_park(state,issue,task,now):
         lead.update(status="settled",disposition="owner-decision")
 
 
+def dependency_owed(cfg,binding,snapshot,issue,task,issue_open,read):
+    """The turn and open Tasks this stopped Task waits on by its developer's referral, or None."""
+    def is_open(number):
+        if issue_open:
+            return issue_open(number)
+        from .tracker import query
+        try:
+            row=query(["api",f"repos/{binding['slug']}/issues/{number}"])
+        except (OSError,KeyError,TypeError,ValueError,RuntimeError,Refused,subprocess.SubprocessError):
+            # A prerequisite the tracker cannot be asked about is not known to be open: the stop is what it was.
+            return False
+        return row.get("state")=="open" and "pull_request" not in row
+    return dependency_wait.owed(cfg,snapshot,issue,task,is_open,read=read)
+
+
 def notice(own):
     if own.get("governor"):
         from .convergence import notice_lines as ruling_lines
@@ -524,7 +540,7 @@ class OwnerStops:
         tell_verified(self.store,binding,self.store.read()[1],self.enabled)
 
 
-def advance(cfg,store,binding,snapshot,enabled,*,post=post_notice,ask=question,clock=time.time):
+def advance(cfg,store,binding,snapshot,enabled,*,post=post_notice,ask=question,clock=time.time,issue_open=None,link=None,read=None):
     """Move every Task at owner-decision one step: forward or park it, post its notice, then queue its Alert."""
     from .convergence import owed_ruling,reroute,stop_unchanged,unchanged_loop
     from .stop_rulings import gate_ruling_owed as owed_gate,replace_lead,replaceable,owe_gate_ruling as owe_gate,park_review_loop,review_loop,review_words
@@ -568,7 +584,11 @@ def advance(cfg,store,binding,snapshot,enabled,*,post=post_notice,ask=question,c
             if task.get("active") or key in snapshot.get("landedTasks",{}):
                 continue
             own=task.get("ownerDecision")
-            if own and (faulted:=faulted_park(snapshot,issue,task)):
+            if (waiting:=dependency_owed(cfg,binding,snapshot,issue,task,issue_open,read)):
+                # Its developer referred it until open Tasks it names are delivered: a dependency wait like any blocked
+                # Task, with no Governor turn and no owner asked, whether it was just referred or parked before.
+                changed|=dependency_wait.sweep_one(binding,store,snapshot,enabled,key,task,waiting,int(clock()),link=link)
+            elif own and (faulted:=faulted_park(snapshot,issue,task)):
                 # Parked on a review the process left without the issue text it needed: the park is undone, the Alert
                 # is withdrawn, and the review runs again with the text attached.
                 changed|=_write(store,snapshot,enabled,key,task,
