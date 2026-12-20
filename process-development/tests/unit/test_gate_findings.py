@@ -47,12 +47,12 @@ def state_of(**task):
 
 
 def routed(state, storage, failed=("checks",), rows=(), threads=(), reran=None, evidence=None,
-           files=("apps/mobile/src/appEntry.test.tsx", "apps/mobile/App.tsx"), reopen=None, now=None):
+           files=("apps/mobile/src/appEntry.test.tsx", "apps/mobile/App.tsx"), reopen=None, now=None, member=False):
     rerun = Mock()
     result = dict(next="resolve-task-gates", head=HEAD, failed=list(failed), **({"evidence": evidence} if evidence else {}))
     changes = gates.route(dict(slug="o/n", branch="main"), state, 159, storage, result, measure=Mock(return_value=list(rows)),
                           rerun=rerun, comments=Mock(return_value=list(threads)), reran=reran,
-                          files=Mock(return_value=list(files)), reopen=reopen or Mock(), now=now)
+                          files=Mock(return_value=list(files)), reopen=reopen or Mock(), now=now, member=member)
     return changes, rerun
 
 
@@ -219,6 +219,14 @@ class RouteTests(unittest.TestCase):
         self.assertNotIn("correction", changes)
         self.assertEqual((changes["gateDecision"]["gate"], changes["gateDecision"]["head"]), ("checks", HEAD))
         self.assertIn("no failure text", changes["gateDecision"]["reason"])
+
+    def test_a_pull_request_a_train_carries_is_never_closed_to_start_its_checks_again(self):
+        silent = check(real=False, conclusion="failure", run=50, attempt=3)
+        reopen = Mock()
+        changes, _ = routed(state_of(), self.storage, rows=[silent], reopen=reopen, now=1000, member=True)
+        reopen.assert_not_called()
+        self.assertEqual(changes["stage"], "adjudicate-delivery-gate")
+        self.assertIn("carried by a train", changes["gateDecision"]["reason"])
 
     def test_a_mixed_failure_names_the_one_way_to_finish_and_says_the_silent_check_is_the_process_own(self):
         silent = check(name="validate", real=False, conclusion="failure", run=51, attempt=3)
@@ -531,10 +539,10 @@ class FencedWrites(unittest.TestCase):
         from unittest.mock import patch
         from kit.runtime import task_publication as tp
         order = []
-        turn = SimpleNamespace(witness=Path("/w/head"), binding=dict(slug="o/r"), state={}, issue=7, key="7",
+        turn = SimpleNamespace(witness=Path("/w/head"), binding=dict(slug="o/r"), state={}, task={}, issue=7, key="7",
                                fence=lambda: order.append("fence"))
-        service = SimpleNamespace(reruns=set(), stalled={}, held={})
-        def route(binding, state, issue, storage, result, *, rerun, reran, ready, reopen):
+        service = SimpleNamespace(reruns=set(), stalled={}, held={}, _on_train=lambda state, task: False)
+        def route(binding, state, issue, storage, result, *, rerun, reran, ready, reopen, member):
             ready("o/r", 9)
             return dict(stage="verify-task-completion")
         with patch.object(tp.gate_findings, "route", route), \
