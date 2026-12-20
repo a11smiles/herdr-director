@@ -39,11 +39,13 @@ def overturned_reviews(state,issue):
 
 
 def idle_closed(action):
-    """Whether this turn was ended undelivered because its worker sat idle: a review turn, or a stage a lead held
-    itself when its idle seat was given up."""
+    """Whether this turn was ended undelivered because its worker sat idle or its Task had to wait on a Question: a
+    review, completion or development turn, or a stage a lead held itself when its idle seat was given up. The same
+    cause then takes a new turn: a turn that ended with no output is not the output, so a dispatch of it is never
+    answered with the turn that ended."""
     closed=(action or {}).get("idleClosed")
     return bool(closed and action.get("status")=="settled" and action.get("disposition")=="interrupted"
-                and (action.get("stage") in ("plan","conformance","qa") or (isinstance(closed,dict) and closed.get("seatYielded"))))
+                and (action.get("stage") in ("plan","conformance","qa","completion","development") or (isinstance(closed,dict) and closed.get("seatYielded"))))
 
 
 def resumed_past(state,issue,action):

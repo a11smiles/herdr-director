@@ -238,6 +238,9 @@ def stop_refused_dispatch(channel, lead, packet, error, *, clock=time.time, out=
             return False
         from .dispatch import BudgetExhausted
         spent = isinstance(error, BudgetExhausted)
+        if not spent:
+            from .issue_team import step_disagreement
+            step_disagreement(lead["issue"], stage, said, named_by="refused_handoff.owed_and_refused", refused_by="broker.dispatch")
         park_dispatch(state, current, stage, said, int(clock()), spent=spent)
         try:
             channel.store.append(tip, state)

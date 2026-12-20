@@ -38,7 +38,8 @@ def current(state,issue):
     return task
 
 
-def draft_cause(state,issue):
+def owed_draft_cause(state,issue):
+    """The cause of the plan draft this Task is owed, whatever turns that cause already had, or None."""
     task=current(state,issue)
     if task["stage"]!="plan" or task.get("approvedPlan"):
         return None
@@ -64,17 +65,62 @@ def draft_cause(state,issue):
     return None
 
 
+def last_draft_turn(state,issue,cause):
+    """The newest refinement turn of this Task when it worked on `cause` (its own cause, or the one a retry or a
+    resumption of it carries), else None."""
+    history=state["stages"].get(f"{issue}/refinement",[])
+    last=state["actions"][history[-1]] if history else None
+    return last if last and last.get("draftCause",last.get("cause"))==cause else None
+
+
+def draft_supplied(state,issue,cause):
+    """Whether the architect's draft for `cause` was delivered: its turn settled approved. A turn that settled any
+    other way (not delivered, ended for a Question or an idle worker) supplied nothing, so the draft is still owed."""
+    last=last_draft_turn(state,issue,cause)
+    return bool(last and last.get("status")=="settled" and last.get("disposition")=="approved")
+
+
+def draft_turn(state,issue):
+    """(cause, turn cause) of the refinement turn this Task owes, or None. It is the one rule of whether a draft is
+    owed: the lead's next step, the dispatch's bound stage and the dispatch's admission all read it, so a step the
+    process names is a step it admits. A delivered draft is owed no more; a turn that ended undelivered is resumed
+    by a turn of its own."""
+    cause=owed_draft_cause(state,issue)
+    if not cause or draft_supplied(state,issue,cause):
+        return None
+    history=state["stages"].get(f"{issue}/refinement",[])
+    last=state["actions"][history[-1]] if history else {}
+    if last.get("disposition")=="not-delivered":
+        return cause,"transport-retry/"+last["id"]
+    ended=last_draft_turn(state,issue,cause)
+    if ended and ended.get("status")!="settled":
+        # The turn of this cause is still in flight: asking again is asking for that turn.
+        return cause,ended["cause"]
+    if ended and ended.get("disposition")=="interrupted":
+        return cause,"resume-interruption/"+ended["id"]
+    return cause,cause
+
+
+def draft_cause(state,issue):
+    """The cause of the plan draft this Task is owed now, or None."""
+    turn=draft_turn(state,issue)
+    return turn[0] if turn else None
+
+
 def authorize_draft(state,issue,epoch):
     task=current(state,issue)
-    cause=draft_cause(state,issue)
+    cause=owed_draft_cause(state,issue)
     if not cause or task.get("active"):
         raise Refused("Task does not need a new plan draft")
-    history=state["stages"].get(f"{issue}/refinement",[])
-    if history and state["actions"][history[-1]].get("disposition")=="not-delivered":
-        cause="transport-retry/"+history[-1]
-    action=reserve(state,issue,"refinement",cause,epoch,approved_correction=cause!="initial")
+    if draft_supplied(state,issue,cause):
+        raise Refused("the architect already supplied this draft")
+    base,turn=draft_turn(state,issue)
+    if turn.startswith("transport-retry/"):
+        cause=turn
+    action=reserve(state,issue,"refinement",turn,epoch,approved_correction=turn!="initial")
     if action["status"]=="settled":
         raise Refused("the architect already supplied this draft")
+    action.setdefault("draftCause",base)
     action["previousPlan"]=task.get("candidatePlan")
     back=task.get("planReturn")
     if back and cause.startswith("return/"):
@@ -289,14 +335,18 @@ def stage_refusal(state,issue,stage):
     director_channel.dispatch_refusal, which starts here and adds every gate the broker's admission applies."""
     import copy
     task=state.get("tasks",{}).get(str(issue))
-    if not task or stage not in NEXT or task.get("stage")!=stage or task.get("active"):
+    if not task or task.get("active") or (stage=="refinement" and task.get("stage")!="plan"):
+        return None
+    if stage!="refinement" and (stage not in NEXT or task.get("stage")!=stage):
         return None
     scratch=dict(state,actions=dict(state["actions"]),stages={key:list(rows) for key,rows in state["stages"].items()},
                  tasks=dict(state["tasks"],**{str(issue):copy.deepcopy(task)}))
     try:
-        authorize_stage(scratch,issue,stage,state["epoch"])
+        authorize_draft(scratch,issue,state["epoch"]) if stage=="refinement" else authorize_stage(scratch,issue,stage,state["epoch"])
     except Refused as error:
         return str(error)
+    if stage=="refinement":
+        return None
     return reviewed_head(state,issue,stage,task) if task.get("approvedPlan") else None
 
 
