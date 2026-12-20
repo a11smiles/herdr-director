@@ -264,7 +264,7 @@ def preparation_reviews(cfg,store,binding,selected,enabled,capacity,*,task=None,
                 measured["coverage"]=[dict(statement=m["number"],owners=sorted({o["requirement"] for o in m["owners"]}),
                                            missing=m["missing"]) for m in row["mappings"]]
                 if not measured["coverage"]:
-                    errors.append(dict(issue=n,stage="feature-coverage",reason="Feature has no written outcome or acceptance criterion"))
+                    errors.append(dict(issue=n,stage="feature-coverage",reason="Feature has no written outcome"))
             feature_results.append(measured)
         except CapacityFull:
             waiting.append(dict(issue=n,stage="feature-coverage"))

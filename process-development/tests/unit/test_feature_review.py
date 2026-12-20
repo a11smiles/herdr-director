@@ -24,6 +24,12 @@ class FeatureReviewTests(unittest.TestCase):
     def observe(self):
         return feature_packet(self.binding,1,"a"*40,read=Mock(side_effect=[self.root,self.children]))
 
+    def test_a_feature_without_criteria_maps_its_outcome_and_carries_its_scope(self):
+        self.root["body"]="### Outcome\n\nReturn the first stored value.\n\n### Scope\n\n- In: reads\n- Out: writes\n\n### Area\n\ncore"
+        packet=self.observe()
+        self.assertEqual([s["text"] for s in packet["statements"]],["Return the first stored value."])
+        self.assertEqual(packet["scope"]["featureScope"],"- In: reads\n- Out: writes")
+
     def test_all_native_requirements_can_own_an_outcome_and_missing_scope_remains_explicit(self):
         verify_feature(self.packet,self.action,self.report,"approved")
         row=self.report["mappings"][1]

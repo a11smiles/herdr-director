@@ -1,5 +1,6 @@
 """Map the Feature's published outcomes to native sibling Requirements during preparation."""
 import hashlib
+import re
 
 from .authority import canonical
 from .dispatch import Refused
@@ -10,7 +11,10 @@ from .tracker import query
 
 
 BRIEF="""Acknowledge with /run/process-grant/process-worker ack. Read packet.json in the grant.
-Trace each written Feature outcome and acceptance criterion to its implementing native Requirement criteria.
+Trace each written Feature statement to its implementing native Requirement criteria. A Feature states an outcome
+and a scope; its criteria live on its Requirements. Statements are the Feature's outcome (and the acceptance criteria
+of an older Feature that still has them). packet.scope.featureScope, when present, says what is in and out of scope:
+use it to judge what is missing, never as a statement to map.
 The packet lists all direct Requirements, including those belonging to other iterations. Reuse existing ownership.
 If evidence is insufficient or scope is missing, identify exactly what remains. Do not invent a new deliverable.
 Return JSON with feature and digest copied from the packet and a mappings array. Each mapping contains
@@ -77,6 +81,9 @@ def feature_packet(binding,number,revision,*,read=query):
                              ownerComments=[dict(id=c["id"],body=c["body"]) for c in comments if owner and c["user"]["login"].casefold()==owner.casefold()]))
     root=written_scope(feature)
     statements=[dict(number=i,text=text) for i,text in enumerate([*root["outcomes"],*root["criteria"]],1) if text.strip()]
+    scope=re.search(r"^###\s+Scope\s*$(.*?)(?=^###\s|\Z)",feature.get("body") or "",flags=re.MULTILINE|re.DOTALL)
+    if scope and scope.group(1).strip():
+        root=dict(root,featureScope=scope.group(1).strip())
     packet=dict(repository=slug,feature=number,statements=statements,scope=root,requirements=sorted(requirements,key=lambda r:r["number"]))
     if questions:
         packet.update(questions=sorted(questions,key=lambda q:q["number"]),decisionOwner=owner)
