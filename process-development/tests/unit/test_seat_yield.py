@@ -326,10 +326,10 @@ class FinishedExistingTests(unittest.TestCase):
         self.state["actions"]["plan1"].update(stage="qa", settledAt=NOW - 130)
         self.state["actions"]["lead"].update(status="acknowledged", terminal="t2")
         self.assertEqual(held_by(self.state, {"t2"}, NOW), {}, "no idle minutes: the lead has nothing to do")
-        seats.release(self.state, 7, NOW, seats.waiting(self.state, 7, NOW))
+        seats.release(self.state, 7, NOW, ("held", "its next step is a wait"))
         entry = self.state["migrationInventory"]["7"]
         self.assertEqual((entry["seatYields"][-1]["kind"], entry["slotWait"], entry["slotResumed"],
-                          self.state["actions"]["lead"]["disposition"]), ("held", NOW, True, "interrupted"))
+                          self.state["actions"]["lead"]["disposition"]), ("process", NOW, True, "interrupted"))
         self.assertEqual(queue_of(self.state, NOW), "held", "nothing is queued for a seat it cannot work")
         self.state["actions"]["review"] = dict(id="review", issue=7, stage="delivery-review", status="settled", head="a" * 40,
                                                assessment="x", disposition="revision-required", epoch=1, settledAt=NOW + 60)
@@ -385,7 +385,8 @@ class ProcessWaitTests(unittest.TestCase):
         task, turn = state["tasks"]["7"], state["actions"]["s" * 64]
         self.assertEqual((turn["status"], turn["disposition"], turn["idleClosed"]["seatYielded"]), ("settled", "interrupted", True))
         self.assertEqual(task["seatYields"][-1]["reason"], "yielded its seat after 30 idle minutes: " + step)
-        self.assertFalse(seat_yield.resting(state, 7, later + 10), "a Task that waited on the process does not rest: seats.waiting decides")
+        self.assertTrue(seat_yield.resting(state, 7, later + 10), "its idle yield rests until its state changes")
+        self.assertFalse(seat_yield.resting(state, 7, later + seat_yield.REST), "then a lead looks at it again")
         self.assertIn("while the process held its next step", seat_yield.brief_note(state, 7))
         with self.subTest("a stage the process carries is never stopped and needs no team until it leaves that stage"):
             from kit.runtime import seats

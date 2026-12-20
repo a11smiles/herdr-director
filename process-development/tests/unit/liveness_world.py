@@ -515,7 +515,7 @@ def seat_state(channel, state, issue, now):
         return False, "moved: " + task["stage"]
     waits = seats.waiting(state, issue, now)
     if waits:
-        return False, ("the process carries it: " if waits[0] == "process" else "named hold: ") + waits[1][:120]
+        return False, ("seat released and queued: " if waits[0] == "process" else "named hold: ") + waits[1][:120]
     return False, None
 
 

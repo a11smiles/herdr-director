@@ -176,7 +176,12 @@ def work_in_hand(state, issue, now, terminals):
     if lead and lead.get("status") in OPEN and lead.get("epoch") == state.get("epoch"):
         running = lead.get("terminal") and (terminals is None or lead["terminal"] in terminals)
         if running:
-            return None if waiting(state, issue, now) else "lead live"
+            found = waiting(state, issue, now)
+            if found and found[0] == "held" and "project's start" in found[1]:
+                # The process is starting the Task for its lead, which asked for development and is answered once the
+                # start is recorded: the lead keeps its seat (the start has its own bound) and is never stood down mid-step.
+                return "lead live (its start is being made)"
+            return None if found else "lead live"
         since = stamp(lead)
         if (not since or now - since <= LAUNCH_GRACE) and not waiting(state, issue, now):
             return "lead launching"
@@ -273,14 +278,17 @@ def release(state, issue, now, why):
     lead = lead_of(state, issue)
     from .review_wait import STOOD_DOWN
     open_lead = bool(lead and lead.get("status") in ("launched", "acknowledged") and lead.get("epoch") == state.get("epoch"))
-    if why[0] in ("finished", "parked"):
-        return  # a finished or parked Task joins no queue: the flow that stands its lead down settles it, and it holds no seat meanwhile
+    if why[0] in ("finished", "parked", "process"):
+        return  # a finished, parked or process-carried Task joins no queue: the flow that stands its lead down settles it, and it holds no seat meanwhile
     if open_lead:
         lead.update(status="settled", disposition="interrupted", settledAt=now, seatYield=dict(step="seat-release", at=now))
     elif lead and lead.get("status") == "settled" and lead.get("disposition") == STOOD_DOWN:
         lead["disposition"] = "interrupted"
     cause, said = why
-    row = dict(at=now, step="seat-release", mark=mark(state, issue), lead=lead.get("id"), kind="held",
+    last = (record.get("seatYields") or [{}])[-1]
+    if not open_lead and lead and last.get("lead") == lead.get("id") and last.get("mark") == mark(state, issue):
+        return  # this lead's seat was already given up for this state (an idle yield rests the Task): nothing more to record
+    row = dict(at=now, step="seat-release", mark=mark(state, issue), lead=lead.get("id"), kind="process",
                reason=f"stood down at once, with no idle wait: {said}")
     record["seatYields"] = [*(record.get("seatYields") or [])[-4:], row]
     record.update(slotWait=now, slotResumed=True)
@@ -444,10 +452,10 @@ def fill(channel, now=None, *, seat=None, say=None, close=None):
             key = str(issue)
             task = state.get("tasks", {}).get(key) or {}
             if issue not in held:
-                why = waiting(state, issue, now) or ("process", "it has no lead and no launch on its way")
+                why = waiting(state, issue, now) or ("idle", "it has no lead and no launch on its way")
                 lead = lead_of(state, issue)
                 if (lead and lead.get("status") in OPEN and lead.get("epoch") == epoch and lead.get("terminal") in live
-                        and why[0] not in ("finished", "parked")):
+                        and why[0] not in ("finished", "parked", "process")):
                     released.append(dict(lead))
                 release(state, issue, now, why)
                 changed = True

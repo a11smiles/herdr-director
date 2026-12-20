@@ -72,7 +72,7 @@ class EmptySeatTests(unittest.TestCase):
         state["tasks"]["123"].update(completionCheck=dict(next="review-task-security", head=HEAD, pr=900), slotAt=1000)
         self.assertEqual(held_by(state, {"t2", "t3"}, 1000 + definition.LAUNCH_GRACE).get(123), "lead launching")
         self.assertNotIn(123, held_by(state, {"t2", "t3"}, 1001 + definition.LAUNCH_GRACE), "the launch is not counted after its grace")
-        definition.release(state, 123, 1001 + definition.LAUNCH_GRACE, ("process", "it has no lead and no launch on its way"))
+        definition.release(state, 123, 1001 + definition.LAUNCH_GRACE, ("idle", "it has no lead and no launch on its way"))
         self.assertEqual((seats(state), state["tasks"]["123"]["slotWait"], state["tasks"]["123"]["slotResumed"]),
                          ({456, 789}, 1001 + definition.LAUNCH_GRACE, True))
         self.assertEqual(queue_of(state, 5000), "queued", "it keeps its place and is seated in its turn")

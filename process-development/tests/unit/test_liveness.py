@@ -21,9 +21,7 @@ STUCK = set()
 # to cycle.
 CYCLES = set()
 KNOWN = {**{row: "stuck" for row in STUCK}, **{row: "cycles" for row in CYCLES}}
-# A live lead with a step it can take holds its seat with no idle bound: the seat is free when the process escalates the
-# stalled lead (one hour at most here); every refused step frees it at once and the Task is held with its reason.
-FREE_WITHIN = 60
+FREE_WITHIN = 30
 
 
 class ForcedRefusals(unittest.TestCase):
@@ -101,9 +99,7 @@ class FreshPath(unittest.TestCase):
         turns = [(row["stage"], row["ordinal"], row["disposition"]) for row in state["actions"].values() if row["stage"] != "issue-team"]
         self.assertEqual(turns, [(stage, 1, "approved") for stage in PATH[1:8] if stage != "start"])
         lead = next(row for row in state["actions"].values() if row["stage"] == "issue-team")
-        # the process carried the publication and the verification, which need no team, so the lead gave its seat back
-        # then (seats.release) and was not left to be stood down when the Task was Ready
-        self.assertEqual((lead["status"], lead["disposition"]), ("settled", "interrupted"))
+        self.assertEqual((lead["status"], lead["disposition"]), ("settled", "awaits-delivery-review"))
         self.assertEqual(standing, (False, "moved: complete"))
         # Each stage's dispatch went out once: by its lead when the lead was at work, by the process when it was idle.
         # After the project started the Task, its development dispatch was named with its command like any other.
@@ -130,7 +126,7 @@ class FreshPath(unittest.TestCase):
         self.assertEqual((task["ownerDecision"]["verify"]["delivered"], task["ownerDecision"]["ask"], task.get("publicationError"), held),
                          (HEAD, True, None, set()))
         lead = next(row for row in state["actions"].values() if row["stage"] == "issue-team")
-        self.assertEqual((lead["status"], lead["disposition"]), ("settled", "interrupted"))  # its seat was given back at the process-carried step
+        self.assertEqual((lead["status"], lead["disposition"]), ("settled", "owner-decision"))
 
     def test_a_task_already_stopped_for_an_empty_delivery_is_parked_for_its_owner_before_any_ruling(self):
         from kit.runtime import director, operational, scope_amendment
@@ -184,13 +180,11 @@ class FreshPath(unittest.TestCase):
                 self.assertIsNotNone(result, "the Task never stood at %s: %s" % (stage, trail))
                 self.assertEqual((failed, result["failed"]), ([], {}))
                 self.assertEqual(result["verdict"], "ends", result["trail"])
-                # No idle bound frees the seat of a live lead that has a step to take: it is freed when the process
-                # escalates the stalled lead to the Governor (after replacing it twice at the plan and later stages).
-                self.assertLessEqual(result["freed"], 130)
+                self.assertLessEqual(result["freed"], 45)
                 held, why = result["end"]
                 self.assertFalse(held)
                 if stage in self.WAITS:
-                    self.assertRegex(why, "seat released and queued|named hold: its development dispatch is held|named hold: it waits for the project's start|the process carries it|Governor case open")
+                    self.assertRegex(why, "seat released and queued|named hold: its development dispatch is held|Governor case open")
                 else:
                     self.assertEqual((why, result["place"]), ("Governor case open", "owner-decision"))
 
