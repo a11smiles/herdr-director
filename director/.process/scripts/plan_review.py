@@ -1260,9 +1260,9 @@ def relocated_scope(root, allowed):
     return (allowed-moved.keys())|set(moved.values())
 
 
-def require_scope(record, diff, root=None, carried=False):
-    """Every changed path is a scope path of the approved version, compared as a whole string. `carried` is given
-    only by the start gate, whose record the process has just written."""
+def scope_outside(record, diff, root=None, carried=False):
+    """(version, the changed paths outside the approved version's scope). `carried` is given only by the start gate,
+    whose record the process has just written."""
     version = record["approved"]["version"]
     allowed = set(scope_paths(record["versions"][version - 1]["text"]))
     # Files that approved turns of this Task changed beyond an earlier plan are on the branch, and they are no new work
@@ -1273,10 +1273,20 @@ def require_scope(record, diff, root=None, carried=False):
         allowed |= {name for name in listed if isinstance(name, str)}
     if root is not None:
         allowed=relocated_scope(root,allowed)
-    outside = sorted(diff.paths - allowed)
+    return version, sorted(diff.paths - allowed)
+
+
+def require_scope(record, diff, root=None, carried=False):
+    """Every changed path is a scope path of the approved version, compared as a whole string. At a start the process
+    marks (`resumedStart`) work that already existed under the plan this one succeeded: what lies outside the new
+    scope is the correction its developer owes, returned for the dispatch to name and judged on the head handed back."""
+    version, outside = scope_outside(record, diff, root, carried)
+    if carried and record.get("resumedStart"):
+        return outside
     if outside:
         raise Refused("plan-review: the diff adds work outside the approved plan (version %d): %s (not in scope)"
                       % (version, ", ".join(outside)))
+    return []
 
 
 def deviations(text):
@@ -1322,8 +1332,9 @@ def command_gate(arguments):
     number, root, title, body = issue_context(arguments, 1)
     path, record = approved_record(root, number, title, body)
     diff = task_diff(root, record_relative(root, path))
+    owed = []
     if not diff.empty():
-        require_scope(record, diff, root, carried=for_start)
+        owed = require_scope(record, diff, root, carried=for_start)
         if not for_start:
             # Work that is already on the branch when a later plan starts was judged under the plan it was written
             # to. Its conformance to this plan is the review of the head this start leads to, not a condition of it.
@@ -1331,6 +1342,8 @@ def command_gate(arguments):
     receipt = {"issue": number, "version": record["approved"]["version"], "result": "approved"}
     if for_start:
         receipt["criteria"] = record["criteria"]
+        if owed:
+            receipt["remove"] = owed
     print(json.dumps(receipt))
 
 

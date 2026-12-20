@@ -48,6 +48,14 @@ class NativePlanRecordHelperTests(unittest.TestCase):
             with self.subTest(bad), self.assertRaisesRegex(ValueError, "carried scope must list file paths"):
                 record_carried(self.record(), dict(receipt="rc", carried=bad))
 
+    def test_a_start_resuming_delivered_work_is_marked_by_the_process_alone(self):
+        record = self.record()
+        self.assertTrue(record_carried(record, dict(receipt="rc", resumed=True)))
+        self.assertEqual(record["resumedStart"]["receipt"], "rc")
+        forged = self.record(resumedStart=dict(receipt="other"))
+        self.assertTrue(record_carried(forged, dict(receipt="rc")))
+        self.assertNotIn("resumedStart", forged, "a mark that came with the branch is never kept")
+
     def test_existing_approval_requires_a_recorded_decision_for_every_successor(self):
         criteria = [(1, "Return the result.")]
         request = dict(root="/r", issue=7, digest="old", criteria=["Return the result."], text="plan", receipt="rc")

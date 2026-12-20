@@ -129,3 +129,28 @@ class TaskStartReceiptTests(unittest.TestCase):
             attempt(0, Mock(return_value="Planned"))
         started = attempt(0, Mock(return_value="In Progress"))
         self.assertEqual((started["status"], started["branch"], started["plan"]), ("In Progress", "issue-3-record", self.digest))
+
+    def test_a_start_that_resumes_delivered_work_under_a_successor_plan_returns_the_files_it_owes(self):
+        self.task["adoptedPlan"] = "old-plan"
+        self.state["planHistoryDecisions"] = {"old-plan": dict(issue=3, retain=self.digest, criteria=self.task["criteria"],
+                                                              history="signed-history")}
+        sent = []
+        def run(args, **kwargs):
+            if "input" in kwargs:
+                sent.append(json.loads(kwargs["input"]))
+                return subprocess.CompletedProcess(args, 0, json.dumps(dict(branch="issue-3-record", remove=["src/old.ts"])), "")
+            return subprocess.CompletedProcess(args, 0, b"", b"")
+        def attempt():
+            with patch("kit.runtime.task_start.review_checkout", return_value=contextlib.nullcontext(self.binding)), \
+                 patch("kit.runtime.task_start.git"), patch("kit.runtime.task_start.registered_program", return_value="/kit/start"), \
+                 patch("kit.runtime.task_start.subprocess.run", side_effect=run):
+                return self.start(Mock(return_value="In Progress"))
+        attempt()
+        self.assertNotIn("resumed", sent[-1])
+        self.task["artifact"] = "work"
+        self.state["actions"]["work"] = dict(plan="older")
+        self.assertEqual(attempt()["remove"], ["src/old.ts"])
+        self.assertTrue(sent[-1]["resumed"])
+        self.state["actions"]["work"] = dict(plan=self.digest)
+        attempt()
+        self.assertNotIn("resumed", sent[-1])
