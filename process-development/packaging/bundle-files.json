@@ -252,6 +252,7 @@
   "runtime/carried_checks.py",
   "runtime/gate_findings.py",
   "runtime/hosted_validator.py",
+  "runtime/host_refusal.py",
   "runtime/idle_worker.py",
   "runtime/metadata_assessment.py",
   "runtime/question_alerts.py",

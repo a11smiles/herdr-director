@@ -211,6 +211,10 @@ def recover_train_validation(slug, train, changed, *, read=query, write=None, no
         return "the hosted train validation is running"
     if latest["conclusion"]=="success":
         return "the hosted train validation passed for an earlier description; a new run is due"
+    from .host_refusal import run_refusal
+    refused = run_refusal(slug,latest["id"],read=read)
+    if refused:
+        return "the hosted train validation waits: hosted checks are not being started by GitHub: "+refused
     attempt = latest.get("run_attempt") or 1
     write = write or rerun_hosted
     if attempt>VALIDATION_RERUNS:
@@ -226,7 +230,7 @@ class TrainRejected(Refused):
 def current_train_checks(binding, train, run=subprocess.run, *, member=False):
     """Use the train PR's current job results. The commit rollup also counts superseded runs."""
     gate = runpy.run_path(str(Path(__file__).resolve().parents[1]/"scripts/qa-gate-check.py"))
-    fields = "name,bucket,workflow,link" if member else "name,bucket,workflow"
+    fields = "name,bucket,workflow,link"
     result = run(["gh","pr","checks",str(train["pr"]),"--repo",binding["slug"],"--json",fields],
                  text=True,capture_output=True,timeout=90)
     if result.returncode not in (0,1,8) or not result.stdout.strip():
@@ -245,6 +249,9 @@ def current_train_checks(binding, train, run=subprocess.run, *, member=False):
             exempt = gate["billing_disabled"](binding["slug"],train["head"],names,gate["gh"])
             checks = [dict(row,bucket="pass") if row["name"] in exempt and row["bucket"]=="fail" else row for row in checks]
     failed = [row["name"] for row in checks if row["bucket"] in {"fail","cancel"}]
+    if failed and host_refused(binding["slug"],[row for row in checks if row["bucket"] in {"fail","cancel"}]):
+        # GitHub did not start these jobs (an account condition): the train and its members wait; nothing is rejected.
+        return False
     if failed:
         raise TrainRejected("failed hosted checks: "+", ".join(failed))
     if scanning:
@@ -252,6 +259,18 @@ def current_train_checks(binding, train, run=subprocess.run, *, member=False):
             return False
     return bool(checks) and all(row["bucket"] in (("pass",) if gate["SCANNING"].fullmatch(row["name"])
                                                   else gate["PASSING_CHECKS"]) for row in checks)
+
+
+def host_refused(slug,rows,*,read=query):
+    """Whether every one of these failed checks is a job GitHub never started (host_refusal)."""
+    import re
+    from .host_refusal import refusal
+    pattern=r"https://github\.com/"+re.escape(slug)+r"/actions/runs/[0-9]+/job/([0-9]+)"
+    for row in rows:
+        match=re.fullmatch(pattern,row.get("link") or "",re.IGNORECASE)
+        if not match or not refusal(slug,int(match[1]),read=read):
+            return False
+    return bool(rows)
 
 
 def member_check_rows(slug,checks,*,read=query):

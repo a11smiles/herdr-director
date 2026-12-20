@@ -15,6 +15,7 @@ from .authority import canonical
 from .dispatch import Refused
 from .plans import read_plan,save_bytes
 from .seat_yield import fault
+from . import host_refusal
 
 
 STAGES=("development","conformance","qa","completion")
@@ -141,7 +142,11 @@ def failed_checks(binding,head,*,read=None,log=job_log):
                 job={}
             steps=[step["name"] for step in job.get("steps",[]) if step.get("conclusion")=="failure"]
             entry.update(run=job.get("run_id"),attempt=job.get("run_attempt") or 1,step=steps[0] if steps else None)
-            entry["failing"],entry["excerpt"]=excerpt(log(slug,row["id"])) if row["conclusion"]=="failure" else ([],"")
+            # A job the host never started (no steps, a failure annotation) has no log and is no failure of the code.
+            entry["hostRefused"]=host_refusal.refusal(slug,row["id"],job=job,read=read) if row["conclusion"]=="failure" else None
+            entry["completedAt"]=host_refusal.epoch(row.get("completed_at"))
+            entry["failing"],entry["excerpt"]=(excerpt(log(slug,row["id"])) if row["conclusion"]=="failure" and not entry["hostRefused"]
+                                               else ([],""))
             # A job that failed with no failure line in its log is an infrastructure failure until it repeats.
             entry["real"]=row["conclusion"]=="failure" and bool(entry["excerpt"])
         found.append(entry)
@@ -239,7 +244,7 @@ def parked(state,task):
     published=task.get("publication") or {}
     artifact=state.get("actions",{}).get(task.get("artifact")) or {}
     owed=(check.get("next") in {"resolve-task-gates","await-task-blocker"}
-          or (check.get("next")=="await-task-checks" and (check.get("rerun") or check.get("reopened"))))
+          or (check.get("next")=="await-task-checks" and (check.get("rerun") or check.get("reopened") or check.get("hostRefused"))))
     return bool(owed and not task.get("ownerDecision") and task.get("stage") not in SETTLED_STAGES and not task.get("active") and published.get("pr")
                 and not published.get("merged") and check.get("head")==published.get("head")==artifact.get("head")
                 and any(name in FINDING_GATES for name in check.get("failed",[]))
@@ -450,6 +455,15 @@ def route(binding,state,issue,storage,result,*,measure=failed_checks,rerun=rerun
     checks=[]
     if "checks" in failed:
         rows=measure(binding,head)
+        stuck=[row for row in rows if row.get("hostRefused") and host_refusal.held(state,row)]
+        if stuck and len(stuck)==len(rows):
+            # GitHub is not starting jobs: an account condition. The Task waits; no developer, re-run, reopen or decision.
+            return dict(completionCheck=dict(
+                next="await-task-checks",head=head,pr=published.get("pr"),checks=sorted(row["name"] for row in rows),
+                hostRefused=stuck[0]["hostRefused"],runs=sorted({row["run"] for row in rows if row.get("run")}),
+                failed=result.get("failed",[]),evidence=result.get("evidence"),outside=[]))
+        # A check the host refused, beside one that failed for a reason, is not part of that finding.
+        rows=[row for row in rows if row not in stuck]
         changed=files(binding,published.get("pr")) if any(row["real"] for row in rows) else None
         for row in rows:
             row["outside"]=bool(row["real"] and outside_diff(row,changed))
@@ -493,7 +507,8 @@ def route(binding,state,issue,storage,result,*,measure=failed_checks,rerun=rerun
                             completionCheck=dict(next="await-task-blocker",head=head,pr=published.get("pr"),blockers=debt,
                                                  tests=tests,failed=result.get("failed",[]),evidence=result.get("evidence")))
         checks=[dict({key:row[key] for key in ("name","conclusion","url","step","failing","excerpt","outside")},
-                     **({"unretried":True} if row.get("run") in refused else {})) for row in rows]
+                     **({"unretried":True} if row.get("run") in refused else {}),
+                     **({"hostRefused":row["hostRefused"]} if row.get("hostRefused") else {})) for row in rows]
     threads=[]
     if "threads" in failed and result.get("evidence"):
         try:
@@ -521,6 +536,12 @@ def route(binding,state,issue,storage,result,*,measure=failed_checks,rerun=rerun
         # them afresh on the same head; if they fail again the same way, the delivery-gate decision has them.
         stamp=int(time.time() if now is None else now)
         opened=task.get("checksReopened") or {}
+        if member and any(row.get("hostRefused") for row in checks):
+            # Refused by the host before it recovered, on a pull request a train carries: the train's own checks decide;
+            # nothing closes it, and nobody is sent for it.
+            return dict(completionCheck=dict(next="await-task-checks",head=head,pr=published.get("pr"),
+                                             checks=sorted(row["name"] for row in checks),failed=result.get("failed",[]),
+                                             evidence=result.get("evidence"),outside=[]))
         if opened.get("head")!=head and not member:
             (reopen or reopen_pull)(binding["slug"],published.get("pr"))
             opened=dict(head=head,at=stamp)

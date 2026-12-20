@@ -164,10 +164,11 @@ def question_is_stale(state,rec,details):
     from .referral import stale as scope_stale
     from .operational import stale as verify_stale
     from .choice_ruling import stale as choice_stale
+    from .host_refusal import stale as host_stale
     return (bool(rec.get("withdrawn")) or details["action"].startswith(SELF_RECOVERED) or finished_by_owner(state,rec) or review_question_stale(state,rec,details)
             or stale(state,rec,details) or park_stale(state,rec,details) or gate_question_stale(state,rec,details)
             or scope_stale(state,rec,details) or verify_stale(state,rec,details)
-            or choice_stale(state,rec,details))
+            or choice_stale(state,rec,details) or host_stale(state,rec,details))
 
 
 def question_text(rec,details,root):
@@ -175,6 +176,10 @@ def question_text(rec,details,root):
              else "Project coaching review requires a decision")
     from .operational import PREFIX,alert_text
     from .question_alerts import PREFIX as ASKED
+    from .host_refusal import PREFIX as HOST,alert_text as host_text
+    if str(details.get("action")).startswith(HOST):
+        # The one Alert of the project when GitHub does not start hosted jobs.
+        return host_text(details)
     if str(details.get("action")).startswith(ASKED):
         # A product Question waiting for the owner: its title, and its text with its options.
         return " ".join(details["reason"].split())," ".join(details["evidence"].split())
@@ -311,6 +316,8 @@ def apply_answer(state,rec,key,details,answer):
     apply_owner_stop(state,rec,details,task,answer)
     apply_owner_park(state,rec,details,answer)
     apply_verification(state,rec,key,details,task,answer)
+    from .host_refusal import apply as apply_host
+    apply_host(state,details,answer)
 
 
 def advance_question(cfg,store,key,run=subprocess.run):
