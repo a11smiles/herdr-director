@@ -272,16 +272,46 @@ def remeasure_kept_gate(state,issue,task,now):
     return what+": the delivery hold the Governor kept is lifted and its gates are measured again"
 
 
+def idle_stop(task):
+    """Whether the Task's park is the stop of a lead that was told its step and left it undone."""
+    own=task.get("ownerDecision") or {}
+    stopped=str(own.get("stopped") or "")
+    return IDLE in stopped and ("idle minutes" in stopped or "two leads in turn" in stopped)
+
+
+def replaceable(task):
+    """Whether a Task parked for its owner on an idle lead is owed a fresh lead first: replacements are not spent."""
+    own=task.get("ownerDecision") or {}
+    from .seat_yield import IDLE_REPLACEMENTS
+    return bool(task.get("stage")=="owner-decision" and not task.get("active") and own.get("ask") and not own.get("governor")
+                and not own.get("held") and idle_stop(task) and own.get("stage")
+                and (task.get("idleReplacements") or {}).get(own["stage"],0)<IDLE_REPLACEMENTS)
+
+
+def replace_lead(state,issue,task,now):
+    """Seat a fresh lead on a Task parked on an idle lead, with the step as it stands: the owner's question is withdrawn
+    with the park, and no turn of the Governor or the owner is spent."""
+    if not replaceable(task):
+        return False
+    from .owner_stop import resume
+    stage=task["ownerDecision"]["stage"]
+    task["idleReplacements"]={**(task.get("idleReplacements") or {}),stage:(task.get("idleReplacements") or {}).get(stage,0)+1}
+    resume(state,issue,task,grant=0)
+    print(f"Task #{issue}: the park on an idle lead is undone; a fresh lead replaces it ({task['idleReplacements'][stage]} of 2 at {stage})",
+          file=sys.stderr,flush=True)
+    return True
+
+
 def gate_ruling_owed(task):
     """Whether a Task parked for its owner on a held delivery gate is owed the Governor's ruling: the Governor was closed
     out of the stop by a release that gave a ruling on a held gate no turns of its own."""
     own=task.get("ownerDecision") or {}
     gate=task.get("gateDecision") or {}
     from .adjudication import GATE_HELD
+    stuck=(gate.get("held") and not gate.get("ownerAnswer") and not str(gate["held"]).startswith(GATE_HELD[2])) or idle_stop(task)
     return bool(task.get("stage")=="owner-decision" and not task.get("active") and own.get("ask") and own.get("governorSpent")
-                and not own.get("governor") and not own.get("held") and own.get("asked") and gate.get("held")
-                and not gate.get("ownerAnswer") and not str(gate["held"]).startswith(GATE_HELD[2])
-                and not closed_case(task,f"stop/task/{own['asked']}/"))
+                and not own.get("governor") and not own.get("held") and own.get("asked") and stuck
+                and not replaceable(task) and not closed_case(task,f"stop/task/{own['asked']}/"))
 
 
 def owe_gate_ruling(state,issue,task,now):
@@ -342,8 +372,13 @@ def closed_case(record,stop):
     """The last case on this stop when it ends the matter for the Governor, or None: it held the stop for process
     repair, or it has no turn left to rule with. Asking again in the same state would only repeat that."""
     done=[row for row in rows(record) if str(row.get("case","")).startswith(stop)]
-    if (done and done[-1].get("reason")==NO_TURNS and not done[-1].get("allowance") and (record.get("gateDecision") or {}).get("held")):
-        # A held delivery gate was ruled on by a release that gave its ruling no turns of its own: it is ruled on again.
+    if (done and done[-1].get("reason")==NO_TURNS and not done[-1].get("allowance")
+            and ((record.get("gateDecision") or {}).get("held") or idle_stop(record))):
+        # A held delivery gate, or a lead's undone step, was ruled on by a release that gave its ruling no turns of its
+        # own: it is ruled on again.
+        return None
+    if done and done[-1].get("choice")==HOLD and (record.get("gateDecision") or {}).get("held") and done[-1].get("kit")!=kit_release():
+        # A held delivery gate the Governor held for process repair is ruled on again under another kit release.
         return None
     return done[-1] if done and (done[-1].get("choice")==HOLD or done[-1].get("reason")==NO_TURNS or done[-1].get("closed")) else None
 
@@ -617,7 +652,7 @@ def apply_task(cfg,store,epoch,issue,packet,result,now,*,parent=None):
         if (task.get("stage")!="owner-decision" or own.get("governor")!=STOP or own.get("defect") or own.get("productQuestion")
                 or packet["action"]!=f"stop/task/{own['asked']}/{len(rows(task))}"):
             return None
-        row=dict(ruling_row(packet,result,now),ran=ran(state,issue))
+        row=dict(ruling_row(packet,result,now),ran=ran(state,issue),kit=kit_release())
         if row.get("choice")==PRODUCT and parent is None:
             row=dict(stage=STOP,case=packet["action"],at=now,reason="the Task's parent could not be read to file the product Question")
         if own.get("scope") and row.get("choice"):
@@ -643,7 +678,8 @@ def apply_task(cfg,store,epoch,issue,packet,result,now,*,parent=None):
             task["scopeDeclined"]=sorted({*task.get("scopeDeclined",[]),*own["scope"]})
         if row.get("choice") in (RESUME_TURNS,GRANT_SCOPE):
             stage=own.get("resume",own["stage"])
-            resume(state,issue,task,grant=GRANT)
+            # A held delivery gate is sent back for one correction: one turn in each stage it needs, not the loop's grant.
+            resume(state,issue,task,grant=1 if (task.get("gateDecision") or {}).get("held") else GRANT)
             if (task.get("gateDecision") or {}).get("held"):
                 # The stop was a held delivery gate: the gates are measured again from the start, with a fresh count
                 # of findings as the stages have fresh turns.
@@ -824,33 +860,42 @@ def grant_kind(store,epoch,issue,name):
         if name.startswith("scope") and len([given for given in record.get("kindTurns",[]) if given.startswith("scope")])>=CASES:
             # Three sets of files had their turn: a fourth scope decision is the owner's.
             return False
-        if name.startswith("gate:") and len([given for given in record.get("kindTurns",[]) if given.startswith("gate:")])>=GATE_RULINGS:
-            # Three heads had their ruling: a fourth held delivery gate is the owner's.
-            return False
+        for prefix in ("gate:","idle:"):
+            if name.startswith(prefix) and len([given for given in record.get("kindTurns",[]) if given.startswith(prefix)])>=GATE_RULINGS:
+                # Three had their ruling: a fourth is the owner's.
+                return False
         record["kindTurns"]=[*record.get("kindTurns",[]),name]
         record["ownerTurns"]=dict(record.get("ownerTurns") or {},governor=(record.get("ownerTurns") or {}).get("governor",0)+1)
         try:
             store.append(tip,state)
         except Conflict:
             continue
-        print(f"Task #{issue}: the Governor's ruling on a held delivery gate of {name[5:]} has a turn of its own, whatever the turns spent on other stops"
-              if name.startswith("gate:") else
+        print(f"Task #{issue}: the Governor's ruling on {'a held delivery gate of '+name[5:] if name.startswith('gate:') else 'a lead that left its '+name[5:]+' step undone'} has a turn of its own, whatever the turns spent on other stops"
+              if name.startswith(("gate:","idle:")) else
               f"Task #{issue}: the Governor's turns are used up and this is its first {name.split(':')[0]} decision"+(" on these files" if ":" in name else "")+": one turn is given for it",
               file=sys.stderr,flush=True)
         return True
     return False
 
 
+IDLE=" undone"
 GATE_RULINGS=3     # rulings on held delivery gates for one Task, one for each pull request head
 
 
 def gate_name(packet):
-    """The allowance a Governor case on a held delivery gate draws on: one turn for each head, or None for any other case."""
+    """The allowance a Governor case draws on instead of the Task's general turns, or None for any other case: one turn
+    for each head under each kit release for a held delivery gate, one for each stage for a lead that left its step
+    undone."""
     try:
-        head=(json.loads(packet["evidence"]).get("heldGate") or {}).get("head")
+        facts=json.loads(packet["evidence"])
+        head=(facts.get("heldGate") or {}).get("head")
+        stop=facts.get("stop") or {}
     except (KeyError,TypeError,ValueError,AttributeError):
         return None
-    return "gate:"+str(head)[:12] if head else None
+    if head:
+        # A hold the Governor kept for process repair is ruled on again by a repair.
+        return f"gate:{str(head)[:12]}:{str(kit_release())[:8]}"
+    return f"idle:{stop.get('stage')}" if IDLE in str(stop.get("reason")) and stop.get("stage") else None
 
 
 def gate_allowed(store,epoch,issue,name):

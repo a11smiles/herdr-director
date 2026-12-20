@@ -1285,6 +1285,7 @@ class StepItsLeadWasToldAndLeftUndone(unittest.TestCase):
         seen = [minute(now) for now in range(start + 60, start + seat_yield.IDLE_AFTER, 60)]
         self.assertEqual(set(seen) - {None, "told"}, set(), "nothing is taken from the lead inside its bound")
         self.assertEqual(store.state["actions"]["lead"]["idleReminders"]["first"], first, "a second reminder restarts no clock")
+        store.state["tasks"]["7"]["idleReplacements"] = {store.state["tasks"]["7"]["stage"]: seat_yield.IDLE_REPLACEMENTS}
         self.assertEqual(minute(first + seat_yield.IDLE_AFTER), "seat judged")
         task, lead = store.state["tasks"]["7"], store.state["actions"]["lead"]
         self.assertEqual((task["stage"], "slotWait" in task, lead["disposition"]), ("owner-decision", False, "owner-decision"))

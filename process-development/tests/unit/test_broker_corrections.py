@@ -144,6 +144,13 @@ class PlanChangeAndClaimTests(CorrectionCase):
             self.assertEqual(evidence.call_args.args[1:], ("text-p2", ["AC1"]))
             with self.assertRaisesRegex(Refused, "No substantive correction"):
                 self.broker._check_plan_change(self.state, 1, "plan", "cause1", 1)
+            # The adjudication admitted this very candidate: its review is no unchanged resubmission to refuse.
+            self.state["tasks"]["1"]["reviewPermit"] = dict(receipt="rej", candidate="p2")
+            self.assertIsNone(self.broker._check_plan_change(self.state, 1, "plan", "cause1", 1))
+            self.state["tasks"]["1"]["reviewPermit"] = dict(receipt="rej", candidate="p3")
+            with self.assertRaisesRegex(Refused, "No substantive correction"):
+                self.broker._check_plan_change(self.state, 1, "plan", "cause1", 1)
+            self.state["tasks"]["1"].pop("reviewPermit")
             evidence.return_value = [dict(changed=True)]
             self.state["tasks"]["1"].pop("reviewStop")
             self.assertIsNone(self.broker._check_plan_change(self.state, 1, "plan", "cause1", 1))
