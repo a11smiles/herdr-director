@@ -1,6 +1,7 @@
 """Perform and recover the first operational action of a project Director."""
 from concurrent.futures import ThreadPoolExecutor
 import subprocess
+import sys
 import time
 import uuid
 
@@ -180,6 +181,18 @@ def startable_first(state,waiting):
                  if task["stage"] in {"plan","refinement"} and not stop_guidance(state,issue)),waiting[0])
 
 
+PASS_OVER_LIMIT=20
+_PASSED_OVER=set()
+
+
+def note_passed_over(issue,held):
+    """Say once for each Task and reason that a pick which could not start was passed over."""
+    reason=" ".join(str(held).split())[:200]
+    if (issue,reason) not in _PASSED_OVER:
+        _PASSED_OVER.add((issue,reason))
+        print(f"Task #{issue} passed over in selection, the next candidate is tried: {reason}",file=sys.stderr,flush=True)
+
+
 def first_action(channel,area,owner,epoch,*,wake=False,clock=None):
     store=channel.store
     clock=clock or time.time
@@ -215,6 +228,17 @@ def first_action(channel,area,owner,epoch,*,wake=False,clock=None):
                    and t["stage"] not in {"complete","done"} and n not in state.get("landedTasks",{})
                    and not recovery_owns_stage(state,n,t) and not task_parked(t)
                    and not initial_worker(state,int(n),None))
+    def choose(current,passed):
+        """What selection answers now, with the picks passed over in this pass left out."""
+        if current.get("taskIntakePaused"):
+            return dict(next="no-eligible-task",reason="new task assignments are paused")
+        require_capacity(current,channel.broker.capacity)
+        landed=set(map(int,current.get("landedTasks",{})))
+        in_progress={r["issue"] for r in current["actions"].values()
+                     if r["status"]!="settled" and r["stage"]!="backlog-filing" and r.get("issue")}
+        claimed=set(map(int,current.get("tasks",{})))|landed|in_progress|set(passed)
+        active={int(n) for n,t in current.get("tasks",{}).items() if int(n) not in landed and t["stage"] not in {"complete","done"}}
+        return channel.select((),claimed,active|in_progress,epoch,origin=origin,start_group=True)
     wait=False
     free=False
     if channel.enabled() and selected is None:
@@ -256,28 +280,36 @@ def first_action(channel,area,owner,epoch,*,wake=False,clock=None):
                     return record(store,owner,epoch,recover)
                 if issue is not None:
                     selected=issue
-            if selected is None and state.get("taskIntakePaused"):
-                action=dict(next="no-eligible-task",reason="new task assignments are paused")
-            elif selected is None:
-                require_capacity(state,channel.broker.capacity)
-                landed=set(map(int,state.get("landedTasks",{})))
-                in_progress={r["issue"] for r in delivery if r.get("issue")}
-                claimed=set(map(int,tasks))|landed|in_progress
-                active={int(n) for n,t in tasks.items() if int(n) not in landed and t["stage"] not in {"complete","done"}}
-                action=channel.select((),claimed,active|in_progress,epoch,origin=origin,start_group=True)
+            if selected is None:
+                action=choose(state,frozenset())
                 if action["next"]=="dispatch":
                     selected=action["issue"]
-            if selected is not None:
+            passed=set()
+            while selected is not None:
                 _,current=store.read()
                 if current["owner"]!=owner or current["epoch"]!=epoch or not channel.enabled():
                     raise Refused("Director bootstrap lost its project authorization")
                 if [r["id"] for r in effective(channel.cfg,current,None,None)]!=directions:
                     raise Refused("applicable project instructions changed during Director bootstrap")
-                receipt=initial_worker(current,selected,origin)
-                if receipt is None:
-                    receipt=dispatch_start_group(channel,area,current,selected,origin)
+                try:
+                    receipt=initial_worker(current,selected,origin)
+                    if receipt is None:
+                        receipt=dispatch_start_group(channel,area,current,selected,origin)
+                except (CapacityFull,BudgetExhausted,ReviewStopped):
+                    raise
+                except Refused as held:
+                    # A pick that cannot start (its machine admission or its dispatch is refused) is passed over in this
+                    # pass and the next candidate is tried: it never keeps selection, or the slot queue behind it, waiting.
+                    if len(passed)>=PASS_OVER_LIMIT:
+                        raise
+                    passed.add(selected)
+                    note_passed_over(selected,held)
+                    action=choose(store.read()[1],passed)
+                    selected=action["issue"] if action["next"]=="dispatch" else None
+                    continue
                 action=dict(next="dispatched",issue=selected,receipt=receipt["id"],stage=receipt["stage"])
-            else:
+                break
+            if selected is None:
                 wait=action["next"] in {"no-eligible-task","refresh-selection","await-requirement-review","correct-task-readiness","await-existing-pr-ci"}
         except CapacityFull:
             action=dict(next="observe-capacity")
