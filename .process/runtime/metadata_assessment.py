@@ -4,6 +4,7 @@ recorded review verdicts.
 risk.level comes from the matrix (the script's floor) and is never unknown. The conformance reviewer confirms or
 raises it and gives the rationale; the QA analyst gives the confidence level, capped at the script's ceiling. The
 process writes both into the block through the registered writer and names the roles that approved."""
+import hashlib
 import json
 import os
 import re
@@ -383,26 +384,50 @@ UNRECORDED="attribution not yet recorded for %d developer commits"
 RECORDED=set()
 
 
-def unrecorded(cfg,state,binding,pr,head,issue,*,run=subprocess.run):
+def unrecorded(cfg,state,binding,pr,head,issue,*,run=subprocess.run,deadline=None):
     """How many commits of the head's approved developer turns carry no attribution note yet. Nothing is recorded or
     pushed. A head already found complete for these turns is not read again."""
     if issue is None or not developer_turns(state,issue):
         return 0
-    return backfill_notes(cfg,state,binding,pr,head,issue,run=run,push=False)
+    return backfill_notes(cfg,state,binding,pr,head,issue,run=run,push=False,deadline=deadline)
 
 
-def without_unrecorded(cfg,state,binding,observed,*,count=None,log=None):
+PENDING="not ready this build: notes pending"
+MEMBER_SECONDS=60
+CHECK_SECONDS=240
+
+
+def without_unrecorded(cfg,state,binding,observed,*,count=None,log=None,member_seconds=None,check_seconds=None):
     """A train inventory without the pull requests whose approved developer turns have commits no attribution note
     names yet: the band of such a pull request is computed from a partial set of notes, so none joins a train until
-    the sweep has recorded them and rewritten its block. A head that cannot be read is not held back."""
+    the sweep has recorded them and rewritten its block. A head that cannot be read is not held back. Each member's
+    read has a time budget of its own inside one for the whole check: a member whose notes are not read in time is
+    left out of this build as "not ready this build: notes pending" and the rest of the train is built; the sweep
+    records its notes and the next build finds them remembered."""
     if not isinstance(observed,dict) or not observed.get("candidates"):
         return observed
     count=count or unrecorded
     log=log or announce
+    member_seconds=MEMBER_SECONDS if member_seconds is None else member_seconds
+    last=time.monotonic()+(CHECK_SECONDS if check_seconds is None else check_seconds)
     out,found=[],[]
     for row in observed["candidates"]:
         try:
-            owed=sum(count(cfg,state,binding,row["pr"],row["head"],issue) for issue in row["issues"])
+            owed=0
+            for issue in row["issues"]:
+                if time.monotonic()>=last:
+                    raise NotesPending(PENDING)
+                owed+=count(cfg,state,binding,row["pr"],row["head"],issue,
+                            **({} if count is not unrecorded else dict(deadline=min(last,time.monotonic()+member_seconds))))
+        except NotesPending:
+            out.append(row)
+            found.extend(dict(issue=issue,pr=row["pr"],head=row["head"],detail=PENDING,
+                              reason="metadata-out-of-compliance") for issue in row["issues"])
+            line="PR #%d is held out of this build at %s: %s"%(row["pr"],row["head"][:12],PENDING)
+            if NOTICES.get(row["pr"])!=(row["head"],line):
+                NOTICES[row["pr"]]=(row["head"],line)
+                log(line)
+            continue
         except (Refused,OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError):
             owed=0
         if owed:
@@ -515,23 +540,75 @@ def hosted_body(binding,pr,read=None):
     return read(["pr","view",str(pr),"--repo",binding["slug"],"--json","body"])["body"] or ""
 
 
-def backfill_notes(cfg,state,binding,pr,head,issue,*,fence=lambda:None,run=subprocess.run,push=True):
+class NotesPending(Refused):
+    """The attribution notes of a head could not be read in the time given; nothing was recorded."""
+
+
+def turns_key(pr,head,turns):
+    return dict(pr=pr,head=head,turns=hashlib.sha256("\n".join(turns).encode()).hexdigest())
+
+
+def memo_file(cfg,pr,turns):
+    """One small file per (pull request, developer turns) under the broker's cache: a newer head replaces the older."""
+    cache=cfg.get("cache") if isinstance(cfg,dict) else None
+    return Path(cache)/"notes-complete"/("pr-%d-%s.json"%(pr,turns_key(pr,"",turns)["turns"][:16])) if cache else None
+
+
+def complete_before(cfg,pr,head,turns):
+    """Whether an earlier process found this head complete for these turns (the cache keeps the last head per pull request and set of turns)."""
+    path=memo_file(cfg,pr,turns)
+    try:
+        return bool(path) and json.loads(path.read_text())==turns_key(pr,head,turns)
+    except (OSError,ValueError):
+        return False
+
+
+def remember(cfg,pr,head,turns):
+    """Keep that a head is complete across processes: written whole and renamed in place. Best effort."""
+    path=memo_file(cfg,pr,turns)
+    if not path:
+        return
+    try:
+        path.parent.mkdir(parents=True,exist_ok=True)
+        with tempfile.NamedTemporaryFile("w",dir=path.parent,prefix=".pr-",delete=False) as handle:
+            json.dump(turns_key(pr,head,turns),handle)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(handle.name,path)
+    except OSError:
+        pass
+
+
+def backfill_notes(cfg,state,binding,pr,head,issue,*,fence=lambda:None,run=subprocess.run,push=True,deadline=None):
     """Record the attribution notes of an open pull request's developer turns from the journal and push them: how
     many commits were noted. The commits are those of the Task's approved developer turns on the pull request's own
     line, from where it left the default branch. Nothing is pushed when
     every such commit has a note, or the journal records no developer turn of the Task. A note a worker wrote is never
     replaced. With push=False the notes are counted and left unrecorded. A head found complete is remembered for the
-    Task's turns, so the next pass reads nothing."""
+    Task's turns, in this process and, in the cache, in the next: it reads nothing. With a `deadline` (monotonic
+    seconds) a read that cannot finish by then raises NotesPending."""
     from .artifacts import record_rounds
-    seen=(pr,head,developer_turns(state,issue))
-    if seen in RECORDED:
+    from .scratch_repo import borrow,fetch as fetch_lean
+    turns=developer_turns(state,issue)
+    seen=(pr,head,turns)
+    if seen in RECORDED or complete_before(cfg,pr,head,turns):
         return 0
+    if deadline is not None and deadline-time.monotonic()<1:
+        raise NotesPending("attribution notes are not ready in the time this check has")
     from .worker_receipts import task_rounds
     env={k:v for k,v in os.environ.items() if not k.startswith("GIT_")}
     with tempfile.TemporaryDirectory(prefix="process-notes-") as scratch:
         def git(*args,check=True):
-            done=run(["git","--no-replace-objects","-c","core.hooksPath=/dev/null","-C",scratch,*args],env=env,
-                     capture_output=True,text=True,stdin=subprocess.DEVNULL,timeout=300)
+            limit=300 if deadline is None else min(300,deadline-time.monotonic())
+            if limit<1:
+                raise NotesPending("attribution notes are not ready in the time this check has")
+            try:
+                done=run(["git","--no-replace-objects","-c","core.hooksPath=/dev/null","-C",scratch,*args],env=env,
+                         capture_output=True,text=True,stdin=subprocess.DEVNULL,timeout=limit)
+            except subprocess.TimeoutExpired:
+                if deadline is None:
+                    raise
+                raise NotesPending("attribution notes are not ready in the time this check has") from None
             if done.returncode and check:
                 raise Refused("attribution notes could not be recorded: git %s failed"%args[0])
             return done.stdout.strip()
@@ -541,9 +618,10 @@ def backfill_notes(cfg,state,binding,pr,head,issue,*,fence=lambda:None,run=subpr
             raise Refused("attribution notes could not be recorded: the checkout has no origin")
         git("init","--bare","--quiet")
         git("remote","add","origin",remote)
+        borrow(scratch,binding["root"],run=run,env=env)
         branch=binding.get("branch")
-        git("fetch","--no-tags","--quiet","origin","+refs/pull/%d/head:refs/heads/pull"%pr,
-            *(["+refs/heads/%s:refs/heads/base"%branch] if branch else []))
+        fetch_lean(git,"--no-tags","--quiet","origin","+refs/pull/%d/head:refs/heads/pull"%pr,
+                   *(["+refs/heads/%s:refs/heads/base"%branch] if branch else []))
         if git("rev-parse","refs/heads/pull")!=head:
             raise Refused("the pull request moved while its attribution notes were recorded")
         if git("ls-remote","origin","refs/notes/agent"):
@@ -567,6 +645,7 @@ def backfill_notes(cfg,state,binding,pr,head,issue,*,fence=lambda:None,run=subpr
         added=len(set(git("notes","--ref=agent","list",check=False).splitlines())-before)
         if not added:
             RECORDED.add(seen)
+            remember(cfg,pr,head,turns)
             return 0
         if not push:
             return added
@@ -578,6 +657,7 @@ def backfill_notes(cfg,state,binding,pr,head,issue,*,fence=lambda:None,run=subpr
         if shared.returncode or shared.stderr:
             raise Refused("attribution notes were recorded and could not be pushed")
         RECORDED.add(seen)
+        remember(cfg,pr,head,turns)
         return added
 
 

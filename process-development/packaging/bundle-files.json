@@ -334,6 +334,7 @@
   "runtime/review_repair.py",
   "runtime/review_coverage.py",
   "runtime/scope_amendment.py",
+  "runtime/scratch_repo.py",
   "runtime/review_wait.py",
   "runtime/referral.py",
   "runtime/seat_yield.py",
