@@ -460,7 +460,7 @@ def fill(channel, now=None, *, seat=None, say=None, close=None):
         # 2. a seat that holds no work is taken at once
         held = holders(state, live, now)
         seen_now = dict(terminals=sorted(live), at=now)
-        if (state.get("seatObserved") or {}).get("terminals") != seen_now["terminals"]:
+        if (state.get("tasks") or state.get("actions")) and (state.get("seatObserved") or {}).get("terminals") != seen_now["terminals"]:
             state["seatObserved"] = seen_now
             changed = True
         for issue in sorted(number for number in booked(state, live) if type(number) is int):
