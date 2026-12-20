@@ -127,6 +127,35 @@ def refused_step(own):
     return "start" if str(own.get("stopped") or own.get("reason") or "").startswith(START_REFUSED) else None
 
 
+NAMED_REFUSED=re.compile(r"the process named dispatching ([a-z-]+) as the lead's step and refused that dispatch")
+
+
+def named_refused(own):
+    """The stage whose dispatch the process named as its lead's step and then refused (refused_handoff.park_dispatch),
+    else None."""
+    found=NAMED_REFUSED.match(str(own.get("stopped") or own.get("reason") or ""))
+    return found[1] if found else None
+
+
+def admitted_again(state,issue,task,stage):
+    """Whether the dispatch of `stage` this held Task was refused is owed and admitted once the Task is resumed, by
+    the one rule (workflow.draft_turn, workflow.stage_refusal) the step and its refusal both read. The Task is
+    resumed on a copy: nothing is written."""
+    import copy
+    from .owner_stop import resume
+    from .workflow import draft_turn,stage_refusal
+    scratch=copy.deepcopy(state)
+    held=scratch["tasks"].get(str(issue))
+    if not held or not held.get("ownerDecision"):
+        return False
+    resume(scratch,issue,held,grant=0)
+    if stage=="refinement":
+        owed=bool(draft_turn(scratch,issue))
+    else:
+        owed=held.get("stage")==stage
+    return owed and stage_refusal(scratch,issue,stage) is None
+
+
 SPENT_STAGE=re.compile(r"dispatching ([a-z-]+) was refused because the stage has no turn left|the ([a-z-]+) turn budget is used up$")
 
 
@@ -175,6 +204,16 @@ def reexamine(state,issue,record,now,*,entry=False,declares=None):
         return None
     before=own.get("examined") or {}
     what="the kit release changed" if before.get("kit")!=seen["kit"] else "the Task's state changed"
+    named=None if entry else named_refused(own)
+    if named and admitted_again(state,issue,record,named):
+        # The stop is a step the process named and then refused. By the rule as it reads now the step is admitted:
+        # whatever refused it (an ended turn, a count, a cause) no longer holds. The Task goes on from where it stood;
+        # nothing is asked of the Governor.
+        from .owner_stop import resume
+        resume(state,issue,record,grant=0)
+        record.pop("slotResumed",None)
+        record.update(slotWait=now)
+        return what+f": the {named} dispatch the process named is admitted by the rule as it reads now, and no Governor turn is spent on it"
     step=None if entry else refused_step(own)
     spent=None if entry or step else spent_stage(own)
     if not entry:

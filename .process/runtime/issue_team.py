@@ -684,6 +684,7 @@ def owed_step(channel,state,lead):
         if refused:
             # A dispatch the broker would refuse is never asked for. A lead is not reminded of a step it cannot
             # take: that the Task cannot move is a defect of the process, and it is said once in the log.
+            step_disagreement(issue,status["stage"],refused)
             no_admissible_step(issue,status["stage"],refused)
             return None
         step=f"dispatch {status['stage']} with process-director dispatch-role {issue} {status['role']}"
@@ -775,6 +776,24 @@ def retry_unstarted_launch(channel,state,lead,*,clock=time.time,merge=None):
 
 STUCK={}
 STUCK_AFTER=300
+
+
+DISAGREED=set()
+
+
+def step_disagreement(issue,stage,refused,*,named_by="issue_team.owed_step",refused_by="director_channel.dispatch_error",out=None):
+    """Log, at once and once for each reason, that the process named a step and refused that same step, with the
+    site that named it and the site that refused it. The two read one rule (workflow.draft_turn names a refinement
+    and workflow.authorize_draft admits it; workflow.stage_refusal does the same for every other stage), so this line
+    is only ever written for a defect of that rule, and names where to look."""
+    key=(issue,stage,refused)
+    if key in DISAGREED:
+        return False
+    DISAGREED.add(key)
+    rule="workflow.draft_turn/workflow.authorize_draft" if stage=="refinement" else "workflow.authorize_stage"
+    print(f"Step disagreement on Task #{issue}: {named_by} named dispatching {stage} and {refused_by} refused that same "
+          f"step ({' '.join(str(refused).split())[:300]}); both read {rule}",file=out or sys.stderr,flush=True)
+    return True
 
 
 def no_admissible_step(issue,stage,refused,*,clock=time.monotonic,out=None,why=None):
