@@ -67,7 +67,7 @@ class MergeWaitTests(unittest.TestCase):
         def checks(rows):
             run = Mock(return_value=Mock(returncode=0, stdout=json.dumps(rows)))
             result = pr.current_train_checks(binding, dict(pr=4, head="a" * 40), run)
-            self.assertEqual(run.call_args.args[0][-1], "name,bucket,workflow")
+            self.assertEqual(run.call_args.args[0][-1], "name,bucket,workflow,link")
             return result
         verify = dict(name="verify", bucket="pass", workflow="ci")
         self.assertTrue(checks([verify, dict(name="validate", bucket="fail", workflow="trusted-train")]))

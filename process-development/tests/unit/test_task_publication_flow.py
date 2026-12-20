@@ -344,6 +344,18 @@ class AdvanceTests(unittest.TestCase):
             job.advance(publish=moved, materialize=source)
         self.assertEqual((log.getvalue(), self.store.state["tasks"]["7"].get("publicationError")), ("", None))
 
+    def test_every_pass_looks_at_the_host_condition_and_a_refusal_of_that_look_is_said_once_and_blocks_no_task(self):
+        self.task()
+        job = self.job()
+        with patch("kit.runtime.host_refusal.return_stranded") as stranded, \
+                patch("kit.runtime.host_refusal.sweep", side_effect=Refused("GitHub unavailable")) as sweep, \
+                patch("sys.stderr", io.StringIO()) as log:
+            job.advance(publish=Mock(return_value=dict(pr=44, head=HEAD, merged=False)), materialize=Mock())
+            job.advance(publish=Mock(return_value=dict(pr=44, head=HEAD, merged=False)), materialize=Mock())
+        self.assertEqual((stranded.call_count, sweep.call_count), (2, 2))
+        self.assertEqual(log.getvalue().count("Host refusal pending"), 1)
+        self.assertEqual(self.store.state["tasks"]["7"]["publication"]["pr"], 44)
+
     def reopening(self, **fields):
         return self.task(stage="verify-task-completion", publication=dict(pr=456, head=HEAD, merged=False), **fields)
 
