@@ -542,7 +542,7 @@ def unready_gaps(ctx,issue):
     if ctx.ready is not ready_in_checkout:
         return [dict(issue=issue,reason="the Task's readiness check failed")]
     try:
-        return task_readiness(ctx.binding["root"],issue)["gaps"]
+        return task_readiness(ctx.binding["root"],issue,ancestors=True)["gaps"]
     except Exception as error:
         return [dict(issue=issue,reason=str(error) or fault(error))]
 
@@ -605,8 +605,10 @@ def consider_row(ctx,row):
             ctx.unreadable[issue]=str(error)
             startable=False
         if not startable:
-            ctx.unready.append(issue)
-            from .tracker import unready_words
+            from .tracker import ANCESTOR_ONLY,unready_words
+            if (str(ctx.binding.get("root")),issue) not in ANCESTOR_ONLY or issue in ctx.unreadable:
+                ctx.unready.append(issue)
+            # A Task that only waits on a blocked Requirement or Feature is not defective: it is passed over.
             ctx.passes(issue,ctx.unreadable.get(issue) or unready_words(ctx.binding.get("root"),issue))
             return None
     if ctx.coverage and not adopted:
@@ -765,6 +767,9 @@ def register_selected(cfg,store,binding,queue,claimed,epoch,enabled,**options):
 def select_next(cfg,store,binding,queue,claimed,epoch,enabled,*,observe=observe_scope,ready=ready_in_checkout,
                       inspect=inspect_existing_task,import_merge=import_landed_task,clock=time.time,origin=None,coverage=None,
                       repair_issue=None,capacity=None,refresh_pr=None,blockers=None,repair=None,lent=None):
+    from .ancestor_blockers import begin_pass
+    begin_pass(binding,{row["issue"]:row.get("parent") for field in ("others","existing","issues") for row in queue.get(field,[])
+                        if row.get("parent") is not None})
     hold=holds_backlog(binding)
     cutoff=intake_start(store,cfg["machine"],epoch,enabled,hold_existing=hold)
     _,initial=store.read()

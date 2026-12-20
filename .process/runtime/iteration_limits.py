@@ -12,6 +12,10 @@ limits are): `tracker.iterationRequirementCap` (open Requirements and Bugs; a Bu
    run from a worktree) places by the same numbers; the variable wins over the file when both exist;
 3. the kit's default in config.json (`tracker`).
 
+The same sources and the same hand-down also carry one more per-project setting, `tracker.featureBlockers`
+("order", "planned" or "all"; kit default "order"): whether a Feature that is blocked by an unfinished Feature holds
+back the Tasks beneath it (runtime/ancestor_blockers). A broker puts it in the same PROCESS_ITERATION_LIMITS text.
+
 The limits bind what an agent files; the product owner may place more by hand, and an existing Requirement is never
 split. The module reads only the standard library and no sibling, so scripts load it by its path."""
 import hashlib
@@ -23,6 +27,8 @@ REQUIREMENTS = "iterationRequirementCap"
 TASKS = "iterationTaskCap"
 KEYS = (REQUIREMENTS, TASKS)
 ENVIRONMENT = "PROCESS_ITERATION_LIMITS"
+FEATURE_BLOCKERS = "featureBlockers"
+FEATURE_MODES = ("order", "planned", "all")
 
 
 class LimitError(ValueError):
@@ -52,7 +58,16 @@ def owner_limits(tracker, where):
             if value is None or value < 1:
                 raise LimitError("tracker.%s is %r in %s: it must be an integer of at least 1" % (key, tracker[key], where))
             found[key] = value
+    if isinstance(tracker, dict) and FEATURE_BLOCKERS in tracker:
+        found[FEATURE_BLOCKERS] = feature_mode_value(tracker[FEATURE_BLOCKERS], where)
     return found
+
+
+def feature_mode_value(value, where):
+    """`value` when it names a Feature blocker mode; else a LimitError naming `where`."""
+    if value not in FEATURE_MODES or not isinstance(value, str):
+        raise LimitError("tracker.%s is %r in %s: it must be one of %s" % (FEATURE_BLOCKERS, value, where, ", ".join(FEATURE_MODES)))
+    return value
 
 
 def broker_limits(cfg):
@@ -121,7 +136,8 @@ def resolve(project_tracker, machine, kit_tracker):
 def kit_defaults(kit=None):
     """The kit's limits from its config.json."""
     root = Path(kit) if kit is not None else Path(__file__).resolve().parents[1]
-    return owner_limits(json.loads((root / "config.json").read_text(encoding="utf-8")).get("tracker"), "config.json")
+    found = owner_limits(json.loads((root / "config.json").read_text(encoding="utf-8")).get("tracker"), "config.json")
+    return {key: found[key] for key in KEYS if key in found}
 
 
 def for_project(binding, environ=None, home=None):
@@ -145,3 +161,22 @@ def furthest(titles, rank):
     the Feature step of new-issue (a Feature's iteration is its furthest Requirement's) in one place: new_issue.py
     and the rebalance both decide it here."""
     return max((title for title in titles if title is not None), key=rank, default=None)
+
+
+def feature_mode(binding, environ=None, home=None):
+    """The Feature blocker mode of a registered project `binding`: the project file's own `tracker.featureBlockers`,
+    else the owner's machine (the environment variable a broker passed, else its configuration file), else the kit's
+    default ("order")."""
+    raw = {}
+    if binding.get("root"):
+        try:
+            raw = json.loads((Path(binding["root"]) / ".process/project.json").read_text(encoding="utf-8")).get("tracker") or {}
+        except (OSError, ValueError, AttributeError):
+            raw = {}
+    if isinstance(raw, dict) and FEATURE_BLOCKERS in raw:
+        return feature_mode_value(raw[FEATURE_BLOCKERS], "the project file")
+    machine = machine_limits(binding["slug"], environ, home)
+    if FEATURE_BLOCKERS in machine:
+        return machine[FEATURE_BLOCKERS]
+    kit = json.loads((Path(__file__).resolve().parents[1] / "config.json").read_text(encoding="utf-8")).get("tracker") or {}
+    return feature_mode_value(kit.get(FEATURE_BLOCKERS, "order"), "config.json")

@@ -556,7 +556,7 @@ def open_director(cfg, store):
 
 
 _PRINTED = object()
-OPERATIONS = ["apply","state","places","foresee","serve","reconcile","import-merge","link-task","create-task","create-debt","create-requirement","create-question","assess-requirement","task-ready","prepare-iteration","record-direction","consume-review-permit","native-review","review-onboarding","review-task-pr","receive-worker","prepare-start","open-director","govern","native-governor","inventory-due","commission-challenge","commission-enroll","rebalance-iterations"]
+OPERATIONS = ["apply","state","places","foresee","serve","reconcile","import-merge","link-task","create-task","create-debt","create-requirement","create-question","assess-requirement","task-ready","prepare-iteration","record-direction","consume-review-permit","native-review","review-onboarding","review-task-pr","receive-worker","prepare-start","open-director","govern","native-governor","inventory-due","commission-challenge","commission-enroll","rebalance-iterations","ancestor-blockers"]
 
 
 def _parse(argv):
@@ -648,7 +648,7 @@ class BrokerRuntime:
         self.witness = ObservedHead(Path(cfg["witness"]))
         self.store = SignedJournal(self.journal, cfg["project"], self.trust, cfg.get("signingKey"), self.witness)
         self.machine_home = Path.home() / ".process" / "state" / "admission"
-        if args.operation not in ("state","foresee","rebalance-iterations"):
+        if args.operation not in ("state","foresee","rebalance-iterations","ancestor-blockers"):
             self.store = MachineJournal(self.store, self.machine_home, cfg["project"], cfg["machine"], self.project_capacity)
         from .worker_identity import bind
         bind(cfg,self.store)
@@ -1163,6 +1163,12 @@ def _rebalance_iterations(rt, args):
     return rebalance(binding,args.chain,caps,claimed_issues(state),query,apply=args.apply)
 
 
+def _ancestor_blockers(rt, args):
+    """Read-only: which open Tasks of the current and next iteration their Requirement or Feature blockers would hold."""
+    from .ancestor_blockers import report
+    return report(project_binding(rt.cfg["worktree"]))
+
+
 def _inventory_due(rt, args):
     since = datetime.fromtimestamp(args.since_ms/1000,timezone.utc) if args.since_ms is not None else None
     return collect_due(rt.cfg,rt.store,datetime.now(timezone.utc),job_name=args.job,since=since)
@@ -1284,7 +1290,7 @@ HANDLERS = {"serve":_serve,"prepare-iteration":_prepare_iteration,"assess-requir
             "consume-review-permit":_consume_review_permit,"record-direction":_record_direction,"receive-worker":_receive_worker,
             "import-merge":_import_merge,"native-governor":_native_governor,"link-task":_link_task,
             "create-task":_create_filing,"create-debt":_create_filing,"create-question":_create_filing,"create-requirement":_create_filing,
-            "inventory-due":_inventory_due,"rebalance-iterations":_rebalance_iterations,"open-director":_open_director,"prepare-start":_prepare_start,"reconcile":_reconcile,
+            "inventory-due":_inventory_due,"rebalance-iterations":_rebalance_iterations,"ancestor-blockers":_ancestor_blockers,"open-director":_open_director,"prepare-start":_prepare_start,"reconcile":_reconcile,
             "commission-challenge":_commission_challenge,"state":_state,"places":_places,"foresee":_foresee,"govern":_govern,"commission-enroll":_commission_enroll,
             "apply":_apply}
 

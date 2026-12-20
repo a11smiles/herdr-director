@@ -71,7 +71,8 @@ class TrackerTests(unittest.TestCase):
                                      (0,b"Ready: every checked condition holds.\n",True),
                                      (1,b"",None),(2,b"Not ready: condition 5 failed.\n",None)]:
             with self.subTest(code=code,output=output), patch("kit.runtime.tracker.subprocess.run",
-                        return_value=Mock(returncode=code,stdout=output)):
+                        return_value=Mock(returncode=code,stdout=output)), \
+                    patch("kit.runtime.ancestor_blockers.task_reason",return_value=""):
                 if expected is None:
                     with self.assertRaises(Refused):
                         ready_in_checkout("/selected",7)
