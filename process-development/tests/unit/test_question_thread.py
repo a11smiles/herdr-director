@@ -6,6 +6,7 @@ from kit.runtime.plans import save_bytes
 from kit.runtime.authority import canonical
 from test_question_sweep_branches import SweepRecoveryTests as recovery
 from unittest.mock import Mock
+from kit.runtime.dispatch import BudgetExhausted, acknowledge, new_state, reserve, settle
 from test_question_sweep import QuestionPublicationTests as base
 
 MARK = "<!-- process-question-review:%s -->\n"
@@ -174,3 +175,46 @@ class RepairTests(Fixture, unittest.TestCase):
         packet = self.built(rows)
         self.verify(packet, text="The identity work goes in a separate item; this replaces the earlier choice of the Task.", evidence="2. b")
         self.assertIn("2. b", EVIDENCE_BRIEF)
+
+
+class TurnLimitTests(unittest.TestCase):
+    def setUp(self):
+        self.state = new_state("repo1")
+        self.state["epoch"] = 3
+
+    def assess(self, cause, **kwargs):
+        row = reserve(self.state, 456, "question-sweep", cause, 3, verified_delivery_head=True, **kwargs)
+        acknowledge(self.state, row["id"], 3, "terminal:1")
+        settle(self.state, row["id"], 3, "approved")
+        return row
+
+    def spend(self, count):
+        return [self.assess(f"question/{i}") for i in range(count)]
+
+    def test_a_reassessment_runs_under_its_own_allowance_even_when_the_ordinary_limit_is_spent(self):
+        self.spend(5)
+        with self.assertRaises(BudgetExhausted):
+            self.assess("question/ordinary")
+        row = self.assess("question/reassess", reassessment=True)
+        self.assertEqual(row["id"], self.state["stages"]["456/question-sweep"][-1])
+
+    def test_assessments_whose_follow_ups_were_defects_stop_counting_against_the_limit(self):
+        rows = self.spend(5)
+        for row in rows[1:4]:
+            self.state["actions"][row["id"]]["voided"] = True
+        for cause in ("a-genuine-later-reply", "another", "and-a-third"):
+            self.assess("question/" + cause)
+        with self.assertRaises(BudgetExhausted):
+            self.assess("question/one-too-many")
+
+
+class DefectMarkerTests(Fixture, unittest.TestCase):
+    setUp = base.setUp
+
+    def test_the_reassessment_packet_names_every_defect_follow_up_by_its_assessment_marker(self):
+        rows = [self.row(1, "Option A"), self.row(2, MARK % "f1" + FIRST), self.row(3, "1. b"),
+                self.row(4, MARK % "f2" + "The wording was not available for this review."), self.row(5, "2. a"),
+                self.row(6, MARK % "f3" + DEFECT)]
+        packet = self.built(rows, repair=6)
+        self.assertEqual(packet["defectMarkers"], ["f2", "f3"])
+        self.assertNotIn("defectMarkers", self.built(rows))

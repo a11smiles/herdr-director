@@ -101,6 +101,19 @@ def latest_reply(thread):
     return latest,(earlier[-1] if earlier else None)
 
 
+def defect_markers(thread):
+    """The markers (assessment ids) of every follow-up that claims an earlier follow-up's text was unavailable while the
+    thread holds one before it: those assessments were lost to a process fault."""
+    seen=False
+    found=[]
+    for entry in thread:
+        if entry["role"]=="process-follow-up":
+            if seen and claimed_unavailable(entry["body"]):
+                found.append(entry["marker"])
+            seen=True
+    return found
+
+
 def defective_follow_up(thread):
     """The id of a trailing follow-up that claims the earlier follow-up's text was unavailable although the thread holds
     the follow-up the owner's latest reply answers: the one defect the mechanical test can name. Else None."""
@@ -167,6 +180,7 @@ def question_evidence(binding,number,*,read=query,repair=None):
         if repair not in run:
             return None
         withdrawn=run[:run.index(repair)+1]
+    thread_all=thread
     thread=thread[:cut]
     latest,responds=latest_reply(thread)
     if not latest:
@@ -177,6 +191,7 @@ def question_evidence(binding,number,*,read=query,repair=None):
                 followUpRounds=sum(c["role"]=="process-follow-up" for c in thread),project=slug)
     if repair is not None:
         packet["withdrawnFollowUps"]=withdrawn
+        packet["defectMarkers"]=defect_markers(thread_all)
     return packet
 
 
@@ -366,7 +381,12 @@ def advance_sweep(cfg,store,binding,slot,enabled,capacity,*,observe=question_evi
                         # The analyst works beside the teams and waits for no team slot; a broker whose
                         # registration changed or whose dispatch is paused still starts nobody.
                         capacity()
-                    row=reserve(live,*args,verified_delivery_head=True)
+                    # The assessments whose follow-ups were defects were lost to a process fault: they stop counting,
+                    # and the reassessment runs under its own allowance, never the Question's ordinary limit.
+                    for marker in packet.get("defectMarkers",()):
+                        if marker in live["actions"]:
+                            live["actions"][marker]["voided"]=True
+                    row=reserve(live,*args,verified_delivery_head=True,reassessment=repair is not None)
                     row.update(evidence=evidence,slot=slot)
                     return row
                 try:
