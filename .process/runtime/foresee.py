@@ -262,9 +262,23 @@ def waiting(state, now):
     return rows
 
 
-def under_work(store, *, now=None):
+def under_work(store, *, now=None, cfg=None):
     """The broker's read-only `under-work` command: the waiting of every Task under work, from the journal alone."""
     _, state = store.read()
     if not state:
         raise Refused("the journal holds no state")
-    return dict(project=state.get("project"), epoch=state.get("epoch"), rows=waiting(state, int(time.time() if now is None else now)))
+    now = int(time.time() if now is None else now)
+    rows = waiting(state, now)
+    reading = dict(project=state.get("project"), epoch=state.get("epoch"), rows=rows)
+    try:
+        # Additive and read-only: the waits past their bound, for the control panel (wait_faults).
+        from .wait_faults import faults, session_cap
+        cap = None
+        try:
+            cap = session_cap(cfg) if cfg else None
+        except Exception:
+            pass
+        reading["waitFaults"] = [{k: v for k, v in fault.items() if k not in ("text", "cleared")} for fault in faults(state, rows, now, cap)]
+    except Exception:
+        reading["waitFaults"] = []
+    return reading

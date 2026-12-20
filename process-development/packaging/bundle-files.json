@@ -317,6 +317,7 @@
   "runtime/container_watch.py",
   "runtime/dispatch_wait.py",
   "runtime/foresee.py",
+  "runtime/wait_faults.py",
   "runtime/task_create.py",
   "runtime/handoff_artifact.py",
   "runtime/handoff.py",
