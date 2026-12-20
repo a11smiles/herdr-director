@@ -243,28 +243,42 @@ class SettingTests(unittest.TestCase):
 
 
 class ReportTests(unittest.TestCase):
-    def test_the_report_counts_what_each_rule_would_hold_in_the_current_and_next_iteration(self):
+    def read_report(self, **options):
         board = two_requirements(Board())
         board.issues[100]["blocked_by"] = [110]
-        board.add(110, "Feature").add(210, "Requirement", 110).add(2, "Task", 210).add(9, "Task", 210, state="closed")
-        today = datetime.date(2026, 12, 9)
+        board.add(110, "Feature").add(210, "Requirement", 110).add(2, "Task", 210).add(4, "Task", 200)
         iterations = [dict(id="A", title="MVP1", startDate="2026-12-07", duration=14),
                       dict(id="B", title="MVP2", startDate="2026-12-21", duration=14),
                       dict(id="C", title="MVP3", startDate="2027-01-04", duration=14)]
-        placed = {1: "A", 301: "B", 2: "C"}
+        placed = {1: ("A", "Todo", 0), 4: ("A", "In Progress", 0), 301: ("B", "Planned", 0), 2: ("C", "Todo", 0), 302: ("B", "Not Ready", 1)}
         rows = [dict(content=dict(number=number, state="OPEN", issueType=dict(name="Task"),
+                                  closedByPullRequestsReferences=dict(totalCount=placed[number][2]),
                                   parent=dict(number=board.issues[number]["parent"], repository=dict(nameWithOwner=SLUG))),
-                     iteration=dict(iterationId=placed[number])) for number in placed]
+                     iteration=dict(iterationId=placed[number][0]), status=dict(name=placed[number][1])) for number in placed]
         said = []
-        with patch.object(tracker, "project_items", return_value=("P", 3, rows, dict(configuration=dict(iterations=iterations, completedIterations=[])))):
+        with patch.object(tracker, "project_items", return_value=("P", 5, rows, dict(configuration=dict(iterations=iterations[1:], completedIterations=iterations[:1])))):
             result = ancestors.report(dict(slug=SLUG, project=dict(tracker={}, labels=dict(debt="debt", question="question"))),
-                                      read=board.read, today=today, make=lambda binding, **options: board.pass_(parents=options["parents"]), out=said.append)
-        self.assertEqual(result["iterations"], ["MVP1", "MVP2"])
-        self.assertEqual(result["openTasks"], 2)
-        self.assertEqual([item["issue"] for item in result["requirement"]["examples"]], [1])
-        self.assertEqual(result["requirement"]["count"], 1)
-        self.assertEqual((result["planned"]["count"], result["all"]["count"], result["unverifiable"]["count"]), (2, 2, 0))
-        self.assertTrue(any(line.startswith("Held by featureBlockers=planned: 2") for line in said))
+                                      read=board.read, make=lambda binding, **found: board.pass_(parents=found["parents"]), out=said.append, **options)
+        return result["iterations"], said
+
+    def test_the_report_groups_by_iteration_from_the_earliest_and_counts_only_tasks_not_started(self):
+        found, said = self.read_report()
+        self.assertEqual([item["iteration"] for item in found], ["MVP1", "MVP2", "MVP3"])
+        first, second, third = found
+        self.assertEqual((first["openTasks"], first["started"], first["notStarted"]), (2, 1, 1))
+        self.assertEqual([entry["issue"] for entry in first["requirement"]["examples"]], [1])
+        self.assertEqual(first["startable"], dict(order=0, planned=0, all=0))
+        self.assertEqual((second["started"], second["notStarted"]), (1, 1))
+        self.assertEqual(second["startable"], dict(order=1, planned=0, all=0))
+        self.assertEqual((third["requirement"]["count"], third["planned"]["count"], third["unverifiable"]["count"]), (0, 0, 0))
+        self.assertEqual(third["startable"], dict(order=1, planned=1, all=1))
+        self.assertIn("  startable now: order 1 of 1; planned 0 of 1; all 0 of 1", said)
+
+    def test_the_report_can_be_narrowed_to_named_iterations(self):
+        found, _ = self.read_report(iterations=["MVP2"])
+        self.assertEqual([item["iteration"] for item in found], ["MVP2"])
+        with self.assertRaisesRegex(Refused, "no such iteration: MVP9"):
+            self.read_report(iterations=["MVP9"])
 
 
 if __name__ == "__main__":

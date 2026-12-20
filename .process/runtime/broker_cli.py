@@ -578,6 +578,7 @@ def _parse(argv):
     parser.add_argument("--apply",action="store_true",help="rebalance-iterations: perform the printed plan (the default changes nothing)")
     parser.add_argument("--repair",action="store_true",help="rebalance-iterations: check the Iteration of every Task, Feature and Question against its parent across the board (dry run unless --apply)")
     parser.add_argument("--requirement-cap",type=int,help="rebalance-iterations: use this limit of open Requirements instead of the project's")
+    parser.add_argument("--iterations",help="ancestor-blockers: only these iterations, comma-separated (default: every iteration with open Tasks)")
     parser.add_argument("--task-cap",type=int,help="rebalance-iterations: use this limit of open Tasks instead of the project's")
     parser.add_argument("--config",type=Path,required=True)
     args=parser.parse_args(argv)
@@ -621,6 +622,8 @@ def _check_arguments(parser,args):
         parser.error("rebalance-iterations requires --chain, or --repair alone")
     if args.repair and (args.requirement_cap is not None or args.task_cap is not None):
         parser.error("--repair takes no cap")
+    if args.iterations and args.operation!="ancestor-blockers":
+        parser.error("--iterations belongs to ancestor-blockers")
     if not rebalance and (args.chain or args.apply or args.repair or args.requirement_cap is not None or args.task_cap is not None):
         parser.error("--chain, --apply, --repair and the caps belong to rebalance-iterations")
     if any(cap is not None and cap<1 for cap in (args.requirement_cap,args.task_cap)):
@@ -1166,7 +1169,8 @@ def _rebalance_iterations(rt, args):
 def _ancestor_blockers(rt, args):
     """Read-only: which open Tasks of the current and next iteration their Requirement or Feature blockers would hold."""
     from .ancestor_blockers import report
-    return report(project_binding(rt.cfg["worktree"]))
+    named=[title.strip() for title in args.iterations.split(",") if title.strip()] if args.iterations else None
+    return report(project_binding(rt.cfg["worktree"]),iterations=named)
 
 
 def _inventory_due(rt, args):

@@ -250,11 +250,13 @@ def task_reason(root, issue):
     return current(project_binding(root)).reason(issue)
 
 
-def report(binding, *, read=None, today=None, make=None, limit=15, out=None):
-    """Read-only: of the open Tasks of the current and the next iteration, which the Requirement rule holds and which
-    each Feature mode would hold ('order' holds none by definition), with up to `limit` examples of each."""
-    from datetime import date, timedelta
-    from .tracker import SELECTION, project_items, query
+def report(binding, *, read=None, iterations=None, make=None, limit=10, out=None):
+    """Read-only: for every iteration that still has open Tasks (the earliest first, completed ones included: selection
+    works the earliest open iteration first), or only the named `iterations`, which of the Tasks not yet started the
+    Requirement rule holds and each Feature mode would hold, and how many would stay startable. A Task already started
+    (a status past Todo and Planned, or a pull request) is counted apart: the rule never stops it. A Task whose
+    ancestors could not be read counts as held. 'order' holds no Task by Feature blockers by definition."""
+    from .tracker import SELECTION, STARTABLE, project_items, query
     read = read or query
     field = binding["project"]["tracker"].get("iterationField", "Iteration")
     _, _, rows, metadata = project_items(binding, SELECTION, read, ["-f", "iteration=" + field])
@@ -262,42 +264,51 @@ def report(binding, *, read=None, today=None, make=None, limit=15, out=None):
         raise Refused("the Project has no iteration field")
     choices = sorted([*metadata["configuration"]["iterations"], *metadata["configuration"]["completedIterations"]],
                      key=lambda item: item["startDate"])
-    today = today or date.today()
-    place = [index for index, item in enumerate(choices)
-             if date.fromisoformat(item["startDate"]) <= today < date.fromisoformat(item["startDate"]) + timedelta(days=item["duration"])]
-    if len(place) != 1:
-        raise Refused("no unique current Project iteration")
-    chosen = choices[place[0]:place[0] + 2]
-    titles = {item["id"]: item["title"] for item in chosen}
+    titles = {item["id"]: item["title"] for item in choices}
+    wanted = None if iterations is None else list(iterations)
+    if wanted is not None and set(wanted) - set(titles.values()):
+        raise Refused("no such iteration: " + ", ".join(sorted(set(wanted) - set(titles.values()))))
     slug = binding["slug"].casefold()
-    tasks, parents = [], {}
+    tasks, parents = {}, {}
     for row in rows:
         issue = row["content"]
         placed = (row["iteration"] or {}).get("iterationId")
         if issue.get("state") == "OPEN" and (issue.get("issueType") or {}).get("name") == "Task" and placed in titles:
-            tasks.append((issue["number"], titles[placed]))
+            status = (row.get("status") or {}).get("name")
+            pulls = (issue.get("closedByPullRequestsReferences") or {}).get("totalCount", 0)
+            tasks.setdefault(placed, []).append((issue["number"], status not in STARTABLE or bool(pulls)))
             parent = issue.get("parent")
             if parent and parent["repository"]["nameWithOwner"].casefold() == slug:
                 parents[issue["number"]] = parent["number"]
     found = (make or Pass)(binding, read=read, parents=parents)
     kinds = ["requirement", *[mode for mode in MODES if mode != "order"], "unverifiable"]
-    held = {kind: [] for kind in kinds}
-    for number, title in sorted(tasks):
-        try:
-            checks = [("requirement", found.requirement_reason(number))]
-            checks += [(mode, found.feature_reason(number, mode)) for mode in MODES if mode != "order"]
-        except Exception as error:
-            from .seat_yield import fault
-            checks = [("unverifiable", fault(error) + (": " + str(error) if isinstance(error, Refused) and str(error) else ""))]
-        for kind, why in checks:
-            if why:
-                held[kind].append(dict(issue=number, iteration=title, reason=why))
-    result = dict(iterations=[item["title"] for item in chosen], openTasks=len(tasks),
-                  **{kind: dict(count=len(items), examples=items[:limit]) for kind, items in held.items()})
     say = out or (lambda text: print(text, file=sys.stderr, flush=True))
-    say("Open Tasks of %s: %d" % (" and ".join(result["iterations"]), len(tasks)))
-    for kind in kinds:
-        say("Held by %s: %d" % (kind if kind in ("requirement", "unverifiable") else "featureBlockers=" + kind, len(held[kind])))
-        for item in held[kind][:limit]:
-            say("  #%d (%s): %s" % (item["issue"], item["iteration"], item["reason"]))
-    return result
+    result = []
+    for item in choices:
+        if item["id"] not in tasks or (wanted is not None and item["title"] not in wanted):
+            continue
+        begun = sorted(number for number, started in tasks[item["id"]] if started)
+        fresh = sorted(number for number, started in tasks[item["id"]] if not started)
+        held = {kind: [] for kind in kinds}
+        for number in fresh:
+            try:
+                checks = [("requirement", found.requirement_reason(number))]
+                checks += [(mode, found.feature_reason(number, mode)) for mode in MODES if mode != "order"]
+            except Exception as error:
+                from .seat_yield import fault
+                checks = [("unverifiable", fault(error) + (": " + str(error) if isinstance(error, Refused) and str(error) else ""))]
+            for kind, why in checks:
+                if why:
+                    held[kind].append(dict(issue=number, reason=why))
+        base = {entry["issue"] for kind in ("requirement", "unverifiable") for entry in held[kind]}
+        startable = {mode: len(fresh) - len(base | {entry["issue"] for entry in held.get(mode, [])}) for mode in MODES}
+        result.append(dict(iteration=item["title"], openTasks=len(begun) + len(fresh), started=len(begun), notStarted=len(fresh),
+                           startable=startable,
+                           **{kind: dict(count=len(entries), examples=entries[:limit]) for kind, entries in held.items()}))
+        say("%s: %d open Tasks, %d started (never stopped), %d not started" % (item["title"], len(begun) + len(fresh), len(begun), len(fresh)))
+        say("  startable now: " + "; ".join("%s %d of %d" % (mode, startable[mode], len(fresh)) for mode in MODES))
+        for kind in kinds:
+            say("  held by %s: %d" % (kind if kind in ("requirement", "unverifiable") else "featureBlockers=" + kind, len(held[kind])))
+            for entry in held[kind][:limit]:
+                say("    #%d: %s" % (entry["issue"], entry["reason"][:300]))
+    return dict(iterations=result)
