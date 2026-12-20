@@ -34,7 +34,7 @@ class ReviewServiceTests(unittest.TestCase):
     def test_one_pass_delivers_reviews_adjudicates_and_advances_pending_alerts_last(self):
         mocks = self.patches()
         with patch("kit.runtime.config.project_binding", return_value=dict(slug="o/r")), \
-                patch("kit.runtime.plan_limit.stopped", return_value=None):
+                patch("kit.runtime.plan_limit.stopped", return_value=None), patch("kit.runtime.plan_limit.liftable", return_value=False):
             self.run_service(mocks)
         order = [name for name, _ in self.calls]
         self.assertEqual(order, ["deliver_review_assignment", "overdue_review"] * 2 +

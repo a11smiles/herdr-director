@@ -26,9 +26,16 @@ def public_feedback(text):
     return text if len(text)<=FEEDBACK_LIMIT else text[:FEEDBACK_LIMIT-1].rstrip()+"…"
 
 
+def defect_held(task):
+    """Whether the Task is parked as a defect of the process, which its owner is not asked about: no answer is needed,
+    so the board must not say that one is."""
+    own=(task or {}).get("ownerDecision") or {}
+    return bool(own.get("defect") and own.get("governor")=="stop" and not own.get("ask"))
+
+
 def stopped(state,issue):
     key=str(issue)
-    if key in state.get("landedTasks",{}):
+    if key in state.get("landedTasks",{}) or defect_held(state.get("tasks",{}).get(key)):
         return None
     info=progress(state,issue)
     last=info["latest"]
@@ -102,6 +109,60 @@ def withdraw_limit(cfg,store,binding,issue,fence,*,status=task_status,write=nati
             return True
         except Conflict:
             continue
+    raise Conflict("plan limit hand-off needs journal reconciliation")
+
+
+def liftable(state,issue):
+    """Whether this Task's published plan-limit hand-off no longer stands: it is not landed, the Task is known, and its
+    plan is not approved (withdraw_limit takes that hand-off back), its plan review has not ended with no turn left (a turn lost to a process fault is given back, or the Task is held
+    as a defect of the process, which asks its owner nothing)."""
+    key=str(issue)
+    return bool(state.get("planLimitHandoffs",{}).get(key,{}).get("status")=="complete" and key in state.get("tasks",{})
+                and key not in state.get("landedTasks",{}) and not state["tasks"][key].get("approvedPlan")
+                and not stopped(state,issue))
+
+
+LIFTED=("Automatic plan review is open again for this Task. It was handed to the owner as out of reviews, and the process "
+        "has since given its plan review a turn back or is repairing a defect in the process itself. No answer is needed.")
+
+
+def lift_limit(cfg,store,binding,issue,enabled,*,read=query,status=task_status,write=native_status,working=None):
+    """Take back a hand-off that no longer stands: the board status the hand-off set returns to the Task's working
+    status, its comment says no answer is needed, and the record is removed. True when one was lifted."""
+    key=str(issue)
+    with requirement_lock(cfg,f"plan-limit-{issue}"):
+        _,state=owned_state(cfg,store,binding,enabled)
+        if not liftable(state,issue):
+            return False
+        prior=state["planLimitHandoffs"][key]
+        epoch=state["epoch"]
+        def fence():
+            tip,live=owned_state(cfg,store,binding,enabled)
+            if live["epoch"]!=epoch or live.get("retirement") or not liftable(live,issue):
+                raise Refused("plan limit ownership or evidence changed")
+            return tip,live
+        target=working or "In Progress"
+        if status(binding,issue)==review_target(binding):
+            write(binding,issue,target,fence)
+            if status(binding,issue)!=target:
+                raise Refused("lifted plan hand-off awaits native readback")
+        path=f"repos/{binding['slug']}/issues/comments/{prior['comment']}"
+        note=read(["api",path])
+        if (prior.get("comment") and note.get("id")==prior["comment"] and note["body"].splitlines()[:1]==[marker_for(issue)]
+                and LIFTED not in note["body"]):
+            authorized_authors(binding,read(["api","user"])["login"])
+            fence()
+            read(["api","--method","PATCH",path,"-f","body="+marker_for(issue)+"\n"+LIFTED])
+        for _ in range(8):
+            tip,live=fence()
+            live.get("planLimitHandoffs",{}).pop(key,None)
+            if not live.get("planLimitHandoffs"):
+                live.pop("planLimitHandoffs",None)
+            try:
+                store.append(tip,live)
+                return True
+            except Conflict:
+                continue
     raise Conflict("plan limit hand-off needs journal reconciliation")
 
 

@@ -690,7 +690,20 @@ class ReviewService:
                 _,state=self.store.read()
                 if state and (state.get("owner") or {}).get("machine")==self.cfg["machine"]:
                     items=state.get("tasks",{}).keys() | state.get("planHistory",{}).keys()
+                    from .plan_limit import liftable,lift_limit
+                    from .scope_amendment import in_progress
                     for key in sorted(items,key=int):
+                        if liftable(state,int(key)):
+                            # Named pass "plan hand-off lift": a hand-off to the owner that no longer stands is taken back.
+                            try:
+                                if lift_limit(self.cfg,self.store,project_binding(self.cfg["worktree"]),int(key),self.enabled,
+                                                  working=in_progress(self.cfg)):
+                                    print(f"Task #{key} plan hand-off lifted: its plan review has a turn again or the Task is held "
+                                          "as a defect of the process; its board status is set back and no answer is needed",
+                                          file=sys.stderr,flush=True)
+                            except (ValueError,OSError,RuntimeError,subprocess.SubprocessError) as error:
+                                print("Plan hand-off lift pending",key,fault(error),file=sys.stderr,flush=True)
+                            continue
                         if (state.get("planLimitHandoffs",{}).get(key,{}).get("status")=="complete" or
                                 not stopped(state,int(key))):
                             continue
