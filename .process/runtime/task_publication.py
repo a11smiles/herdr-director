@@ -505,7 +505,10 @@ class TaskPublication:
                             since = before.get("since") if before.get("detail")==detail and before.get("since") else int(time.time())
                             changes["publicationError"]["since"] = since
                             said = self._say_held(key,task["stage"],error,witness,what="start refused")
-                            if int(time.time())-since>=START_BOUND and self._stop_start(turn,said):
+                            from .admission import FilesHeld
+                            # A start behind the files another Task edits waits for that Task, which the refusal names; it is tried every pass and ends when they are free.
+                            if (int(time.time())-since>=START_BOUND and not isinstance(error,FilesHeld)
+                                    and self._stop_start(turn,said)):
                                 continue
                         if not starting:
                             said = self._say_held(key,task["stage"],error,witness)

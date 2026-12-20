@@ -82,6 +82,25 @@ class StartGateSeatTests(unittest.TestCase):
         self.assertIn("Governor", said[0])
         self.assertNotIn(123, seats(state, {"t2", "t3"}))
 
+    def test_a_start_that_was_made_never_stops_the_task_for_a_start_it_has_not_made(self):
+        from kit.runtime.broker import CapacityFull
+        state = live_shape()
+        state["tasks"]["123"]["started"] = dict(plan="p1")
+        done, said = swept(state, 100 + dispatch_wait.OVERDUE, CapacityFull("project issue cap reached"))
+        self.assertEqual(done, [(123, "lift")])
+        task = state["tasks"]["123"]
+        self.assertEqual((task["stage"], "dispatchWait" in task, task["slotWait"]), ("development", False, 100 + dispatch_wait.OVERDUE))
+
+    def test_a_start_the_process_is_refused_is_named_by_that_refusal_and_never_ends_in_a_stop(self):
+        state = live_shape()
+        state["tasks"]["123"]["publicationError"] = dict(stage="development", error="FilesHeld", since=100)
+        self.assertEqual(swept(state, 100 + dispatch_wait.OVERDUE, LaunchHeld(GATE))[0], [])
+        self.assertEqual(state["tasks"]["123"]["stage"], "development")
+
+    def test_a_stop_that_says_the_start_was_not_made_is_run_again_as_a_start(self):
+        said = "the project's start of the approved plan has not been made for 83 minutes (" + GATE + ") and no lead is seated for it"
+        self.assertEqual(refused_step(dict(governor=STOP, stopped=said)), "start")
+
     def test_a_hold_under_a_seated_lead_and_other_holds_are_left_to_their_own_rules(self):
         state = live_shape()
         state["actions"]["l123"].update(status="acknowledged", disposition=None)
