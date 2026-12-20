@@ -226,6 +226,7 @@
   "runtime/refill.py",
   "runtime/interrupted_work.py",
   "runtime/issue_team.py",
+  "runtime/issue_text.py",
   "runtime/broker_cli.py",
   "runtime/cli.py",
   "runtime/commission.py",

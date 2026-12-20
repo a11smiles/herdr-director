@@ -223,6 +223,9 @@ def destination(config,store,stage):
                           "actual test and implementation requirements. The broker takes file claims from ## Scope.")
         if action.get("plan"):
             brief += "\nRead the assigned plan at /run/process-grant/plan.md."
+        from .issue_text import NOTE as ISSUE_NOTE,STAGES as ISSUE_STAGES
+        if stage in ISSUE_STAGES:
+            brief += ISSUE_NOTE
         if stage=="plan":
             brief+=("\nUse review-input.json to locate the written criterion, proposed work and shared checks in plan.md. "
                     "Review every criterion in one pass. Report all blockers together as "
@@ -405,6 +408,10 @@ def destination(config,store,stage):
                                  correction=correction,qa=qa,prior_handoff=prior_handoff,review_history=review_history,
                                  proof_evidence=proof_evidence,cases=cases,qa_commands=commands,lane=lane,
                                  risk=risk,confidence=confidence)
+            if stage in ISSUE_STAGES:
+                from .issue_text import attach as attach_issues
+                attach_issues(target.parent/"grant",config["project"],
+                              action["issue"],task["criteria"],plan.decode("utf-8","replace") if plan else "")
             if action.get("interruptedWork"):
                 try:
                     deliver_interrupted_work(config,target.parent/"grant",action,source["revision"])
