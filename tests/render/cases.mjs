@@ -330,14 +330,29 @@ s1.f.acct0.set_value("Bad line"); try { s1.collect(); console.log("FAIL bad lice
   H.sessionData.agents = [{ address: "t1", space: "sp1", status: "working", program: { name: "Claude Code" } }];
   store.S.repoOf.sp1 = { repo: "o/app" };
   store.S.underWork = { "o/app": [{ issue: 123, place: "seated", who: "lead", reason: "lead 1", since: null },
-    { issue: 456, place: "parked", who: "Question #789", reason: "waits for the answer to its Question", since: Math.floor(now / 1000) - 7200 }] };
-  let tree;
-  render({ render() { this.cpW = 1000; tree = control.render.call(this, cx); return tree; } }, "control panel: a waiting row");
-  const texts = []; walk(tree, (st) => { for (const k of st.kids) if (typeof k === "string") texts.push(k); });
-  const text = texts.join(" | "), ids = []; walk(tree, (st) => { if (/^cp-(wait-)?o\/app/.test(st.id ?? "") || /^cp-sp1$/.test(st.id ?? "")) ids.push(st.id); });
-  const ok = text.includes("Waiting on Question #789 · 2h ago") && text.includes("1 session · 1 waiting") && !text.includes("#123 | Waiting") && ids.length === 2;
-  console.log((ok ? "ok   " : "FAIL ") + `control panel waiting row: ${ok ? "one session and one waiting row" : text.slice(0, 400) + " ids " + ids}`);
-  if (!ok) failures++;
+    { issue: 456, place: "parked", who: "Question #789", reason: "waits for the answer to its Question", since: Math.floor(now / 1000) - 7200 },
+    { issue: 900, place: "parked", who: "owner", reason: "needs your decision", since: Math.floor(now / 1000) - 10800 }] };
+  // render() fires every click once, so the header's click toggles the section after each draw: draw 1 is closed, draw 2 open, draw 3 closed.
+  const draw = (label) => {
+    let tree;
+    render({ render() { this.cpW = 1000; tree = control.render.call(this, cx); return tree; } }, label);
+    const texts = [], ids = []; walk(tree, (st) => { for (const k of st.kids) if (typeof k === "string") texts.push(k); ids.push(st.id ?? ""); });
+    return { text: texts.join(" | "), ids };
+  };
+  const check = (name, ok, got) => { console.log((ok ? "ok   " : "FAIL ") + `control panel ${name}${ok ? "" : ": " + JSON.stringify(got).slice(0, 500)}`); if (!ok) failures++; };
+  const closed = draw("control panel: waiting section closed");
+  check("closed: one session card, one Waiting header with its summary, no rows",
+    closed.text.includes("Waiting · 2") && closed.text.includes("1 on you · 1 on other Tasks") && closed.text.includes("1 session") && !closed.text.includes("waiting on") &&
+    closed.ids.filter((i) => /^cp-(sp1$|wait-)/.test(i)).join() === "cp-sp1", closed);
+  const open = draw("control panel: waiting section open");
+  const rows = open.ids.filter((i) => /^cp-wait-o\/app/.test(i));
+  check("open: rows in order (on you before Question), one line each, session count unchanged",
+    rows.join() === "cp-wait-o/app-900,cp-wait-o/app-456" && open.text.includes("waiting on Question #789") && open.text.includes("waiting on you") && open.text.includes("2h") && open.text.includes("3h") && open.text.includes("1 session") && !open.text.includes("1 session ·"), open);
+  const again = draw("control panel: waiting section closed again");
+  check("closed again after a second click", !again.text.includes("waiting on") && again.text.includes("Waiting · 2"), again);
+  store.S.underWork = {};
+  const none = draw("control panel: nothing waiting");
+  check("zero: no Waiting section", !none.text.includes("Waiting") && !none.ids.some((i) => i.startsWith("cp-waiting")), none);
   H.sessionData.spaces = []; H.sessionData.agents = []; delete store.S.underWork; delete globalThis.__machines;
 }
 // The automation form's model and reasoning controls: suggestions and levels per agent, picking them, what's saved,

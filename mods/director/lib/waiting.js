@@ -56,3 +56,34 @@ export function waitingRows(underWork, sessions, title = () => "") {
   }
   return rows;
 }
+
+/** Who a Task waits on, as the short tail of "waiting on ...". */
+export function waitOn(who) {
+  if (who === "owner") return "you";
+  if (who === "process") return "the process";
+  if (who === "lead") return "its lead to start";
+  return String(who);
+}
+
+/** The order of a waiting list: on you, then its lead to start, then Tasks and Questions, then the process. */
+const waitRank = (who) => (who === "owner" ? 0 : who === "lead" ? 1 : who === "process" ? 3 : 2);
+
+/** Rows in display order: by who they wait on, oldest first within each, an unknown age last. */
+export function sortWaiting(rows) {
+  return [...rows].sort((a, b) => waitRank(a.who) - waitRank(b.who) || (a.since ?? Infinity) - (b.since ?? Infinity) || a.issue - b.issue);
+}
+
+/** "3 on you · 2 waiting to start · 9 on the process · 5 on other Tasks", leaving out a reason nobody has. */
+export function waitSummary(rows) {
+  const n = [0, 0, 0, 0];
+  for (const r of rows) n[waitRank(r.who)]++;
+  return [[n[0], "on you"], [n[1], "waiting to start"], [n[3], "on the process"], [n[2], "on other Tasks"]]
+    .filter(([c]) => c).map(([c, l]) => `${c} ${l}`).join(" · ");
+}
+
+/** A short age: "5m", "2h", "3d"; "" when unknown. */
+export function waitAge(ms, now = Date.now()) {
+  if (!ms) return "";
+  const m = Math.max(0, Math.floor((now - ms) / 60000));
+  return m < 60 ? `${m}m` : m < 1440 ? `${Math.floor(m / 60)}h` : `${Math.floor(m / 1440)}d`;
+}

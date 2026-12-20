@@ -4,8 +4,9 @@
 import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { theme, machines } from "herdr";
-import { glyph, rollUp, heading, chip, ago, STATUS_LABEL } from "../lib/ui.js";
+import { glyph, rollUp, heading, chip, STATUS_LABEL } from "../lib/ui.js";
 import { workSessions, waitingTasks, ctxOf, sessionLabel, sessionMeta } from "../lib/store.js";
+import { waitOn, waitAge, waitSummary, sortWaiting } from "../lib/waiting.js";
 import { openSession } from "../lib/nav.js";
 import { lines } from "./nav.js";
 import { machineCard, usageRows } from "./dashboard.js";
@@ -53,17 +54,31 @@ function stat(s) {
         .child(div().pb(7).text_size(12).text_color(t.muted).child(all.length === 1 ? "agent" : "agents"))));
 }
 
-/** A Task the process has under work that has no session now: who it waits on and since when. It is no agent, so it has
- *  no context bars and a hollow ring where a session has its status glyph; it never counts as a running session. */
-function waitingStat(w) {
-  const t = theme();
-  return div().id(`cp-wait-${w.repo}-${w.issue}`).relative().w(STAT_W).h(STAT_H).flex_none().rounded(12).overflow_hidden()
-    .border(1).border_color(t.border).tooltip(w.reason || w.text)
-    .child(v_flex().size_full().p(12).gap(6)
-      .child(h_flex().gap(10).items_start()
-        .child(div().mt(4).size(8).flex_none().rounded_full().border(1).border_color(t.dim))
-        .child(lines(`#${w.issue}${w.title ? ` ${w.title}` : ""}`, w.since ? `${w.text} · ${ago(w.since)}` : w.text, w.who === "lead" ? "Starting" : "No session right now")))
-      .child(div().pl(20).mt(4).text_size(11.5).text_color(t.dim).overflow_hidden().max_h(72).child(w.reason)));
+// Which projects have their Waiting section open; kept for the session, in memory only.
+const waitOpen = new Set();
+
+/** One dense line for a Task the process has under work that has no session: no ring, no card. It is no session and
+ *  never counts as one. Rows waiting on the owner use the accent the panel uses for things needing the owner. */
+function waitingRow(w) {
+  const t = theme(), mine = w.who === "owner", c = mine ? t.blocked : t.dim;
+  return h_flex().id(`cp-wait-${w.repo}-${w.issue}`).gap(8).h(20).flex_none().items_center().text_size(11.5).text_color(mine ? t.blocked : t.muted)
+    .tooltip(w.reason || w.text)
+    .child(div().w(44).flex_none().font_family("JetBrains Mono").text_color(c).child(`#${w.issue}`))
+    .child(div().flex_1().min_w(0).truncate().child(w.title || "(untitled)"))
+    .child(div().flex_none().text_color(c).child(`waiting on ${waitOn(w.who)}`))
+    .child(div().w(30).flex_none().text_color(c).child(waitAge(w.since)));
+}
+
+/** The one compact section under a project's sessions: "Waiting · N" and why, closed until clicked. */
+function waitingSection(g, waits) {
+  const t = theme(), open = waitOpen.has(g);
+  return v_flex().id(`cp-waiting-${g}`).gap(4)
+    .child(h_flex().id(`cp-waiting-hdr-${g}`).gap(8).h(22).items_center().cursor_pointer().text_size(11.5).text_color(t.muted)
+      .on_click((_e, cx) => { if (waitOpen.has(g)) waitOpen.delete(g); else waitOpen.add(g); cx.notify(); })
+      .child(div().w(10).flex_none().text_color(t.dim).child(open ? "▾" : "▸"))
+      .child(div().font_semibold().child(`Waiting · ${waits.length}`))
+      .child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(waitSummary(waits))))
+    .children(open ? [v_flex().id(`cp-waiting-list-${g}`).gap(2).pl(18).max_h(240).overflow_y_scrollbar().children(sortWaiting(waits).map(waitingRow))] : []);
 }
 
 export const control = {
@@ -77,14 +92,15 @@ export const control = {
     const inner = Math.max(STAT_W, (this.cpW ?? 1000) - 48 - GROUP_PAD * 2 - 2);
     const cols = Math.max(1, Math.floor((inner + GAP) / (STAT_W + GAP)));
     const box = (g) => {
-      const items = ss.filter((s) => s.group === g), waits = ws.filter((w) => w.group === g), n = Math.min(items.length + waits.length, cols);
+      const items = ss.filter((s) => s.group === g), waits = ws.filter((w) => w.group === g), n = Math.max(1, Math.min(items.length, cols));
       return v_flex().id(`cp-grp-${g}`).flex_none().w(n * STAT_W + (n - 1) * GAP + GROUP_PAD * 2 + 2).gap(10).p(GROUP_PAD).rounded(14).border(1).border_color(t.border)
         .child(h_flex().gap(6).items_center()
           .child(div().font_family("JetBrains Mono").text_size(12).font_semibold().text_color(t.foreground).child(g))
           .child(glyph(rollUp(items.map((s) => s.status)), 8))
           .child(div().flex_1())
-          .child(div().text_size(11).text_color(t.dim).child(`${items.length} session${items.length === 1 ? "" : "s"}${waits.length ? ` · ${waits.length} waiting` : ""}`)))
-        .child(h_flex().flex_wrap().gap(GAP).children([...items.map(stat), ...waits.map(waitingStat)]));
+          .child(div().text_size(11).text_color(t.dim).child(`${items.length} session${items.length === 1 ? "" : "s"}`)))
+        .children(items.length ? [h_flex().flex_wrap().gap(GAP).children(items.map(stat))] : [])
+        .children(waits.length ? [waitingSection(g, waits)] : []);
     };
     return v_flex().id("control").size_full().overflow_y_scrollbar().px(24).py(20).gap(14)
       .on_size_change((size, cx) => { if (Math.abs((this.cpW ?? 0) - size.width) > 4) { this.cpW = size.width; cx.notify(); } })

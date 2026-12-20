@@ -1,6 +1,6 @@
 // Tests for lib/waiting.js: which Tasks the control panel shows as waiting, and what each says. Run: node tests/unit/waiting.test.mjs
 import assert from "node:assert/strict";
-import { parseUnderWork, liveTasks, waitText, waitingRows } from "../../mods/director/lib/waiting.js";
+import { parseUnderWork, liveTasks, waitText, waitingRows, waitOn, sortWaiting, waitSummary, waitAge } from "../../mods/director/lib/waiting.js";
 
 let pass = 0, fail = 0;
 function test(name, f) { try { f(); pass++; console.log(`ok   ${name}`); } catch (e) { fail++; console.log(`FAIL ${name}\n     ${e.message}`); } }
@@ -25,6 +25,21 @@ test("only a Task with no session is a waiting row, saying who it waits on", () 
 test("each wait reads in plain words", () => {
   assert.deepEqual(["owner", "process", "lead", "Task #5, #6"].map(waitText),
     ["Waiting on you", "Waiting on the process", "Waiting for its lead to start", "Waiting on Task #5, #6"]);
+});
+const w = (issue, who, since) => ({ issue, who, since });
+test("rows sort: on you, its lead, Tasks and Questions, the process; oldest first, unknown age last", () => {
+  const rows = [w(1, "process", 5), w(2, "Task #9", 3), w(3, "owner", 9), w(4, "owner", 2), w(5, "lead", null), w(6, "lead", 1), w(7, "Question #1", 1), w(8, "owner", null)];
+  assert.deepEqual(sortWaiting(rows).map((r) => r.issue), [4, 3, 8, 6, 5, 7, 2, 1]);
+});
+test("the summary counts each reason and leaves out one nobody has", () => {
+  assert.equal(waitSummary([w(1, "owner"), w(2, "owner"), w(3, "owner"), w(4, "process"), w(5, "Task #1"), w(6, "Question #2"), w(7, "lead")]),
+    "3 on you · 1 waiting to start · 1 on the process · 2 on other Tasks");
+  assert.equal(waitSummary([w(1, "process")]), "1 on the process");
+  assert.equal(waitSummary([]), "");
+});
+test("who a Task waits on, and how long, in short words", () => {
+  assert.deepEqual(["owner", "process", "lead", "Task #5"].map(waitOn), ["you", "the process", "its lead to start", "Task #5"]);
+  assert.deepEqual([null, 1e6 - 30e3, 1e6 - 5 * 60e3, 1e6 - 2 * 3600e3, 1e6 - 3 * 86400e3].map((x) => waitAge(x, 1e6)), ["", "0m", "5m", "2h", "3d"]);
 });
 console.log(`${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
