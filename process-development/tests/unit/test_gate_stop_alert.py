@@ -371,5 +371,18 @@ class HandledElsewhereTests(unittest.TestCase):
                                                              close=Mock(return_value=False)), (threads, []))
 
 
+class ExhaustedPlanTests(unittest.TestCase):
+    def test_the_correction_the_lead_is_told_to_submit_after_an_exhausted_review_is_admitted(self):
+        from kit.runtime import director_channel
+        state = dict(project="r", epoch=1, actions={}, stages={"123/plan": ["r5"]}, issueTeams={})
+        state["actions"]["r5"] = dict(id="r5", issue=123, stage="plan", disposition="exhausted", status="settled",
+                                      plan="p1", finding="f" * 64, ordinal=5)
+        state["tasks"] = {"123": dict(stage="plan", active=None, candidatePlan="p1", approvedPlan=None,
+                                      reviewStop=dict(stage="plan", receipt="r5", finding="f" * 64))}
+        stage = director_channel.bound_stage(state, 123, state["tasks"]["123"])
+        self.assertEqual(stage, "refinement")
+        director_channel.recorded_stop(state, 123, stage)
+
+
 if __name__ == "__main__":
     unittest.main()

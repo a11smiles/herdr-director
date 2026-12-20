@@ -315,6 +315,10 @@ def changes(channel, state, now):
             found.append((issue, "lift", "the hold lifted"))
         elif lead and due(state, issue, wait, now) and idle(channel, state, lead):
             found.append((issue, "free", wait["reason"]))
+        elif (not lead and wait.get("kind") == "review-stop" and state.get("issueTeams", {}).get(key) in state.get("actions", {})
+              and now - int(wait.get("since") or now) >= GRACE):
+            # A stop no dispatch answers, and nobody seated to take the step that would: nothing lifts it by itself.
+            found.append((issue, "park", (wait.get("stage") or task.get("stage"), " ".join(str(error).split())[:300])))
     return sorted(found)
 
 
@@ -345,6 +349,11 @@ def sweep(channel, *, clock=time.time, out=None, close=None):
             park_dispatch(state, dict(issue=issue), "development", text, now, held=int(now - record["dispatchWait"]["since"]))
             done.append((issue, what, f"Task #{issue} stopped for a Governor ruling: the project's start of its approved plan "
                          f"has not been made for {OVERDUE // 3600} hour and no lead is seated for it; it holds no seat"))
+        elif what == "park":
+            from .refused_handoff import park_dispatch
+            park_dispatch(state, state["actions"][state["issueTeams"][str(issue)]], text[0], text[1], now)
+            done.append((issue, what, f"Task #{issue} stopped for a Governor ruling: its {text[0]} dispatch is held by a "
+                         f"recorded stop that no step answers ({text[1][:200]}) and no lead is seated to take one"))
         elif what == "lift":
             release(state, issue, now)
             done.append((issue, what, f"Task #{issue} no longer waits on a held dispatch: {text}"))

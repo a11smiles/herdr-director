@@ -163,6 +163,22 @@ if __name__ == "__main__":
 
 
 
+class RecordedStopHoldTests(unittest.TestCase):
+    def test_a_recorded_stop_no_step_answers_ends_in_a_ruling_once_its_seat_is_freed(self):
+        from kit.runtime.reviews import ReviewStopped
+        state, said, stop = idle_team(), [], ReviewStopped("stage has a recorded stop")
+        self.assertEqual(swept(state, 100, stop, said), [(432, "note")])
+        self.assertEqual(swept(state, 100 + dispatch_wait.GRACE, stop, said), [(432, "free")])
+        self.assertEqual(swept(state, 100 + dispatch_wait.GRACE + 1, stop, said), [(432, "park")])
+        task = state["tasks"]["432"]
+        self.assertEqual((task["stage"], task["ownerDecision"]["governor"], task["ownerDecision"]["stage"]),
+                         ("owner-decision", STOP, "plan"))
+        self.assertNotIn("dispatchWait", task)
+        self.assertEqual(state["actions"]["lead"]["disposition"], "interrupted")
+        self.assertIn("recorded stop that no step answers", said[-1])
+        self.assertEqual(swept(state, 1000, stop, said), [])
+
+
 class SeatAskedAgain(unittest.TestCase):
     """A recorded wait never refuses a seat by itself: the hold is asked again where the lead is seated."""
 

@@ -208,11 +208,14 @@ def park_dispatch(state, lead, stage, said, now, *, spent=False, held=None):
               f"the process named dispatching {stage} as the lead's step and refused that dispatch ({said}); "
               "no step is left to the team, which is a defect in the process")
     row = state["actions"].get(lead.get("id")) or {}
+    # A lead already stood down (an unseated Task) keeps the way its own turn ended.
+    seated = row.get("status") == "acknowledged"
     if str(issue) not in state.get("tasks", {}):
         entry = state["migrationInventory"][str(issue)]
         entry["ownerDecision"] = entry_stop(state, issue, entry, dict(pr=entry["pr"], head=entry["head"], reason=reason,
                                                                       quiet=True, stage=stage), now)
-        row.update(status="settled", disposition="owner-decision")
+        if seated:
+            row.update(status="settled", disposition="owner-decision")
         return
     task = state["tasks"][str(issue)]
     receipt = hashlib.sha256(canonical([state["project"], issue, "refused-dispatch", stage, said])).hexdigest()
@@ -224,7 +227,9 @@ def park_dispatch(state, lead, stage, said, now, *, spent=False, held=None):
         # A ruling that returns the Task to development has the process make this start again (stop_rulings).
         own["refused"] = "start"
     task.update(stage="owner-decision", ownerDecision=own, active=None)
-    row.update(status="settled", disposition="owner-decision")
+    task.pop("dispatchWait", None)
+    if seated:
+        row.update(status="settled", disposition="owner-decision")
 
 
 def stop_refused_dispatch(channel, lead, packet, error, *, clock=time.time, out=None):
