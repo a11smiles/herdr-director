@@ -173,7 +173,7 @@ class FreshPath(unittest.TestCase):
 
     def test_a_new_task_whose_team_stops_at_any_stage_gives_up_its_seat_and_reaches_an_owner(self):
         from liveness_world import PATH, fresh_path
-        rows = fresh_path(150)
+        rows = fresh_path(400)  # two fresh leads replace an idle one before the Governor rules
         self.assertEqual([stage for stage, _, _, _ in rows], list(PATH[:-1]))
         for stage, result, trail, failed in rows:
             with self.subTest(stage):
@@ -198,16 +198,17 @@ class FreshPath(unittest.TestCase):
             with world.installed():
                 world.fail_launch("development")
                 world.walk()
-                result = rehearse(world, FRESH, minutes=90)
+                # The third lead waits out the growing wait the process puts between failed launches before its dispatch is sent.
+                result = rehearse(world, FRESH, minutes=240, bound=65)
                 _, state = world.store.read()
         launches = [row for row in state["actions"].values() if row["stage"] == "development"]
         self.assertTrue(launches and all(unstarted(row) for row in launches), "no launch reached a worker")
         self.assertEqual((result["verdict"], result["end"], result["failed"]), ("ends", (False, "Governor case open"), {}))
-        self.assertLessEqual(max(minute for minute, _, _ in result["trail"]), 60)
+        self.assertLessEqual(max(minute for minute, _, _ in result["trail"]), 200)
         said = "\n".join(world.log)
         self.assertIn("was not launched (worker checkout could not be prepared): no turn is out", said)
         # The lead was told the dispatch the process could not launch, and at its bound the Governor has the Task.
-        self.assertIn("was told its step and left it undone for 15 idle minutes", said)
+        self.assertIn("yielded its seat twice at the same step with nothing changed", said)
 
 
 class OwnerVerification(unittest.TestCase):
