@@ -56,11 +56,11 @@ class EmptySeatTests(unittest.TestCase):
         state, seen = project(), {}
         state["tasks"]["123"]["completionCheck"]["next"] = "review-task-security"
         self.assertEqual(swept(state, 1000, seen), [])
-        self.assertEqual(swept(state, 1000 + review_wait.LEADERLESS_AFTER - 1, seen), [])
-        said = swept(state, 1000 + review_wait.LEADERLESS_AFTER, seen)
+        self.assertEqual(swept(state, 1000 + review_wait.REPLACE_AFTER - 1, seen), [])
+        said = swept(state, 1000 + review_wait.REPLACE_AFTER, seen)
         self.assertEqual(len(said), 1)
         self.assertIn("seat is given back", said[0])
-        self.assertEqual((seats(state), state["tasks"]["123"]["slotWait"]), ({456, 789}, 1000 + review_wait.LEADERLESS_AFTER))
+        self.assertEqual((seats(state), state["tasks"]["123"]["slotWait"]), ({456, 789}, 1000 + review_wait.REPLACE_AFTER))
 
     def test_the_selection_line_names_every_seat_it_counts(self):
         state = project()

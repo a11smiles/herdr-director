@@ -72,9 +72,15 @@ LEADERLESS_AFTER = 180
 LEADERLESS_SEEN = {}
 
 
-def leaderless(state, key, task):
+# How long the team service may take to replace an interrupted lead before the Task gives its seat back: a lead
+# whose replacement is refused is no launch on its way.
+REPLACE_AFTER = 600
+
+
+def leaderless(state, key, task, replacing=False):
     """Whether this Task holds a seat by its registration alone: no lead is seated or on its way, no turn of it is
-    out, and no stood-down or interrupted lead is left for the team service to call back or replace."""
+    out, and no stood-down or interrupted lead is left for the team service to call back or replace. With
+    `replacing`, a lead that was interrupted and waits for its replacement is the one asked about."""
     stage = str(task.get("stage") or "")
     epoch = state.get("epoch")
     if (task.get("slotEpoch") != epoch or task.get("slotWait") or task.get("active") or key in state.get("landedTasks", {})
@@ -82,9 +88,8 @@ def leaderless(state, key, task):
             or process_carried(state, key)):
         return False
     lead = team_lead(state, key)
-    if lead.get("epoch") == epoch and lead.get("status") == "settled" and lead.get("disposition") == STOOD_DOWN:
-        # A lead that was interrupted is replaced by the team service within a pass or two: a Task that stays in that
-        # state for LEADERLESS_AFTER is one whose replacement is refused, and it gives its seat back like any other.
+    waiting = lead.get("epoch") == epoch and lead.get("status") == "settled" and lead.get("disposition") == "interrupted"
+    if waiting != replacing or (lead.get("epoch") == epoch and lead.get("status") == "settled" and lead.get("disposition") == STOOD_DOWN):
         return False
     return not any(row.get("issue") == int(key) and row.get("epoch") == epoch and row.get("status") != "settled"
                    for row in state.get("actions", {}).values())
@@ -129,16 +134,17 @@ def sweep(store, snapshot, enabled, *, write=None, clock=time.time, out=None, se
                      lambda state, live, key=key: returned_to_work(state, key, live) and call_back(state, key, live, int(clock()))):
                 say(f"Task #{key} was returned to {task['stage']} by its review: it takes the next free seat ahead of new work")
                 changed = True
-        elif leaderless(snapshot, key, task):
+        elif leaderless(snapshot, key, task) or leaderless(snapshot, key, task, True):
+            replacing = leaderless(snapshot, key, task, True)
             first = seen.setdefault((snapshot.get("project"), key, snapshot.get("epoch")), monotonic())
-            if monotonic() - first >= LEADERLESS_AFTER and write(
+            if monotonic() - first >= (REPLACE_AFTER if replacing else LEADERLESS_AFTER) and write(
                     store, snapshot, enabled, key, task,
-                    lambda state, live, key=key: leaderless(state, key, live) and release_leaderless(live, int(clock()))):
+                    lambda state, live, key=key: leaderless(state, key, live, replacing) and release_leaderless(live, int(clock()))):
                 seen.pop((snapshot.get("project"), key, snapshot.get("epoch")), None)
                 say(f"Task #{key} held a seat at {task.get('stage')} with no lead and no launch on its way for "
-                    f"{LEADERLESS_AFTER // 60} minutes: the seat is given back and the Task takes the next free one ahead of new work")
+                    f"{(REPLACE_AFTER if replacing else LEADERLESS_AFTER) // 60} minutes: the seat is given back and the Task takes the next free one ahead of new work")
                 changed = True
-    for mark in [mark for mark in seen if mark[0] == snapshot.get("project") and not leaderless(
-            snapshot, mark[1], snapshot.get("tasks", {}).get(mark[1]) or {})]:
+    for mark in [mark for mark in seen if mark[0] == snapshot.get("project") and not any(
+            leaderless(snapshot, mark[1], snapshot.get("tasks", {}).get(mark[1]) or {}, replacing) for replacing in (False, True))]:
         seen.pop(mark)
     return changed
