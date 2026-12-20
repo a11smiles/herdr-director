@@ -34,6 +34,24 @@ def held(task):
     return parked(task) and bool(task["ownerDecision"].get("waitsOn"))
 
 
+def await_answer(state,answered):
+    """The owner is asked nothing once every Question a held Task waits on is Answered: its Alert is withdrawn while the
+    answer is assessed, and asked again, as a new Alert, only when a Question leaves Answered (a follow-up was asked)."""
+    changed=False
+    for task in state.get("tasks",{}).values():
+        if not held(task):
+            continue
+        own=task["ownerDecision"]
+        done=set(own["waitsOn"])<=set(answered)
+        if done and own.get("ask"):
+            own.update(ask=False,answering=True)
+            changed=True
+        elif not done and own.pop("answering",False):
+            own["ask"]=True
+            changed=True
+    return changed
+
+
 def waiting(state):
     """Each Task still in delivery with the filed-or-pending Questions it raised that have no applied answer."""
     found={}
@@ -904,6 +922,8 @@ class QuestionHolds(OwnerStops):
         for identity in untold(state):
             change(self.store,state,self.enabled,lambda live:identity in untold(live) and retell(live,identity,int(time.time())))
         board=self.look(binding,state)
+        if self.looked:
+            change(self.store,state,self.enabled,lambda live:await_answer(live,self.answered))
         advance(self.cfg,self.store,binding,state,self.enabled,closed=self.closed,answered=self.answered,read=self.read)
         for issue in answered_tasks(state):
             blockers=self.blockers.get(issue)
@@ -985,7 +1005,10 @@ def prompt_sweep(cfg,store,state,board,numbers,prompted,now,*,wall=time.time):
         prompted[item["issue"]]=now
     stamp=datetime.fromtimestamp(int(wall()),timezone.utc).replace(second=0).isoformat()
     slot=f"{state['project']}/question-sweep/{stamp}"
-    return collect_delivery_queue(store,cfg["machine"],state["epoch"],"question-sweep",slot,lambda:dict(board,items=due))
+    record=collect_delivery_queue(store,cfg["machine"],state["epoch"],"question-sweep",slot,lambda:dict(board,items=due))
+    print("Question assessment started early for "+", ".join(f"#{item['issue']}" for item in due)+
+          f" (status Answered, slot {slot}); the hourly sweep stays the fallback",file=sys.stderr,flush=True)
+    return record
 
 
 def advance(cfg,store,binding,snapshot,enabled,*,closed=(),answered=(),write=edit,read=None,clock=time.time,run=subprocess.run):

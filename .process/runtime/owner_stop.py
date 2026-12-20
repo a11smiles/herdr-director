@@ -233,7 +233,9 @@ def stale(state,rec,details):
         return False
     task=state.get("tasks",{}).get(str(rec["issue"])) or {}
     own=task.get("ownerDecision") or {}
-    return not parked(task) or details["action"]!="owner-stop/"+str(own.get("receipt"))
+    # A Task held on Questions that are all Answered asks the owner nothing while the answer is assessed.
+    return (not parked(task) or details["action"]!="owner-stop/"+str(own.get("receipt"))
+            or bool(own.get("waitsOn")) and not own.get("ask"))
 
 
 def resume(state,issue,task,*,grant=5):
