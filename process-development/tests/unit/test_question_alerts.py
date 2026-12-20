@@ -1,4 +1,6 @@
 """Every open product Question that waits for the owner reaches him as exactly one Alert, and his answer is recorded on it."""
+import contextlib
+import io
 import json
 from pathlib import Path
 import tempfile
@@ -114,7 +116,7 @@ class QuestionAlertTests(unittest.TestCase):
         self.sweep()
         self.assertEqual(sorted(row["issue"] for row in self.rows().values()), [123, 456, 456])
 
-    def test_the_owners_answer_is_written_on_the_question_once_and_the_question_is_set_answered(self):
+    def test_the_owners_answer_is_written_on_the_question_once_and_it_is_the_questions_answer_whatever_the_board_says(self):
         self.tracker.add(123)
         self.sweep()
         key, row = next(iter(self.rows().items()))
@@ -123,8 +125,45 @@ class QuestionAlertTests(unittest.TestCase):
         self.sweep()
         self.assertEqual(len(self.tracker.posts), 1)
         self.assertTrue(self.tracker.posts[0][1].startswith("Remove timed sets."))
-        self.assertEqual(self.tracker.status[123], "Answered")
+        self.assertEqual(self.tracker.status[123], "Asked")           # the status program never sets Answered: none is written
         self.assertTrue(self.rows()[key]["recorded"])
+        from kit.runtime.question_sweep import answered_board
+        board = answered_board(self.binding, "Answered", read=self.tracker.read, queue=self.tracker.queue)
+        self.assertEqual([item["issue"] for item in board["items"]], [123])
+        # a follow-up the process asked after it is a new asking: the Question is no longer answered
+        self.tracker.comments[123].append(dict(id=950, user=dict(login="po"), body="<!-- process-question-review:a -->\nWhich?",
+                                               created_at="x", updated_at="x", issue_url=f"https://api.github.com/repos/{SLUG}/issues/123"))
+        self.assertEqual(answered_board(self.binding, "Answered", read=self.tracker.read, queue=self.tracker.queue)["items"], [])
+
+    def test_an_answer_that_cannot_be_written_never_stops_the_other_questions_or_the_withdrawals_and_is_tried_again_later(self):
+        self.tracker.add(123)
+        self.tracker.add(456)
+        self.tracker.add(789)
+        self.sweep()
+        keys = {row["issue"]: key for key, row in self.rows().items()}
+        for number in (123, 456):
+            self.rows()[keys[number]].update(state="answered", answer=alerts.save_bytes(self.witness.with_suffix(".alerts"), b"Yes."))
+        self.tracker.issues[789]["state"] = "closed"             # closed as a duplicate: asked of nobody now
+        failing = {123}
+        def read(argv, **kw):
+            if "--method" in argv and int(argv[argv.index("--method") + 2].split("/")[4]) in failing:
+                raise OSError("GitHub did not answer")
+            return self.tracker.read(argv, **kw)
+        said, memory, now = io.StringIO(), {}, [1000]
+        _, state = self.store.read()
+        with contextlib.redirect_stderr(said):
+            for moment in (1000, 1010, 1100):
+                now[0] = moment
+                question_alerts.sweep_once(self.cfg, self.store, self.store.read()[1], self.binding, lambda: True, read=read,
+                                           queue=self.tracker.queue, memory=memory)
+        self.assertTrue(self.rows()[keys[456]]["recorded"] and not self.rows()[keys[123]].get("recorded"))
+        self.assertTrue(self.rows()[keys[789]]["withdrawn"])
+        self.assertEqual(said.getvalue().count("Question #123 Alert answer pending"), 1)
+        failing.clear()
+        memory[keys[123]] = (1, 0, memory[keys[123]][2])
+        question_alerts.sweep_once(self.cfg, self.store, self.store.read()[1], self.binding, lambda: True, read=read,
+                                   queue=self.tracker.queue, memory=memory)
+        self.assertTrue(self.rows()[keys[123]]["recorded"])
 
     def test_a_task_parked_on_a_question_points_at_its_alert_and_raises_none_of_its_own(self):
         self.tracker.add(123)
