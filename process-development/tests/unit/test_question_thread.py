@@ -1,7 +1,11 @@
 import unittest
 
 from kit.runtime.dispatch import Refused
-from kit.runtime.question_sweep import EVIDENCE_BRIEF, question_evidence, verify_answer
+from kit.runtime.question_sweep import EVIDENCE_BRIEF, advance_sweep, question_evidence, repair_candidates, verify_answer
+from kit.runtime.plans import save_bytes
+from kit.runtime.authority import canonical
+from test_question_sweep_branches import SweepRecoveryTests as recovery
+from unittest.mock import Mock
 from test_question_sweep import QuestionPublicationTests as base
 
 MARK = "<!-- process-question-review:%s -->\n"
@@ -9,18 +13,17 @@ FIRST = "1. Where does the work go?\n   (a) In Task #123.\n   (b) In a separate 
 SECOND = "Point A: pick.\n- A1: in #123.\n- A2: separate."
 
 
-class ThreadTests(unittest.TestCase):
-    setUp = base.setUp
+class Fixture:
 
     def row(self, ident, body, login="owner", at=None):
         at = at or f"2026-12-03T00:00:{ident:02d}Z"
         return dict(id=ident, body=body, user=dict(login=login), created_at=at, updated_at=at,
                     issue_url="https://api.github.com/repos/r/issues/456")
 
-    def built(self, rows):
+    def built(self, rows, **kwargs):
         replies = iter([dict(number=456, state="open", type=dict(name="Question"), title="Which?", body="Question text"),
                         dict(number=123, repository_url="https://api.github.com/repos/r"), [rows]])
-        return question_evidence(self.binding, 456, read=lambda args: next(replies))
+        return question_evidence(self.binding, 456, read=lambda args: next(replies), **kwargs)
 
     def rows(self):
         # the process posts through the owner's own account, so only the marker tells its comments apart
@@ -30,6 +33,9 @@ class ThreadTests(unittest.TestCase):
     def verify(self, packet, **fields):
         report = dict(issue=456, answer=packet["answer"]["id"], route="resolve", text="t", evidence="A1")
         verify_answer(packet, dict(issue=456), dict(report, **fields), "approved")
+
+class ThreadTests(Fixture, unittest.TestCase):
+    setUp = base.setUp
 
     def test_the_packet_carries_the_whole_conversation_in_order_with_roles_by_marker(self):
         packet = self.built(self.rows())
@@ -97,3 +103,74 @@ class ResolutionTests(unittest.TestCase):
         body = self.notes[self.posts[0]][0]["body"]
         self.assertIn("Separate item; warn first; keep sets.", body)
         self.assertEqual([body.count(f"#issuecomment-{i}") for i in (1, 2, 3, 5)], [1, 0, 1, 1])
+
+
+DEFECT = "Your latest reply could not be matched to its choices: this review had your replies but not the text of the questions."
+
+
+class RepairTests(Fixture, unittest.TestCase):
+    setUp = base.setUp
+    prepare = recovery.prepare
+    tick = recovery.tick
+
+    def defective_rows(self):
+        return self.rows() + [self.row(6, MARK % "f3" + DEFECT)]
+
+    def candidates(self, rows, state=None):
+        slots = dict(self.store.state, **(state or {}))
+        def read(args):
+            if "--slurp" in args:
+                return [rows]
+            return dict(number=456, state="open", type=dict(name="Question"))
+        return repair_candidates(self.binding, slots, read=read, queue=lambda b, status, read=None: dict(items=[dict(issue=456)]))
+
+    def test_only_a_defective_trailing_follow_up_with_a_readable_thread_is_reassessed_and_once(self):
+        self.assertEqual([c["repair"] for c in self.candidates(self.defective_rows())], [6])
+        self.assertEqual(self.candidates(self.rows() + [self.row(6, MARK % "f3" + "Which identity source?")]), [])
+        self.assertEqual(self.candidates(self.rows()[:2] + [self.row(3, MARK % "f3" + DEFECT)]), [])
+        self.assertEqual(self.candidates(self.defective_rows(), dict(questionRepairs={"456": [6]})), [])
+        self.assertEqual(self.candidates(self.defective_rows(), dict(jobs=dict(s=dict(job="question-sweep", state="reserved", issues=[456])))), [])
+
+    def test_the_reassessment_packet_names_the_void_follow_ups_and_keeps_the_reply_the_earlier_one_answered(self):
+        packet = self.built(self.defective_rows() + [self.row(7, MARK % "f4" + "Later.")], repair=6)
+        self.assertEqual(packet["withdrawnFollowUps"], [6])
+        self.assertEqual([c["id"] for c in packet["thread"]], [1, 2, 3, 4, 5])
+        self.assertEqual((packet["answer"]["id"], packet["respondsTo"]["id"], packet["followUpRounds"]), (5, 4, 2))
+        self.assertIsNone(self.built(self.rows(), repair=6))
+        self.assertNotIn("withdrawnFollowUps", self.built(self.defective_rows()))
+        with self.assertRaisesRegex(Refused, "withdrawn one"):
+            self.verify(packet, route="follow-up", text="Which identity source?")
+        self.verify(packet, route="follow-up", text="Which identity source?", reason="The replies leave it open.")
+
+    def test_a_reassessment_is_recorded_against_its_follow_up_and_is_not_repeated_after_a_restart(self):
+        packet = self.built(self.defective_rows(), repair=6)
+        self.prepare(repairs={"2": 6})
+        packet.update(issue=2, parent=1)
+        digest = save_bytes(self.archive, canonical(packet))
+        report = dict(issue=2, answer=5, route="resolve", text="Separate item.", evidence="A1")
+        self.store.state["actions"] = {"a": dict(id="a", cause="question/" + digest, slot="first", issue=2, status="settled",
+                                                 disposition="approved", evidence=digest, epoch=1,
+                                                 assessment=save_bytes(self.archive, canonical(report)))}
+        self.store.state["stages"] = {"2/question-sweep": ["a"]}
+        publish = Mock(return_value="Resolved")
+        seen = []
+        def observe(binding, number, **kwargs):
+            seen.append(kwargs)
+            return packet
+        asked = lambda binding, status, **k: dict(items=[dict(issue=2)])
+        self.tick(observe, asked, publish)
+        self.assertEqual(seen[0], dict(repair=6))
+        self.assertEqual(self.store.state["questionRepairs"], {"2": [6]})
+        self.assertEqual(self.store.state["jobs"]["first"]["decisions"], {"2": "Resolved"})
+        self.store.state["jobs"]["second"] = dict(job="question-sweep", issues=[2], decisions={}, state="reserved", repairs={"2": 6})
+        advance_sweep(self.cfg, self.store, self.binding, "second", lambda: True, None, observe=observe, queue=asked, publish=publish)
+        self.assertEqual(self.store.state["jobs"]["second"]["decisions"], {"2": "already-published"})
+        self.assertEqual(publish.call_count, 1)
+
+    def test_a_later_answer_supersedes_an_earlier_one_in_the_briefs_example(self):
+        self.assertIn("a later answer supersedes", EVIDENCE_BRIEF.casefold())
+        rows = [self.row(1, "A1"), self.row(2, MARK % "f1" + "2. Where?\n(a) In the Task.\n(b) In a separate item."),
+                self.row(3, "2. b")]
+        packet = self.built(rows)
+        self.verify(packet, text="The identity work goes in a separate item; this replaces the earlier choice of the Task.", evidence="2. b")
+        self.assertIn("2. b", EVIDENCE_BRIEF)

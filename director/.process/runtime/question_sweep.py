@@ -32,7 +32,12 @@ EVIDENCE_BRIEF=(
     "is still undecided after reading the whole thread, and when the reply is interpretable it is at most one further "
     "round. When every point has an answer, choose route resolve and write text as the composed requirement: the answers "
     "accumulated across all rounds, written out in words (not only the last reply and not as labels). Otherwise write one "
-    "self-contained follow-up in text, naming each option in words, and choose route follow-up. The packet's "
+    "self-contained follow-up in text, naming each option in words, and choose route follow-up. A later answer supersedes an "
+    "earlier one on the same point (an earlier \"identity work is part of the Task\" followed by a later \"separate "
+    "backlog item\" means separate): say so in the resolution text, and ask only when the latest answers themselves leave "
+    "a point open. When the packet has withdrawnFollowUps, those trailing follow-ups were void (they claimed text was "
+    "unavailable that the thread carries): ignore them, read the owner's replies as above, and ask again only for a point "
+    "the replies leave open, with a reason. The packet's "
     "followUpRounds is how many follow-ups this Question already had. When followUpRounds is 2 or more, a further "
     "follow-up must also carry a reason field: one or two sentences saying why the thread cannot decide the point. The "
     "broker never resolves a Question for you; only the owner's answer can.\n\n"
@@ -48,6 +53,9 @@ EVIDENCE_BRIEF=(
     "\"The owner chose the second option\" (a summary). "
     "Label example: if respondsTo.body lists \"1. Where does the work go? (a) In the Task. (b) In a separate item.\" and "
     "answer.body is \"1. b\", the owner chose a separate item: evidence \"1. b\" passes and text says so in words. "
+    "Supersede example: if the thread has the owner's \"A1\" (identity work in the Task) and a later reply \"2. b\" "
+    "to a follow-up whose option 2(b) is a separate item, the resolution text says the identity work goes in a separate "
+    "item, which replaces the earlier choice; evidence \"2. b\" passes. "
     "The broker publishes the result.")
 
 
@@ -70,7 +78,74 @@ def thread_entry(row,owner):
     return entry
 
 
-def question_evidence(binding,number,*,read=query):
+def claimed_unavailable(text):
+    """The phrase by which a follow-up says the earlier follow-up's text was unavailable, if it does."""
+    return next((c for c in UNAVAILABLE_CLAIMS if c in text.casefold()),None)
+
+
+def run_start(thread):
+    """Where the trailing run of process follow-ups begins: what the process itself posted after the latest reply."""
+    n=len(thread)
+    while n and thread[n-1]["role"]=="process-follow-up":
+        n-=1
+    return n
+
+
+def latest_reply(thread):
+    """The owner's latest non-blank reply and the last follow-up before it, or (None,None)."""
+    answers=[c for c in thread if c["role"]=="owner" and c["body"].strip()]
+    if not answers:
+        return None,None
+    latest=max(answers,key=lambda c:(c["updated"],c["id"]))
+    earlier=[c for c in thread[:thread.index(latest)] if c["role"]=="process-follow-up"]
+    return latest,(earlier[-1] if earlier else None)
+
+
+def defective_follow_up(thread):
+    """The id of a trailing follow-up that claims the earlier follow-up's text was unavailable although the thread holds
+    the follow-up the owner's latest reply answers: the one defect the mechanical test can name. Else None."""
+    cut=run_start(thread)
+    if cut==len(thread) or not claimed_unavailable(thread[-1]["body"]):
+        return None
+    latest,responds=latest_reply(thread[:cut])
+    return thread[-1]["id"] if latest and responds else None
+
+
+def read_comments(binding,number,read):
+    slug=binding["slug"]
+    owner=binding["project"]["productOwnerLogin"].casefold()
+    thread=[]
+    ids=set()
+    for page in read(["api","--paginate","--slurp",f"repos/{slug}/issues/{number}/comments?per_page=100"]):
+        for row in page:
+            if row["id"] in ids or row["issue_url"].casefold()!=f"https://api.github.com/repos/{slug}/issues/{number}".casefold():
+                raise Refused("Question comment inventory is inconsistent")
+            ids.add(row["id"])
+            thread.append(thread_entry(row,owner))
+    return thread
+
+
+def repair_candidates(binding,state,*,read=query,queue=status_queue):
+    """Asked Questions whose trailing follow-up is the defective kind, each once: the sweep assesses the Question again
+    from the owner's answers already given. A follow-up already reassessed, or a Question a sweep slot still holds, is left."""
+    done=state.get("questionRepairs",{})
+    busy={n for job in state.get("jobs",{}).values() if job["job"]=="question-sweep" and job["state"]!="complete"
+          for n in job.get("issues",[])}
+    found=[]
+    for item in queue(binding,"Asked",read=read)["items"]:
+        number=item["issue"]
+        if number in busy:
+            continue
+        issue=read(["api",f"repos/{binding['slug']}/issues/{number}"])
+        if issue.get("number")!=number or issue["state"]!="open" or (issue.get("type") or {}).get("name")!=binding["project"]["tracker"]["questions"]["type"]:
+            continue
+        defect=defective_follow_up(read_comments(binding,number,read))
+        if defect is not None and defect not in done.get(str(number),[]):
+            found.append(dict(item,repair=defect))
+    return found
+
+
+def question_evidence(binding,number,*,read=query,repair=None):
     slug=binding["slug"]
     issue=read(["api",f"repos/{slug}/issues/{number}"])
     if issue.get("number")!=number:
@@ -81,29 +156,28 @@ def question_evidence(binding,number,*,read=query):
     if (type(parent.get("number"))!=int or parent["number"]==number or
             parent.get("repository_url","").casefold()!=f"https://api.github.com/repos/{slug}".casefold()):
         raise Refused("Question needs a verified parent")
-    pages=read(["api","--paginate","--slurp",f"repos/{slug}/issues/{number}/comments?per_page=100"])
-    owner=binding["project"]["productOwnerLogin"].casefold()
-    thread=[]
-    ids=set()
-    for page in pages:
-        for row in page:
-            if row["id"] in ids or row["issue_url"].casefold()!=f"https://api.github.com/repos/{slug}/issues/{number}".casefold():
-                raise Refused("Question comment inventory is inconsistent")
-            ids.add(row["id"])
-            thread.append(thread_entry(row,owner))
+    thread=read_comments(binding,number,read)
     # Follow-ups posted after the latest reply are this process's own publication (or its status note), not evidence:
-    # leaving them out keeps the packet the same before and after the process publishes.
-    while thread and thread[-1]["role"]=="process-follow-up":
-        thread.pop()
-    answers=[c for c in thread if c["role"]=="owner" and c["body"].strip()]
-    if not answers:
+    # leaving them out keeps the packet the same before and after the process publishes. A reassessment names the void
+    # ones up to the defective follow-up it was opened for.
+    cut=run_start(thread)
+    withdrawn=[]
+    if repair is not None:
+        run=[c["id"] for c in thread[cut:]]
+        if repair not in run:
+            return None
+        withdrawn=run[:run.index(repair)+1]
+    thread=thread[:cut]
+    latest,responds=latest_reply(thread)
+    if not latest:
         return None
-    latest=max(answers,key=lambda c:(c["updated"],c["id"]))
-    earlier=[c for c in thread[:thread.index(latest)] if c["role"]=="process-follow-up"]
-    responds=dict(id=earlier[-1]["id"],marker=earlier[-1]["marker"],body=earlier[-1]["body"]) if earlier else None
-    return dict(issue=number,parent=parent["number"],title=issue["title"],body=issue["body"],thread=thread,
+    packet=dict(issue=number,parent=parent["number"],title=issue["title"],body=issue["body"],thread=thread,
                 answer=dict(id=latest["id"],body=latest["body"],author=latest["author"],updated=latest["updated"]),
-                respondsTo=responds,followUpRounds=sum(c["role"]=="process-follow-up" for c in thread),project=slug)
+                respondsTo=dict(id=responds["id"],marker=responds["marker"],body=responds["body"]) if responds else None,
+                followUpRounds=sum(c["role"]=="process-follow-up" for c in thread),project=slug)
+    if repair is not None:
+        packet["withdrawnFollowUps"]=withdrawn
+    return packet
 
 
 def verify_answer(packet,action,report,outcome):
@@ -132,13 +206,14 @@ def verify_answer(packet,action,report,outcome):
     if report["route"]=="follow-up":
         rounds=packet.get("followUpRounds",0)
         reason=report.get("reason")
-        if rounds>=2 and (not isinstance(reason,str) or not 0<len(reason.strip())<=1000):
-            raise Refused(f"This Question already had {rounds} follow-ups: a further follow-up needs a reason field "
+        needs=rounds>=2 or bool(packet.get("withdrawnFollowUps"))
+        if needs and (not isinstance(reason,str) or not 0<len(reason.strip())<=1000):
+            raise Refused(f"This Question already had {rounds} follow-ups or a withdrawn one: a further follow-up needs a reason field "
                           "(1 to 1000 characters) saying why the thread cannot decide the point")
-        if "reason" in report and rounds<2:
+        if "reason" in report and not needs:
             raise Refused("Question assessment reason is only for a follow-up after two earlier rounds")
         shown=packet.get("respondsTo")
-        claim=next((c for c in UNAVAILABLE_CLAIMS if c in report["text"].casefold()),None)
+        claim=claimed_unavailable(report["text"])
         if shown and claim:
             raise Refused(f'Question follow-up says the earlier follow-up text was unavailable ("{claim}"), but the packet '
                           f'carries it as respondsTo (comment {shown["id"]}): resolve the owner\'s labels against it and '
@@ -191,15 +266,18 @@ def publish_answer(binding,packet,report,action,fence,claim,*,read=query,write_s
                 read(["api","--method","POST",endpoint,"-f","body="+prefix+body])
         if not find():
             raise Refused("Question comment awaits readback")
+    withdrawn=packet.get("withdrawnFollowUps")
+    voided=("" if not withdrawn else "\n\nOur follow-up"+("s" if len(withdrawn)>1 else "")+" on #"+str(number)+" (comment "+
+            ", ".join(map(str,withdrawn))+") "+("are" if len(withdrawn)>1 else "is")+" withdrawn: your earlier answers were readable.")
     if report["route"]=="resolve":
         stamp=datetime.fromtimestamp(action["settledAt"],timezone.utc).date().isoformat()
         base=f'https://github.com/{binding["slug"]}/issues/{number}#issuecomment-'
         # The decision spans every round: link each of the owner's replies, the latest last.
         replies=[c["id"] for c in packet.get("thread",()) if c["role"]=="owner" and c["id"]!=report["answer"]]+[report["answer"]]
-        note(packet["parent"],f'{report["text"]}\n\nOwner answer{"s" if len(replies)>1 else ""} on #{number}: '+", ".join(base+str(i) for i in replies))
+        note(packet["parent"],f'{report["text"]}\n\nOwner answer{"s" if len(replies)>1 else ""} on #{number}: '+", ".join(base+str(i) for i in replies)+voided)
         note(number,"Closed "+stamp+".")
     else:
-        note(number,report["text"])
+        note(number,report["text"]+voided)
     if not any(row["issue"]==number for row in queue(binding,destination,read=read)["items"]):
         fence()
         if write_status:
@@ -232,22 +310,28 @@ def advance_sweep(cfg,store,binding,slot,enabled,capacity,*,observe=question_evi
         return live
     def still_answered(number):
         return any(r["issue"]==number for r in queue(binding,"Answered")["items"])
+    def still_asked(number):
+        return any(r["issue"]==number for r in queue(binding,"Asked")["items"])
     def advance_question(number):
         live=current()
+        repair=(job.get("repairs") or {}).get(str(number))
+        scope={} if repair is None else dict(repair=repair)
+        def open_now():
+            return still_answered(number) if repair is None else still_asked(number)
         history=live["stages"].get(f"{number}/question-sweep",[])
         previous=live["actions"][history[-1]] if history else None
         # A newer live slot holds this Question undecided: it proceeds, this older one is closed behind it.
         superseded=any(job.get("job")=="question-sweep" and other>slot and job["state"]!="complete" and number in job.get("issues",[])
                        and str(number) not in job.get("decisions",{}) for other,job in live["jobs"].items())
-        answered=not superseded and still_answered(number)
-        packet=observe(binding,number) if answered else None
+        answered=not superseded and open_now()
+        packet=observe(binding,number,**scope) if answered else None
         if not superseded and not answered and previous and previous.get("commentIntents"):
             # A successful final status write may have lost its response. Only read back that result.
             report=json.loads(read_plan(archive,previous["assessment"]))
             destination="Resolved" if report["route"]=="resolve" else "Asked"
             if any(r["issue"]==number for r in queue(binding,destination)["items"]):
                 original=json.loads(read_plan(archive,previous["evidence"]))
-                if observe(binding,number)==original:
+                if observe(binding,number,**scope)==original:
                     packet=original
         result="superseded" if superseded else "no-current-owner-answer"
         def recover(row):
@@ -261,9 +345,11 @@ def advance_sweep(cfg,store,binding,slot,enabled,capacity,*,observe=question_evi
             processed=(live.get("questionPublications",{}).get(str(number)) or {})
             def fence():
                 current()
-                if not still_answered(number) or observe(binding,number)!=packet:
+                if not open_now() or observe(binding,number,**scope)!=packet:
                     raise Refused("Question or answer changed before publication")
-            answer_digest=hashlib.sha256(canonical(packet["answer"])).hexdigest()
+            # A reassessment is its own decision: the same reply, read again with the void follow-ups named.
+            answer_digest=hashlib.sha256(canonical(packet["answer"] if repair is None else
+                                                   [packet["answer"],packet["withdrawnFollowUps"]])).hexdigest()
             if processed.get("answer")==answer_digest and processed.get("parent")==packet["parent"]:
                 result="already-published"
             elif action is None and previous and previous["status"]!="settled":
@@ -312,6 +398,11 @@ def advance_sweep(cfg,store,binding,slot,enabled,capacity,*,observe=question_evi
             if result in {"Resolved","Asked"}:
                 live.setdefault("questionPublications",{})[str(number)]=dict(
                     answer=answer_digest,parent=packet["parent"],action=action["id"],destination=result)
+            if repair is not None and result in {"Resolved","Asked","already-published","analyst-stage-limit"}:
+                # Once for each defective follow-up, whatever the analyst concluded: the turn is spent.
+                done=live.setdefault("questionRepairs",{}).setdefault(str(number),[])
+                if repair not in done:
+                    done.append(repair)
             item["decisions"][str(number)]=result
             if len(item["decisions"])==len(item["issues"]):
                 item.update(state="complete",receipt=hashlib.sha256(canonical(item["decisions"])).hexdigest())

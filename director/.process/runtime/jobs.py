@@ -155,6 +155,7 @@ def collect_delivery_queue(store, machine, epoch, job, slot, load):
                 record.update(state="complete",receipt=digest)
         elif job=="question-sweep":
             record["decisions"]={}
+            record["repairs"]={str(item["issue"]):item["repair"] for item in observed["items"] if item.get("repair")}
             if not items:
                 record.update(state="complete",receipt=digest,result="no-answered-questions")
         else:
