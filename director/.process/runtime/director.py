@@ -492,7 +492,10 @@ def occupied_issues(state, terminals):
     # A released Task that waits for a slot holds none, exactly like a parked one.
     from .review_wait import process_carried
     recorded=state
-    state=dict(state,tasks={key:dict(task,stage="owner-decision") if task.get("slotWait") else task
+    from .dispatch_wait import unseated
+    # A Task whose dispatch the process holds, with no lead seated, holds no seat either: the hold names what it
+    # waits for, and the Task takes its place in the queue when it lifts (dispatch_wait.release).
+    state=dict(state,tasks={key:dict(task,stage="owner-decision") if task.get("slotWait") or unseated(recorded,key) else task
                             for key,task in state.get("tasks",{}).items()})
     occupied=set(terminals)
     # A registered blocker whose slot is lent and that has no team holds no seat by its registration alone.

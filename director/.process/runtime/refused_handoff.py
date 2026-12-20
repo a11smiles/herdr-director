@@ -196,16 +196,18 @@ def owed_and_refused(channel, state, lead, packet, error):
     return status["stage"]
 
 
-def park_dispatch(state, lead, stage, said, now, *, spent=False):
+def park_dispatch(state, lead, stage, said, now, *, spent=False, held=None):
     """Stop the Task whose owed dispatch the process refuses: the Governor reads the refusal."""
     from .authority import canonical
     from .stop_rulings import entry_stop, task_stop
     issue = lead["issue"]
-    reason = (f"dispatching {stage} was refused because the stage has no turn left ({said}); only a ruling gives it one"
+    reason = (f"the project's start of the approved plan has not been made for {held // 60} minutes ({said}) and no lead is "
+              "seated for it; no development turn can be given until it starts" if held is not None else
+              f"dispatching {stage} was refused because the stage has no turn left ({said}); only a ruling gives it one"
               if spent else
               f"the process named dispatching {stage} as the lead's step and refused that dispatch ({said}); "
               "no step is left to the team, which is a defect in the process")
-    row = state["actions"][lead["id"]]
+    row = state["actions"].get(lead.get("id")) or {}
     if str(issue) not in state.get("tasks", {}):
         entry = state["migrationInventory"][str(issue)]
         entry["ownerDecision"] = entry_stop(state, issue, entry, dict(pr=entry["pr"], head=entry["head"], reason=reason,
@@ -218,8 +220,10 @@ def park_dispatch(state, lead, stage, said, now, *, spent=False):
                noticed=True)
     if own.get("defect"):
         own.pop("noticed")
+    if held is not None:
+        # A ruling that returns the Task to development has the process make this start again (stop_rulings).
+        own["refused"] = "start"
     task.update(stage="owner-decision", ownerDecision=own, active=None)
-    row = state["actions"][lead["id"]]
     row.update(status="settled", disposition="owner-decision")
 
 
