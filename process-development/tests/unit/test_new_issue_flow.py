@@ -134,7 +134,7 @@ class NewIssueFlowCase(unittest.TestCase):
         return self.n["Spec"](title="Title", body_file=str(path), status=status, kind=kind, milestone=milestone,
                               labels=list(labels), parent=parent, blockers=list(blockers), body=body,
                               tasks=tasks if tasks is not None else (1 if kind in ("Requirement", "Bug") else None),
-                              cap=150 if kind in ("Requirement", "Bug") else None)
+                              cap=self.n["Caps"](15, 150) if kind in ("Requirement", "Bug") else None)
 
     def file(self, spec, **kwargs):
         out, err = io.StringIO(), io.StringIO()
