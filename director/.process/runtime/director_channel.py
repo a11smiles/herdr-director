@@ -482,7 +482,8 @@ class DirectorChannel:
     def assign_team(self,issue,state):
         from .issue_team import assign
         from .seat_yield import gates_measured,needs_no_team
-        done=needs_no_team(state,issue) or gates_measured(state,issue)
+        from .seat_yield import no_team_reason
+        done=no_team_reason(state,issue)
         if done:
             # Its review and its train are the process's own: a lead seated for it would hold a seat with no step.
             raise Refused("the pull request takes no seat: "+done)

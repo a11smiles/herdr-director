@@ -175,6 +175,40 @@ def gates_measured(state, issue):
             "process owns that, which needs no team")
 
 
+def no_team_reason(state, issue, now=None):
+    """Why no team step is owed to this Task now, or None while one is: the one predicate for whether the Task is
+    queued for a seat, is launched a lead, and is kept a slot as a blocker. A Task with nothing for a team to take
+    waits where it stands, takes no seat and costs none; it is queued again by the event that gives it a step (a
+    review comment, a failed gate with a finding, a lifted hold, its files free)."""
+    task = state.get("tasks", {}).get(str(issue))
+    if not task:
+        return needs_no_team(state, issue)
+    stage = str(task.get("stage") or "")
+    if stage in ("complete", "done", "owner-decision", "await-split-delivery") or str(issue) in state.get("landedTasks", {}):
+        return f"the Task is at {stage}, which no team works"
+    if task.get("active"):
+        return None
+    done = gates_measured(state, issue)
+    if done:
+        return done
+    check = task.get("completionCheck") or {}
+    if stage == "verify-task-completion" and check.get("next") == "complete":
+        return "the Task is verified complete and waits for its train, which needs no team"
+    from .dispatch_wait import standing
+    wait = standing(state, issue)
+    if wait:
+        return "the process holds its dispatch: " + " ".join(str(wait.get("reason")).split())[:200]
+    last = (task.get("seatYields") or [{}])[-1]
+    if last.get("kind") == "files" and last.get("blockers") and any(holds_files(state, number) for number in last["blockers"]):
+        return "its dispatch waits for files Task " + ", ".join(f"#{n}" for n in last["blockers"]) + " still edits"
+    waited = (state.get("fileWaits") or {}).get(str(issue)) or {}
+    if waited.get("files"):
+        from .admission import files_free
+        if not files_free(state, issue, waited["files"], now):
+            return "its dispatch waits for files another Task edits, and the process sends it when they are free"
+    return None
+
+
 def process_wait(channel, state, lead):
     """Why nobody owes this seat a step although no worker is at a turn, as dict(step, kind, bound, ends), or None
     while the wait has a bound of its own.
