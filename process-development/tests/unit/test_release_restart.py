@@ -119,7 +119,7 @@ class ServingThroughARestartWait(unittest.TestCase):
         polled = []
         fake = object.__new__(broker_cli.ServeServices)
         for name in ("snapshot", "worker_image", "collector", "delivery_watch", "director_channel", "publications", "owner_stops",
-                     "question_holds", "debts", "adjudicator", "promotions", "assemblies", "scheduled_reviews", "context",
+                     "question_holds", "question_alerts", "debts", "adjudicator", "promotions", "assemblies", "scheduled_reviews", "context",
                      "tab_names", "places", "cleanup"):
             setattr(fake, name, SimpleNamespace(poll=lambda name=name: polled.append(name), future=None))
         fake.release = broker_cli.ReleaseWatch(manifest, clock=lambda: now[0], interval=5)

@@ -22,7 +22,7 @@ from .tracker import task_readiness
 from .seat_yield import fault
 
 
-def task_review(cfg,store,binding,issue,enabled,capacity,*,ready=task_readiness,review=None,correct=None,file=None):
+def task_review(cfg,store,binding,issue,enabled,capacity,*,ready=task_readiness,review=None,correct=None,file=None,conflict=None):
     from .scope_reconciliation import pending_scope
     def amendment(state):
         for parent,split in (state or {}).get("requirementSplits",{}).items():
@@ -116,6 +116,17 @@ def task_review(cfg,store,binding,issue,enabled,capacity,*,ready=task_readiness,
         step=correcting(verdict)
         if step and not result["ready"]:
             result=dict(result,next=step)
+            from .requirement_correction import QUESTION,conflicts,file_conflicts
+            owed=conflicts(result) if step==QUESTION else []
+            if owed and conflict is None and review is None:
+                conflict=file_conflicts
+            # The Task waits on a Question: each conflict it cites has its own, so the owner is asked about every one.
+            owed=(conflict(cfg,store,binding,enabled,parent["requirement"],issue,dict(verdict,gaps=owed)) or []) if owed and conflict else []
+            if owed:
+                named={" ".join(gap["reason"].split()):f" (Question #{number})" if number else " (its Question is being filed)"
+                       for gap,number in owed}
+                result=dict(result,gaps=[dict(gap,reason=gap["reason"]+named[" ".join(gap["reason"].split())])
+                                         if " ".join(str(gap.get("reason","")).split()) in named else gap for gap in result.get("gaps",[])])
     if result["ready"]:
         _,state=store.read()
         previous=amendment(state) or transferred(state)
@@ -300,7 +311,8 @@ def assess(cfg,store,binding,number,enabled,capacity,*,observe=requirement_conte
         return pending(action,"resolve-requirement-review")
     def dispatch(source,packet,row):
         spec=cfg["targets"][stage]
-        command=launch_argv(spec["harness"],spec["role"],BRIEF,spec.get("model"))
+        from .issue_text import PLANNING_NOTE
+        command=launch_argv(spec["harness"],spec["role"],BRIEF+PLANNING_NOTE,spec.get("model"))
         return send(cfg,store,enabled,source,packet["head"],spec,command,{"packet.json":canonical(packet)},row,writable=False)
     if last and last["status"]!="settled":
         if last["status"]=="reserved" and last.get("transport")=="not-sent" and last["epoch"]==epoch:

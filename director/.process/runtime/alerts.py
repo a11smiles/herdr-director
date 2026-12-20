@@ -164,7 +164,7 @@ def question_is_stale(state,rec,details):
     from .referral import stale as scope_stale
     from .operational import stale as verify_stale
     from .choice_ruling import stale as choice_stale
-    return (details["action"].startswith(SELF_RECOVERED) or finished_by_owner(state,rec) or review_question_stale(state,rec,details)
+    return (bool(rec.get("withdrawn")) or details["action"].startswith(SELF_RECOVERED) or finished_by_owner(state,rec) or review_question_stale(state,rec,details)
             or stale(state,rec,details) or park_stale(state,rec,details) or gate_question_stale(state,rec,details)
             or scope_stale(state,rec,details) or verify_stale(state,rec,details)
             or choice_stale(state,rec,details))
@@ -174,6 +174,10 @@ def question_text(rec,details,root):
     title = (f"Implementation decision for #{rec['issue']}" if rec["issue"] is not None
              else "Project coaching review requires a decision")
     from .operational import PREFIX,alert_text
+    from .question_alerts import PREFIX as ASKED
+    if str(details.get("action")).startswith(ASKED):
+        # A product Question waiting for the owner: its title, and its text with its options.
+        return " ".join(details["reason"].split())," ".join(details["evidence"].split())
     if str(details.get("action")).startswith(PREFIX):
         # A Task its owner verifies by hand carries everything in the Alert itself.
         return alert_text(details)

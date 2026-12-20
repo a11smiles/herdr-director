@@ -68,7 +68,8 @@ def planning_review(cfg,store,binding,packet,enabled,capacity,*,subject,stage,ar
         return source
     def launch(source,row):
         spec=cfg["targets"][stage]
-        argv=launch_argv(spec["harness"],spec["role"],brief,spec.get("model"))
+        from .issue_text import PLANNING,PLANNING_NOTE
+        argv=launch_argv(spec["harness"],spec["role"],brief+(PLANNING_NOTE if stage in PLANNING else ""),spec.get("model"))
         return send(cfg,store,enabled,source,packet["revision"],spec,argv,
                     {"packet.json":canonical(packet)},row,writable=False)
     if last and last["status"]!="settled":

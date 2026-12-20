@@ -112,7 +112,7 @@ def attempts(state,issue):
             and row.get("disposition") not in {"superseded-before-delivery","not-delivered"}]
 
 
-def raise_question(cfg,store,binding,enabled,issue,receipt,packet,question):
+def raise_question(cfg,store,binding,enabled,issue,receipt,packet,question,*,conflict=None):
     """Queue the analyst's product Question for the project's Question writer, under the Task's parent."""
     report=canonical(dict(parent=packet["requirement"]["number"],title=question["title"].strip(),body=question["body"].strip()))
     digest=save_bytes(Path(cfg["witness"]).with_suffix(".incidental-evidence"),report)
@@ -122,7 +122,11 @@ def raise_question(cfg,store,binding,enabled,issue,receipt,packet,question):
         pending=state.setdefault("productQuestions",{})
         if identity in pending:
             return identity
-        pending[identity]=dict(issue=issue,source=receipt,status="pending",digest=digest)
+        same=next((key for key,row in sorted(pending.items()) if conflict and row.get("conflict")==conflict),None)
+        if same:
+            # The review words the same conflict again: it is the Question already queued, answered or not.
+            return same
+        pending[identity]=dict(issue=issue,source=receipt,status="pending",digest=digest,**({"conflict":conflict} if conflict else {}))
         try:
             store.append(tip,state)
             return identity

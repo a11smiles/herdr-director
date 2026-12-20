@@ -898,6 +898,8 @@ class ServeServices:
         self.owner_stops = OwnerStops(cfg,store,rt.dispatch_enabled)
         from .question_hold import QuestionHolds
         self.question_holds = QuestionHolds(cfg,store,rt.dispatch_enabled)
+        from .question_alerts import QuestionAlerts
+        self.question_alerts = QuestionAlerts(cfg,store,rt.dispatch_enabled)
         from .tab_names import TabNames
         self.tab_names = TabNames(cfg)
         from .places import PlaceAudit
@@ -926,6 +928,7 @@ class ServeServices:
             self.publications.poll()
         self.owner_stops.poll()
         self.question_holds.poll()
+        self.question_alerts.poll()
         self.debts.poll()
         self.adjudicator.poll()
         if not waiting:

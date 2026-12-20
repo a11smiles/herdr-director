@@ -354,6 +354,9 @@ def send_reviewer(cfg,store,enabled,source,head,spec,command,files,action,*,writ
             file = target.parent/"grant"/name
             file.write_bytes(data)
             file.chmod(0o444)
+        from .issue_text import PLANNING,attach_planning
+        if action["stage"] in PLANNING and "packet.json" in files:
+            attach_planning(target.parent/"grant",cfg["project"],action["issue"],files["packet.json"])
         worker = governed_command(spec,worker,cfg["workerImage"],target.parent/"grant")
         from .tab_names import worker_name
         kind = "filing" if action["stage"]=="backlog-filing" else None
