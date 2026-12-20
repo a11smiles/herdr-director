@@ -487,11 +487,6 @@ class DirectorChannel:
         from .seat_yield import gates_measured,needs_no_team
         from .seat_yield import no_team_reason
         done=no_team_reason(state,issue,asking=True)
-        from .seats import waiting
-        found=waiting(state,issue)
-        if found and not done:
-            # A Task with no step a team can take now is seated when its state changes, not to be refused.
-            raise Refused("the Task has no step a team can take now: "+str(found[1]))
         if done:
             # Its review and its train are the process's own: a lead seated for it would hold a seat with no step.
             raise Refused("the pull request takes no seat: "+done)

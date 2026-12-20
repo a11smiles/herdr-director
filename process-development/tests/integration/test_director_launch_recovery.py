@@ -50,7 +50,7 @@ class DirectorLaunchRecoveryTests(unittest.TestCase):
             clock=[10]
             messages=[]
             workers=[]
-            occupied={"t1","t2"}
+            occupied={"t1","t2","t3"}  # t3 is another worker nobody records: it and the Director hold the two seats (a Task at verify-task-completion holds none)
             def send(action):
                 workers.append(action["issue"])
                 return "t3"
@@ -96,7 +96,7 @@ class DirectorLaunchRecoveryTests(unittest.TestCase):
             live["tasks"]["42"]["stage"]="complete"
             live["actions"]["lead"].update(status="settled",disposition="approved")
             store.append(tip,live)
-            occupied.remove("t2")
+            occupied.remove("t3")
             tick()
             self.assertEqual(workers,[41])
             live=store.read()[1]
