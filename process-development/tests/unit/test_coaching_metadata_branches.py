@@ -209,6 +209,27 @@ class PublicationCheckTests(unittest.TestCase):
                 check_publication(director, "w", lambda: True)
                 refreshed.assert_called_once()
                 launch.assert_called_once()
+            # the default branch moved since the pass: covered by the principal review, it stands for the head and no
+            # review is made again
+            job["securityReview"]["base"] = "c" * 40
+            measured["evidence"]["risk"]["principalCovered"] = True
+            with patch("kit.runtime.pull_review.refresh_attribution", side_effect=refresh), \
+                    patch("kit.runtime.reviewer_launch.run_task_security", side_effect=AssertionError("reviewed again")), \
+                    patch("kit.runtime.coaching_metadata.launch_metadata"):
+                pull["body"] = metadata_body()
+                check_publication(director, "w", lambda: True)
+            # not covered (or not stated), the pass counts only on its own base: the review is made again
+            for covered in (False, None):
+                measured["evidence"]["risk"].pop("principalCovered", None)
+                if covered is not None:
+                    measured["evidence"]["risk"]["principalCovered"] = covered
+                with patch("kit.runtime.pull_review.refresh_attribution", side_effect=refresh), \
+                        patch("kit.runtime.reviewer_launch.run_task_security", side_effect=AssertionError("reviewed again")), \
+                        patch("kit.runtime.coaching_metadata.launch_metadata"), self.assertRaisesRegex(AssertionError, "reviewed again"):
+                    pull["body"] = metadata_body()
+                    check_publication(director, "w", lambda: True)
+            measured["evidence"]["risk"]["principalCovered"] = True
+            job["securityReview"]["base"] = pull["baseOid"]
             with patch("kit.runtime.pull_review.refresh_attribution"), \
                     self.assertRaisesRegex(Refused, "did not record the verified security review"):
                 pull["body"] = metadata_body()

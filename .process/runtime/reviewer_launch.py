@@ -517,8 +517,14 @@ def run_task_security(cfg,store,capacity,enabled,binding,state,issue,storage,fen
                 raise Refused("cannot establish independent intermediate security review for this PR")
         return base
     reviewed_base = fresh()
-    from .task_security import assigned
+    from .task_security import assigned,standing
     existing = (assigned(state,coaching_slot or issue,head,reviewed_base) or [None])[-1]
+    if not existing and standing(state,coaching_slot or issue,head):
+        # An approved review of this head on an earlier base stands for it when the train's principal review covers the
+        # PR: it is published as it is. Any other PR owes the review on this base, and the process dispatches it.
+        from .review_coverage import covered
+        if covered(binding,pr,head):
+            existing = standing(state,coaching_slot or issue,head)
     if existing:
         if existing["status"]!="settled":
             return {}
@@ -529,7 +535,7 @@ def run_task_security(cfg,store,capacity,enabled,binding,state,issue,storage,fen
         result = existing["disposition"]
         verify_security(packet,existing,report,"revision-required" if result=="exhausted" else result)
         review = publish_security(binding,existing,report,model,fresh,harness=spec["harness"])
-        return dict(securityReview=dict(action=existing["id"],head=head,base=reviewed_base,issue=issue,verdict=report["verdict"],review=review,
+        return dict(securityReview=dict(action=existing["id"],head=head,base=existing.get("reviewBase") or reviewed_base,issue=issue,verdict=report["verdict"],review=review,
                                         assessor=spec["harness"]+":"+model))
     if coaching_slot is None and not security_launch_allowed(state,issue) and not (not adopted and no_lead_to_dispatch(state,issue)):
         return {}

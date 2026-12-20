@@ -17,6 +17,7 @@ from .config import project_binding, registered_program
 from .journal import Conflict
 from .manual_merge import import_landed_task
 from .migration_completion import advance_migrations,pull_open
+from .review_coverage import covered as covered_by_principal
 from .metadata_correction import BLOCK,architect_identity,editable_finding,merge_correction,verify_correction
 from .plans import read_plan,save_bytes
 from .pull_review import TASK,review_checkout,task_evidence
@@ -412,6 +413,7 @@ class TaskPublication:
         self.reruns,self.stalled = set(),{}
         self.threads_at = {}
         self.open_pulls,self.pull_open = {},pull_open
+        self.coverage,self.covered = {},covered_by_principal
 
     def advance(self,*,publish=publish_task,materialize=source_for,complete=complete_task,start=start_task):
         if not self.enabled():
@@ -744,7 +746,7 @@ class TaskPublication:
                     print(f"Task #{turn.key}: the security review of PR #{turn.task['publication']['pr']} at "
                           f"{str(turn.task['publication']['head'])[:12]} was made on base "
                           f"{turn.task['securityReview']['base'][:12]} and the default branch is now {turn.moved[:12]}; "
-                          "its completion waits for the security review on that base",file=sys.stderr,flush=True)
+                          "its completion waits for the security review on that base (the train's principal review does not cover it)",file=sys.stderr,flush=True)
             return changes
         if turn.task["stage"]=="verify-task-completion":
             return self._completion_changes(turn)
@@ -774,7 +776,13 @@ class TaskPublication:
                 self.open_pulls[mark] = self.pull_open(binding,*mark)
             except (Refused,OSError,KeyError,TypeError,ValueError,RuntimeError,subprocess.SubprocessError):
                 return None
-        return live if self.open_pulls[mark] else None
+        if not self.open_pulls[mark]:
+            return None
+        # A PR the train's principal review covers keeps its pass for the head whatever the base: nothing to measure.
+        # One it does not cover owes the review on the new base. What cannot be read is not covered.
+        if mark not in self.coverage:
+            self.coverage[mark] = self.covered(binding,*mark)
+        return None if self.coverage[mark] else live
 
     def _parked_changes(self,turn):
         """Route the failed gates of a Task left outside the completion check, from its recorded check."""

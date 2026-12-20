@@ -11,6 +11,7 @@ from .dispatch import Refused, check_epoch
 from .journal import Conflict
 from .plans import read_plan, save_bytes
 from .pull_review import inspect_pull, review_checkout, review_packet, task_evidence
+from .review_coverage import covered as covered_by_principal, from_evidence
 from .task_completion import DeliveryCheckFailed, failed_completion_gates, task_status, write_status
 from .seat_yield import fault
 
@@ -97,8 +98,8 @@ def base_head(binding):
 
 def on_base(recorded,binding,live=base_head):
     """Whether a recorded security review was made on the base the default branch has now. The pull request's
-    metadata and its hosted validation count a review only on that base, so the completion counts it the same way.
-    A receipt written before bases were recorded stands."""
+    metadata and its hosted validation count the review of a PR the train's principal review does not cover only on
+    that base, so the completion counts it the same way. A receipt written before bases were recorded stands."""
     return not recorded.get("base") or recorded["base"]==live(binding)
 
 
@@ -145,7 +146,8 @@ def complete_existing(binding, issue, pull, storage, fence, *, measure=review_pa
     review = packet["metadata"]["evidence"]["risk"]["intermediate"]["verdict"]
     recorded = pull.get("securityReview") or {}
     if planless and review!="not required":
-        if (recorded.get("verdict"),recorded.get("head"),recorded.get("issue"))!=("pass",head,issue) or not on_base(recorded,binding,live):
+        if (recorded.get("verdict"),recorded.get("head"),recorded.get("issue"))!=("pass",head,issue) or not (
+                from_evidence(packet["metadata"]["evidence"]) or on_base(recorded,binding,live)):
             failed.append("security")
     elif review not in {"passed","not required"}:
         failed.append("security")
@@ -363,6 +365,7 @@ def record_security(cfg,store,binding,snapshot,enabled,*,review=None,resolve=Non
 
 
 MOVED={}
+COVERED={}
 OPEN={}
 
 
@@ -380,7 +383,8 @@ def measure_afresh(cfg,store,binding,action,enabled):
 
 
 def advance_migrations(cfg,store,binding,snapshot,enabled,*,complete=complete_existing,secure=record_security,
-                       request=request_code_review,live=base_head,opened=pull_open,refresh=measure_afresh):
+                       request=request_code_review,live=base_head,opened=pull_open,refresh=measure_afresh,
+                       covers=covered_by_principal):
     archive=Path(cfg["witness"]).with_suffix(".scope-evidence")
     if remeasure_approved(cfg,store,binding,snapshot,enabled) is not None:
         _,snapshot=store.read()
@@ -400,14 +404,24 @@ def advance_migrations(cfg,store,binding,snapshot,enabled,*,complete=complete_ex
             continue
         passed=entry.get("securityReview") or {}
         reviewed=(passed.get("verdict"),passed.get("head"))==("pass",entry.get("head"))
-        stale=owed_security(entry) and reviewed and current(passed)
+        # A PR the train's principal review covers keeps its pass for the head whatever the base. What cannot be read is
+        # not covered. Read once for a head, and only when a review made on an earlier base is in question.
+        def standing():
+            mark=(entry.get("pr"),entry.get("head"))
+            if mark not in COVERED:
+                try:
+                    COVERED[mark]=covers(binding,*mark)
+                except (Refused,OSError,KeyError,TypeError,ValueError,RuntimeError,subprocess.SubprocessError):
+                    return False
+            return COVERED[mark]
+        stale=owed_security(entry) and reviewed and (current(passed) or standing())
         # The default branch moved past the base this head's security review was made on: the pull request's
         # metadata no longer counts that review, so a completion that rests on it is measured again.
         check=entry.get("completionCheck") or {}
         # Once for a base: the measurement records the base it was made on. One that could not be made (the pull
         # request merged meanwhile, the host did not answer) is tried again after ten minutes, not every pass.
         moved=(reviewed and (check.get("next"),check.get("head"))==("complete",entry.get("head")) and not current(passed)
-               and entry.get("completionBase")!=seen["base"])
+               and entry.get("completionBase")!=seen["base"] and not standing())
         tried=MOVED.get(key) or (None,None,0)
         if moved and tried[:2]==(entry.get("head"),seen["base"]) and time.time()-tried[2]<600:
             moved=False

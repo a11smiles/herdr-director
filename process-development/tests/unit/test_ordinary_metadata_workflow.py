@@ -103,7 +103,7 @@ class OrdinaryMetadataWorkflowTests(unittest.TestCase):
         self.assertLessEqual(len(rendered.encode()), 60200)
         self.assertIn("[report truncated]", rendered)
 
-    def test_signed_review_requires_a_current_base_in_both_action_and_receipt(self):
+    def test_signed_review_stands_on_a_moved_base_when_action_and_receipt_record_the_same_one(self):
         script = Path(project_validator_files.__code__.co_filename).resolve().parents[1] / "scripts/pr-metadata.py"
         check = runpy.run_path(str(script))["recorded_security_review"]
         head, base = "a" * 40, "b" * 40
@@ -112,13 +112,26 @@ class OrdinaryMetadataWorkflowTests(unittest.TestCase):
         action = dict(pr=1, head=head, stage="security", status="settled", disposition="approved")
         receipt = dict(marker, action="a", review=3, head=head)
         state = {"actions": {"a": action}, "jobs": {"j": {"securityReview": receipt}}}
+        covered = [False]
         def accepts():
-            return check(state, pull, head, {"databaseId": 3}, marker)
+            return check(state, pull, head, {"databaseId": 3}, marker, None, covered[0])
         self.assertFalse(accepts())
         action["reviewBase"] = receipt["base"] = base
         self.assertTrue(accepts())
+        # the default branch moved: a PR the train's principal review covers keeps its pass for the head it reviewed;
+        # any other PR counts the pass only on the base it was made on
         pull["baseRef"]["target"]["oid"] = "c" * 40
         self.assertFalse(accepts())
+        covered[0] = True
+        self.assertTrue(accepts())
+        pull["baseRef"]["target"]["oid"] = base
+        # a head that changed is another head: its review is owed again
+        self.assertFalse(check(state, pull, "d" * 40, {"databaseId": 3}, marker, None, True))
+        # a receipt and its action that disagree about the base they were made on count for nothing
+        receipt["base"] = "c" * 40
+        self.assertFalse(accepts())
+        receipt["base"] = base
+        covered[0] = False
         # an existing PR the process adopted keeps its receipt on its inventory entry
         pull["baseRef"]["target"]["oid"] = base
         state = {"actions": {"a": action}, "migrationInventory": {"412": {"securityReview": receipt}}}

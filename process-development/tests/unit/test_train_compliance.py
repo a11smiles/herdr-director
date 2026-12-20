@@ -74,7 +74,7 @@ class OffTheTrain(unittest.TestCase):
                 owed = "needs a completed security review" in lines[0]
                 self.assertEqual(ready["excluded"], [dict(
                     issue=1, pr=9, head=a["headRefOid"], detail=lines[0],
-                    reason="security-review-not-on-base" if owed else "metadata-out-of-compliance")])
+                    reason="security-review-owed" if owed else "metadata-out-of-compliance")])
                 self.assertEqual(said.count("PR #9 is held out of the train at %s: %s" % (a["headRefOid"][:12], lines[0])), 1)
                 self.assertNotIn("PR #3", said)
                 # a train built with it no longer matches the inventory: it is assembled again without the member

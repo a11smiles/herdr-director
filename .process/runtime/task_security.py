@@ -57,6 +57,15 @@ def passed_before(state,slot,head,base):
     return dict(review=rows[-1]["id"],base=rows[-1]["reviewBase"]) if rows else None
 
 
+def standing(state,slot,head):
+    """The newest approved security review of this head, whatever base it was made on. It stands for the head when the
+    train's principal review covers the PR (review_coverage); it is published as it is and not made again."""
+    rows=[row for row in (state["actions"][key] for key in state.get("stages",{}).get(f"{slot}/security",[]))
+          if row.get("head")==head and row.get("status")=="settled" and row.get("disposition")=="approved"
+          and row.get("assessment")]
+    return rows[-1] if rows else None
+
+
 def admit_security(state,issue,stage,cause,epoch,*,packet,evidence):
     task = state["tasks"][str(issue)]
     pr,head = packet["pr"],packet["head"]

@@ -67,5 +67,55 @@ class AdoptedReviews(unittest.TestCase):
         self.assertIn(hosted_validator.READS_ADOPTED, kit.read_bytes(), "the kit's own validator has the lookup the hold tests for")
 
 
+class SecurityStandsForItsHead(unittest.TestCase):
+    def test_the_default_branch_copy_is_read_for_the_pass_that_stands_and_the_kits_own_has_it(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+        binding = dict(slug="o/r", branch="main", root="/checkout")
+        shown = Mock(return_value=SimpleNamespace(returncode=0, stdout=b"if action.get('reviewBase') != live_base"))
+        with patch.dict(hosted_validator._STANDS, clear=True):
+            self.assertFalse(hosted_validator.reads_standing(binding, run=shown, tip=lambda binding: "h1"))
+            self.assertFalse(hosted_validator.reads_standing(binding, run=shown, tip=lambda binding: "h1"))
+            self.assertEqual(shown.call_count, 1)
+            shown.return_value = SimpleNamespace(returncode=0, stdout=b"SECURITY_STANDS_FOR_HEAD = True")
+            self.assertTrue(hosted_validator.reads_standing(binding, run=shown, tip=lambda binding: "h2"))
+            shown.return_value = SimpleNamespace(returncode=128, stdout=b"")
+            self.assertTrue(hosted_validator.reads_standing(binding, run=shown, tip=lambda binding: "h3"), "an unreadable copy holds nothing")
+        kit = Path(hosted_validator.__file__).resolve().parents[1] / "scripts/pr-metadata.py"
+        self.assertIn(hosted_validator.STANDS_FOR_HEAD, kit.read_bytes(), "the kit's own validator carries the marker the hold tests for")
+        # only the validator script differs from a copy made before: the workflow and the helpers do not mention the base
+        for name in ("templates/trusted-train.yml", "scripts/train_project.py", "scripts/agent_logs.py"):
+            self.assertNotIn(b"reviewBase", (kit.parents[1] / name).read_bytes(), name)
+
+
+class PrincipalCoverage(unittest.TestCase):
+    """The one definition of which PRs the train's principal review covers, shared by the kit and the hosted copy."""
+    def test_a_pr_is_covered_only_when_a_known_floor_reaches_a_known_principal_level_and_whatever_is_unknown_is_not(self):
+        import runpy
+        from kit.runtime import review_coverage
+        kit = Path(hosted_validator.__file__).resolve().parents[1] / "scripts/pr-metadata.py"
+        covers = runpy.run_path(str(kit))["principal_covers"]
+        self.assertTrue(covers("R2", {}))                                   # the defaults: R2
+        self.assertFalse(covers("R1", {}))
+        self.assertTrue(covers("R3", {"principalMinLevel": "R3"}))
+        self.assertFalse(covers("R2", {"principalMinLevel": "R3"}))
+        self.assertTrue(covers("R3", None))
+        for floor, security in ((None, {}), ("unknown", {}), ("R1", None)):
+            self.assertFalse(covers(floor, security), (floor, security))
+        self.assertFalse(covers("R3", {"principalMinLevel": "R9"}))
+        self.assertFalse(covers(None, {}))
+        # the kit reads the validator's own answer, and an answer it cannot read is not covered
+        self.assertTrue(review_coverage.from_evidence({"risk": {"principalCovered": True}}))
+        for evidence in ({}, None, {"risk": {}}, {"risk": {"principalCovered": "yes"}}, {"risk": {"principalCovered": False}}):
+            self.assertFalse(review_coverage.from_evidence(evidence))
+        from unittest.mock import Mock
+        run = Mock(return_value=type("R", (), dict(returncode=0, stdout='{"head": "%s", "risk": {"principalCovered": true}}' % ("a" * 40)))())
+        self.assertTrue(review_coverage.covered(dict(root="/r"), 4, "a" * 40, run=run))
+        self.assertFalse(review_coverage.covered(dict(root="/r"), 4, "b" * 40, run=run), "another head's evidence")
+        run.side_effect = OSError("gone")
+        self.assertFalse(review_coverage.covered(dict(root="/r"), 4, "a" * 40, run=run))
+        self.assertFalse(review_coverage.covered(dict(), 4, "a" * 40, run=run), "no checkout to ask")
+
+
 if __name__ == "__main__":
     unittest.main()

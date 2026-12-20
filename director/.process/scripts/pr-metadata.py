@@ -69,7 +69,10 @@ pr-metadata <pr>:
   head with a
   `<!-- security-review: {"level": "intermediate", "assessor": "codex:<security.intermediateModel>", ...} -->`
   marker is the security entry "Intermediate security review" (verdict pass passed, fail failed, none not run); a
-  configured assessor's marker must match the broker's signed review ID, head, assessor and verdict.
+  configured assessor's marker must match the broker's signed review ID, head, assessor and verdict. The pass
+  stands for the head it reviewed, whatever the default branch is now, when the PR gets its own principal review on a
+  train (floor at or above security.principalMinLevel: risk.principalCovered); any other PR's pass counts only on the
+  default branch head it was made on. A new head needs a new review.
   securityReview is
   completed when a security entry passed or an authorized human approved the current head while the PR carries
   the `security-reviewed` label. Set prMetadata.securityApprovers to the permitted GitHub logins. It defaults
@@ -92,7 +95,7 @@ pr-metadata <pr>:
   the body has none: the lane is raised, the risk never lowered.
 
 --evidence prints {"head", "lane": {"value", "source": "pr-body"|"task-issue"|"commits"|null}, "confidence":
-{"ceiling", "checks", "failed"}, "risk": {"floor", "domains", "domainSources", "matchedRules", "securityReview",
+{"ceiling", "checks", "failed"}, "risk": {"floor", "principalCovered", "domains", "domainSources", "matchedRules", "securityReview",
 "intermediate": {"verdict", "assessor"}, "ignoredReviews"}, "attribution": {"files", "excluded", "squashed",
 "largestCommitShare"}} and writes nothing. --validate checks the block against the rubric and a fresh evidence run,
 prints one `- <failure>` line each and `warning:` lines, and exits 1 on any failure; else it prints that the block is
@@ -163,6 +166,9 @@ BLAME_HEADER = re.compile(r"([0-9a-f]{40}) [0-9]+ [0-9]+(?: [0-9]+)?")
 HUNK = re.compile(r"@@ -[0-9]+(?:,([0-9]+))? \+([0-9]+)(?:,([0-9]+))? @@")
 TRAIN_LINE = re.compile(r"[ \t]*[-*][ \t]+#([1-9][0-9]*)[ \t]+—[ \t]+`?([0-9a-f]{7,40})`?")
 REVIEW_MARKER = re.compile(r"<!-- security-review: (\{.*?\}) -->")
+# What the kit reads in this file to know a hosted copy counts a recorded pass for a head whatever the default branch is
+# when the PR is covered by the train's principal review (principal_covers).
+SECURITY_STANDS_FOR_HEAD = True
 HUMAN = re.compile(r"human:@[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?")
 NOTES = ("refs/notes/agent", "refs/notes/agent-remote")
 REMOTE_NOTES = ("refs/notes/agent-remote",)
@@ -1242,7 +1248,15 @@ def scope_digest(scope):
     return hashlib.sha256(json.dumps(scope,ensure_ascii=False,sort_keys=True,separators=(",",":")).encode()).hexdigest()
 
 
-def recorded_security_review(state, pr, head, review, marker, read_task=None):
+def principal_covers(floor, security):
+    """Whether a PR whose risk floor is `floor` gets its own principal review on a train: its floor is a level at or above
+    security.principalMinLevel. The one definition the kit and this copy share. A floor or a level that is not a known
+    one is not covered: whatever cannot be decided here is decided on the strict side."""
+    merged = dict(SECURITY_DEFAULTS, **(security if isinstance(security, dict) else {}))
+    return level(floor) >= 0 and level(merged.get("principalMinLevel")) >= 0 and level(floor) >= level(merged["principalMinLevel"])
+
+
+def recorded_security_review(state, pr, head, review, marker, read_task=None, covered=False):
     # An existing PR the process adopted keeps its receipt on its inventory entry, not on a registered Task.
     for work in (*state.get("tasks", {}).values(), *state.get("jobs", {}).values(),
                  *state.get("migrationInventory", {}).values()):
@@ -1252,10 +1266,15 @@ def recorded_security_review(state, pr, head, review, marker, read_task=None):
                 or receipt.get("assessor") != marker.get("assessor")):
             continue
         action = state["actions"].get(receipt.get("action")) or {}
+        # A pass stands for the head it reviewed whatever the default branch is now when the PR is covered by the
+        # train's principal review: the base it was made on is recorded by the receipt and its action alike, and is
+        # not compared with the live one. A PR the principal review does not cover counts the pass only on the default
+        # branch head it was made on. A new head carries no receipt, so it is reviewed again.
+        made = action.get("reviewBase")
         live_base = ((pr.get("baseRef") or {}).get("target") or {}).get("oid")
-        if (not isinstance(live_base, str) or not re.fullmatch("[0-9a-f]{40}", live_base)
-                or action.get("reviewBase") != live_base or receipt.get("base") != live_base
-                or action.get("issue") != receipt.get("issue")):
+        if (not isinstance(made, str) or not re.fullmatch("[0-9a-f]{40}", made) or receipt.get("base") != made
+                or action.get("issue") != receipt.get("issue")
+                or (not covered and made != live_base)):
             continue
         if action.get("slot","").startswith("task-pr-security/") or "reviewScope" in action:
             issue = action.get("issue")
@@ -1271,7 +1290,7 @@ def recorded_security_review(state, pr, head, review, marker, read_task=None):
     return False
 
 
-def intermediate_review(pr, head, settings):
+def intermediate_review(pr, head, settings, covered=False):
     """Return the newest authenticated intermediate verdict on the head and any ignored markers."""
     model = settings["security"].get("intermediateModel")
     expected = "%s:%s" % (settings.get("securityHarness","codex"),model) if model else None
@@ -1307,7 +1326,7 @@ def intermediate_review(pr, head, settings):
                             raise
                         signed = {}
                 trusted = recorded_security_review(signed, pr, head, review, marker,
-                    lambda issue: gh("api",f"repos/{repo['slug']}/issues/{issue}"))
+                    lambda issue: gh("api",f"repos/{repo['slug']}/issues/{issue}"), covered)
             if not trusted:
                 ignored.append({"assessor": marker.get("assessor"), "verdict": marker["verdict"], "head": head})
                 continue
@@ -1338,7 +1357,7 @@ def security_review_complete(required, intermediate, scanned, approved):
     return approved or (intermediate == "passed" if required else scanned)
 
 
-def confidence_of(slug, pr, head, settings, paths, needs_review):
+def confidence_of(slug, pr, head, settings, paths, needs_review, covered=False):
     """The confidence evidence, basis, limitations and securityReview of the PR at `head`; the intermediate security
     review is looked up and graded only when `needs_review`."""
     entries = settings["requiredChecks"]
@@ -1390,7 +1409,7 @@ def confidence_of(slug, pr, head, settings, paths, needs_review):
         graded.append((entry["label"], kind, state))
     intermediate, ignored = {"verdict": "not required", "assessor": None}, []
     if needs_review:
-        intermediate, ignored = intermediate_review(pr, head, settings)
+        intermediate, ignored = intermediate_review(pr, head, settings, covered)
         graded.append((INTERMEDIATE, "security", intermediate["verdict"]))
         checks.append({"name": "security-review", "label": INTERMEDIATE, "kind": "security", "source": "review",
                        "result": intermediate["verdict"]})
@@ -1452,8 +1471,9 @@ def evaluate(slug, pr, default_branch, found, settings, notes_only=False):
     sources = domain_sources(matched, stream_domains(pr, settings))
     lane, lane_source = lane_of(pr, head, default_branch)
     needs_review = level(floor) >= level(settings["security"]["intermediateMinLevel"]) or lane == "High"
-    confidence = confidence_of(slug, pr, head, settings, paths, needs_review)
-    computed.update(number=pr["number"], floor=floor, domains=sorted(sources), sources=sources, matched=matched,
+    covered = principal_covers(floor, settings["security"])
+    confidence = confidence_of(slug, pr, head, settings, paths, needs_review, covered)
+    computed.update(number=pr["number"], floor=floor, principalCovered=covered, domains=sorted(sources), sources=sources, matched=matched,
                     confidence=confidence, lane=lane, laneSource=lane_source,
                     bodyLanes=[" ".join(match.group(0).split()).lstrip("-* ")
                                for match in LANE.finditer(pr.get("body") or "")])
@@ -1465,7 +1485,7 @@ def evidence_of(computed, head):
     return {"head": head, "lane": {"value": computed["lane"], "source": computed["laneSource"]},
             "confidence": {"ceiling": confidence["ceiling"], "checks": confidence["checks"],
                            "failed": confidence["failed"]},
-            "risk": {"floor": computed["floor"], "domains": computed["domains"], "domainSources": computed["sources"],
+            "risk": {"floor": computed["floor"], "principalCovered": computed["principalCovered"], "domains": computed["domains"], "domainSources": computed["sources"],
                      "matchedRules": computed["matched"],
                      "securityReview": confidence["securityReview"], "intermediate": confidence["intermediate"],
                      "ignoredReviews": confidence["ignoredReviews"]},
