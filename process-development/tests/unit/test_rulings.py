@@ -111,6 +111,17 @@ class RulingTests(unittest.TestCase):
             questions=[dict(issue=456, criteria=[2], reason="r", answer=None)], gaps=[dict(issue=123, reason="Unrelated.")])))
         self.assertEqual(rulings.ruling_faults(self.cfg, self.store.state, {}, 99999, out=said.append), [])
 
+    def test_a_resolved_question_that_is_still_open_is_closed_once_so_it_blocks_nothing(self):
+        live = {"456": dict(state="open", type=dict(name="Question")), "700": dict(state="closed", type=dict(name="Question"))}
+        closed, out = [], io.StringIO()
+        binding = dict(slug="o/r", project=dict(tracker=dict(questions=dict(type="Question"))))
+        seen = set()
+        args = dict(read=lambda a: live[a[1].rsplit("/", 1)[1]], edit=lambda b, n: closed.append(n), out=out)
+        self.assertEqual(rulings.close_resolved(self.cfg, self.store, binding, lambda: True, seen, **args), [456])
+        self.assertEqual(rulings.close_resolved(self.cfg, self.store, binding, lambda: True, seen, **args), [])
+        self.assertEqual((closed, seen), ([456], {"456", "700"}))
+        self.assertIn("Question #456 closed", out.getvalue())
+
 
 class CorrectionRulingTests(unittest.TestCase):
     def test_the_correction_is_given_every_ruling_and_a_question_it_decides_is_dropped_and_the_next_turn_says_so(self):

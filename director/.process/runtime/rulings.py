@@ -215,3 +215,30 @@ def ruling_faults(cfg,state,said,now,*,out=None):
                 named.append(number)
                 say(f"Ruling fault: Question #{number} resolved {int((now-at)//60)} minutes ago and criterion not amended")
     return named
+
+
+def close_resolved(cfg,store,binding,enabled,seen,*,read=query,edit=None,out=None):
+    """Close the issue of each Question whose assessment resolved it. The sweep's own note on it says "Closed <date>.": a
+    Resolved Question that stays open keeps blocking the Task it blocks, because readiness counts every open blocking
+    Question. Each is read once by this process and closed through the registered issue editor. Returns the numbers closed."""
+    from .task_links import owned_state
+    out=out or sys.stderr
+    _,state=owned_state(cfg,store,binding,enabled)
+    closed=[]
+    for number,published in sorted((state.get("questionPublications") or {}).items(),key=lambda item:int(item[0])):
+        if published.get("destination")!="Resolved" or number in seen:
+            continue
+        live=read(["api",f"repos/{binding['slug']}/issues/{number}"])
+        if live.get("state")=="open" and (live.get("type") or {}).get("name")==binding["project"]["tracker"]["questions"]["type"]:
+            (edit or _close)(binding,int(number))
+            closed.append(int(number))
+            print(f"Question #{number} closed: its answer is applied and it is Resolved, so it blocks nothing",file=out,flush=True)
+        seen.add(number)
+    return closed
+
+
+def _close(binding,number):
+    from .planning_filing import edit_issue
+    from .pull_review import review_checkout
+    with review_checkout(binding) as source:
+        edit_issue(source,"close",number)
