@@ -3,9 +3,11 @@
 The hosted train validation and the hosted metadata check run the copies under .github on the default branch
 (hosted_validator). Until now only `process-broker init-project` in a checkout and a pull request made by hand
 brought a newer copy there. With the project setting `hostedValidator.processUpdates` set to true, the process opens
-that pull request itself: on the branch `process/validator-<release>`, with exactly the files init-project writes and
+that pull request itself: on the branch `process/validator-<digest of the content>`, with exactly the files init-project writes and
 nothing else, titled and described as a process validator update. It keeps at most one such pull request open and
-closes the one of an earlier release when it opens the next. It never merges it: both hosted workflows run from the
+never opens a second: its identity is the content it delivers (a digest of the planned paths and bytes, which also
+names its branch), not the kit release, so an open one that already delivers the plan is left untouched however many
+kit installs follow, and one of other content is updated in place. It never merges it: both hosted workflows run from the
 default branch (pull_request_target), so the update is checked by the copy it replaces, and trains go on validating
 by that copy until the update is merged.
 
@@ -17,6 +19,7 @@ configuration on this machine (the JSON under ~/.process/brokers/<id>.json) has 
 five minutes to six hours.
 """
 import difflib
+import hashlib
 import json
 import os
 import re
@@ -112,8 +115,8 @@ def plan(binding, root, base, release):
             f"Risk floor by the project's risk rules: {level}.\n\n"
             "Both workflows run from the default branch, so this pull request is checked by the copies it replaces, and "
             "trains are validated by them until it is merged. The process opened this pull request and does not merge "
-            "it. It keeps one such pull request open and replaces it when a newer kit release is installed.\n")
-    return dict(branch=PREFIX + short, base=base, local=edited, release=release, lane=lane, risk=floor, domains=domains, files=files,
+            "it. It keeps one such pull request open and updates it only when the files it delivers change.\n")
+    return dict(branch=PREFIX + digest(files)[:12], base=base, local=edited, release=release, lane=lane, risk=floor, domains=domains, files=files,
                 stat=stat, title=f"[process] Update the hosted validator to kit release {short}", body=body)
 
 
@@ -171,51 +174,93 @@ def commit(root, made, account):
         return local("commit-tree", tree, "-p", made["base"], "-m", made["title"], "-m", "Lane: " + made["lane"])
 
 
+def digest(files):
+    """The identity of an update: a digest of the sorted paths and bytes it delivers, whatever kit release makes it."""
+    mark = hashlib.sha256()
+    for name, content in sorted(files.items()):
+        mark.update(f"{name}\0{len(content)}\0".encode() + content)
+    return mark.hexdigest()
+
+
+def delivers(root, made, row, git):
+    """Whether the head of the open pull request `row` already delivers the plan: it changes exactly the planned files
+    from where it left the default branch, and each holds the planned bytes."""
+    from .dispatch import Refused as Unreadable
+    sha, ref = row["head"]["sha"], row["head"]["ref"]
+    try:
+        git(root, "fetch", "--no-tags", "origin", "refs/heads/" + ref)
+        if git(root, "rev-parse", "FETCH_HEAD") != sha:
+            return False
+        before = git(root, "merge-base", made["base"], sha)
+        if set(git(root, "diff", "--name-only", before, sha).splitlines()) != set(made["files"]):
+            return False
+        for name, content in made["files"].items():
+            blob = subprocess.run(["git", "-C", str(root), "hash-object", "--stdin"], input=content, capture_output=True,
+                                  timeout=60).stdout.decode().strip()
+            if git(root, "rev-parse", f"{sha}:{name}") != blob:
+                return False
+    except Unreadable:
+        return False
+    return True
+
+
 def publish(binding, root, made, *, read, fence, build=commit, git=None):
-    """Push the plan's branch and open its pull request, each only when the host does not hold it yet; then close the
-    update pull request of any earlier release. Returns what the host now holds."""
+    """Make the host hold one open update pull request that delivers the plan. An open one of the process's own that
+    already delivers it is left exactly as it is, whatever kit release opened it. Otherwise the open one of other
+    content is updated in place (its branch, title and body), so its number stays; with none open, the plan's branch is
+    pushed and a pull request opened. Any further open update pull request is closed. Returns what the host holds."""
     if git is None:
         from .train_source import git
-    slug, branch = binding["slug"], made["branch"]
-    ref = "refs/heads/" + branch
-    head = build(root, made, read(["api", "user"]))
+    slug = binding["slug"]
+    account = read(["api", "user"])
     endpoint = f"repos/{slug}/pulls"
 
     def ours():
         rows = read(["api", "--method", "GET", endpoint, "-f", "state=open", "-f", "base=" + binding["branch"], "-f", "per_page=100"])
         if not isinstance(rows, list):
             raise Refused("invalid validator update readback")
-        return [row for row in rows if str(row["head"]["ref"]).startswith(PREFIX)
-                and ((row["head"].get("repo") or {}).get("full_name") or "").casefold() == slug.casefold()]
+        return sorted((row for row in rows if str(row["head"]["ref"]).startswith(PREFIX)
+                       and ((row["head"].get("repo") or {}).get("full_name") or "").casefold() == slug.casefold()
+                       and (row.get("user") or {}).get("login") == account.get("login")), key=lambda row: row["number"])
 
-    remote = git(root, "ls-remote", "--refs", "origin", ref)
-    if remote != head + "\t" + ref:
-        # A branch of this release made on an earlier default-branch head is replaced; no other ref is touched.
-        fence()
-        git(root, "push", "--force-with-lease=" + ref + ":" + (remote.split("\t")[0] if remote else ""), "origin", head + ":" + ref)
-        if git(root, "ls-remote", "--refs", "origin", ref) != head + "\t" + ref:
-            raise Refused("the validator update branch differs from the commit the process made")
     found = ours()
-    same = [row for row in found if row["head"]["ref"] == branch]
-    opened = not same
-    if opened:
-        fence()
-        read(["api", "--method", "POST", endpoint, "-f", "head=" + branch, "-f", "base=" + binding["branch"],
-              "-f", "title=" + made["title"], "-f", "body=" + made["body"]])
+    keep = next((row for row in found if row["head"]["ref"] == made["branch"]), None) or next(
+        (row for row in found if delivers(root, made, row, git)), None)
+    opened = updated = False
+    if not keep:
+        head = build(root, made, account)
+        target = found[0] if found else None
+        branch = target["head"]["ref"] if target else made["branch"]
+        ref = "refs/heads/" + branch
+        remote = git(root, "ls-remote", "--refs", "origin", ref)
+        if remote != head + "\t" + ref:
+            fence()
+            git(root, "push", "--force-with-lease=" + ref + ":" + (remote.split("\t")[0] if remote else ""), "origin", head + ":" + ref)
+            if git(root, "ls-remote", "--refs", "origin", ref) != head + "\t" + ref:
+                raise Refused("the validator update branch differs from the commit the process made")
+        if target:
+            fence()
+            read(["api", "--method", "PATCH", f"{endpoint}/{target['number']}", "-f", "title=" + made["title"], "-f", "body=" + made["body"]])
+            updated = True
+        else:
+            fence()
+            read(["api", "--method", "POST", endpoint, "-f", "head=" + branch, "-f", "base=" + binding["branch"],
+                  "-f", "title=" + made["title"], "-f", "body=" + made["body"]])
+            opened = True
         found = ours()
-        same = [row for row in found if row["head"]["ref"] == branch]
-    if len(same) != 1 or same[0]["head"]["sha"] != head or type(same[0].get("number")) is not int:
-        raise Refused("the validator update pull request differs from the commit the process made")
+        keep = next((row for row in found if row["head"]["ref"] == branch), None)
+        if not keep or keep["head"]["sha"] != head or type(keep.get("number")) is not int:
+            raise Refused("the validator update pull request differs from the commit the process made")
     closed = []
     for row in found:
-        if row["head"]["ref"] == branch:
+        if row["number"] == keep["number"]:
             continue
         fence()
         read(["api", "--method", "POST", f"repos/{slug}/issues/{row['number']}/comments", "-f",
-              f"body=Superseded by #{same[0]['number']}: the process now runs kit release {made['release'][:12]}."])
+              f"body=Superseded by #{keep['number']}: the process keeps one validator update pull request open."])
         read(["api", "--method", "PATCH", f"{endpoint}/{row['number']}", "-f", "state=closed"])
         closed.append(row["number"])
-    return dict(pr=same[0]["number"], head=head, branch=branch, opened=opened, closed=closed)
+    return dict(pr=keep["number"], head=keep["head"]["sha"], branch=keep["head"]["ref"], opened=opened, updated=updated, closed=closed)
 
 
 def advance(cfg, binding, seen, *, release=None, read=None, checkout=None, fence=lambda: None, tip=None, out=None,
@@ -264,7 +309,7 @@ def advance(cfg, binding, seen, *, release=None, read=None, checkout=None, fence
             pass
         say = out or (lambda text: print(text, file=sys.stderr, flush=True))
         say(f"Hosted validator update: PR #{result['pr']} on {result['branch']} "
-            + ("opened" if result["opened"] else "is open")
+            + ("opened" if result["opened"] else "updated" if result.get("updated") else "is open")
             + "".join(f"; PR #{number} of an earlier release closed" for number in result["closed"])
             + "; it is merged by the project's own review, not by the process")
     return result
