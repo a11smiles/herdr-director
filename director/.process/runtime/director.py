@@ -549,8 +549,11 @@ def occupied_issues(state, terminals):
     return occupied
 
 
-def seat_holders(state,terminals):
-    """One phrase per occupied team seat, in order: the Task, where it stands, and whether anyone works it."""
+def seat_holders(state,terminals,cap=None):
+    """One phrase per occupied team seat, in order: the Task, where it stands, and whether anyone works it. With the
+    cap, the seats selection leaves free for others are named as well, so the phrases count every seat that is
+    taken: a free seat is left for the Task that waits for it in the slot queue (require_slot) and a kept one for the
+    blocker of a held Task."""
     teams=state.get("issueTeams",{})
     rows=[]
     for holder in sorted(occupied_issues(state,terminals),key=str):
@@ -573,6 +576,22 @@ def seat_holders(state,terminals):
         else:
             team="registered and waiting for its lead" if task and task.get("slotEpoch")==state.get("epoch") else "no lead"
         rows.append(f"#{holder} {where}, {team}")
+    if cap is not None:
+        rows+=seats_left_for_others(state,occupied_issues(state,terminals),cap)
+    return rows
+
+
+def seats_left_for_others(state,occupied,cap):
+    """The phrases for the free seats a selection with no Task named leaves alone: the Tasks that wait in the slot
+    queue come first, then the blockers a held Task waits on (the same count require_slot makes)."""
+    free=cap-len(occupied)
+    if free<=0:
+        return []
+    rows=[f"#{number} waits in the slot queue and is given the free seat first" for number in slot_queue(state)[:free]]
+    kept=kept_slots(state,set(occupied))
+    for held,numbers in sorted(kept.items()):
+        if len(rows)<free:
+            rows.append(f"a free seat is kept for Task #{numbers[0]}, which Task #{held} waits on")
     return rows
 
 

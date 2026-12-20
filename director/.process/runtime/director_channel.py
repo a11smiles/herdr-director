@@ -438,7 +438,7 @@ class DirectorChannel:
         from .director import seat_holders
         try:
             cap,live=self.broker.capacity()
-            return f"every team seat is taken ({cap}): "+"; ".join(seat_holders(state,live))
+            return f"every team seat is taken ({cap}): "+"; ".join(seat_holders(state,live,cap))
         except (Refused,OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError) as error:
             return "every team seat is taken, and who holds them could not be read ("+fault(error)+")"
 

@@ -55,8 +55,14 @@ def process_carried(state, key):
     task = state.get("tasks", {}).get(key) or {}
     stage = str(task.get("stage") or "")
     lead = team_lead(state, key)
-    live = lead.get("epoch") == state.get("epoch") and (
-        lead.get("status") != "settled" or lead.get("disposition") == "interrupted")
+    here = lead.get("epoch") == state.get("epoch")
+    # A lead that ended and waits to be replaced is no seat when the step it would be replaced for is the process's
+    # own (the admission refuses that lead for the same reason: seat_yield.gates_measured).
+    replaced = here and lead.get("status") == "settled" and lead.get("disposition") == "interrupted"
+    if replaced:
+        from .seat_yield import gates_measured
+        replaced = not gates_measured(state, key)
+    live = here and lead.get("status") != "settled" or replaced
     return not live and not task.get("active") and (stage in PROCESS_STAGES or stage.startswith("adjudicate"))
 
 
@@ -76,7 +82,9 @@ def leaderless(state, key, task):
             or process_carried(state, key)):
         return False
     lead = team_lead(state, key)
-    if lead.get("epoch") == epoch and lead.get("status") == "settled" and lead.get("disposition") in ("interrupted", STOOD_DOWN):
+    if lead.get("epoch") == epoch and lead.get("status") == "settled" and lead.get("disposition") == STOOD_DOWN:
+        # A lead that was interrupted is replaced by the team service within a pass or two: a Task that stays in that
+        # state for LEADERLESS_AFTER is one whose replacement is refused, and it gives its seat back like any other.
         return False
     return not any(row.get("issue") == int(key) and row.get("epoch") == epoch and row.get("status") != "settled"
                    for row in state.get("actions", {}).values())
