@@ -425,7 +425,7 @@ def file_native(binding,identity,spec,kind,parent,row,*,check_only=False,plannin
     writer=registered_program(binding, "newIssue")
     with tempfile.TemporaryDirectory() as tmp:
         body=Path(tmp)/"body.md"
-        body.write_text(with_ticking(row["body"]) if kind=="Task" else row["body"])
+        body.write_text(with_ticking(row["body"]) if kind=="Task" and not planning else row["body"])
         args=[writer,row["title"],body,"Asked" if kind=="Question" else "Todo","--kind",kind,
               "--milestone",spec["milestone"],"--parent",str(parent)]
         if check_only:
