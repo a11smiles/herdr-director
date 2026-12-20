@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import re
 import time
 
 
@@ -159,9 +160,10 @@ def process_fault_turns(state,issue,stage):
     if stage=="governor":
         # Also each ruling on a round the process itself spoiled (a review that judged without its issue text).
         noted_rounds=record.get("processFaultTurns",[])
-        spoiled=[row for row in record.get("governorRulings",[]) if row.get("choice")!=PROCESS_REPAIR
+        rulings=record.get("governorRulings",[])
+        spoiled=[row for row in rulings if row.get("choice")!=PROCESS_REPAIR
                  and any(key in str(row.get("case","")) for key in noted_rounds)]
-        return len(held)+len(spoiled)
+        return len(held)+len(spoiled)+len([row for row in unmoved_rulings(rulings) if row not in spoiled])
     actions=state.get("actions",{})
     # A rejection of a no-change plan by a review that was not told what such a plan is judged on is recorded on the
     # Task (operational.note_unruled).
@@ -178,6 +180,24 @@ def process_fault_turns(state,issue,stage):
                 and any(at>=row["settledAt"] for at in when))
     return sum(1 for key in state.get("stages",{}).get(f"{issue}/{stage}",[])
                if not uncounted(actions.get(key)) and (key in noted or lost(key)))
+
+
+def unmoved_rulings(rulings):
+    """The stop rulings (not themselves held) that a later ruling held for process repair names, by its case
+    (<receipt first 8>/<n>), as one that did not move the work: the same stop came back because the process, not the
+    ruled content, kept it stuck, so the turn that ruled on it was lost to that fault."""
+    found=[]
+    for at,row in enumerate(rulings):
+        if row.get("stage")!="stop" or row.get("choice") in (None,PROCESS_REPAIR):
+            continue
+        parts=str(row.get("case","")).split("/")
+        if len(parts)<4:
+            continue
+        pattern=re.compile(rf"{re.escape(parts[2][:8])}(?:\.\.\.)?/{re.escape(parts[3])}(?!\d)")
+        if any(pattern.search(str(later.get("reason",""))) for later in rulings[at+1:]
+               if later.get("stage")=="stop" and later.get("choice")==PROCESS_REPAIR):
+            found.append(row)
+    return found
 
 
 def overturned_turns(state,issue,stage):
