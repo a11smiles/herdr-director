@@ -103,6 +103,9 @@ def uncounted(action):
     if (action or {}).get("baseMove"):
         # A review owed only because the default branch moved under a head that had passed is no attempt of the stage.
         return True
+    if action and action.get("voided"):
+        # An assessment whose follow-up was later classed a defect follow-up was a turn lost to a process fault.
+        return True
     return unstarted(action) or bool(action and action.get("status")=="settled" and (
         (action.get("stage")=="governor" and action.get("failure")=="governor-invocation")
         or (isinstance(closed,dict) and closed.get("seatYielded") and action.get("disposition")=="interrupted")))
@@ -478,7 +481,7 @@ def same_written(first,second):
 
 def reserve(state, issue, stage, cause, epoch, *, approved_correction=False, new_governor_measurement=False,
             verified_delivery_head=False,iteration_key=None,existing_qa=False,train_repair=False,repair_worker=None,qa_repair=False,
-            existing_security=False,process_case=False,base_move=None,owed_again=False):
+            existing_security=False,process_case=False,base_move=None,owed_again=False,reassessment=False):
     check_epoch(state, epoch)
     finding=state.get("incidentalFindings",{}).get(cause) if stage=="backlog-filing" and isinstance(cause,str) else None
     backlog=bool(finding and finding["issue"]==issue and finding["status"]=="awaiting-architect")
@@ -521,7 +524,7 @@ def reserve(state, issue, stage, cause, epoch, *, approved_correction=False, new
         # Five turns bound the review of one written state of a Requirement. A review of an earlier state is no
         # attempt at this one: the process's own filing, correction and notes each write a state that needs a review.
         earlier=stage=="requirement-review" and not same_written(previous["cause"],cause)
-        if (previous["disposition"] == "exhausted" and not earlier and not base_move
+        if (previous["disposition"] == "exhausted" and not earlier and not base_move and not reassessment
                 and not owner_turns(state,issue,stage)+refunded_turns(state,issue,stage)):
             raise BudgetExhausted("stage limit reached")
         reopen = reopens(state, issue, stage, cause, previous, backlog=backlog, approved_correction=approved_correction,
@@ -549,7 +552,7 @@ def reserve(state, issue, stage, cause, epoch, *, approved_correction=False, new
     launch_wait(state,history,time.time())
     # A turn spent on a finding the process later overturned is given back.
     granted = 0 if backlog else owner_turns(state,issue,stage)+refunded_turns(state,issue,stage)
-    if type(available)!=int or not 0<=available<=5 or (len(used)>=available+granted and not base_move):
+    if type(available)!=int or not 0<=available<=5 or (len(used)>=available+granted and not base_move and not reassessment):
         raise BudgetExhausted("stage limit reached")
     action = {
         "id": action_id,

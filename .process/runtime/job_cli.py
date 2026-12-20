@@ -180,7 +180,17 @@ def collect_job(cfg,store,state,binding,job,slot,now,*,read_queue,read_reviews,r
         return record
     def load():
         if job=="question-sweep":
-            return read_questions(binding) if read_questions else status_queue(binding,"Answered")
+            if read_questions:
+                return read_questions(binding)
+            board=status_queue(binding,"Answered")
+            try:
+                from .question_sweep import repair_candidates
+                held={row["issue"] for row in board["items"]}
+                board=dict(board,items=board["items"]+[row for row in repair_candidates(binding,state) if row["issue"] not in held])
+            except (OSError,ValueError,KeyError,RuntimeError,subprocess.SubprocessError) as error:
+                # A Question that could not be read stays for the next sweep; the answered ones are not held back.
+                print("Question reassessment read pending",fault(error),file=sys.stderr,flush=True)
+            return board
         if job == "completed-work-review":
             if read_reviews is not None:
                 return read_reviews(binding)

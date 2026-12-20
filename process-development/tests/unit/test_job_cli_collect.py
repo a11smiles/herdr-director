@@ -59,17 +59,19 @@ class CollectJobTests(unittest.TestCase):
         def deliver(store, machine, epoch, job, slot, load):
             loaded.append((job, load()))
             return job
-        status = Mock(return_value="answered")
+        status = Mock(return_value=dict(items=[dict(issue=1)]))
+        reassess = Mock(return_value=[dict(issue=1, repair=5), dict(issue=2, repair=6)])
         inventory = Mock(return_value="reviews")
         queue = Mock(return_value="ready")
         with patch.object(job_cli, "collect_delivery_queue", deliver), patch.object(job_cli, "status_queue", status), \
-                patch.object(job_cli, "review_inventory", inventory):
+                patch.object(job_cli, "review_inventory", inventory), \
+                patch("kit.runtime.question_sweep.repair_candidates", reassess):
             collect("question-sweep", read_queue=queue)
             collect("question-sweep", read_queue=queue, read_questions=Mock(return_value="custom"))
             collect("completed-work-review", read_queue=queue)
             collect("completed-work-review", read_queue=queue, read_reviews=Mock(return_value="given"))
             collect("train-build", read_queue=queue)
-        self.assertEqual(loaded, [("question-sweep", "answered"), ("question-sweep", "custom"),
+        self.assertEqual(loaded, [("question-sweep", dict(items=[dict(issue=1), dict(issue=2, repair=6)])), ("question-sweep", "custom"),
                                   ("completed-work-review", "reviews"), ("completed-work-review", "given"),
                                   ("train-build", "ready")])
         self.assertEqual(status.call_args.args[1], "Answered")
