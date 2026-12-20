@@ -30,6 +30,13 @@ def names(state, cap=3):
     return director.seat_holders(state, {"t2", "t3"}, cap)
 
 
+def refused(state):
+    try:
+        director.require_slot(state, seats(state), 3, None)
+    except CapacityFull as error:
+        return str(error)
+
+
 def swept(state, now, seen):
     done = []
     write = lambda store, snap, enabled, key, task, change: change(snap, snap["tasks"][key]) or True
@@ -63,8 +70,7 @@ class EmptySeatTests(unittest.TestCase):
         rows = names(state)
         self.assertEqual(len(rows), 3)
         self.assertTrue(rows[2].startswith("#123 waits in the slot queue"))
-        with self.assertRaises(CapacityFull):
-            director.require_slot(state, seats(state), 3, None)
+        self.assertEqual(refused(state), "project issue cap reached")
         # With every seat worked, the names are the occupants and nothing is added.
         state["tasks"]["321"] = dict(stage="plan", slotEpoch=3, active="a", scope_evidence="e")
         self.assertEqual(len(names(state)), 3)
