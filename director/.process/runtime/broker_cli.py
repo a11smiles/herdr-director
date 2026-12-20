@@ -333,6 +333,9 @@ def destination(config,store,stage):
         if action.get("stage")=="development":
             from .scope_amendment import scope_history
             brief+=scope_history(config,state,action)
+            begun=task.get("started") or {}
+            if begun.get("remove") and begun.get("plan")==action.get("plan"):
+                brief+="\nThe approved plan no longer covers files already in your change. Remove from the change (those still in it): "+", ".join(begun["remove"])+"."
         if action.get("planReturn"):
             from .operational import draft_brief
             said,returned=draft_brief(config,action)

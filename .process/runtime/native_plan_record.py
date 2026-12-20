@@ -51,10 +51,17 @@ def record_carried(record,request):
     """Record the files approved turns of this Task changed beyond an earlier plan: the start gate counts them as
     planned. True when the record changed and must be written."""
     carried = request.get("carried")
-    # The list is the journal's and nobody else's: one that came with the branch's record is dropped, always.
+    # The list is the journal's and nobody else's: one that came with the branch's record is dropped, always. So is
+    # the mark of a start that resumes delivered work under a successor plan: only the process says so.
     forged = record.pop("carriedScope",None) is not None
+    resumed = bool(request.get("resumed"))
+    if resumed != (record.pop("resumedStart",None) is not None):
+        forged = True
+    if resumed:
+        record["resumedStart"] = dict(receipt=request["receipt"],
+                                      reason="work delivered under an earlier plan is on the branch; the start does not judge it")
     if not carried:
-        return forged
+        return forged or resumed
     if not isinstance(carried,list) or not all(isinstance(name,str) and name for name in carried):
         raise ValueError("carried scope must list file paths")
     record["carriedScope"] = dict(files=sorted(set(carried)),receipt=request["receipt"],
@@ -63,6 +70,11 @@ def record_carried(record,request):
 
 
 def prepare(request):
+    return prepared(request)[0]
+
+
+def prepared(request):
+    """(the Task's branch, the files of delivered work the successor plan leaves out) once its record is ready."""
     root = Path(request["root"])
     tree = Path(request["tree"])
     issue = request["issue"]
@@ -88,7 +100,15 @@ def prepare(request):
         import_approval(native,path,record,request)
     elif carried:
         native["write_record"](str(path),record)
-    return branch
+    return branch,owed_removals(native,tree,path,record,request)
+
+
+def owed_removals(native,tree,path,record,request):
+    """The files of the delivered work that lie outside the successor plan's scope: the correction the developer owes."""
+    if not request.get("resumed"):
+        return []
+    diff = native["task_diff"](str(tree),native["record_relative"](str(tree),str(path)))
+    return native["scope_outside"](record,diff,str(tree),True)[1] if not diff.empty() else []
 
 
 def check_record_blob(request,tree):
@@ -156,7 +176,8 @@ def verify_existing(request):
 if __name__ == "__main__":
     try:
         request = json.load(sys.stdin)
-        print(json.dumps(verify_existing(request) if request.get("operation")=="verify-existing" else {"branch":prepare(request)}))
+        print(json.dumps(verify_existing(request) if request.get("operation")=="verify-existing"
+                         else dict(zip(("branch","remove"),prepared(request)))))
     except ValueError as error:
         print(json.dumps({"refusal":str(error)}))
         sys.exit(2)

@@ -134,6 +134,11 @@ class DestinationTests(unittest.TestCase):
             self.assertIn("is never a reason to settle referred-to-owner", developer.brief)
             self.assertIn("could not run the check android-mapping-upload in this worker image", developer.brief)
             self.assertIn("never settle referred-to-owner for it", developer.brief)
+            self.assertNotIn("Remove from the change", developer.brief)
+            resumed = Fixture("development", scratch, plan="digest1")
+            resumed.task.update(started=dict(plan="digest1", remove=["src/old.ts", "src/other.ts"]))
+            resumed.send()
+            self.assertIn("Remove from the change (those still in it): src/old.ts, src/other.ts.", resumed.brief)
             self.assertEqual(len(refinement.mocks["issue_grant"].call_args.kwargs["review_history"]), 2)
             self.assertEqual(refinement.mocks["issue_grant"].call_args.kwargs["proof_evidence"], b"PLAN")
 

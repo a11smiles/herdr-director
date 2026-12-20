@@ -64,6 +64,11 @@ def start_task(binding,state,issue,source,plans,storage,fence,*,current_status=t
         if earlier:
             # Files approved turns already changed beyond an earlier plan: the start gate counts them as planned.
             request["carried"]=earlier
+        delivered=state["actions"].get(task.get("artifact")) or {}
+        if delivered and delivered.get("plan")!=digest:
+            # Work delivered under the plan this one succeeded is on the branch. What lies outside the new scope is
+            # the correction its developer owes: the start does not refuse it, the head handed back is judged in full.
+            request["resumed"]=True
         prepared = subprocess.run([sys.executable,"-I","-B",Path(__file__).with_name("native_plan_record.py")],
                                   input=json.dumps(request),text=True,capture_output=True,timeout=300)
         if prepared.returncode:
@@ -77,6 +82,7 @@ def start_task(binding,state,issue,source,plans,storage,fence,*,current_status=t
             log=save_bytes(storage,(prepared.stdout+"\n"+prepared.stderr).encode())
             raise Refused(f"project plan record preparation requires readback (exit {prepared.returncode}, log {log})")
         branch=json.loads(prepared.stdout)["branch"]
+        owed=json.loads(prepared.stdout).get("remove") or []
         fence()
         result = subprocess.run([*command,str(issue)],cwd=tree,capture_output=True,stdin=subprocess.DEVNULL,
                                 env=dict(os.environ,PROCESS_PROJECT_ROOT=str(root),**parked_env(state)),timeout=300)
@@ -91,4 +97,5 @@ def start_task(binding,state,issue,source,plans,storage,fence,*,current_status=t
         status = current_status(trusted,issue)
         if status not in trusted["project"]["tracker"]["openStatuses"]:
             raise Refused("project task-start status readback does not permit development")
-        return dict(plan=digest,receipt=receipt,head=head,branch=branch,status=status,log=log)
+        return dict(plan=digest,receipt=receipt,head=head,branch=branch,status=status,log=log,
+                    **(dict(remove=owed) if owed else {}))
