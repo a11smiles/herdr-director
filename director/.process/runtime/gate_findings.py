@@ -245,11 +245,38 @@ def parked(state,task):
                 and not (task.get("gateCorrection") or task.get("correction") or task.get("gateDecision")))
 
 
+class Unretriable(Refused):
+    """GitHub will not run this hosted check again by any means the process has: it is a finding for the Task's team."""
+
+
+# What GitHub says of a run that is refused for good (too old, a superseded head, a trigger that cannot be retried),
+# as opposed to a host that is down for a moment.
+REFUSED_FOR_GOOD=re.compile(r"cannot be retried|cannot be re-?run|HTTP (?:403|404|409|422)")
+
+
 def rerun_failed(slug,run_id,*,run=subprocess.run):
-    reply=run(["gh","api","-X","POST",f"repos/{slug}/actions/runs/{run_id}/rerun-failed-jobs"],text=True,
-              capture_output=True,stdin=subprocess.DEVNULL,timeout=90)
-    if reply.returncode:
-        raise Refused("the hosted check could not be run again: "+reply.stderr.strip()[:300])
+    """Run a failed hosted check again. The failed jobs first; when GitHub refuses that for good, the check suite is
+    re-requested, then the whole run is started afresh. Raises Unretriable once none of them is allowed, and Refused
+    when the host merely did not answer."""
+    def post(path):
+        return run(["gh","api","-X","POST",path],text=True,capture_output=True,stdin=subprocess.DEVNULL,timeout=90)
+    reply=post(f"repos/{slug}/actions/runs/{run_id}/rerun-failed-jobs")
+    if not reply.returncode:
+        return
+    said=[" ".join(reply.stderr.split())[:300]]
+    if not REFUSED_FOR_GOOD.search(reply.stderr):
+        raise Refused("the hosted check could not be run again: "+said[0])
+    suite=run(["gh","api",f"repos/{slug}/actions/runs/{run_id}","--jq",".check_suite_id"],text=True,capture_output=True,
+              stdin=subprocess.DEVNULL,timeout=90)
+    paths=[f"repos/{slug}/check-suites/{suite.stdout.strip()}/rerequest"] if suite.returncode==0 and suite.stdout.strip().isdigit() else []
+    for path in paths+[f"repos/{slug}/actions/runs/{run_id}/rerun"]:
+        again=post(path)
+        if not again.returncode:
+            return
+        said.append(" ".join(again.stderr.split())[:200])
+        if not REFUSED_FOR_GOOD.search(again.stderr):
+            raise Refused("the hosted check could not be run again: "+said[-1])
+    raise Unretriable("the hosted check could not be run again by any means: "+"; ".join(said))
 
 
 def thread_comments(binding,unresolved,*,read=None):
@@ -323,6 +350,11 @@ def instruction(checks,threads,branch):
                      +". The failing lines of each log are under checks in correction.json. Reproduce the failure "
                      "with the project's own command, fix its cause in the code or its tests, and run the project's "
                      "full checks before you commit.")
+        stuck=[row["name"] for row in checks if row.get("unretried")]
+        if stuck:
+            parts.append(f"GitHub would not run {', '.join(stuck)} again, and its log gives no reason beyond the failure. "
+                         f"Look at its link; if nothing in your change explains it, merge the current {branch} into your "
+                         "head as a merge commit so the hosted checks start afresh on the new head.")
         outside=[row["name"] for row in checks if row.get("outside")]
         if outside:
             parts.append(f"The test that failed in {', '.join(outside)} is in a file your pull request does not change, "
@@ -385,14 +417,25 @@ def route(binding,state,issue,storage,result,*,measure=failed_checks,rerun=rerun
         changed=files(binding,published.get("pr")) if any(row["real"] for row in rows) else None
         for row in rows:
             row["outside"]=bool(row["real"] and outside_diff(row,changed))
-        again=[row for row in rows if (not row["real"] or row["outside"]) and row.get("run")
+        # A run GitHub will not run again is no wait: it is a finding for the Task's team, whatever its log says.
+        refused={row["run"] for row in rows if reran is not None and ("refused",row.get("run")) in reran}
+        again=[row for row in rows if (not row["real"] or row["outside"]) and row.get("run") not in refused and row.get("run")
                and (row.get("attempt") or 1)<=RERUNS]
         if again and not any(row["real"] and not row["outside"] for row in rows):
             for run_id,attempt in sorted({(row["run"],row.get("attempt") or 1) for row in again}):
                 if reran is None or (run_id,attempt) not in reran:
-                    rerun(binding["slug"],run_id)
+                    try:
+                        rerun(binding["slug"],run_id)
+                    except Unretriable as error:
+                        print(f"Task #{issue} hosted check run {run_id} cannot be run again: {error}",file=sys.stderr,flush=True)
+                        refused.add(run_id)
+                        if reran is not None:
+                            reran.add(("refused",run_id))
+                        continue
                     if reran is not None:
                         reran.add((run_id,attempt))
+            again=[row for row in again if row["run"] not in refused]
+        if again and not any(row["real"] and not row["outside"] for row in rows):
             return dict(completionCheck=dict(next="await-task-checks",head=head,pr=published.get("pr"),
                                              checks=sorted(row["name"] for row in again),
                                              rerun=sorted({row["run"] for row in again}),
@@ -413,7 +456,8 @@ def route(binding,state,issue,storage,result,*,measure=failed_checks,rerun=rerun
                 return dict(answerBlockers=recorded+[number for number in debt if number not in recorded],
                             completionCheck=dict(next="await-task-blocker",head=head,pr=published.get("pr"),blockers=debt,
                                                  tests=tests,failed=result.get("failed",[]),evidence=result.get("evidence")))
-        checks=[{key:row[key] for key in ("name","conclusion","url","step","failing","excerpt","outside")} for row in rows]
+        checks=[dict({key:row[key] for key in ("name","conclusion","url","step","failing","excerpt","outside")},
+                     **({"unretried":True} if row.get("run") in refused else {})) for row in rows]
     threads=[]
     if "threads" in failed and result.get("evidence"):
         try:

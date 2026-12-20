@@ -221,11 +221,14 @@ def correction_for_head(state,issue,task):
     receipt=history[-1]
     head=state["actions"][task["artifact"]]["head"]
     measurement=task.get("currentMeasurement") or {}
+    answered=lambda key:task.get("correctionReceipts",{}).get(key)==task["artifact"]
     if measurement.get("receipt")==receipt and measurement["head"]==head:
-        return measurement["digest"]
+        # A correction whose developer answered it and delivered the head as it was (nothing in the repository to
+        # change) is done: the head is judged again by the review that asked for it, not corrected a second time.
+        return None if answered(measurement["digest"]) else measurement["digest"]
     verdict=state["actions"][receipt]
     if verdict.get("disposition")=="revision-required" and verdict.get("inputHead")==head:
-        return receipt
+        return None if answered(receipt) else receipt
 
 
 NO_REPLY = object()

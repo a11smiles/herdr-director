@@ -54,7 +54,9 @@ def task_review(cfg,store,binding,issue,enabled,capacity,*,ready=task_readiness,
         return missing(error)
     # A Task whose pull request is already registered resumes that delivery, as selection does. Its parent
     # Requirement's sizing and review govern only work that has not started.
-    resuming=state.get("migrationInventory",{}).get(str(issue),{}).get("next")=="resume-existing-pr"
+    published=(state.get("tasks",{}).get(str(issue)) or {}).get("publication") or {}
+    resuming=(state.get("migrationInventory",{}).get(str(issue),{}).get("next")=="resume-existing-pr"
+              or bool(published.get("pr") and not published.get("merged")))
     # Questions come before work starts. One that is still open, or asked while the Task is under work, never
     # holds a started Task back from its next stage or from Complete (workflows/questions.md, rule 7).
     started=resuming or str(issue) in state.get("tasks",{})
