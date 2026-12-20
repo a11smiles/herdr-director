@@ -93,6 +93,9 @@ def waiting(state, issue, now=None):
         return "process", f"the Governor rules at {stage}, which needs no team"
     if task.get("active"):
         return None
+    from .admission import awaits_start
+    if awaits_start(task):
+        return "held", "it waits for the project's start of its approved plan, which needs no team"
     why = no_team_reason(state, issue, now)
     if why:
         return ("files" if "files" in why else "held" if "holds its dispatch" in why else "process"), why
@@ -129,7 +132,8 @@ def admission_wait(channel, state, issue):
     if error is None or isinstance(error, (CapacityFull, Conflict)) or not isinstance(error, Refused):
         # A journal-busy, a gateway or any other fault is no wait: only a definite refusal or hold is.
         return None
-    said = " ".join(str(error).split())[:200] or type(error).__name__
+    from .seat_yield import fault
+    said = " ".join(str(error).split())[:200] or fault(error)
     if isinstance(error, FilesHeld):
         return dict(cause="files", reason=f"its {stage} dispatch waits for files another Task is editing: {said}",
                     queue=(status["role"], error))
@@ -154,6 +158,19 @@ def out_turn(state, issue, terminals, now=None):
     return None
 
 
+def dispatching_development(state, issue, lead, now):
+    """Whether this Task's approved plan was settled less than IDLE_AFTER ago and its lead is to dispatch development:
+    plan approval, the project's start and the developer dispatch are one piece of work, in which the lead keeps its seat."""
+    from .seat_yield import IDLE_AFTER
+    task = state.get("tasks", {}).get(str(issue)) or {}
+    if task.get("stage") != "development" or not task.get("approvedPlan"):
+        return False
+    plans = [int(row.get("settledAt") or 0) for row in state.get("actions", {}).values()
+             if row.get("issue") == issue and row.get("stage") == "plan" and row.get("status") == "settled"
+             and row.get("disposition") == "approved" and row.get("epoch") == state.get("epoch")]
+    return bool(plans) and now - max(plans) < IDLE_AFTER
+
+
 def work_in_hand(state, issue, now, terminals):
     """Why this issue holds a seat, or None when it has no work in hand (the definition in the module's words)."""
     from .owner_stop import parked as task_parked
@@ -172,7 +189,14 @@ def work_in_hand(state, issue, now, terminals):
     if lead and lead.get("status") in OPEN and lead.get("epoch") == state.get("epoch"):
         running = lead.get("terminal") and (terminals is None or lead["terminal"] in terminals)
         if running:
-            return None if waiting(state, issue, now) else "lead live"
+            found = waiting(state, issue, now)
+            if found and found[0] in ("held", "refused") and dispatching_development(state, issue, lead, now):
+                return "lead live (dispatching development)"
+            if found and found[0] == "held" and "project's start" in found[1]:
+                # The process is starting the Task for its lead, which asked for development and is answered once the
+                # start is recorded: the lead keeps its seat (the start has its own bound) and is never stood down mid-step.
+                return "lead live (its start is being made)"
+            return None if found else "lead live"
         since = stamp(lead)
         if (not since or now - since <= LAUNCH_GRACE) and not waiting(state, issue, now):
             return "lead launching"
@@ -244,8 +268,9 @@ def holders(state, terminals=None, now=None):
     now = time.time() if now is None else now
     terminals = observed(state, terminals)
     rows = {}
+    tracked = {*state.get("tasks", {}), *state.get("migrationInventory", {})}
     for holder in sorted(booked(state, terminals), key=str):
-        if type(holder) is not int:
+        if type(holder) is not int or (str(holder) not in tracked and holder in (terminals or ())):
             rows[holder] = "a terminal no recorded action owns"
             continue
         why = work_in_hand(state, holder, now, terminals)
@@ -267,12 +292,18 @@ def release(state, issue, now, why):
     record = record_of(state, issue)
     lead = lead_of(state, issue)
     from .review_wait import STOOD_DOWN
-    if lead and lead.get("status") in ("launched", "acknowledged") and lead.get("epoch") == state.get("epoch"):
+    open_lead = bool(lead and lead.get("status") in ("launched", "acknowledged") and lead.get("epoch") == state.get("epoch"))
+    if why[0] in ("finished", "parked", "process"):
+        return  # a finished, parked or process-carried Task joins no queue: the flow that stands its lead down settles it, and it holds no seat meanwhile
+    if open_lead:
         lead.update(status="settled", disposition="interrupted", settledAt=now, seatYield=dict(step="seat-release", at=now))
     elif lead and lead.get("status") == "settled" and lead.get("disposition") == STOOD_DOWN:
         lead["disposition"] = "interrupted"
     cause, said = why
-    row = dict(at=now, step="seat-release", mark=mark(state, issue), lead=lead.get("id"), kind="held",
+    last = (record.get("seatYields") or [{}])[-1]
+    if not open_lead and lead and last.get("lead") == lead.get("id") and last.get("mark") == mark(state, issue):
+        return  # this lead's seat was already given up for this state (an idle yield rests the Task): nothing more to record
+    row = dict(at=now, step="seat-release", mark=mark(state, issue), lead=lead.get("id"), kind="process",
                reason=f"stood down at once, with no idle wait: {said}")
     record["seatYields"] = [*(record.get("seatYields") or [])[-4:], row]
     record.update(slotWait=now, slotResumed=True)
@@ -391,7 +422,9 @@ def fill(channel, now=None, *, seat=None, say=None, close=None):
             lead = lead_of(state, int(key))
             if not (lead and lead.get("status") in OPEN and lead.get("epoch") == epoch) and not (
                     task.get("slotEpoch") == epoch and not task.get("slotWait")):
-                if task.pop("seatWait", None):
+                # a wait read for a state the Task has left is dropped; one that still describes its state stays, so a
+                # Task given back its seat for it is not seated again to be refused the same step
+                if (task.get("seatWait") or {}).get("mark") not in (None, mark(state, int(key))) and task.pop("seatWait", None):
                     changed = True
                 continue
             if task.get("stage") in WORKLESS or str(key) in state.get("landedTasks", {}) or task.get("active"):
@@ -434,9 +467,10 @@ def fill(channel, now=None, *, seat=None, say=None, close=None):
             key = str(issue)
             task = state.get("tasks", {}).get(key) or {}
             if issue not in held:
-                why = waiting(state, issue, now) or ("process", "it has no lead and no launch on its way")
+                why = waiting(state, issue, now) or ("idle", "it has no lead and no launch on its way")
                 lead = lead_of(state, issue)
-                if lead and lead.get("status") in OPEN and lead.get("epoch") == epoch and lead.get("terminal") in live:
+                if (lead and lead.get("status") in OPEN and lead.get("epoch") == epoch and lead.get("terminal") in live
+                        and why[0] not in ("finished", "parked", "process")):
                     released.append(dict(lead))
                 release(state, issue, now, why)
                 changed = True
@@ -466,7 +500,7 @@ def fill(channel, now=None, *, seat=None, say=None, close=None):
     while True:
         held = holders(state, live, now)
         if len(held) >= cap:
-            break
+            break  # only a Task that holds none was released in step 2, so a seat given up there is never one counted here
         pick = next((issue for issue in queue_order(state, now) if issue not in seen and issue not in held
                      and replaceable(state, issue)), None)
         if pick is None:
@@ -475,7 +509,8 @@ def fill(channel, now=None, *, seat=None, say=None, close=None):
         try:
             (seat or channel.assign_team)(pick, state)
         except Exception as error:  # refused at seating: the next Task of the queue is tried in this same pass
-            skipped[pick] = " ".join(str(error).split())[:160] or type(error).__name__
+            from .seat_yield import fault
+            skipped[pick] = " ".join(str(error).split())[:160] or fault(error)
         _, state = channel.store.read()
     held = holders(state, live, now)
     if len(held) < cap:
@@ -492,7 +527,15 @@ def fill(channel, now=None, *, seat=None, say=None, close=None):
 
 def replaceable(state, issue):
     """Whether a lead can be seated for this queued Task: none is recorded, or the last one ended in a way that
-    wants a replacement (issue_team.admit_team)."""
+    wants a replacement (issue_team.admit_team). A queued existing pull request of a later iteration than the earliest
+    open one is not seated here: selection seats it when nothing of the earlier iteration can start (the earliest
+    iteration has the free seat first), and a free seat is offered to selection at once."""
+    from .director import NO_ITERATION, WORKING
+    working = WORKING.get(state.get("project")) or (state.get("boardOrder") or {}).get("working")
+    entry = state.get("migrationInventory", {}).get(str(issue))
+    if (entry and str(issue) not in state.get("tasks", {}) and working is not None
+            and str(entry.get("iterationStart") or NO_ITERATION) > working):
+        return False
     lead = lead_of(state, issue)
     return not lead or lead.get("epoch") != state.get("epoch") or (
         lead.get("status") == "settled" and lead.get("disposition") in ("interrupted", "not-delivered", "owner-decision"))

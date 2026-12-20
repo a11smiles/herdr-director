@@ -158,6 +158,19 @@ def out_turn(state, issue, terminals, now=None):
     return None
 
 
+def dispatching_development(state, issue, lead, now):
+    """Whether this Task's approved plan was settled less than IDLE_AFTER ago and its lead is to dispatch development:
+    plan approval, the project's start and the developer dispatch are one piece of work, in which the lead keeps its seat."""
+    from .seat_yield import IDLE_AFTER
+    task = state.get("tasks", {}).get(str(issue)) or {}
+    if task.get("stage") != "development" or not task.get("approvedPlan"):
+        return False
+    plans = [int(row.get("settledAt") or 0) for row in state.get("actions", {}).values()
+             if row.get("issue") == issue and row.get("stage") == "plan" and row.get("status") == "settled"
+             and row.get("disposition") == "approved" and row.get("epoch") == state.get("epoch")]
+    return bool(plans) and now - max(plans) < IDLE_AFTER
+
+
 def work_in_hand(state, issue, now, terminals):
     """Why this issue holds a seat, or None when it has no work in hand (the definition in the module's words)."""
     from .owner_stop import parked as task_parked
@@ -177,6 +190,8 @@ def work_in_hand(state, issue, now, terminals):
         running = lead.get("terminal") and (terminals is None or lead["terminal"] in terminals)
         if running:
             found = waiting(state, issue, now)
+            if found and found[0] in ("held", "refused") and dispatching_development(state, issue, lead, now):
+                return "lead live (dispatching development)"
             if found and found[0] == "held" and "project's start" in found[1]:
                 # The process is starting the Task for its lead, which asked for development and is answered once the
                 # start is recorded: the lead keeps its seat (the start has its own bound) and is never stood down mid-step.
@@ -485,7 +500,7 @@ def fill(channel, now=None, *, seat=None, say=None, close=None):
     while True:
         held = holders(state, live, now)
         if len(held) >= cap:
-            break
+            break  # only a Task that holds none was released in step 2, so a seat given up there is never one counted here
         pick = next((issue for issue in queue_order(state, now) if issue not in seen and issue not in held
                      and replaceable(state, issue)), None)
         if pick is None:

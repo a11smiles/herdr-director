@@ -481,8 +481,11 @@ def resting(state, issue, now):
     since = record.get("slotYielded")
     if not since or record.get("slotWait") != since:
         return False
-    if ((record.get("seatYields") or [{}])[-1]).get("kind") in ("files", "held", "process"):
+    last = (record.get("seatYields") or [{}])[-1]
+    if last.get("kind") in ("files", "process"):
         return False
+    if last.get("kind") == "held":
+        return mark(state, issue) == last.get("mark") and now - since < REST  # a change of state ends the rest at once
     return now - since < REST
 
 

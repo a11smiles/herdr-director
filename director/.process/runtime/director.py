@@ -447,6 +447,8 @@ def require_slot(state,occupied,cap,issue=None,*,behalf=None):
     from .seat_yield import resting
     if issue is not None and resting(state,issue,time.time()):
         raise CapacityFull("project issue cap reached: the Task yielded an idle seat and the queue and selection go first")
+    if issue is not None and issue in occupied:
+        return  # a Task that holds a seat asks for no other: its own lead's dispatch takes the seat it has
     queue=slot_queue(state)
     free=cap-len(occupied)
     kept=kept_slots(state,set(occupied))
