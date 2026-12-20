@@ -108,6 +108,26 @@ def returned_to_work(state, key, task):
             and not stage.startswith("adjudicate") and not task.get("slotWait"))
 
 
+def ended_lead_owed(state, key, task):
+    """Whether this Task waits for a seat after a lead that ended with its Ready, and is owed a team step again (a
+    review comment or a gate finding returned it to work). Nobody replaces such a lead: only an interrupted one is
+    watched (issue_team.service), so the Task would sit at the head of the slot queue and never ask for its seat."""
+    lead = team_lead(state, key)
+    stage = str(task.get("stage") or "")
+    if (not task.get("slotWait") or task.get("active") or key in state.get("landedTasks", {})
+            or lead.get("epoch") != state.get("epoch") or lead.get("status") != "settled"
+            or lead.get("disposition") != "approved" or not lead.get("readyReceipt")
+            or stage in PROCESS_STAGES or stage.startswith("adjudicate")):
+        return False
+    from .seat_yield import no_team_reason
+    return not no_team_reason(state, key)
+
+
+def replace_ended_lead(state, key, task):
+    """Have the team service replace the lead that ended with its Ready: the Task keeps its place in the queue."""
+    team_lead(state, key)["disposition"] = "interrupted"
+
+
 def call_back(state, key, task, now):
     """Queue the Task for the next free seat ahead of new work and have the team service replace its lead."""
     task.update(slotWait=now, slotResumed=True)
@@ -133,6 +153,12 @@ def sweep(store, snapshot, enabled, *, write=None, clock=time.time, out=None, se
             if write(store, snapshot, enabled, key, task,
                      lambda state, live, key=key: returned_to_work(state, key, live) and call_back(state, key, live, int(clock()))):
                 say(f"Task #{key} was returned to {task['stage']} by its review: it takes the next free seat ahead of new work")
+                changed = True
+        elif ended_lead_owed(snapshot, key, task):
+            if write(store, snapshot, enabled, key, task,
+                     lambda state, live, key=key: ended_lead_owed(state, key, live) and replace_ended_lead(state, key, live)):
+                say(f"Task #{key} was returned to {task['stage']} after its lead ended with its Ready: its lead is replaced and "
+                    "it keeps its place in the queue")
                 changed = True
         elif leaderless(snapshot, key, task) or leaderless(snapshot, key, task, True):
             replacing = leaderless(snapshot, key, task, True)
