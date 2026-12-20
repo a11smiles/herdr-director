@@ -32,7 +32,7 @@ def settled(block=None, assess=None, **evidence):
 
 def described(body, assess=None, **evidence):
     pr = dict(number=7, body=body, headRefOid="a" * 40)
-    with patch.dict(META["pr_description"].__globals__, evaluate=lambda *a: computed(**evidence)):
+    with patch.dict(META["pr_description"].__globals__, evaluate=lambda *a, lane=None: computed(**evidence)):
         return META["pr_description"]("o/n", pr, "main", {}, {}, True, assess)
 
 
@@ -87,6 +87,22 @@ class AssessedBlockTests(unittest.TestCase):
         # Without recorded verdicts the body's lane is left as its author wrote it.
         _, untouched = described("Lane: Trivial\n", None, floor="R2", lane="Trivial")
         self.assertIn("Lane: Trivial", untouched)
+
+    def test_a_security_review_is_recorded_for_the_lane_the_block_ends_with(self):
+        raised = dict(ASSESS, risk=dict(ASSESS["risk"], level="R2"))
+
+        def evaluate(*args, lane=None):
+            # the review is owed, and found complete, only under the High lane
+            found = computed(lane=lane or "Standard")
+            found["confidence"]["securityReview"] = "completed" if (lane or "Standard") != "High" else "not-performed"
+            return found
+        pr = dict(number=7, body="Closes #7\n\nLane: Standard\n", headRefOid="a" * 40)
+        with patch.dict(META["pr_description"].__globals__, evaluate=evaluate):
+            meta, body = META["pr_description"]("o/n", pr, "main", {}, {}, True, raised)
+            kept, _ = META["pr_description"]("o/n", pr, "main", {}, {}, True, ASSESS)
+        self.assertIn("\nLane: High\n", body)
+        self.assertEqual(meta["assessments"]["risk"]["securityReview"], "not-performed")
+        self.assertEqual(kept["assessments"]["risk"]["securityReview"], "completed")
 
     def test_the_assess_file_and_its_argument_are_read_or_refused(self):
         self.assertEqual(assessment_file(ASSESS), ASSESS)

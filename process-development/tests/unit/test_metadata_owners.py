@@ -94,7 +94,7 @@ def refusals(body, floor="R1"):
     return META["block_failures"](value, found, SETTINGS)[0] + (["#7's pr-metadata block is stale at x: "+", ".join(stale)] if stale else [])
 def rewritten(body, floor="R1", risk="R1"):
     pr = dict(number=7, body=body, headRefOid="a"*40)
-    with unittest.mock.patch.dict(META["pr_description"].__globals__, evaluate=lambda *a: computed(body, floor)):
+    with unittest.mock.patch.dict(META["pr_description"].__globals__, evaluate=lambda *a, lane=None: computed(body, floor)):
         return META["pr_description"]("o/n", pr, "main", {}, SETTINGS, True, assess(risk))[1]
 def body_of(block, lane="Lane: Standard\n\n"):
     return "Text.\n\n"+lane+META["render"]("pr-metadata:", block)+"\n"

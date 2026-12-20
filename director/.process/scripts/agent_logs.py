@@ -556,7 +556,9 @@ def hosted_turns(folder=None):
                     turn = folded.setdefault(record["turn"], {"sessions": [], "end": None, "start": None})
                     if record.get("event") == "start":
                         project, cwd = record.get("project"), record.get("cwd")
-                        if isinstance(project, str) and SLUG.fullmatch(project) and isinstance(cwd, str) and cwd:
+                        # A harness is a name or absent: any other value is a malformed record, skipped, never a dict key.
+                        if (isinstance(project, str) and SLUG.fullmatch(project) and isinstance(cwd, str) and cwd
+                                and (record.get("harness") is None or isinstance(record["harness"], str))):
                             turn.update(start=at, project=project, cwd=os.path.realpath(cwd), harness=record.get("harness"),
                                         issue=record.get("issue") if type(record.get("issue")) is int else None,
                                         stage=record.get("stage") if isinstance(record.get("stage"), str) else None,
@@ -569,9 +571,12 @@ def hosted_turns(folder=None):
         except (OSError, ValueError) as error:
             print("agent-ledger: hosted turn records %s not read (%s)" % (name, fault(error)), file=sys.stderr)
     turns = sorted((turn for turn in folded.values() if turn["start"] is not None), key=lambda turn: turn["start"])
-    for turn in turns:
-        later = [other["start"] for other in turns if other["cwd"] == turn["cwd"] and other["start"] > turn["start"]]
-        turn["bound"] = turn["end"] if turn["end"] is not None else min([turn["start"] + TURN_OPEN] + later[:1])
+    following = {}  # folder: (start of the latest turn seen so far, the next later start after it), one reverse pass
+    for turn in reversed(turns):
+        seen = following.get(turn["cwd"])
+        later = None if seen is None else seen[0] if seen[0] > turn["start"] else seen[1]
+        following[turn["cwd"]] = (turn["start"], later)
+        turn["bound"] = turn["end"] if turn["end"] is not None else min(turn["start"] + TURN_OPEN, later if later is not None else turn["start"] + TURN_OPEN)
     return turns
 
 
@@ -619,7 +624,8 @@ def hosted_hint(harness, session, item, turns, stores):
     """The project (and Task, stage, role) a session of a hosted worker belongs to, or None. A recorded turn that
     named the session wins; else the one project whose turn ran in the session's folder when the session began; a
     folder shared by two projects in that moment, or a session no turn covers, is not guessed; else the
-    conversation store that names the session. The folder alone never decides: slots are reused."""
+    conversation store that names the session; turns of one project that disagree on Task, role or automation give the
+    project alone. The folder alone never decides: slots are reused."""
     named = [turn for turn in turns if session in turn["sessions"] and HOSTED_HARNESS.get(turn["harness"], harness) == harness]
     if named:
         return named[-1]
@@ -629,7 +635,12 @@ def hosted_hint(harness, session, item, turns, stores):
         covering = [turn for turn in turns if turn["cwd"] == cwd and turn["start"] - TURN_SLACK <= first <= turn["bound"] + TURN_SLACK
                     and HOSTED_HARNESS.get(turn["harness"], harness) == harness]
         if covering:
-            return covering[-1] if len({turn["project"] for turn in covering}) == 1 else None
+            if len({turn["project"] for turn in covering}) != 1:
+                return None
+            # One project but turns that disagree on Task, role or automation: the project is certain, the rest is not guessed.
+            if len({(turn["issue"], turn["stage"], turn["role"], turn["automation"]) for turn in covering}) == 1:
+                return covering[-1]
+            return {"project": covering[-1]["project"], "issue": None, "stage": None, "role": None, "automation": None}
     return stores.get((harness, session))
 
 

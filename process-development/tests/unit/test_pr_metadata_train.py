@@ -78,6 +78,7 @@ class PrMetadataTrainTests(unittest.TestCase):
     def test_a_notes_only_train_reuses_member_blocks_that_match_the_notes_at_the_train_head(self):
         code, out, _, _ = self.invoke({9: pull(self.fixture)}, "9", "--notes-only", "--json")
         meta = json.loads(out)
+        meta["assessments"]["confidence"]["level"] = "C2"
         block = lambda value: "Lane: Standard\n<!-- pr-metadata:\n%s\n-->" % json.dumps(value)  # noqa: E731
         records = {9: pull(self.fixture, body=block(meta)), 20: self.train_pr()}
         code, out, err, _ = self.invoke(records, "--train", "20", "--notes-only", "--json")
@@ -96,6 +97,19 @@ class PrMetadataTrainTests(unittest.TestCase):
         code, _, err, _ = self.invoke({9: pull(self.fixture, body="<!-- pr-metadata:\nx\n-->"), 20: self.train_pr()},
                                       "--train", "20", "--notes-only")
         self.assertEqual((code, err), (1, "pr-metadata: #9: the pr-metadata block isn't JSON\n"))
+        # A member is held to the compliance checks of its own --validate: unassessed confidence or an unattributed band.
+        for section, key, said in (("assessments", "confidence", "assessments.confidence.level is unknown"),
+                                   ("attribution", "contributionBand", "attribution.contributionBand is unknown")):
+            weak = json.loads(json.dumps(meta))
+            if section == "assessments":
+                weak[section][key]["level"] = "unknown"
+            else:
+                weak[section][key] = "unknown"
+            code, _, err, _ = self.invoke({9: pull(self.fixture, body=block(weak)), 20: self.train_pr()},
+                                          "--train", "20", "--notes-only")
+            self.assertEqual(code, 1)
+            self.assertIn("#9's block is out of compliance", err)
+            self.assertIn(said, err)
         meta["attribution"]["retained"] = dict.fromkeys(meta["attribution"]["retained"], 0)
         merged = dict(pull(self.fixture, body=block(meta)))
         merged["body"] = merged["body"].replace('"agents": [', '"agents": ["skip", {"noid": 1}, ', 1)
