@@ -14,7 +14,8 @@ from kit.runtime.plans import save_bytes
 from kit.runtime import product_questions as pq
 from test_effects import MemoryStore
 
-REPORT = dict(parent=20, title="Which label?", body="### Question\nWhich?")
+# A complete body: the filing completes a shorter one, and these cases hold the fields it was given as they are.
+REPORT = dict(parent=20, title="Which label?", body=pq.complete_body("### Question\nWhich?\n\n### Why it matters\nIt blocks.\n\n### Options\n1. A\n2. B", 20))
 BINDING = {"slug": "r", "project": {"labels": {"area": ["a"], "stream": [], "question": "question"}}}
 
 
@@ -24,6 +25,20 @@ def parent_issue(**changes):
 
 
 class QuestionSpecTests(unittest.TestCase):
+    def test_a_report_without_headings_or_with_missing_parts_is_completed_with_plain_placeholder_lines(self):
+        prose = "Which text does the page show? Please decide.\n\nA (recommended). One.\n**B.** Two."
+        done = pq.complete_body(prose, 20, 5, "What does the page show?")
+        sections = [line for line in done.splitlines() if line.startswith("### ")]
+        self.assertEqual(sections, ["### " + name for name in ("Question", "Why it matters", "Options", "Synthetic example",
+                                                                "What it blocks", "Earlier product-owner words", "Context")])
+        self.assertIn("### Question\n\n" + prose, done)
+        self.assertIn("### Why it matters\n\nNone was given", done)
+        self.assertIn("### What it blocks\n\n#5", done)
+        only = pq.complete_body("### Notes\n\nSomething.", 20, None, "A title")
+        self.assertIn("### Question\n\nA title", only)
+        self.assertTrue(only.rstrip().endswith("### Notes\n\nSomething."))
+        self.assertEqual(pq.complete_body("", 20, None, "") .count("### "), 7)
+
     def test_the_parent_must_be_an_open_planning_issue_with_a_milestone(self):
         kind, spec = pq.question_spec(BINDING, REPORT, lambda args: parent_issue())
         self.assertEqual((kind, spec["labels"], spec["milestone"]), ("Feature", ["a", "question"], "M"))

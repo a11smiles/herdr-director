@@ -210,6 +210,17 @@ class FileNativeTests(unittest.TestCase):
             result = file_native(self.binding, "id1", self.spec, kind, 2, self.row, **kw)
         return result, env_seen
 
+    def test_a_task_body_is_closed_with_the_templates_ticking_paragraph_and_nothing_else_changes(self):
+        from kit.runtime.debt_filing import with_ticking
+        ticking = "The developer implements these criteria and does not tick them. QA ticks a box only after independently validating that criterion; an unticked box means not validated."
+        head, tail = "### Outcome\n\nAs a user.\n\n### Acceptance criteria\n\n- [ ] 1. Given a, when b, then c.", "### Area\n\ncore\n"
+        done = f"{head}\n\n{ticking}\n\n{tail}"
+        self.assertEqual(with_ticking(f"{head}\n\n{tail}"), done)
+        self.assertEqual(with_ticking(done), done)
+        self.assertEqual(with_ticking(f"{head}\n\nTick them.\n\n{tail}"), done)
+        self.assertEqual(with_ticking(f"{head}\n"), f"{head}\n\n{ticking}\n")
+        self.assertEqual(with_ticking("B"), "B")
+
     def test_the_registered_writer_receives_the_item_and_only_the_environment_its_mode_needs(self):
         number, seen = self.write("Requirement")
         self.assertEqual(number, 12)
