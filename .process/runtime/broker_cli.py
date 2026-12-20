@@ -339,6 +339,9 @@ def destination(config,store,stage):
             begun=task.get("started") or {}
             if begun.get("remove") and begun.get("plan")==action.get("plan"):
                 brief+="\nThe approved plan no longer covers files already in your change. Remove from the change (those still in it): "+", ".join(begun["remove"])+"."
+        if action.get("stage") in ("refinement","plan"):
+            from .criteria_replan import brief as criteria_brief
+            brief+=criteria_brief(task)
         if action.get("planReturn"):
             from .operational import draft_brief
             said,returned=draft_brief(config,action)

@@ -324,6 +324,7 @@
   "runtime/train_cleanup.py",
   "runtime/train_threads.py",
   "runtime/native_plan_record.py",
+  "runtime/criteria_replan.py",
   "runtime/native_review_permits.py",
   "runtime/native_review_worker.py",
   "runtime/resume_sources.py",

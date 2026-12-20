@@ -23,7 +23,7 @@ from .plans import read_plan,save_bytes
 from .pull_review import TASK,review_checkout,task_evidence
 from .tracker import query
 from .task_completion import complete_task
-from .task_start import start_task
+from .task_start import start_task,CriteriaChanged
 from .iteration import check_iteration
 from .task_security import security_correction
 from .task_links import link_task, requirement_lock
@@ -505,6 +505,8 @@ class TaskPublication:
                             since = before.get("since") if before.get("detail")==detail and before.get("since") else int(time.time())
                             changes["publicationError"]["since"] = since
                             said = self._say_held(key,task["stage"],error,witness,what="start refused")
+                            if isinstance(error,CriteriaChanged) and self._replan_criteria(turn,error.criteria):
+                                continue
                             from .admission import FilesHeld
                             # A start behind the files another Task edits waits for that Task, which the refusal names; it is tried every pass and ends when they are free.
                             if (int(time.time())-since>=START_BOUND and not isinstance(error,FilesHeld)
@@ -709,6 +711,29 @@ class TaskPublication:
             except Conflict:
                 continue
             print(f"Task #{key} stopped for a Governor ruling: {reason}; its seat is free",file=sys.stderr,flush=True)
+            return True
+        return False
+
+    def _replan_criteria(self,turn,found):
+        """Send a Task whose start the project refused because its written criteria changed after its plan was approved
+        back to its plan (criteria_replan): no team step or ruling can lift that refusal. True when it was written."""
+        from .criteria_replan import apply
+        key,issue = turn.key,turn.issue
+        plans = turn.witness.with_suffix(".plans")
+        for _ in range(8):
+            try:
+                tip,live = turn.fence()
+                decision,said = apply(live,issue,found,int(time.time()),read_plan_text=lambda digest:read_plan(plans,digest).decode(),
+                                      machine=self.cfg["machine"])
+            except Refused:
+                return False
+            try:
+                self.store.append(tip,live)
+            except Conflict:
+                continue
+            print(f"Task #{key} start refused at {turn.task['stage']}: its written criteria changed after plan approval; the "
+                  f"approved plan is superseded and the Task is back at plan (decision {decision[:12]}). {said}",
+                  file=sys.stderr,flush=True)
             return True
         return False
 

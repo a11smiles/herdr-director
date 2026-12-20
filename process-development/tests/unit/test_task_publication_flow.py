@@ -386,6 +386,25 @@ class AdvanceTests(unittest.TestCase):
                 job.advance(start=start, materialize=Mock())
         self.assertEqual(self.store.state["tasks"]["7"]["started"]["branch"], "issue-7")
 
+    def test_a_start_refused_for_changed_criteria_returns_the_task_to_its_plan_at_once_with_no_ruling(self):
+        import contextlib
+        import io
+        from kit.runtime.task_start import CriteriaChanged
+        plans = Path(self.dir) / "head.plans"
+        digest = save_bytes(plans, ("## Criterion 1\n> Return the result.\nBuild it.\n\n## Scope\n- `a.py`\n").encode())
+        self.store.state.update(stages={"7/plan": ["p1"]}, actions=dict(p1=dict(id="p1", issue=7, status="settled")), landedTasks={})
+        self.task(stage="development", launchAdmission=dict(requiresStart=True), approvedPlan=digest,
+                  criteria=["Return the result."], resources=dict(files=["a.py"], sql=False, heavy=False))
+        refuse = Mock(side_effect=CriteriaChanged(["Return the result.", "It matches its prototype."]))
+        heard = io.StringIO()
+        with patch.object(tp.time, "time", return_value=1000), contextlib.redirect_stderr(heard):
+            self.job(check_start=Mock()).advance(start=refuse, materialize=Mock())
+        task = self.store.state["tasks"]["7"]
+        self.assertEqual((task["stage"], task["criteria"][1], "approvedPlan" in task, task["processFaultTurns"], "ownerDecision" in task),
+                         ("plan", "It matches its prototype.", False, ["p1"], False))
+        self.assertIn("Added criterion 2: It matches its prototype.", heard.getvalue())
+        self.assertNotIn("stopped for a Governor ruling", heard.getvalue())
+
     def test_a_start_behind_files_another_task_edits_waits_by_name_and_is_never_stopped(self):
         import contextlib
         import io
