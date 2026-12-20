@@ -96,6 +96,8 @@ def workable(spec):
 def world(state, live, cap, specs):
     """The channel of this world, and the seat a Task is given: a live lead, unless its gate refuses."""
     store = Store(state)
+    live.add("tother")  # a listing with something in it (a Governor case beside the teams): an empty one changes nothing
+    state["actions"]["beside"] = dict(id="beside", issue=999, stage="governor", status="acknowledged", epoch=1, terminal="tother")
     seated = []
     def seat(issue, journal):
         spec = specs[issue]
@@ -163,7 +165,7 @@ class SeatTests(unittest.TestCase):
         with patch.object(seats, "admission_wait", return_value=None):
             text = seats.fill(channel, NOW, seat=seat, say=said.append, close=lambda *a: None)
         self.assertEqual(seated, [202, 203], "#201 is refused at seating and #202 and #203 take the seats in the same pass")
-        self.assertEqual(text, "Seats 2/2: #202 development (lead live), #203 development (lead live); skipped at seating: "
+        self.assertEqual(text, "Seats 2/2: #202 development (lead launching), #203 development (lead launching); skipped at seating: "
                                "#201 (its dispatch is refused at seating)")
         self.assertEqual(said, [text])
         again = []
@@ -183,9 +185,12 @@ class SeatTests(unittest.TestCase):
             said = []
             with patch.object(seats, "admission_wait", side_effect=lambda ch, st, issue: None if specs[issue]["adm"] else dict(
                     cause="held", reason="its next step is a wait")), patch("kit.runtime.dispatch_wait.standing", lambda st, issue: st["tasks"][str(issue)].get("dispatchWait")):
+                # two passes 30 seconds apart: a missing terminal and a wait verdict count once they are read twice
                 seats.fill(channel, NOW, seat=seat, say=said.append, close=lambda *a: None)
+                first_pass = list(seated)
+                seats.fill(channel, NOW + 30, seat=seat, say=said.append, close=lambda *a: None)
                 state = channel.store.state
-                held = seats.holders(state, live, NOW)
+                held = seats.holders(state, live, NOW + 30)
                 ints = {issue for issue in held if type(issue) is int}
                 with self.subTest(round=round_):
                     # (i) every holder has work in hand by the definition, written out apart from the code
@@ -204,13 +209,52 @@ class SeatTests(unittest.TestCase):
                     # (iii) Selection's reading, the under-work reading and the panel's reading are the holders
                     named = named_seats(state, live, cap)
                     self.assertEqual(named, ints)
-                    rows = {row["issue"]: row for row in foresee.waiting(state, NOW)}
+                    rows = {row["issue"]: row for row in foresee.waiting(state, NOW + 30)}
                     self.assertEqual({issue for issue, row in rows.items() if row["place"] == "seated"}, ints & set(rows))
                     for issue in ints:
                         self.assertEqual(place_of(state, issue, ints)[0] in ("parked", "queued", "held"), False, issue)
                     # a queue that is seated in its priority: the earliest iteration first
-                    order = [specs[issue]["iteration"] for issue in seated]
-                    self.assertEqual(order, sorted(order))
+                    for part in (first_pass, seated[len(first_pass):]):
+                        order = [specs[issue]["iteration"] for issue in part]
+                        self.assertEqual(order, sorted(order))
+
+    def test_a_terminal_missing_once_and_a_wait_read_once_release_nothing(self):
+        one = {401: dict(stage="development", lead="live", worker=False, hold=False, adm=False, refuse=False, queued=False,
+                         since=1, iteration="2026-12-01")}
+        state, live, cap = project(one, 3)
+        channel, seat, _ = world(state, live, cap, one)
+        wait = dict(cause="held", reason="await-admission")
+        said = []
+        run = lambda at, listing=None: seats.fill(channel, at, seat=seat, say=said.append, close=lambda *a: None) if listing is None else (
+            live.clear(), live.update(listing), seats.fill(channel, at, seat=seat, say=said.append, close=lambda *a: None))
+        with patch.object(seats, "admission_wait", return_value=wait):
+            run(NOW)
+            self.assertNotIn("seatWait", channel.store.state["tasks"]["401"], "a verdict read once is no wait")
+            self.assertEqual(seats.holders(channel.store.state, live, NOW), {401: "lead live"})
+            run(NOW + seats.VERDICT_AFTER)
+            self.assertEqual(channel.store.state["actions"]["lead401"]["disposition"], "interrupted", "read twice: a definite wait")
+        with patch.object(seats, "admission_wait", return_value=None):
+            state, live2, _ = project(dict(one), 3)
+            channel.store.state = state
+            live.clear(), live.update(live2)
+            run(NOW + 100)
+            run(NOW + 110, {"tother"})
+            self.assertEqual(channel.store.state["actions"]["lead401"]["status"], "acknowledged", "absent once: still running")
+            run(NOW + 120, {"tother"})
+            self.assertEqual(channel.store.state["actions"]["lead401"]["status"], "acknowledged", "absent less than 20 seconds apart")
+            run(NOW + 135, set())
+            self.assertEqual(channel.store.state["actions"]["lead401"]["status"], "acknowledged", "an empty listing changes nothing")
+            run(NOW + 140, {"tother"})
+            self.assertEqual(channel.store.state["actions"]["lead401"]["disposition"], "interrupted", "absent on two readings 20 seconds apart")
+
+    def test_fill_seats_an_existing_pull_request_itself_when_it_is_the_first_workable(self):
+        state, live, cap = project({}, 2)
+        state["migrationInventory"] = {"451": dict(pr=9, head="h", next="resume-existing-pr", slotWait=5, slotResumed=True, iterationStart="2026-12-01")}
+        channel, _, _ = world(state, live, cap, {})
+        taken = []
+        with patch.object(seats, "admission_wait", return_value=None):
+            seats.fill(channel, NOW, seat=lambda issue, journal: taken.append(issue), say=lambda text: None, close=lambda *a: None)
+        self.assertEqual(taken, [451])
 
     def test_a_seat_that_stays_empty_beside_workable_work_is_a_recorded_fault_and_never_silent(self):
         specs = {301: dict(stage="development", lead=None, worker=False, hold=False, adm=True, refuse=True, queued=True, since=5,

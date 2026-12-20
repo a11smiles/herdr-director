@@ -31,6 +31,11 @@ FAULTS_KEPT = 20
 OPEN = ("reserved", "launched", "acknowledged")
 # How often the pass reads the admission of every seated Task, in seconds.
 FILL_EVERY = 15
+# A terminal missing from one listing is not gone: it must be absent again at least this many seconds later, and a listing
+# that is empty changes nothing.
+GONE_AFTER = 20
+# The same wait verdict must be read again this many seconds later before a lead is stood down for it.
+VERDICT_AFTER = 10
 WORKLESS = ("complete", "done", "owner-decision", "await-split-delivery")
 CAUSES = ("parked", "held", "process", "files", "refused", "finished")
 
@@ -120,7 +125,9 @@ def admission_wait(channel, state, issue):
     if not (status.get("role") and stage in channel.cfg.get("targets", {})):
         return None
     error = dispatch_error(channel, state, issue, stage)
-    if error is None or isinstance(error, CapacityFull):
+    from .journal import Conflict
+    if error is None or isinstance(error, (CapacityFull, Conflict)) or not isinstance(error, Refused):
+        # A journal-busy, a gateway or any other fault is no wait: only a definite refusal or hold is.
         return None
     said = " ".join(str(error).split())[:200] or type(error).__name__
     if isinstance(error, FilesHeld):
@@ -274,8 +281,8 @@ def release(state, issue, now, why):
 
 def queue_order(state, now):
     """The Tasks of the slot queue that have a step now, in the order they take a seat."""
-    from .director import slot_queue
-    return slot_queue(state, now)
+    from .director import seat_line
+    return seat_line(state, now)
 
 
 def line(state, cap, held, now):
@@ -336,21 +343,46 @@ def note_faults(state, cap, held, live, now, say):
     return json.dumps([state.get("seatWatch"), state.get("seatFaults")], sort_keys=True) != before
 
 
+def effective_terminals(channel, state, live, now):
+    """The live terminals as the seats are read: one that a recorded lead or turn names and the listing lacks is still
+    counted until it was absent on two readings at least GONE_AFTER seconds apart. A listing with nothing in it says nothing."""
+    missing = channel.__dict__.setdefault("seatMissing", {})
+    named = {row.get("terminal") for row in state.get("actions", {}).values()
+             if row.get("status") in OPEN and row.get("epoch", state.get("epoch")) == state.get("epoch")}
+    shown = copy.copy(live)
+    if not live:
+        # A listing with nothing in it says nothing: every recorded terminal is taken as running this pass.
+        shown.update(terminal for terminal in named if terminal and "/" not in str(terminal))
+        return shown
+    for terminal in named:
+        if not terminal or "/" in str(terminal):
+            continue
+        if terminal in live:
+            missing.pop(terminal, None)
+        elif now - missing.setdefault(terminal, now) < GONE_AFTER:
+            shown.add(terminal)
+    for terminal in [t for t in missing if t in live]:
+        missing.pop(terminal)
+    return shown
+
+
 def fill(channel, now=None, *, seat=None, say=None, close=None):
     """One pass that keeps the seats working. Returns the text it said (the seats line), or None. See the module."""
     from .journal import Conflict
     say = say or (lambda text: print(text, file=sys.stderr, flush=True))
     now = int(time.time() if now is None else now)
     try:
-        cap, live = channel.broker.capacity()
+        cap, raw = channel.broker.capacity()
     except (Refused, OSError, ValueError, KeyError, TypeError):
         return None
+    live = raw
     for _ in range(4):
         tip, state = channel.store.read()
         if (not state or (state.get("owner") or {}).get("machine") != channel.cfg["machine"] or not channel.enabled()):
             return None
         state = copy.deepcopy(state)
         epoch = state["epoch"]
+        live = effective_terminals(channel, state, raw, now)
         released = []
         changed = False
         # 1. the admission verdicts of the Tasks that have a lead on its way or running, against the state they were read at
@@ -369,6 +401,17 @@ def fill(channel, now=None, *, seat=None, say=None, close=None):
             except Exception:  # a gate that cannot be read says nothing: the step stays admissible
                 found = None
             before = task.get("seatWait")
+            seen = channel.__dict__.setdefault("seatVerdicts", {})
+            sign = (found["cause"], found["reason"]) if found else None
+            prior = seen.get(key)
+            if sign is not None and prior and prior[0] == sign and now - prior[1] >= VERDICT_AFTER:
+                pass                                   # the same verdict twice: a definite wait
+            elif sign is not None and not before:
+                if not prior or prior[0] != sign:
+                    seen[key] = (sign, now)
+                found = None                           # read once: not yet a wait
+            if sign is None:
+                seen.pop(key, None)
             if found:
                 if found.get("queue") and lead.get("status") == "acknowledged":
                     from .issue_team import queue_file_wait
@@ -425,7 +468,7 @@ def fill(channel, now=None, *, seat=None, say=None, close=None):
         if len(held) >= cap:
             break
         pick = next((issue for issue in queue_order(state, now) if issue not in seen and issue not in held
-                     and str(issue) in state.get("tasks", {}) and replaceable(state, issue)), None)
+                     and replaceable(state, issue)), None)
         if pick is None:
             break
         seen.add(pick)
