@@ -11,7 +11,7 @@ from kit.runtime.dispatch import Refused
 from kit.runtime.journal import Conflict
 from kit.runtime.reviews import record_stop
 from kit.runtime.worker_receipts import dispute_response
-from kit.runtime.workflow import authorize_correction, open_dispute
+from kit.runtime.workflow import authorize_correction, dispute_pending, open_dispute, reviewed_head
 from test_broker_cli_destination import Fixture
 from test_effects import MemoryStore
 
@@ -32,6 +32,22 @@ def stalled(state, review_stage="conformance", **task):
     state.setdefault("tasks", {})["7"] = dict(stage="conformance", active=None, artifact="dev", criteria=["AC1"], correction=None, resolved=[],
                                rechecks=dict(conformance="dev", qa="dev"), **task)
     return state["tasks"]["7"]
+
+
+class PendingRulingTests(unittest.TestCase):
+    def test_a_disputed_finding_awaiting_the_governor_is_neither_owed_nor_admitted_as_a_review(self):
+        state = MemoryStore().state
+        task = stalled(state, review_stage="qa")
+        task.update(stage="qa", approvedPlan="p", rechecks={})
+        state["actions"]["rv"].update(plan="p", status="settled")
+        state["actions"]["r0"] = dict(id="r0", issue=7, stage="qa", status="settled", disposition="revision-required")
+        self.assertFalse(dispute_pending(task))
+        task["disputeCase"] = dict(state="pending", receipt="rv", first="r0", development="dev", head=HEAD, stage="qa")
+        self.assertTrue(dispute_pending(task))
+        self.assertIn("awaits the Governor", reviewed_head(state, 7, "qa", task))
+        task["disputedReview"] = dict(receipt="rv", development="dev", head=HEAD, stage="qa", dismissed=True)
+        self.assertFalse(dispute_pending(task))
+        self.assertNotIn("awaits the Governor", str(reviewed_head(state, 7, "qa", task)))
 
 
 class DisputeTests(unittest.TestCase):

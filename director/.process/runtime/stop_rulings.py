@@ -394,6 +394,9 @@ def closed_case(record,stop):
     """The last case on this stop when it ends the matter for the Governor, or None: it held the stop for process
     repair, or it has no turn left to rule with. Asking again in the same state would only repeat that."""
     done=[row for row in rows(record) if str(row.get("case","")).startswith(stop)]
+    if done and done[-1].get("credited"):
+        # It had no turn left to rule with, and the turns the process lost were credited since: it rules now.
+        return None
     if (done and done[-1].get("reason")==NO_TURNS and not done[-1].get("allowance")
             and ((record.get("gateDecision") or {}).get("held") or idle_stop(record))):
         # A held delivery gate, or a lead's undone step, was ruled on by a release that gave its ruling no turns of its
@@ -970,6 +973,13 @@ def rule(cfg,store,authority,*,evaluate=None,clock=time.time,parent=None,binding
     evaluate=evaluate or evaluator(cfg,authority,target)
     from .operational import stored_declaration
     declares=stored_declaration(cfg)
+    try:
+        # Turns the process spoiled (a review that judged without its issue text) are credited before any are counted.
+        from .owner_stop import credit_unsupplied
+        if credit_unsupplied(cfg,store,state,lambda:True):
+            _,state=store.read()
+    except (OSError,KeyError,TypeError,ValueError,RuntimeError,subprocess.SubprocessError) as error:
+        print("Process-fault credit pending",fault(error),file=sys.stderr,flush=True)
     try:
         # First what the release itself takes back (a scope amendment that names no file, a gate correction bound to
         # no head): a hold it ends is not examined again and costs no Governor turn. A hold never keeps it waiting.
