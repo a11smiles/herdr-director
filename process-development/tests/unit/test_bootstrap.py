@@ -72,6 +72,44 @@ class DirectorBootstrapTests(unittest.TestCase):
         self.assertEqual(self.start()["action"]["issue"],11)
         self.assertCountEqual([call.args[1]["issue"] for call in self.channel.dispatch.call_args_list],[11,12,13])
 
+    def test_a_candidate_the_machine_will_not_start_is_passed_over_in_the_same_pass_and_never_blocks_the_next(self):
+        """The live sequence: the pick turns out not startable (readiness, open blocking Questions) and selection used to
+        end on it pass after pass while the seats stood empty. Neutral numbers: #11 is held, #12 can start."""
+        from kit.runtime.admission import LaunchHeld
+        picks=iter((11,12))
+        def select(*args,origin,start_group=False):
+            issue=next(picks)
+            begin_task(self.store.state,issue,["Deliver the written result"])
+            self.store.state["tasks"][str(issue)].update(scope_evidence="verified",slotEpoch=1,startGroup=origin,registrationOrigin=origin)
+            return dict(next="dispatch",issue=issue)
+        def dispatch(area,packet,state):
+            if packet["issue"]==11:
+                raise LaunchHeld("Task #11 requires correct-task-readiness (Condition 5 failed: open blocking Questions: #21.)")
+            return dict(id="b"*64,stage="refinement")
+        self.channel.select.side_effect=select
+        self.channel.dispatch.side_effect=dispatch
+        answer=self.start()["action"]
+        self.assertEqual((answer["next"],answer["issue"]),("dispatched",12))
+        wait=self.store.state["tasks"]["11"]["seatWait"]
+        self.assertEqual(wait["cause"],"refused")
+        self.assertIn("open blocking Questions",wait["reason"])
+
+    def test_when_every_candidate_is_held_the_pass_ends_on_the_last_one_after_trying_the_rest(self):
+        from kit.runtime.admission import LaunchHeld
+        numbers=iter((13,14))
+        def select(*args,origin,start_group=False):
+            issue=next(numbers,None)
+            if issue is None:
+                return dict(next="no-eligible-task")
+            begin_task(self.store.state,issue,["Deliver the written result"])
+            self.store.state["tasks"][str(issue)].update(scope_evidence="verified",slotEpoch=1,startGroup=origin,registrationOrigin=origin)
+            return dict(next="dispatch",issue=issue)
+        self.channel.select.side_effect=select
+        self.channel.dispatch.side_effect=LaunchHeld("the machine is busy")
+        answer=self.start()["action"]
+        self.assertEqual((answer["next"],answer["issue"]),("await-project-admission",14))
+        self.assertEqual(self.channel.select.call_count,3)
+
     def test_restart_refreshes_old_repair_queue_before_selecting_even_without_a_timer(self):
         self.store.state["repairQueue"]=dict(epoch=1,directorLaunch="prior-launch",slot="old",routes=[])
         def refresh(director,binding):

@@ -129,22 +129,31 @@ def admission_wait(channel, state, issue):
     return dict(cause="refused", reason=f"dispatching {stage} is refused: {said}")
 
 
-def out_turn(state, issue, terminals):
+def out_turn(state, issue, terminals, now=None):
     """The worker turn of this issue that is out, or None: dispatched and not settled, in this epoch, beside no team
     (a review or a filing holds no seat), and not one its Task left behind when it gave up its seat."""
     from .director import BESIDE_TEAMS, left_behind
     for row in state.get("actions", {}).values():
-        if (row.get("issue") == issue and row.get("status") in OPEN and row.get("epoch") == state.get("epoch")
-                and row.get("stage") not in BESIDE_TEAMS and row.get("stage") != "issue-team"
+        if (row.get("issue") == issue and row.get("status") in OPEN
+                and row.get("epoch", state.get("epoch")) == state.get("epoch") and row.get("stage") not in BESIDE_TEAMS and row.get("stage") != "issue-team"
                 and row.get("planningSubject") != "correction"
                 and not left_behind(state, row, terminals if terminals is not None else ())):
+            terminal = row.get("terminal")
+            if (now is not None and terminal and terminals is not None and "/" not in str(terminal) and terminal not in terminals
+                    and now - stamp(row) > LAUNCH_GRACE and stamp(row)):
+                # Recorded as out, but its terminal is gone: a stale flag, no worker is at this turn.
+                continue
             return row
     return None
 
 
 def work_in_hand(state, issue, now, terminals):
     """Why this issue holds a seat, or None when it has no work in hand (the definition in the module's words)."""
-    out = out_turn(state, issue, terminals)
+    from .owner_stop import parked as task_parked
+    if task_parked(state.get("tasks", {}).get(str(issue))):
+        # Held for the owner or for process repair: whatever turn is recorded, nobody works the Task.
+        return None
+    out = out_turn(state, issue, terminals, now)
     if out:
         return f"{out.get('stage') or 'a'} out"
     if any(review.get("running") and review.get("issue") == issue for review in state.get("taskPRReviewAttempts", {}).values()):
@@ -444,3 +453,23 @@ def replaceable(state, issue):
     lead = lead_of(state, issue)
     return not lead or lead.get("epoch") != state.get("epoch") or (
         lead.get("status") == "settled" and lead.get("disposition") in ("interrupted", "not-delivered", "owner-decision"))
+
+
+def hold(store, issue, reason, now=None):
+    """Record that this Task's next step is refused now, against the state it was read at, so the queue, the seats and
+    selection all pass it over until its state changes (`waiting`). Used by the pass that was refused its start."""
+    from .journal import Conflict
+    from .seat_yield import mark
+    now = int(time.time() if now is None else now)
+    for _ in range(4):
+        tip, state = store.read()
+        task = (state or {}).get("tasks", {}).get(str(issue))
+        if not task:
+            return False
+        task["seatWait"] = dict(cause="refused", reason=reason, mark=mark(state, issue), at=now)
+        try:
+            store.append(tip, state)
+            return True
+        except Conflict:
+            continue
+    return False

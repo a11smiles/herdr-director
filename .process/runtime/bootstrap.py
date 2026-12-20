@@ -211,7 +211,8 @@ def first_action(channel,area,owner,epoch,*,wake=False,clock=None):
                    key=lambda r:(r.get("transport")!="not-sent",r["id"]))
     # A Task whose lead is already launched waits for nothing from this pass: handing it out again would only
     # rewrite the journal until the recovery pass tracked it, and keep every other writer losing meanwhile.
-    waiting=sorted((int(n),t) for n,t in tasks.items() if t.get("scope_evidence") and not t["active"]
+    from .seats import waiting as cannot_work
+    waiting=sorted((int(n),t) for n,t in tasks.items() if t.get("scope_evidence") and not t["active"] and not cannot_work(state,int(n))
                    and t["stage"] not in {"complete","done"} and n not in state.get("landedTasks",{})
                    and not recovery_owns_stage(state,n,t) and not task_parked(t)
                    and not initial_worker(state,int(n),None))
@@ -239,57 +240,86 @@ def first_action(channel,area,owner,epoch,*,wake=False,clock=None):
                     observed=bool(measured and measured in live and row.get("terminal") in (None,measured)))
         wait=True
     else:
-        try:
-            if selected is None and waiting:
-                issue,task=startable_first(state,waiting) if free else waiting[0]
-                guidance=stop_guidance(state,issue)
-                if free and (guidance or task["stage"] not in {"plan","refinement"}):
-                    # Every registered Task that waits is past its plan and holds its own seat: the free seat is
-                    # offered to the slot queue and the backlog in this same pass.
-                    issue=None
-                elif guidance or task["stage"] not in {"plan","refinement"}:
-                    def recover(prior):
-                        if prior["cycle"]==cycle["cycle"] and "action" not in prior:
-                            prior.update(action=guidance or dict(next="reconcile-existing-stage",issue=issue,stage=task["stage"]),
-                                         directions=directions,wakeAt=(int(clock())//60+1)*60)
-                        return prior
-                    return record(store,owner,epoch,recover)
-                if issue is not None:
-                    selected=issue
-            if selected is None and state.get("taskIntakePaused"):
-                action=dict(next="no-eligible-task",reason="new task assignments are paused")
-            elif selected is None:
-                require_capacity(state,channel.broker.capacity)
-                landed=set(map(int,state.get("landedTasks",{})))
-                in_progress={r["issue"] for r in delivery if r.get("issue")}
-                claimed=set(map(int,tasks))|landed|in_progress
-                active={int(n) for n,t in tasks.items() if int(n) not in landed and t["stage"] not in {"complete","done"}}
-                action=channel.select((),claimed,active|in_progress,epoch,origin=origin,start_group=True)
-                if action["next"]=="dispatch":
-                    selected=action["issue"]
-            if selected is not None:
+        passed,last_held=set(),None
+        for _attempt in range(9):
+            if _attempt:
+                # Another candidate in the same pass: a new origin, and the journal as the Task passed over left it.
+                origin=str(uuid.uuid5(uuid.NAMESPACE_URL,f"{origin}/passed-over/{_attempt}"))
+                _,state=store.read()
+                tasks=state.get("tasks",{})
+                waiting=[(n,t) for n,t in waiting if n not in passed]
+            try:
+                if selected is None and waiting:
+                    issue,task=startable_first(state,waiting) if free else waiting[0]
+                    guidance=stop_guidance(state,issue)
+                    if free and (guidance or task["stage"] not in {"plan","refinement"}):
+                        # Every registered Task that waits is past its plan and holds its own seat: the free seat is
+                        # offered to the slot queue and the backlog in this same pass.
+                        issue=None
+                    elif guidance or task["stage"] not in {"plan","refinement"}:
+                        def recover(prior):
+                            if prior["cycle"]==cycle["cycle"] and "action" not in prior:
+                                prior.update(action=guidance or dict(next="reconcile-existing-stage",issue=issue,stage=task["stage"]),
+                                             directions=directions,wakeAt=(int(clock())//60+1)*60)
+                            return prior
+                        return record(store,owner,epoch,recover)
+                    if issue is not None:
+                        selected=issue
+                if selected is None and state.get("taskIntakePaused"):
+                    action=dict(next="no-eligible-task",reason="new task assignments are paused")
+                elif selected is None:
+                    require_capacity(state,channel.broker.capacity)
+                    landed=set(map(int,state.get("landedTasks",{})))
+                    in_progress={r["issue"] for r in delivery if r.get("issue")}
+                    claimed=set(map(int,tasks))|landed|in_progress
+                    active={int(n) for n,t in tasks.items() if int(n) not in landed and t["stage"] not in {"complete","done"}}
+                    action=channel.select((),claimed,active|in_progress,epoch,origin=origin,start_group=True)
+                    if action["next"]=="dispatch":
+                        selected=action["issue"]
+                if selected is not None:
+                    _,current=store.read()
+                    if current["owner"]!=owner or current["epoch"]!=epoch or not channel.enabled():
+                        raise Refused("Director bootstrap lost its project authorization")
+                    if [r["id"] for r in effective(channel.cfg,current,None,None)]!=directions:
+                        raise Refused("applicable project instructions changed during Director bootstrap")
+                    receipt=initial_worker(current,selected,origin)
+                    if receipt is None:
+                        try:
+                            receipt=dispatch_start_group(channel,area,current,selected,origin)
+                        except (CapacityFull,LaunchHeld,BudgetExhausted,ReviewStopped):
+                            raise
+                        except Refused as refused:
+                            # A refusal of this one Task's lead (it is parked, its step is the process's) is no end of the
+                            # pass: it is passed over like a held launch and the next candidate is tried.
+                            raise LaunchHeld(str(refused)) from refused
+                    action=dict(next="dispatched",issue=selected,receipt=receipt["id"],stage=receipt["stage"])
+                else:
+                    wait=action["next"] in {"no-eligible-task","refresh-selection","await-requirement-review","correct-task-readiness","await-existing-pr-ci"}
+            except CapacityFull:
+                action=dict(next="observe-capacity")
+                wait=True
+            except LaunchHeld as held:
+                if selected is not None and selected not in passed and len(passed)<8:
+                    # A Task the machine or a gate cannot start now is passed over, never the end of the pass: its wait is
+                    # recorded (seats.waiting) and the next candidate is tried until the seats are full or none can start.
+                    from .seats import hold
+                    hold(store,selected,"dispatching is refused: "+" ".join(str(held).split())[:200])
+                    passed.add(selected)
+                    last_held=dict(next="await-project-admission",issue=selected,reason=str(held))
+                    selected=None
+                    cycle.pop("pendingIssue",None)
+                    continue
+                action=dict(next="await-project-admission",issue=selected,reason=str(held))
+                wait=True
+            except (BudgetExhausted,ReviewStopped):
+                if selected is None:
+                    raise
                 _,current=store.read()
-                if current["owner"]!=owner or current["epoch"]!=epoch or not channel.enabled():
-                    raise Refused("Director bootstrap lost its project authorization")
-                if [r["id"] for r in effective(channel.cfg,current,None,None)]!=directions:
-                    raise Refused("applicable project instructions changed during Director bootstrap")
-                receipt=initial_worker(current,selected,origin)
-                if receipt is None:
-                    receipt=dispatch_start_group(channel,area,current,selected,origin)
-                action=dict(next="dispatched",issue=selected,receipt=receipt["id"],stage=receipt["stage"])
-            else:
-                wait=action["next"] in {"no-eligible-task","refresh-selection","await-requirement-review","correct-task-readiness","await-existing-pr-ci"}
-        except CapacityFull:
-            action=dict(next="observe-capacity")
-            wait=True
-        except LaunchHeld as held:
-            action=dict(next="await-project-admission",issue=selected,reason=str(held))
-            wait=True
-        except (BudgetExhausted,ReviewStopped):
-            if selected is None:
-                raise
-            _,current=store.read()
-            action=stop_guidance(current,selected) or dict(next="route-owner-decision",issue=selected)
+                action=stop_guidance(current,selected) or dict(next="route-owner-decision",issue=selected)
+            break
+        if last_held and action.get("next")!="dispatched":
+            # Every other candidate was tried first: only now is the Task the machine would not start the pass's answer.
+            action,wait=last_held,True
     def finish(prior):
         if prior["cycle"]!=cycle["cycle"] or "action" in prior:
             return prior

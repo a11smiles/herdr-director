@@ -139,6 +139,20 @@ class SeatTests(unittest.TestCase):
             self.assertEqual(seats.holders(state, set(), NOW), {101: "lead launching"})
             self.assertEqual(seats.holders(state, set(), NOW + seats.LAUNCH_GRACE + 10), {})
 
+    def test_a_task_held_for_process_repair_or_with_a_settled_or_stale_worker_turn_holds_no_seat(self):
+        """The live record: #31 at development 'with development out' while held for process repair, no session working."""
+        state, live, _ = project({31: dict(stage="development", lead="live", worker=True, hold=False, adm=True, refuse=False,
+                                           queued=False, since=1, iteration="2026-12-01")}, 3)
+        self.assertEqual(seats.holders(state, live, NOW), {31: "development out"})
+        state["actions"]["w31"]["stamp"] = NOW
+        state["actions"]["w31"]["acknowledgedAt"] = OLD
+        self.assertEqual(seats.holders(state, live - {"w31"}, NOW).get(31), "lead live", "its worker terminal is gone: a stale flag")
+        state["actions"]["w31"]["status"] = "settled"
+        self.assertEqual(seats.holders(state, live, NOW), {31: "lead live"}, "a settled turn is no worker out")
+        state["tasks"]["31"].update(stage="owner-decision", ownerDecision=dict(governor="hold", process=True, reason="process repair"))
+        state["actions"]["w31"]["status"] = "acknowledged"
+        self.assertEqual(seats.holders(state, live, NOW), {}, "held for process repair: nobody works it, whatever turn is recorded")
+
     def test_the_free_seat_goes_to_the_first_task_with_work_and_a_refused_task_is_skipped_in_the_same_pass(self):
         specs = {n: dict(stage="development", lead=None, worker=False, hold=False, adm=True, refuse=False, queued=True, since=n,
                          iteration="2026-12-01") for n in (201, 202, 203)}
