@@ -138,6 +138,10 @@ def admitted_stage(state, issue, stage, cause, epoch, capacity=None, require_pla
     from .issue_text import STAGES as ISSUE_STAGES,require_readable
     if premise_config and stage in ISSUE_STAGES:
         require_readable(premise_config["project"],issue,task.get("criteria") or [])
+    from .tracker_mirror import hold
+    waiting=hold(state,issue,task,stage)
+    if waiting:
+        raise LaunchHeld(waiting)
     if interrupted and check_interrupted:
         check_interrupted(state,issue,interrupted,plan)
     if stage=="development" and task.get("resourceAssessment") and task["resourceAssessment"]!=plan:

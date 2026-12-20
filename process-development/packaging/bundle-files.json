@@ -242,6 +242,7 @@
   "runtime/owner_park.py",
   "runtime/owner_stop.py",
   "runtime/places.py",
+  "runtime/tracker_mirror.py",
   "runtime/remote_retry.py",
   "runtime/github_gateway.py",
   "scripts/github-gateway/gh",

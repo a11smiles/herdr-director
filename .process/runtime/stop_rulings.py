@@ -635,7 +635,11 @@ def case(cfg,state,issue,record,own,*,entry=False,words=worker_words,load=None,t
 
 def ruling_row(packet,result,now):
     row=dict(stage=STOP,case=packet["action"],at=now)
-    if result.get("route")=="implement" and result.get("choice") in packet["options"] and result["choice"]!=HOLD:
+    from .convergence import unperformable
+    if (result.get("route")=="implement" and result.get("choice") in packet["options"] and result["choice"]!=HOLD
+            and (steps:=unperformable(result.get("closure")))):
+        row.update(choice=HOLD,reason="the ruling rests on "+", ".join(steps)+", a step no role performs: a gap in the process")
+    elif result.get("route")=="implement" and result.get("choice") in packet["options"] and result["choice"]!=HOLD:
         row.update(choice=result["choice"],criterion=result["criterion"],statement=" ".join(result["closure"].split()))
     elif result.get("route")=="implement":
         row.update(choice=HOLD,reason=" ".join(str(result.get("closure") or "the Governor held it").split()))

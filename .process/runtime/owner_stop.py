@@ -151,13 +151,22 @@ def unsupplied_rounds(cfg,state,issue,task):
     referred was the missing text, not the work. Turns whose grant is not on disk are not judged."""
     from .issue_text import numbers
     from .worker_receipts import action_area
-    if not numbers(*(task.get("criteria") or [])):
-        return []
+    mirror=task.get("trackerMirror") or {}
     found=[]
+    if mirror.get("changed"):
+        # The process wrote the criterion this head delivers to its issue after these reviews read the old words.
+        for stage in ("conformance","qa"):
+            for key in state.get("stages",{}).get(f"{issue}/{stage}",[]):
+                row=state["actions"][key]
+                if (key not in task.get("processFaultTurns",[]) and row.get("disposition") in ("revision-required","referred-to-owner")
+                        and row.get("inputHead")==mirror.get("head") and row.get("settledAt",0)<=mirror.get("at",0)):
+                    found.append(key)
+    if not numbers(*(task.get("criteria") or [])):
+        return found
     for stage in ("conformance","qa"):
         for key in state.get("stages",{}).get(f"{issue}/{stage}",[]):
             row=state["actions"][key]
-            if key in task.get("processFaultTurns",[]) or row.get("disposition") not in ("revision-required","referred-to-owner"):
+            if key in found or key in task.get("processFaultTurns",[]) or row.get("disposition") not in ("revision-required","referred-to-owner"):
                 continue
             try:
                 grant=action_area(cfg,key)/"grant"
