@@ -31,6 +31,9 @@ HELD_REST = 1800
 # How long an existing pull request that is verified complete keeps its seat: only the hourly delivery review is left,
 # and that review needs no team.
 FINISHED_AFTER = 120
+# How long a seat is kept while the next move is the process's own (a stage it carries, a step it holds, a gate outside
+# the team): the lead has nothing to do, so the seat goes to the queue and to selection after the same short wait.
+PROCESS_AFTER = 120
 # How long a seat is kept for a dispatch that waits for files another Task is editing. Nothing is the lead's to do
 # and the process sends the dispatch itself, so the seat goes to the queue at once; the Task keeps its place in line
 # for the files (admission.file_line) and for a seat (director.slot_queue).
@@ -195,7 +198,7 @@ def process_wait(channel, state, lead):
         named = str(step.get("next") or "")
         if named in PROCESS_HELD or named.startswith("await"):
             why = " ".join(str(step.get("reason") or "").split())
-            return dict(kind="held", bound=HELD_AFTER, ends=[], step=f"{named}{': ' + why if why else ''}; the process holds "
+            return dict(kind="held", bound=PROCESS_AFTER, ends=[], step=f"{named}{': ' + why if why else ''}; the process holds "
                         "this step and a change of the Task's state ends the wait")
         wait = file_wait(state, lead)
         if wait:
@@ -214,12 +217,15 @@ def process_wait(channel, state, lead):
                 return dict(kind="files", bound=FILES_AFTER, ends=[], queue=(status["role"], error),
                             step=f"its {stage} dispatch waits for files another Task is editing: {refused[:200]}; the "
                                  "release of those files ends the wait")
-            return refused and dict(kind="owed", bound=IDLE_AFTER, ends=[], step=f"dispatching {stage} is refused: {refused}")
+            from .admission import LaunchHeld
+            # A gate outside the team (an owner's Question, the iteration, a start) is no step the lead can take.
+            return refused and dict(kind="owed", bound=PROCESS_AFTER if isinstance(error, LaunchHeld) else IDLE_AFTER, ends=[],
+                                    step=f"dispatching {stage} is refused: {refused}")
         done = needs_no_team(state, issue) or gates_measured(state, issue)
         if done:
             return dict(kind="process", bound=FINISHED_AFTER, ends=[], step=done)
         error = " ".join(str(record_of(state, issue).get("publicationError") or "").split())[:200]
-        return dict(kind="process", bound=HELD_AFTER, ends=[],
+        return dict(kind="process", bound=PROCESS_AFTER, ends=[],
                     step=f"the process is at {stage} and has not moved it{': ' + error if error else ''}")
     except (KeyError, TypeError, ValueError):
         return None

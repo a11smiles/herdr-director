@@ -1,7 +1,11 @@
 """A seat is counted only for a Task that has a lead or needs one; every seat selection counts is named."""
 import unittest
+from types import SimpleNamespace
 
-from kit.runtime import director, review_wait
+from unittest.mock import patch
+
+from kit.runtime import director, review_wait, seat_yield
+from kit.runtime.admission import LaunchHeld
 from kit.runtime.broker import CapacityFull
 
 HEAD = "a" * 40
@@ -30,9 +34,9 @@ def names(state, cap=3):
     return director.seat_holders(state, {"t2", "t3"}, cap)
 
 
-def refused(state):
+def refused(state, cap=3):
     try:
-        director.require_slot(state, seats(state), 3, None)
+        director.require_slot(state, seats(state), cap, None)
     except CapacityFull as error:
         return str(error)
 
@@ -74,6 +78,32 @@ class EmptySeatTests(unittest.TestCase):
         # With every seat worked, the names are the occupants and nothing is added.
         state["tasks"]["321"] = dict(stage="plan", slotEpoch=3, active="a", scope_evidence="e")
         self.assertEqual(len(names(state)), 3)
+
+
+def waits(state, status, error=None):
+    """What an idle lead of #123 waits on, with the team service naming `status` as its step."""
+    state["actions"]["l123"].update(status="acknowledged", disposition=None)
+    with patch("kit.runtime.issue_team.team_status", return_value=status), \
+            patch("kit.runtime.director_channel.dispatch_error", return_value=error):
+        return seat_yield.process_wait(SimpleNamespace(cfg=dict(targets=dict(plan={}))), state, state["actions"]["l123"])
+
+
+class InvariantTests(unittest.TestCase):
+    def test_the_seats_counted_are_the_leads_that_run_and_selection_goes_ahead_while_one_is_free(self):
+        state = project()
+        # Only #456 and #789 have a lead session; #123 is the process's, so two seats are counted and one is free.
+        self.assertEqual((len(seats(state)), len(names(state))), (2, 2))
+        self.assertIsNone(refused(state, 3))
+        self.assertEqual(refused(state, 2), "project issue cap reached")
+
+
+class IdleSeatTests(unittest.TestCase):
+    def test_a_lead_whose_next_move_is_the_process_s_or_a_gate_outside_the_team_gives_the_seat_up_at_once(self):
+        process = waits(project(), dict(nextAction=dict(next="await-task-start"), stage="development"))
+        self.assertEqual((process["kind"], process["bound"]), ("held", seat_yield.PROCESS_AFTER))
+        gate = waits(project(), dict(nextAction=None, role="architect", stage="plan"), LaunchHeld("open blocking Questions: #791"))
+        self.assertEqual((gate["kind"], gate["bound"]), ("owed", seat_yield.PROCESS_AFTER))
+        self.assertLessEqual(seat_yield.PROCESS_AFTER, 2 * 60)
 
 
 if __name__ == "__main__":
