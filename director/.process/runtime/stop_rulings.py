@@ -124,7 +124,12 @@ def refused_step(own):
     an earlier release is known by its words."""
     if own.get("refused"):
         return own["refused"]
-    return "start" if str(own.get("stopped") or own.get("reason") or "").startswith(START_REFUSED) else None
+    said=str(own.get("stopped") or own.get("reason") or "")
+    if said.startswith(START_REFUSED):
+        return "start"
+    # A stop of an earlier release that lost the record: the words of task_publication._stop_start name the step.
+    step=re.match(r"(publish-task-pr|verify-task-completion) has been refused for \d+ minutes",said)
+    return step.group(1) if step else None
 
 
 NAMED_REFUSED=re.compile(r"the process named dispatching ([a-z-]+) as the lead's step and refused that dispatch")
@@ -345,7 +350,9 @@ def task_stop(state,issue,task,own,now):
     asked=own.get("asked") or own["receipt"]
     count=len(rows(task))
     receipt=hashlib.sha256(canonical([state["project"],issue,"governor-stop",asked,count])).hexdigest()
-    kept={key:own[key] for key in ("stage","resume","correction","head","scopeHandoff") if key in own}
+    # `refused` names the step the process itself was refused at: a stop made again from this one keeps it, so that a
+    # re-examination runs that step again instead of putting the old refusal to the Governor.
+    kept={key:own[key] for key in ("stage","resume","correction","head","scopeHandoff","refused") if key in own}
     if "scopeHandoff" in own:
         # The scope a refused developer handoff asked for stays with its stop until it is decided.
         kept["scope"]=list(own.get("scope") or [])
