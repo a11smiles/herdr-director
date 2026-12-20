@@ -671,6 +671,9 @@ class Broker:
                 task.update(resources=verified["resources"],resourceAssessment=verified["plan"],recheckClaims=True)
             from .operational import record_draft
             record_draft(task,verified)
+            if verified.get("narrow"):
+                from .scope_amendment import narrow_successor
+                narrow_successor(state,action["issue"],verified["narrow"],int(self.clock()))
         elif action["disposition"] in ("referred-to-owner","exhausted"):
             task["stage"]="owner-decision"
             task.pop("planReturn",None)
@@ -859,12 +862,19 @@ class Broker:
         contract=review_contract(request["text"],task.get("reviewContract"))
         probes=probe_contracts(request["text"],task["criteria"],task.get("probeContracts",()))
         digest, paths = self.archive_plan(request["text"],task["criteria"])
+        narrowed=False
         if task.get("scopeDecision") and paths!=task["scopeDecisions"][task["scopeDecision"]]["resources"]["files"]:
-            raise Refused("successor files differ from the recorded scope decision")
+            from .scope_amendment import narrows
+            narrowed=narrows(task["scopeDecisions"][task["scopeDecision"]]["resources"],paths,None)
+            if not narrowed:
+                raise Refused("successor files differ from the recorded scope decision")
         if task.get("candidatePlan") != digest:
             if task.get("candidatePlan") != request["previous"]:
                 raise Refused("plan submission superseded")
             task["candidatePlan"] = digest
+            if narrowed:
+                from .scope_amendment import narrow_successor
+                narrow_successor(state,request["issue"],paths,int(self.clock()))
             if contract is not None:
                 task["reviewContract"]=contract
             if probes or "probeContracts" in task:

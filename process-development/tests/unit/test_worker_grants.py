@@ -479,3 +479,17 @@ class RefinementAssessmentTests(unittest.TestCase):
         message, _ = self.draft(dict(scopeDecision="d", resourceAssessment="await-draft", scopeDecisions=dict(d=decision)),
                                 resources=dict(sql=True, heavy=False))
         self.assertIn("successor resources differ", message)
+
+    def test_a_draft_that_writes_fewer_files_than_the_recorded_decision_is_admitted_and_narrows_it(self):
+        text = "## Criterion 1\n> one\nVerify the result.\n## Scope\n- `a.py`\n"
+        decision = dict(approved="x", criteria=["one"], reason="r", resources=dict(files=["a.py", "b.py"], sql=False, heavy=False))
+        message, task = self.draft(dict(scopeDecision="d", scopeDecisions=dict(d=decision)))
+        self.assertIsNone(message)
+        self.assertEqual(task["resources"]["files"], ["a.py"])
+        self.assertEqual(task["scopeDecisions"][task["scopeDecision"]]["resources"]["files"], ["a.py"])
+        self.assertEqual(task["scopeNarrowings"][0]["removed"], ["b.py"])
+        self.assertTrue(task["recheckClaims"])
+        # Adding a file the decision does not list is still refused without a grant.
+        decision["resources"]["files"] = ["z.py"]
+        message, _ = self.draft(dict(scopeDecision="d", scopeDecisions=dict(d=decision)))
+        self.assertIn("successor resources differ", message)

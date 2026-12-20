@@ -437,10 +437,14 @@ def assess_refinement(env):
     resources=resource_scope(dict(files=paths,**data["resources"])) if "resources" in data else None
     if task.get("scopeDecision"):
         approved=task["scopeDecisions"][task["scopeDecision"]]["resources"]
-        if paths!=approved["files"] or (resources is not None and resources!=approved):
+        from .scope_amendment import narrows
+        narrowed=narrows(approved,paths,resources)
+        if not narrowed and (paths!=approved["files"] or (resources is not None and resources!=approved)):
             from .scope_amendment import draft_refusal
             raise Refused(draft_refusal(action["issue"],sorted(set(paths)-set(approved["files"]))))
     result=dict(plan=sha,resources=resources)
+    if task.get("scopeDecision") and narrowed:
+        result["narrow"]=paths
     probes=probe_contracts(data["text"],task["criteria"],task.get("probeContracts",()))
     from .operational import require_probe
     from .plans import no_change

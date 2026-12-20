@@ -16,8 +16,8 @@ DRAFT = "# Plan\n## Criterion 1\n> It works.\nBuild it.\n## Scope\n- `infra/main
 
 
 def journal(files=("infra/main.tf",), **task):
-    lead = dict(id=LEAD, issue=432, stage="issue-team", status="acknowledged", epoch=11, terminal="t1")
-    turn = dict(id=TURN, issue=432, stage="refinement", status="acknowledged", epoch=11, terminal="t1",
+    lead = dict(id=LEAD, issue=123, stage="issue-team", status="acknowledged", epoch=11, terminal="t1")
+    turn = dict(id=TURN, issue=123, stage="refinement", status="acknowledged", epoch=11, terminal="t1",
                 architectRequest=dict(lead=LEAD, selfStage="refinement"))
     decision = dict(approved="old", criteria=["It works."], source="lead", reason="first",
                     resources=dict(files=list(files), sql=False, heavy=False))
@@ -25,8 +25,8 @@ def journal(files=("infra/main.tf",), **task):
                     scopeDecisions=dict(dec=decision), resources=decision["resources"],
                     scopeAmendments=[dict(decision="dec", files=["x"])]), **task)
     return dict(project="o/r", epoch=11, owner=dict(machine="m", terminal="t0"), actions={LEAD: lead, TURN: turn},
-                issueTeams={"432": LEAD}, tasks={"432": row}, landedTasks={},
-                stages={"432/plan": [], "432/refinement": [TURN]})
+                issueTeams={"123": LEAD}, tasks={"123": row}, landedTasks={},
+                stages={"123/plan": [], "123/refinement": [TURN]})
 
 
 class Store:
@@ -49,8 +49,8 @@ class Area(unittest.TestCase):
         (self.area / "grant").mkdir()
         (self.area / "outbox").mkdir()
         (self.area / "grant/settle-refused.json").write_text(json.dumps(
-            dict(receipt=TURN, assessment="a1", reason=scope_amendment.draft_refusal(432, ["infra/outputs.tf"]))))
-        (self.area / "outbox/a1.assessment").write_text(json.dumps(dict(issue=432, previous="cand", text=DRAFT)))
+            dict(receipt=TURN, assessment="a1", reason=scope_amendment.draft_refusal(123, ["infra/outputs.tf"]))))
+        (self.area / "outbox/a1.assessment").write_text(json.dumps(dict(issue=123, previous="cand", text=DRAFT)))
         patcher = patch("kit.runtime.worker_receipts.action_area", return_value=self.area)
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -62,7 +62,7 @@ class WidenTests(unittest.TestCase):
         channel = SimpleNamespace(store=store, cfg={})
         reply = scope_amendment.amend_successor(channel, store.state, store.state["actions"][LEAD],
                                                 dict(add=["infra/outputs.tf"], reason="finding 1 needs the output"), clock=lambda: 9)
-        task = store.state["tasks"]["432"]
+        task = store.state["tasks"]["123"]
         self.assertEqual((reply["next"], reply["files"]), ("settle-successor-draft", ["infra/main.tf", "infra/outputs.tf"]))
         self.assertEqual((task["scopeDecision"], task["stage"], task["active"], task["candidatePlan"]),
                          (reply["decision"], "plan", TURN, "cand"))
@@ -75,15 +75,15 @@ class WidenTests(unittest.TestCase):
     def test_widening_is_bounded_and_needs_a_new_file_and_an_open_successor(self):
         state = journal()
         with self.assertRaisesRegex(Refused, "already in the recorded"):
-            scope_amendment.widen_successor(state, 432, ["infra/main.tf"], "why", "lead", 1)
+            scope_amendment.widen_successor(state, 123, ["infra/main.tf"], "why", "lead", 1)
         for name in ("a.tf", "b.tf"):
-            scope_amendment.widen_successor(state, 432, [name], "why", "lead", 1)
+            scope_amendment.widen_successor(state, 123, [name], "why", "lead", 1)
         with self.assertRaisesRegex(Refused, "already widened 2 times"):
-            scope_amendment.widen_successor(state, 432, ["c.tf"], "why", "lead", 1)
+            scope_amendment.widen_successor(state, 123, ["c.tf"], "why", "lead", 1)
         approved = journal(approvedPlan="p")
-        self.assertIsNone(scope_amendment.successor_task(approved, 432))
+        self.assertIsNone(scope_amendment.successor_task(approved, 123))
         with self.assertRaisesRegex(Refused, "no successor plan"):
-            scope_amendment.widen_successor(approved, 432, ["c.tf"], "why", "lead", 1)
+            scope_amendment.widen_successor(approved, 123, ["c.tf"], "why", "lead", 1)
 
     def test_the_lead_command_reaches_the_successor_path_only_without_a_refused_developer_handoff(self):
         state = journal()
@@ -101,7 +101,7 @@ class CarriedTests(unittest.TestCase):
 
     def state(self):
         state = journal()
-        gate = dict(issue=432, stage="development", status="settled", epoch=11)
+        gate = dict(issue=123, stage="development", status="settled", epoch=11)
         state["actions"].update(
             d1=dict(gate, id="d1", disposition="approved", outOfPlan=["tools/check.mjs", ".github/workflows/ci.yml"]),
             d2=dict(gate, id="d2", disposition="approved", outOfPlan=["infra/tests/a.tftest.hcl", "tools/check.mjs"]),
@@ -110,21 +110,21 @@ class CarriedTests(unittest.TestCase):
         return state
 
     def test_the_files_of_approved_turns_beyond_their_plan_are_carried_and_no_others(self):
-        self.assertEqual(scope_amendment.carried(self.state(), 432),
+        self.assertEqual(scope_amendment.carried(self.state(), 123),
                          [".github/workflows/ci.yml", "infra/tests/a.tftest.hcl", "tools/check.mjs"])
-        self.assertEqual(scope_amendment.carried(journal(), 432), [])
+        self.assertEqual(scope_amendment.carried(journal(), 123), [])
 
     def test_a_widened_successor_and_a_new_successor_decision_both_list_them(self):
         state = self.state()
-        identity = scope_amendment.widen_successor(state, 432, ["infra/outputs.tf"], "needs the output", "lead", 9)
-        self.assertEqual(state["tasks"]["432"]["scopeDecisions"][identity]["resources"]["files"],
+        identity = scope_amendment.widen_successor(state, 123, ["infra/outputs.tf"], "needs the output", "lead", 9)
+        self.assertEqual(state["tasks"]["123"]["scopeDecisions"][identity]["resources"]["files"],
                          [".github/workflows/ci.yml", "infra/main.tf", "infra/outputs.tf", "infra/tests/a.tftest.hcl", "tools/check.mjs"])
         state = self.state()
-        task = state["tasks"]["432"]
+        task = state["tasks"]["123"]
         task.update(approvedPlan="p1", active="dev", scopeAmendments=[])
-        handoff = dict(id="dev", issue=432, stage="development", plan="p1", scopeRefusal=dict(files=["infra/outputs.tf"]))
+        handoff = dict(id="dev", issue=123, stage="development", plan="p1", scopeRefusal=dict(files=["infra/outputs.tf"]))
         with patch("kit.runtime.plans.extract_scope", return_value=["infra/main.tf"]):
-            request = scope_amendment.successor_request(state, dict(project="o/r"), 432, handoff, dict(add=["infra/outputs.tf"], reason="why"),
+            request = scope_amendment.successor_request(state, dict(project="o/r"), 123, handoff, dict(add=["infra/outputs.tf"], reason="why"),
                                                         state["actions"][LEAD], lambda plan: "plan", clock=lambda: 9)
         self.assertEqual(request["resources"]["files"],
                          [".github/workflows/ci.yml", "infra/main.tf", "infra/outputs.tf", "infra/tests/a.tftest.hcl", "tools/check.mjs"])
@@ -132,10 +132,10 @@ class CarriedTests(unittest.TestCase):
 
 class ToldTests(Area):
     def test_the_refusal_and_the_reminder_name_the_command_with_the_differing_files(self):
-        wanted = 'process-director amend-plan-scope 432 --add infra/outputs.tf --reason "<why the criteria need them>"'
-        self.assertIn(wanted, scope_amendment.draft_refusal(432, ["infra/outputs.tf"]))
-        self.assertTrue(scope_amendment.draft_refusal(432, ["a"]).startswith(scope_amendment.DRAFT_MARK))
-        self.assertNotIn("amend-plan-scope", scope_amendment.draft_refusal(432, []))
+        wanted = 'process-director amend-plan-scope 123 --add infra/outputs.tf --reason "<why the criteria need them>"'
+        self.assertIn(wanted, scope_amendment.draft_refusal(123, ["infra/outputs.tf"]))
+        self.assertTrue(scope_amendment.draft_refusal(123, ["a"]).startswith(scope_amendment.DRAFT_MARK))
+        self.assertNotIn("amend-plan-scope", scope_amendment.draft_refusal(123, []))
         state = journal()
         step = issue_team.owed_step_of({}, state, state["actions"][TURN])
         self.assertIn("the draft adds infra/outputs.tf to the recorded scope decision", step)
@@ -144,7 +144,7 @@ class ToldTests(Area):
     def test_the_gap_is_read_from_the_refused_draft_and_is_empty_once_the_decision_admits_it(self):
         state = journal()
         self.assertEqual(scope_amendment.draft_gap({}, state, state["actions"][TURN]), ["infra/outputs.tf"])
-        scope_amendment.widen_successor(state, 432, ["infra/outputs.tf"], "why", "lead", 1)
+        scope_amendment.widen_successor(state, 123, ["infra/outputs.tf"], "why", "lead", 1)
         self.assertEqual(scope_amendment.draft_gap({}, state, state["actions"][TURN]), [])
         self.assertNotIn("amend-plan-scope", issue_team.owed_step_of({}, state, state["actions"][TURN]))
         (self.area / "grant/settle-refused.json").write_text(json.dumps(dict(receipt=TURN, assessment="a1", reason="other")))
@@ -170,7 +170,7 @@ class StopTests(Area):
         state = journal()
         self.told(state)
         done, said = self.sweep(state)
-        task = state["tasks"]["432"]
+        task = state["tasks"]["123"]
         own = task["ownerDecision"]
         self.assertTrue(done)
         self.assertEqual((task["stage"], own["governor"], own["resume"], own["scope"], task["active"]),
@@ -178,7 +178,7 @@ class StopTests(Area):
         self.assertEqual((state["actions"][LEAD]["disposition"], state["actions"][TURN]["disposition"]),
                          ("owner-decision", "interrupted"))
         self.assertIn("the Governor can grant the scope", said[0])
-        packet = stop_rulings.case(dict(project="o/r"), state, 432, task, own, words=lambda *a: None, load=lambda *a: None)
+        packet = stop_rulings.case(dict(project="o/r"), state, 123, task, own, words=lambda *a: None, load=lambda *a: None)
         self.assertEqual(packet["options"][0], stop_rulings.GRANT_SCOPE)
         self.assertIn("infra/outputs.tf", packet["evidence"])
 
@@ -188,18 +188,18 @@ class StopTests(Area):
         self.told(busy)
         for state, working in ((untold, False), (early, False), (busy, True)):
             self.assertEqual(self.sweep(state, working=working)[0], False)
-            self.assertEqual(state["tasks"]["432"]["stage"], "plan")
+            self.assertEqual(state["tasks"]["123"]["stage"], "plan")
 
     def test_a_ruling_that_grants_the_scope_widens_the_decision_and_resumes_the_task_at_plan(self):
         state = journal()
         self.told(state)
         self.sweep(state)
         store = Store(state)
-        own = state["tasks"]["432"]["ownerDecision"]
+        own = state["tasks"]["123"]["ownerDecision"]
         packet = dict(action=f"stop/task/{own['asked']}/0", options=[stop_rulings.GRANT_SCOPE, "resume-with-turns"])
         result = dict(route="implement", choice=stop_rulings.GRANT_SCOPE, criterion="It works.", closure="Criterion 1 needs the output.")
-        row = stop_rulings.apply_task(dict(project="o/r"), store, 11, 432, packet, result, 3_000)
-        task = store.state["tasks"]["432"]
+        row = stop_rulings.apply_task(dict(project="o/r"), store, 11, 123, packet, result, 3_000)
+        task = store.state["tasks"]["123"]
         self.assertEqual((row["choice"], task["stage"]), (stop_rulings.GRANT_SCOPE, "plan"))
         self.assertEqual(task["resources"]["files"], ["infra/main.tf", "infra/outputs.tf"])
         self.assertEqual(task["scopeAmendments"][-1]["governor"], packet["action"])

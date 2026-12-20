@@ -89,7 +89,7 @@ class BrokerTests(unittest.TestCase):
             self.broker.check_registration.assert_called_once_with(1,{},["AC1"])
             submit=dict(base,operation="submit-plan",previous=None,text=prior)
             with self.assertRaisesRegex(Refused,"recorded scope"):
-                self.handle(self.broker,submit)
+                self.handle(self.broker,dict(submit,text=prior+"- `second.py`\n- `third.py`\n"))
             submitted=self.handle(self.broker,dict(submit,text=prior+"- `second.py`\n"))
             state=self.store.state
             fifth=authorize_stage(state,1,"plan",1)
