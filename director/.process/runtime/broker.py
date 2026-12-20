@@ -265,7 +265,8 @@ def kept_gate(kept,name,gate,clock,*,fresh):
             try:
                 found=(clock()+GATE_KEPT,None,gate(*args))
             except Refused as error:
-                found=(clock()+GATE_KEPT,error,None)
+                # A hold the process lifts by reading again (evidence the tracker could not give) is never kept.
+                found=(clock()+(0 if getattr(error,"reread",False) else GATE_KEPT),error,None)
             kept[key]=found
         if found[1] is not None:
             raise found[1].with_traceback(None)

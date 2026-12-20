@@ -277,6 +277,7 @@ def owed_recheck(state,issue,task,stage):
 def authorize_stage(state,issue,stage,epoch):
     check_epoch(state,epoch)
     task=current(state,issue)
+    advance_held(state,issue,task)
     if task["stage"]!=stage or stage not in NEXT:
         raise Refused("stage is not eligible")
     if task["active"]:
@@ -325,15 +326,18 @@ def dispute_pending(task):
     return (task.get("disputeCase") or {}).get("state")=="pending" and not task.get("disputedReview")
 
 
-def reviewed_head(state,issue,stage,task):
-    """The reason a conformance or QA dispatch is refused because this delivered head and plan already have that
-    stage's verdict, or None. A head is judged once more when its developer disputed the finding, when a check it
-    could not show is named, when the owner reopened the turn, and when the process asks for the risk verdict
-    again."""
-    if stage not in ("conformance","qa") or not task.get("artifact") or (stage=="qa" and kept_recheck(state,issue,task,"qa")):
+def held_receipt(state,issue,stage,task):
+    """The review turn whose verdict this delivered head and plan already hold at `stage`, or None. This is the one
+    reading of "the head is already judged": the dispatch's admission refuses a stage that holds one, and the lead's
+    next step skips past an approving one and routes a rejecting one to its correction.
+
+    A head is judged once more when its developer disputed the finding, when a check it could not show is named, when
+    the owner reopened the turn (and whenever the stage's newest turn is the reopened one: the owner's decision
+    reopens the head over the verdicts before it), and when the process asks for the risk verdict again."""
+    if stage not in RECHECKED or not task.get("artifact") or (stage=="qa" and kept_recheck(state,issue,task,"qa")):
         return None
-    if dispute_pending(task):
-        return "this finding was disputed and awaits the Governor's ruling"
+    if stage=="completion" and (kept_recheck(state,issue,task,"completion") or task.get("metadataCorrection")):
+        return None
     artifact=state["actions"][task["artifact"]]
     head=artifact["head"]
     if stage=="conformance" and risk_recheck_owed(task,head,kept_recheck(state,issue,task,"conformance")):
@@ -342,10 +346,14 @@ def reviewed_head(state,issue,stage,task):
     proof=artifact.get("assessment") if artifact.get("proofAssignment") else None
     unshown=[dict(row) for row in task.get("unverifiedChecks",[]) if row.get("head")==head]
     disputed=task.get("disputedReview") or {}
-    for prior,reviewed in review_receipts(state,issue,stage):
+    receipts=review_receipts(state,issue,stage)
+    if receipts and receipts[-1][0] in task.get("ownerReopened",()) and receipts[-1][1].get("inputHead")==head:
+        return None
+    held=None
+    for prior,reviewed in receipts:
         if disputed.get("stage")==stage and disputed.get("head")==head:
             # The developer disputed the last finding without a change: this head is judged once more.
-            break
+            return None
         if prior in task.get("ownerReopened",()):
             # A turn the owner resumed never closes its head to review.
             continue
@@ -353,8 +361,86 @@ def reviewed_head(state,issue,stage,task):
             # A check the developer could not show sends the same head to review once more, with the check named.
             if ((not proof or reviewed.get("proofEvidence")==proof)
                     and reviewed.get("unverifiedChecks",[])==unshown):
-                return "this head and plan already have a review receipt"
-    return None
+                held=reviewed
+    return held
+
+
+def reviewed_head(state,issue,stage,task):
+    """The reason a conformance or QA dispatch is refused because this delivered head and plan already have that
+    stage's verdict, or None (see held_receipt for when a head is judged once more)."""
+    if stage not in ("conformance","qa") or not task.get("artifact") or (stage=="qa" and kept_recheck(state,issue,task,"qa")):
+        return None
+    if dispute_pending(task):
+        return "this finding was disputed and awaits the Governor's ruling"
+    return "this head and plan already have a review receipt" if held_receipt(state,issue,stage,task) else None
+
+
+def void_recheck(state,task,stage):
+    """Whether the recheck recorded for this stage asks for nothing: it came from a development turn that handed back
+    the head it was given, with no gate evidence the developer could change, so no reviewer has a new head to judge."""
+    recorded=task.get("rechecks",{}).get(stage)
+    turn=state["actions"].get(recorded) or {}
+    return bool(recorded and turn.get("stage")=="development" and turn.get("disposition")=="approved"
+                and turn.get("head") and turn.get("head")==turn.get("inputHead") and not task.get("metadataCorrection"))
+
+
+def advance_held(state,issue,task):
+    """Move `task` along its pipeline past every review stage whose approving verdict this delivered head and plan
+    already hold, and return the stages it passed. It stops at the first stage whose receipt is missing, at a stage
+    whose newest receipt rejects the head (that routes to its correction or its dispute as ever), and at a stage with
+    a recheck that asks for something. Only `task` is changed: a caller that reads passes a copy.
+
+    The lead's next step, the dispatch's admission and the settlement of a development turn all call this, so the
+    stage the process names is the stage its admission accepts."""
+    passed=[]
+    while (task.get("stage") in RECHECKED and not task.get("active") and task.get("artifact")
+           and not dispute_pending(task) and not task.get("disputedReview")):
+        stage=task["stage"]
+        void=void_recheck(state,task,stage)
+        held=held_receipt(state,issue,stage,dict(task,rechecks={key:value for key,value in task.get("rechecks",{}).items()
+                                                               if key!=stage}) if void else task)
+        if not held or held.get("disposition")!="approved":
+            break
+        if void:
+            task["rechecks"].pop(stage)
+        passed.append(stage)
+        task["stage"]=NEXT[stage]
+    return passed
+
+
+def carry_held_verdicts(store,machine):
+    """Move every Task of this machine that stands before verdicts its delivered head already holds to the stage
+    after them, in the journal, and return {issue: stages passed}. A Task that reached such a stage before the
+    settlement of its development turn did (state recorded earlier, a hold released since) is carried by this."""
+    from .journal import Conflict
+    for _ in range(8):
+        tip,state=store.read()
+        if not state or (state.get("owner") or {}).get("machine")!=machine:
+            return {}
+        moved={}
+        for key,task in state.get("tasks",{}).items():
+            if task.get("stage") in RECHECKED and not task.get("active"):
+                passed=advance_held(state,int(key),task)
+                if passed:
+                    moved[key]=passed
+        if not moved:
+            return {}
+        try:
+            store.append(tip,state)
+            return moved
+        except Conflict:
+            continue
+    return {}
+
+
+def held_stage(state,issue,task):
+    """The stage a read of this Task names: its own, or the first one past the verdicts its head already holds."""
+    import copy
+    if task.get("stage") not in RECHECKED or task.get("active"):
+        return task.get("stage")
+    moved=copy.deepcopy(task)
+    advance_held(state,issue,moved)
+    return moved["stage"]
 
 
 def stage_refusal(state,issue,stage):
@@ -365,12 +451,17 @@ def stage_refusal(state,issue,stage):
     director_channel.dispatch_refusal, which starts here and adds every gate the broker's admission applies."""
     import copy
     task=state.get("tasks",{}).get(str(issue))
-    if not task or task.get("active") or (stage=="refinement" and task.get("stage")!="plan"):
+    if not task or task.get("active"):
+        return None
+    # The stage the Task stands at is the first one with no verdict on its head: the stage admission would authorize.
+    task=copy.deepcopy(task)
+    advance_held(state,issue,task)
+    if stage=="refinement" and task.get("stage")!="plan":
         return None
     if stage!="refinement" and (stage not in NEXT or task.get("stage")!=stage):
         return None
     scratch=dict(state,actions=dict(state["actions"]),stages={key:list(rows) for key,rows in state["stages"].items()},
-                 tasks=dict(state["tasks"],**{str(issue):copy.deepcopy(task)}))
+                 tasks=dict(state["tasks"],**{str(issue):copy.deepcopy(state["tasks"][str(issue)])}))
     try:
         authorize_draft(scratch,issue,state["epoch"]) if stage=="refinement" else authorize_stage(scratch,issue,stage,state["epoch"])
     except Refused as error:
@@ -511,6 +602,10 @@ def finish_stage(state,issue,action_id,epoch,outcome):
             if review:
                 # The same head came back a second time: no stage that already has its receipt is registered again.
                 stop_unchanged(state,issue,task,review)
+            else:
+                # The head came back as it was: every stage that already approved it is passed, so the Task stands at the
+                # first stage with no verdict on this head.
+                advance_held(state,issue,task)
         asked=task.get("riskRecheck") or {}
         if (action["stage"]=="conformance" and asked.get("head") and action.get("riskRecheck")==asked.get("digest")
                 and action.get("inputHead")==asked["head"]==(task.get("publication") or {}).get("head")):
