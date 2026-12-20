@@ -267,7 +267,12 @@ class World:
             if channel.boot_future is not None:
                 channel.boot_future.result()
                 channel.collect_bootstrap()
-        return (("lead service", leads), ("delivery watch", delivery_watch), ("selection", selection),
+        def seats_pass():
+            # The seats pass (issue_team.service runs it every fifteen seconds): workless seats are taken, the queue is seated.
+            from kit.runtime import seats
+            channel.__dict__.pop("seatsAt", None)
+            seats.fill(channel, int(self.now))
+        return (("lead service", leads), ("seats", seats_pass), ("delivery watch", delivery_watch), ("selection", selection),
                 ("owner stops", owner_stops), ("idle workers", workers), ("Governor rulings", rulings))
 
     def step(self, seconds=60):
@@ -486,43 +491,32 @@ def fresh_path(minutes=90):
 
 
 def seat_state(channel, state, issue, now):
-    """Where one issue stands: (held, why). `held` is whether a seat is held; `why` names who has the next move or
-    None when nobody does."""
-    from kit.runtime import dispatch_wait, issue_team, seat_yield
+    """Where one issue stands: (held, why). `held` is whether it holds a seat by seats.holders, the one definition; `why`
+    names who has the next move or None when nobody does."""
+    from kit.runtime import dispatch_wait, seats
     from kit.runtime.director import slot_queue
     from kit.runtime.owner_park import parked as entry_parked
     from kit.runtime.owner_stop import parked as task_parked
     record = dispatch_wait.record_of(state, issue)
     task = state.get("tasks", {}).get(str(issue))
-    lead = dispatch_wait.seated_lead(state, issue)
     own = record.get("ownerDecision") or {}
-    out = [row for row in state["actions"].values() if row.get("issue") == issue and row.get("stage") != "issue-team"
-           and row.get("status") in ("reserved", "launched", "acknowledged") and row.get("epoch") == state.get("epoch")]
-    if not lead:
-        if (task_parked(task) if task else entry_parked(record)) or (task or {}).get("stage") == "owner-decision":
-            return False, ("owner Question open" if own.get("waitsOn") or own.get("ask") else
-                           "Governor case open" if own.get("governor") else "parked for the process")
-        if dispatch_wait.standing(state, issue):
-            return False, "named hold: " + dispatch_wait.place_note(record)[:120]
-        if issue in slot_queue(state, now) or seat_yield.resting(state, issue, now):
-            return False, "seat released and queued: " + (seat_yield.place_note(record) or "waits for a slot")[:120]
-        if (task or {}).get("stage") in ("complete", "done"):
-            return False, "moved: " + task["stage"]
-        return False, None
-    if out:
-        return True, "turn out: " + ", ".join("%s %s" % (row["stage"], row["status"]) for row in out)
-    try:
-        step = issue_team.owed_step(channel, state, lead)
-    except (KeyError, TypeError, ValueError):
-        step = None
-    if step:
-        return True, "lead owes: " + " ".join(step.split())[:100]
-    wait = seat_yield.process_wait(channel, state, lead)
-    if wait:
-        return True, "process wait (%d min): %s" % (wait["bound"] // 60, " ".join(str(wait["step"]).split())[:100])
+    _, live = channel.broker.capacity()
+    held = seats.holders(state, live, now)
+    if issue in held:
+        return True, held[issue]
+    if (task_parked(task) if task else entry_parked(record)) or (task or {}).get("stage") == "owner-decision":
+        return False, ("owner Question open" if own.get("waitsOn") or own.get("ask") else
+                       "Governor case open" if own.get("governor") else "parked for the process")
     if dispatch_wait.standing(state, issue):
-        return True, "named hold under a seated lead"
-    return True, None
+        return False, "named hold: " + dispatch_wait.place_note(record)[:120]
+    if issue in slot_queue(state, now):
+        return False, "seat released and queued: " + (seats.waiting(state, issue, now) or ("", "waits for a slot"))[1][:120]
+    if (task or {}).get("stage") in ("complete", "done"):
+        return False, "moved: " + task["stage"]
+    waits = seats.waiting(state, issue, now)
+    if waits:
+        return False, ("the process carries it: " if waits[0] == "process" else "named hold: ") + waits[1][:120]
+    return False, None
 
 
 def rehearse(world, issue, *, minutes=90, bound=45):
@@ -632,6 +626,7 @@ def two_iterations(root, *, ready):
     world.ready, world.seats = ready, 1
     world.board = dict(starts={"MVP1": "2026-12-01", "S2": "2026-12-15"}, titles={"MVP1": "MVP1", "S2": "S2"})
     world.placed = dict(iteration="MVP1")
+    world.store.state["boardOrder"] = dict(working="2026-12-01", at=world.now - 60)  # the last selection read the board
     world.store.state["migrationInventory"] = {"451": dict(
         pr=461, head="4" * 40, next="resume-existing-pr", evidence="e" * 64, criteriaDigest="c" * 64, observedAt=world.now - 60,
         row=dict(issue=451, status="Not Ready", iteration="S2"), slotWait=world.now - 3600, slotResumed=True,

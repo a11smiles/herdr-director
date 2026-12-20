@@ -47,7 +47,7 @@ class AdmittedWorkerLaunchTests(unittest.TestCase):
                      directorLaunch=dict(owner, id="a" * 64, state="launched"))
         for issue in (41, 42, 43):
             begin_task(state, issue, ["Deliver the written result."])
-            state["tasks"][str(issue)].update(stage="development", scope_evidence="accepted")
+            state["tasks"][str(issue)].update(stage="development", scope_evidence="accepted", slotEpoch=1)  # registered for a seat, as the process does
             previous = f"plan-{issue}"
             state["actions"][previous] = dict(id=previous, issue=issue, stage="plan", epoch=1,
                                               status="settled", disposition="approved")

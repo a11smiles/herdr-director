@@ -212,9 +212,11 @@ class OwnershipTests(unittest.TestCase):
         state["migrationInventory"]={"15":dict(pr=6,completionCheck=dict(next="merge"))}
         state["tasks"]["14"]=dict(stage="development",scope_evidence="x")
         got=occupied_issues(state,Terminals({"t5","t6"}))
-        # the settled turn "e" on existing PR #6 seats nobody; its open lead does
-        self.assertEqual(got,{1,8,12,13,14})
+        # the settled turn "e" on existing PR #6 seats nobody; its open lead does. Nor does the settled turn "s" of #13,
+        # whose terminal is still open: a seat is work in hand (seats.holders), and a settled turn is none.
+        self.assertEqual(got,{1,8,12,14})
         state["actions"]["l"]=dict(status="acknowledged",epoch=2,issue=15,stage="issue-team",id="l")
+        state["issueTeams"]={"15":"l"}  # a lead is recorded for its issue; a launching lead is work in hand (seats.holders)
         self.assertIn(15,occupied_issues(state,Terminals({"t5","t6"})))
         with self.subTest("a repaired issue retains its slot until its publication is settled"):
             repair=dict(id="repair",epoch=1,issue=413,repairPr=440,status="settled",
@@ -231,7 +233,7 @@ class OwnershipTests(unittest.TestCase):
                    "actions":{"lead":{"issue":7,"stage":"issue-team","status":"acknowledged","epoch":1,"terminal":"t4"}}}
             self.assertEqual(occupied_issues(state,{"t4"}),set())
             state["tasks"]["7"]["stage"]="complete"
-            self.assertEqual(occupied_issues(state,{"t4"}),{7})
+            self.assertEqual(occupied_issues(state,{"t4"}),set())  # a done Task holds no seat, though its lead is not yet stood down
             state["issueTeams"]={"7":"lead"}
             # Backlog filing holds no team slot, whatever became of the lead that reported the finding.
             state["actions"]["lead"].update(status="settled",disposition="owner-decision")

@@ -132,7 +132,7 @@ def task_place(state,issue,*,cap=None,seated=None):
     from .seat_yield import place_note,resting
     from .dispatch_wait import place_note as held_note,unseated
     key=str(issue)
-    from .seats import holders
+    from .seats import holders,waiting as seats_waiting
     seated=set(holders(state,None)) if seated is None else seated
     task=state.get("tasks",{}).get(key)
     entry=state.get("migrationInventory",{}).get(key)
@@ -154,6 +154,10 @@ def task_place(state,issue,*,cap=None,seated=None):
         if issue in seated:
             # A seat is work in hand (seats.holders): whatever else is recorded of the Task, it is seated while it holds one.
             return "seated","its team is at "+str(stage),None
+        cannot=seats_waiting(state,issue,time.time())
+        if cannot and cannot[0] in ("refused","files","held"):
+            # its next step is refused now (seats.waiting): it keeps its stage, holds no seat and waits for its state to change
+            return "held",cannot[1],None
         if released and issue in waiting:
             return "queued","released and waits for a free team slot"+place_note(task),waiting.index(issue)+1
         if unseated(state,issue):

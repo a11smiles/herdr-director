@@ -262,7 +262,7 @@ class BrokerTests(unittest.TestCase):
             self.broker.apply(start, "sig")
         self.destination.assert_not_called()
 
-    def test_live_settled_worker_consumes_capacity_until_its_terminal_exits(self):
+    def test_a_settled_worker_with_a_live_terminal_holds_no_seat(self):
         observed = set()
         self.broker.capacity = lambda: (1, observed)
         begin_task(self.store.state, 2, ["AC2"])
@@ -274,13 +274,9 @@ class BrokerTests(unittest.TestCase):
         acknowledged = dict(self.r, operation="ack", target="t1", cause=first["id"])
         self.broker.admit(acknowledged)
         self.broker.admit(dict(acknowledged, operation="settle", target="approved"))
-        before = self.store.tip
-        with self.assertRaisesRegex(Refused, "project issue cap"):
-            self.broker.admit(request)
-        self.assertEqual(self.store.tip, before)
-        self.destination.assert_called_once()
-        observed.clear()
+        # a seat is work in hand (seats.holders): the settled turn is none, though its terminal is still open
         self.assertEqual(self.broker.admit(request)["ordinal"], 1)
+        self.destination.assert_called()
 
     def test_existing_project_worker_occupies_the_last_project_slot(self):
         self.broker.capacity = lambda: (1, {"t9"})

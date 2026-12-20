@@ -30,11 +30,13 @@ class StandDownTests(unittest.TestCase):
         state = finished()
         self.assertTrue(review_wait.waits_for_review(state, "160", state["tasks"]["160"]))
         channel = SimpleNamespace(broker=SimpleNamespace(capacity=lambda: (1, {"t1"})))
-        self.assertFalse(bootstrap.seat_is_free(channel, state))
+        # a finished Task holds no seat (seats.holders), even before its lead is stood down
+        self.assertTrue(bootstrap.seat_is_free(channel, state))
         review_wait.stand_down(state, "160")
         self.assertTrue(bootstrap.seat_is_free(channel, state))
         busy = finished()
         busy["actions"]["qa"] = dict(id="qa", issue=160, stage="qa", status="acknowledged", epoch=3)
+        self.assertFalse(bootstrap.seat_is_free(channel, busy))
         self.assertFalse(review_wait.waits_for_review(busy, "160", busy["tasks"]["160"]))
         busy["actions"]["qa"]["stage"] = "delivery-review"
         self.assertTrue(review_wait.waits_for_review(busy, "160", busy["tasks"]["160"]))
@@ -119,7 +121,7 @@ class PassTests(unittest.TestCase):
         state["actions"]["qa"] = dict(id="qa", issue=160, stage="qa", status="acknowledged", epoch=3, terminal="t2")
         state["tasks"]["589"] = dict(stage="plan", slotEpoch=3)
         self.assertEqual(director.seat_holders(state, {"t1", "t2"}),
-                         ["#160 at qa with qa out, its lead open in t1", "#589 at plan, registered and waiting for its lead"])
+                         ["#160 qa (qa out)", "#589 plan (lead launching)"])
 
 
 if __name__ == "__main__":
