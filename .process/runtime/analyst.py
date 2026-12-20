@@ -6,7 +6,7 @@ import subprocess
 
 from .authority import canonical
 from .admission import LaunchHeld
-from .broker import CapacityFull,require_capacity
+from .broker import CapacityFull
 from .dispatch import BudgetExhausted,Refused,reserve,unstarted
 from .effects import deliver,send_reserved
 from .journal import Conflict
@@ -359,8 +359,8 @@ def assess(cfg,store,binding,number,enabled,capacity,*,observe=requirement_conte
            and not unstarted(state["actions"][key])]
     if last and len(tried)>=5:
         return spent(last)
-    # A review asked for a Task that a held Task waits on takes the slot kept for that Task.
-    require_capacity(state,capacity,number,behalf=behalf)
+    # A Requirement's review is the analyst's work beside the teams (director.BESIDE_TEAMS): it takes no team seat, and
+    # so it never takes the slot kept for the Task a held Task waits on.
     with checkout(binding) as source:
         head=git(source["root"],"rev-parse","HEAD")
         packet=dict(context=context,head=head)
@@ -375,7 +375,6 @@ def assess(cfg,store,binding,number,enabled,capacity,*,observe=requirement_conte
             current=live["stages"].get(f"{number}/{stage}",[])
             if current!=history and (not current or live["actions"][current[-1]]["cause"]!=cause):
                 raise Refused("Requirement assessment changed before dispatch")
-            require_capacity(live,capacity,number,behalf=behalf)
             row=reserve(live,*args,verified_delivery_head=True)
             row.update(evidence=evidence,contextDigest=context["digest"],inputHead=head)
             return row

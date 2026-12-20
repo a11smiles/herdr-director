@@ -163,6 +163,9 @@ def gates_measured(state, issue):
     from .gate_findings import OWNED
     task = state.get("tasks", {}).get(str(issue)) or {}
     check, published = task.get("completionCheck") or {}, task.get("publication") or {}
+    if task.get("stage") == "publish-task-pr" and not task.get("active"):
+        # The process publishes the pull request itself; a refusal it cannot lift goes to the Governor (task_publication).
+        return "the process publishes this Task's pull request, which needs no team"
     if (task.get("stage") != "verify-task-completion" or task.get("active") or not published.get("pr")
             or check.get("head") != published.get("head") or check.get("next") not in OWNED):
         return None

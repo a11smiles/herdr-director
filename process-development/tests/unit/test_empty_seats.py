@@ -26,8 +26,8 @@ def project():
                          "l789": dict(id="l789", issue=789, stage="issue-team", epoch=3, status="acknowledged", terminal="t3")})
 
 
-def seats(state):
-    return director.occupied_issues(state, {"t2", "t3"})
+def seats(state, terminals=("t2", "t3")):
+    return director.occupied_issues(state, set(terminals))
 
 
 def names(state, cap=3):
@@ -55,6 +55,14 @@ class EmptySeatTests(unittest.TestCase):
         self.assertEqual(seats(state), {456, 789})
         state["tasks"]["123"]["completionCheck"]["next"] = "review-task-security"
         self.assertEqual(seats(state), {123, 456, 789})
+
+    def test_a_task_at_the_process_s_publication_and_a_requirement_review_hold_no_seat(self):
+        state = project()
+        state["tasks"]["123"].update(stage="publish-task-pr", completionCheck=None)
+        self.assertEqual(seats(state), {456, 789})
+        # #131 is a Requirement, no Task: its review turn is out in a terminal beside the teams.
+        state["actions"]["r131"] = dict(id="r131", issue=131, stage="requirement-review", epoch=3, status="acknowledged", terminal="t4")
+        self.assertEqual(seats(state, ("t2", "t3", "t4")), {456, 789})
 
     def test_a_task_that_needs_a_lead_none_is_launched_for_gives_the_seat_back_and_queues(self):
         state, seen = project(), {}
