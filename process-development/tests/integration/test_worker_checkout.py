@@ -391,7 +391,7 @@ print(json.dumps(dict(data=dict(repository=dict(nameWithOwner="example/worker",i
                 context=dict(source=dict(number=2),features=[dict(number=10,title="Test")],labels=["debt"],milestones=["Later"])
                 with patch.dict(os.environ,env),patch("kit.runtime.pull_review.review_checkout",return_value=nullcontext(binding)):
                     filing=assign_filing(json.loads(config.read_text()),store,binding,identity,lambda:True,None,
-                                         context=lambda *_:context)
+                                         context=lambda *_, **__:context)
                 check_screen(filing,"VERIFIED-BACKLOG")
                 wait_collected(filing,"settle")
                 self.assertEqual(store.read()[1]["incidentalFindings"][identity]["status"],"ready-to-file")
