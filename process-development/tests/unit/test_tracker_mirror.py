@@ -114,6 +114,26 @@ class TrackerMirrorTests(unittest.TestCase):
         self.assertEqual(tracker_mirror.sweep(channel, binding=dict(slug="o/r"), run=lambda *a: True, clock=lambda: 1100), [31])
 
 
+class DeliveredSourceTests(unittest.TestCase):
+    def test_the_file_is_read_from_the_verified_source_of_an_unpublished_head_never_the_remote(self):
+        import subprocess, tempfile
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        repo = folder.name + "/verified.git"
+        subprocess.run(["git", "init", "-q", repo], check=True)
+        subprocess.run(["git", "-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "x"], check=True)
+        work = folder.name + "/w"
+        subprocess.run(["git", "clone", "-q", repo, work], check=True)
+        (__import__("pathlib").Path(work) / "f.md").write_text(SOURCE)
+        subprocess.run(["git", "-C", work, "add", "f.md"], check=True)
+        subprocess.run(["git", "-C", work, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "y"], check=True)
+        revision = subprocess.run(["git", "-C", work, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+        subprocess.run(["git", "-C", work, "push", "-q", "origin", "HEAD:refs/heads/side"], check=True)
+        with patch("kit.runtime.worker_receipts.source_for", return_value=dict(repository=repo, revision=revision)):
+            text = tracker_mirror.show(dict(root="/nonexistent"), "d" * 40, "f.md", cfg={}, state={}, issue=31)
+        self.assertEqual(text, SOURCE.strip())
+
+
 class UnperformableStepTests(unittest.TestCase):
     def test_the_names_no_role_performs_are_found(self):
         self.assertEqual(convergence.unperformable("The architect routes OP-TRACKER, then OP-TRACKER and OP-SYNC-2."),
