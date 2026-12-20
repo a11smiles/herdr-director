@@ -153,13 +153,18 @@ def gate_question_stale(state,rec,details):
     return details["action"]!="delivery-gate/"+str(gate.get("digest")) or bool(gate.get("held"))
 
 
+def finished_by_owner(state,rec):
+    """Whether the owner closed this Alert's Task, which ends every question about it."""
+    return (state.get("landedTasks",{}).get(str(rec.get("issue"))) or {}).get("status")=="closed-by-owner"
+
+
 def question_is_stale(state,rec,details):
     from .owner_stop import stale
     from .owner_park import stale as park_stale
     from .referral import stale as scope_stale
     from .operational import stale as verify_stale
     from .choice_ruling import stale as choice_stale
-    return (details["action"].startswith(SELF_RECOVERED) or review_question_stale(state,rec,details)
+    return (details["action"].startswith(SELF_RECOVERED) or finished_by_owner(state,rec) or review_question_stale(state,rec,details)
             or stale(state,rec,details) or park_stale(state,rec,details) or gate_question_stale(state,rec,details)
             or scope_stale(state,rec,details) or verify_stale(state,rec,details)
             or choice_stale(state,rec,details))

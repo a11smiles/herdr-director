@@ -22,7 +22,7 @@ def swept(state, now, error, said):
     with patch.object(dispatch_wait, "idle", return_value=True), \
             patch("kit.runtime.director_channel.bound_stage", return_value="plan"), \
             patch("kit.runtime.director_channel.dispatch_error", return_value=error):
-        return dispatch_wait.sweep(channel(state), clock=lambda: now, out=said.append, close=lambda *a: None, closed=lambda *a: False)
+        return dispatch_wait.sweep(channel(state), clock=lambda: now, out=said.append, close=lambda *a: None)
 
 
 class HeldDispatchTests(unittest.TestCase):
@@ -94,7 +94,7 @@ class HeldDispatchTests(unittest.TestCase):
         live = channel(state)
         live.broker.check_iteration = check
         said = []
-        sweep = lambda now: dispatch_wait.sweep(live, clock=lambda: now, out=said.append, close=lambda *a: None, closed=lambda *a: False)
+        sweep = lambda now: dispatch_wait.sweep(live, clock=lambda: now, out=said.append, close=lambda *a: None)
         for reason in ("launch held by cpu", MOVED):
             self.assertTrue(dispatch_wait.note(state, 432, "gate", reason, 100))
         live.store.state = state
@@ -177,22 +177,6 @@ class RecordedStopHoldTests(unittest.TestCase):
         self.assertEqual(state["actions"]["lead"]["disposition"], "interrupted")
         self.assertIn("recorded stop that no step answers", said[-1])
         self.assertEqual(swept(state, 1000, stop, said), [])
-
-    def test_a_held_task_whose_issue_its_owner_closed_is_finished_with_one_line(self):
-        state, said, closed = idle_team(), [], []
-        self.assertEqual(swept(state, 100, LaunchHeld(MOVED), said), [(432, "note")])
-        task = state["tasks"]["432"]
-        task["launchAdmission"] = dict(writeFiles=["a.py"])
-        live = channel(state)
-        self.assertEqual(dispatch_wait.sweep(live, clock=lambda: 200, out=said.append, close=lambda *a: closed.append(a), closed=lambda *a: True),
-                         [(432, "finished")])
-        self.assertEqual((task["stage"], state["landedTasks"]["432"]["status"], task["launchAdmission"]["writeFiles"]),
-                         ("done", "closed-by-owner", []))
-        self.assertNotIn("dispatchWait", task)
-        self.assertEqual((state["actions"]["lead"]["status"], len(closed)), ("settled", 1))
-        self.assertEqual(sum("finished by its owner" in text for text in said), 1)
-        self.assertEqual(places.places(dict(project={}), state, [], now=300), [])
-        self.assertEqual(dispatch_wait.sweep(live, clock=lambda: 300, out=said.append, close=lambda *a: None, closed=lambda *a: True), [])
 
 
 class SeatAskedAgain(unittest.TestCase):
