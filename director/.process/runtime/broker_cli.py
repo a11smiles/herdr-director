@@ -226,6 +226,12 @@ def destination(config,store,stage):
         from .issue_text import NOTE as ISSUE_NOTE,STAGES as ISSUE_STAGES
         if stage in ISSUE_STAGES:
             brief += ISSUE_NOTE
+        from .network_facts import NOTE as NETWORK_NOTE,REVIEW_NOTE as NETWORK_REVIEW,STAGES as NETWORK_STAGES
+        if stage in NETWORK_STAGES:
+            brief += NETWORK_NOTE+(NETWORK_REVIEW if stage!="development" else "")
+            refused=((task.get("networkFacts") or {}).get(stage) or {}).get("refused")
+            if refused:
+                brief += " Your earlier network request was refused: "+"; ".join(str(why)[:120] for why in refused)+"."
         if stage=="plan":
             brief+=("\nUse review-input.json to locate the written criterion, proposed work and shared checks in plan.md. "
                     "Review every criterion in one pass. Report all blockers together as "
@@ -415,6 +421,15 @@ def destination(config,store,stage):
                 from .issue_text import attach as attach_issues
                 attach_issues(target.parent/"grant",config["project"],
                               action["issue"],task["criteria"],plan.decode("utf-8","replace") if plan else "")
+            if stage in NETWORK_STAGES:
+                try:
+                    from .network_facts import attach as attach_network
+                    asked=(task.get("networkFacts") or {}).get(stage) or {}
+                    attach_network(target.parent/"grant",plan.decode("utf-8","replace") if plan else "",target,
+                                   earlier=asked.get("rows") or (),refused=asked.get("refused") or (),cache=config.get("cache"))
+                except Exception as error:
+                    # Never blocks the dispatch: the worker is told there are no facts.
+                    print("Network facts not attached",action["id"],fault(error),file=sys.stderr,flush=True)
             if action.get("interruptedWork"):
                 try:
                     deliver_interrupted_work(config,target.parent/"grant",action,source["revision"])
