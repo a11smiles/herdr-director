@@ -396,6 +396,15 @@ def advance_held(state,issue,task):
     The lead's next step, the dispatch's admission and the settlement of a development turn all call this, so the
     stage the process names is the stage its admission accepts."""
     passed=[]
+    history=state["stages"].get(f"{issue}/development",[])
+    last=state["actions"].get(history[-1]) if history else None
+    if (task.get("stage")=="development" and not task.get("active") and not task.get("correction")
+            and not task.get("gateCorrection") and last and last["id"]==task.get("artifact")
+            and last.get("status")=="settled" and last.get("disposition")=="approved" and last.get("head")):
+        # Development already delivered this head and nothing is owed to it: its turn is done and the Task stands at the
+        # review after it, whatever put the Task back at development (a resumed stop).
+        passed.append("development")
+        task["stage"]=NEXT["development"]
     while (task.get("stage") in RECHECKED and not task.get("active") and task.get("artifact")
            and not dispute_pending(task) and not task.get("disputedReview")):
         stage=task["stage"]
@@ -422,7 +431,7 @@ def carry_held_verdicts(store,machine):
             return {}
         moved={}
         for key,task in state.get("tasks",{}).items():
-            if task.get("stage") in RECHECKED and not task.get("active"):
+            if task.get("stage") in (*RECHECKED,"development") and not task.get("active"):
                 passed=advance_held(state,int(key),task)
                 if passed:
                     moved[key]=passed
@@ -439,7 +448,7 @@ def carry_held_verdicts(store,machine):
 def held_stage(state,issue,task):
     """The stage a read of this Task names: its own, or the first one past the verdicts its head already holds."""
     import copy
-    if task.get("stage") not in RECHECKED or task.get("active"):
+    if task.get("stage") not in (*RECHECKED,"development") or task.get("active"):
         return task.get("stage")
     moved=copy.deepcopy(task)
     advance_held(state,issue,moved)

@@ -145,3 +145,40 @@ class ReadinessReadTests(unittest.TestCase):
             with self.assertRaises(LaunchHeld):
                 ask(456)
         self.assertEqual(len(answers), 2)
+
+
+class StoppedHeldTests(unittest.TestCase):
+    def stopped(self, held, at, answered=True):
+        """Task #123 as the process left it: stopped as a defect because it named dispatching `at` and refused it."""
+        channel, state = synthetic(at, held, False, answered)
+        task = state["tasks"]["123"]
+        said = "the process named dispatching %s as the lead's step and refused that dispatch (this head and plan already have a review receipt)" % at
+        task.update(stage="owner-decision", ownerDecision=dict(
+            ask=False, asked="a" * 64, at=1, defect=True, governor="stop", noticed=True, receipt="r" * 64, resume=at, stage=at,
+            stopped=said + "; no step is left to the team, which is a defect in the process", reason=said,
+            examined=dict(kit="old", mark="old")))
+        return state, task
+
+    def test_a_stop_for_a_review_its_head_already_holds_is_lifted_and_the_task_moves_to_the_first_stage_without_a_verdict(self):
+        from kit.runtime.stop_rulings import held_forward, reexamine
+        state, task = self.stopped(dict(conformance="approved", qa="approved", completion="approved"), "conformance")
+        self.assertTrue(held_forward(state, 123, "conformance"))
+        trail = [reexamine(state, 123, task, 5)]
+        self.assertEqual((task["stage"], "ownerDecision" in task, task["rechecks"]), ("publish-task-pr", False, {}))
+        state, task = self.stopped(dict(conformance="approved", qa="none", completion="none"), "conformance")
+        trail.append(reexamine(state, 123, task, 5))
+        self.assertEqual(task["stage"], "qa")
+        self.assertEqual(sum("no Governor turn is spent" in line for line in trail), 2)
+        # a head whose verdict rejects it is not passed: the stop goes to the Governor as it did
+        state, task = self.stopped(dict(conformance="rejected", qa="none", completion="none"), "conformance")
+        self.assertFalse(held_forward(state, 123, "conformance"))
+
+    def test_a_task_back_at_development_after_its_turn_delivered_the_head_is_carried_to_the_review_after_it(self):
+        channel, state = synthetic("development", dict(conformance="approved", qa="approved", completion="approved"), False, True)
+        task = state["tasks"]["123"]
+        self.assertEqual(held_stage(state, 123, task), "publish-task-pr")
+        task["correction"] = "c" * 64
+        self.assertEqual(held_stage(state, 123, task), "development")
+        task["correction"] = None
+        state["stages"]["123/completion"].clear()
+        self.assertEqual(held_stage(state, 123, task), "completion")
