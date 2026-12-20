@@ -43,6 +43,14 @@ class DisputeTests(unittest.TestCase):
         self.assertEqual(task["disputedReview"], dict(receipt="rv", development="dev", head=HEAD, stage="conformance"))
         self.assertEqual((task["reviewPermit"], task["forwardPermit"]), (dict(receipt="rv", candidate=HEAD), "rv"))
         self.assertIsNone(correction_for_head(state, 7, task))
+        # a correction that came back on the same head is answered: the review that asked for it judges the head again
+        task.pop("disputedReview")
+        task["stage"] = "conformance"
+        self.assertEqual(correction_for_head(state, 7, task), "rv")
+        task["correctionReceipts"] = {"rv": "dev"}
+        self.assertIsNone(correction_for_head(state, 7, task))
+        task.pop("correctionReceipts")
+        task["disputedReview"] = dict(receipt="rv", development="dev", head=HEAD, stage="conformance")
         # one finding gets one such review
         task.pop("disputedReview")
         self.assertFalse(open_dispute(state, 7, state["actions"]["dev"]))

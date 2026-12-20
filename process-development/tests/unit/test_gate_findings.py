@@ -102,6 +102,42 @@ class FailedCheckTests(unittest.TestCase):
         self.assertEqual((found["scan"]["real"], found["scan"]["run"]), (False, None))
 
 
+class RerunFallbackTests(unittest.TestCase):
+    @staticmethod
+    def host(refuse, suite="789"):
+        """A `run` that answers each gh request: the paths in `refuse` are refused for good, the rest succeed."""
+        calls = []
+        def run(command, **_):
+            path = command[4] if command[3] == "POST" else command[2]
+            calls.append(path)
+            if command[3] != "POST":
+                return SimpleNamespace(returncode=0, stdout=suite + "\n", stderr="")
+            bad = any(path.endswith(tail) for tail in refuse)
+            return SimpleNamespace(returncode=1 if bad else 0, stdout="",
+                                   stderr="gh: This workflow run cannot be retried (HTTP 403)" if bad else "")
+        return run, calls
+
+    def test_a_run_that_cannot_be_retried_is_run_again_by_the_next_means_in_order(self):
+        run, calls = self.host(["/rerun-failed-jobs"])
+        gates.rerun_failed("o/n", 50, run=run)
+        self.assertEqual(calls,
+                         ["repos/o/n/actions/runs/50/rerun-failed-jobs", "repos/o/n/actions/runs/50",
+                          "repos/o/n/check-suites/789/rerequest"])
+        run, calls = self.host(["/rerun-failed-jobs", "/rerequest"])
+        gates.rerun_failed("o/n", 50, run=run)
+        self.assertEqual(calls[-1], "repos/o/n/actions/runs/50/rerun")
+
+    def test_a_run_no_means_can_start_again_is_unretriable_and_a_host_that_did_not_answer_is_not(self):
+        run, _ = self.host(["/rerun-failed-jobs", "/rerequest", "/rerun"])
+        with self.assertRaises(gates.Unretriable):
+            gates.rerun_failed("o/n", 50, run=run)
+        down = Mock(return_value=SimpleNamespace(returncode=1, stdout="", stderr="gh: HTTP 503"))
+        with self.assertRaises(Refused) as caught:
+            gates.rerun_failed("o/n", 50, run=down)
+        self.assertNotIsInstance(caught.exception, gates.Unretriable)
+        down.assert_called_once()
+
+
 class RouteTests(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
@@ -143,6 +179,32 @@ class RouteTests(unittest.TestCase):
         mixed, rerun = routed(state_of(), self.storage, rows=[flaky, check(name="unit")])
         rerun.assert_not_called()
         self.assertEqual(mixed["stage"], "development")
+
+    def test_a_check_github_will_not_run_again_goes_to_development_instead_of_waiting(self):
+        flaky = check(real=False, conclusion="failure", run=50)
+        reran = set()
+        state = state_of()
+        rerun = Mock(side_effect=gates.Unretriable("the hosted check could not be run again by any means"))
+        result = dict(next="resolve-task-gates", head=HEAD, failed=["checks"])
+        with contextlib.redirect_stderr(io.StringIO()):
+            changes = gates.route(dict(slug="o/n", branch="main"), state, 159, self.storage, result,
+                                  measure=Mock(return_value=[flaky]), rerun=rerun, comments=Mock(), reran=reran,
+                                  files=Mock(return_value=[]))
+        rerun.assert_called_once_with("o/n", 50)
+        self.assertEqual(changes["stage"], "development")
+        packet = json.loads(read_plan(self.storage, changes["correction"]))
+        self.assertTrue(packet["checks"][0]["unretried"])
+        self.assertIn("GitHub would not run verify again", packet["instruction"])
+        # The refusal is remembered: the next pass does not ask GitHub again.
+        self.assertIn(("refused", 50), reran)
+        state2 = state_of()
+        again = Mock()
+        with contextlib.redirect_stderr(io.StringIO()):
+            second = gates.route(dict(slug="o/n", branch="main"), state2, 159, self.storage, result,
+                                 measure=Mock(return_value=[flaky]), rerun=again, comments=Mock(), reran=reran,
+                                 files=Mock(return_value=[]))
+        again.assert_not_called()
+        self.assertEqual(second["stage"], "development")
 
     def test_a_failing_test_outside_the_diff_is_run_again_before_the_developer_is_told_it_may_be_the_base(self):
         row = check(failing=("apps/mobile test: FAIL src/screens/SessionScreen.test.tsx (10.687 s)",))

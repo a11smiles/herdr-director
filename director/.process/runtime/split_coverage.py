@@ -112,6 +112,12 @@ def split_gaps(sources,assignments,tasks,outcomes,slug):
         indexed[n]=row
     gaps=[]
     for source in sources:
+        held=tasks.get(source["issue"])
+        if (source["issue"] not in indexed and held and held.get("state")!="closed"
+                and held.get("criteria")==source["criteria"]):
+            # The compound Task is still there as it was written: an existing Task keeps its shape, so no split
+            # happened and none needs an assignment. A split that did happen is assigned by the analyst's report.
+            continue
         reason=assignment_gap(source,indexed.get(source["issue"]),tasks,outcomes,slug)
         if reason:
             gaps.append(dict(issue=source["issue"],reason=reason))
