@@ -95,13 +95,22 @@ def mirrored(body,criteria):
     return after
 
 
-def show(binding,head,name):
+def show(binding,head,name,*,cfg=None,state=None,issue=None):
+    """The file at the Task's delivered head, read from the verified source its reviewers' checkouts are built from
+    (the process keeps a delivered head there before any pull request exists). A published head not held there is
+    fetched from the remote."""
+    from pathlib import Path
     from .train_source import git
+    if cfg is not None:
+        from .worker_receipts import source_for
+        source=source_for(cfg,state,issue)
+        if Path(source["repository"]).exists():
+            return git(source["repository"],"show",f"{source['revision']}:{name}")
     git(binding["root"],"fetch","--no-tags","origin",head)
     return git(binding["root"],"show",f"{head}:{name}")
 
 
-def mirror(cfg,store,binding,issue,enabled,*,read=None,write=None,fetch=show,head=None):
+def mirror(cfg,store,binding,issue,enabled,*,read=None,write=None,fetch=None,head=None):
     """Write the criterion this Task's head delivers to the issue it names, once per head. Returns whether it wrote."""
     from .scope_reconciliation import edit_body
     from .task_links import owned_state,requirement_lock
@@ -121,7 +130,8 @@ def mirror(cfg,store,binding,issue,enabled,*,read=None,write=None,fetch=show,hea
         if row.get("number")!=number or row.get("state")!="open":
             raise Refused(f"issue #{number} is not an open issue the process can write")
         before=row.get("body") or ""
-        after=mirrored(before,source_criteria(fetch(binding,delivered,name),identity))
+        reader=fetch or (lambda b,h,n:show(b,h,n,cfg=cfg,state=state,issue=issue))
+        after=mirrored(before,source_criteria(reader(binding,delivered,name),identity))
         def fence():
             _,live=owned_state(cfg,store,binding,enabled)
             if live["epoch"]!=state["epoch"] or live.get("retirement") or owed(live,issue,live["tasks"].get(str(issue),{}))!=found:
