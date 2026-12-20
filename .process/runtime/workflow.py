@@ -57,7 +57,10 @@ def owed_draft_cause(state,issue):
         return "governor/"+plan
     if history:
         review=state["actions"][history[-1]]
-        if review.get("disposition")=="revision-required" and review.get("plan")==plan and review.get("finding"):
+        # A review that used the stage's last turn and that the Task was then resumed past (its owner's answer, or a
+        # kit release that gave the stage a turn again) stands as the finding its draft corrects, like any other.
+        resumed=review["id"] in task.get("ownerReopened",()) and review.get("disposition")=="exhausted"
+        if (review.get("disposition")=="revision-required" or resumed) and review.get("plan")==plan and review.get("finding"):
             return "after/"+review["id"]
         if (task.get("reviewRoute")=="return-for-correction" and task.get("adjudicatedCandidate")==plan
                 and task.get("reviewStop")):

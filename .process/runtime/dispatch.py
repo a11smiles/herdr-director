@@ -162,10 +162,18 @@ def process_fault_turns(state,issue,stage):
     # A rejection of a no-change plan by a review that was not told what such a plan is judged on is recorded on the
     # Task (operational.note_unruled).
     noted=set(record.get("processFaultTurns",[]))
+    when=[row.get("at",0) for row in record.get("governorRulings",[]) if row.get("stage")=="stop" and row.get("choice")==PROCESS_REPAIR]
+    def lost(key):
+        row=actions.get(key) or {}
+        # A turn whose worker referred it, or that used its stage's last turn, and whose stop was so held: no turn
+        # could have moved it. So is a turn a kit release gave a held Task (its cause is "return/...") when the hold
+        # stood again once it ended: the release had not changed what refused the work, and the turn went to that.
+        if row.get("disposition") in ("referred-to-owner","exhausted") and any(case.startswith(f"stop/task/{key}/") for case in held):
+            return True
+        return (str(row.get("cause") or "").startswith("return/") and row.get("status")=="settled" and bool(row.get("settledAt"))
+                and any(at>=row["settledAt"] for at in when))
     return sum(1 for key in state.get("stages",{}).get(f"{issue}/{stage}",[])
-               if not uncounted(actions.get(key)) and (key in noted or (
-                   (actions.get(key) or {}).get("disposition")=="referred-to-owner"
-                   and any(case.startswith(f"stop/task/{key}/") for case in held))))
+               if not uncounted(actions.get(key)) and (key in noted or lost(key)))
 
 
 def overturned_turns(state,issue,stage):
