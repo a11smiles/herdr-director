@@ -42,7 +42,7 @@ class StaleCopy(unittest.TestCase):
             (root / "same.py").write_bytes(b"kit")
             (root / "old.py").write_bytes(b"older")
             return True
-        files = lambda root: {root / "same.py": b"kit", root / "old.py": b"kit", root / "missing.yml": b"kit"}
+        files = lambda root, strict=True: {root / "same.py": b"kit", root / "old.py": b"kit", root / "missing.yml": b"kit"}
         self.assertEqual(hosted_validator.older(dict(), read=read, files=files), ["missing.yml", "old.py"])
         self.assertIsNone(hosted_validator.older(dict(), read=lambda binding, root: False, files=files))
 
