@@ -277,7 +277,10 @@ def owed_recheck(state,issue,task,stage):
 def authorize_stage(state,issue,stage,epoch):
     check_epoch(state,epoch)
     task=current(state,issue)
-    advance_held(state,issue,task)
+    if task["stage"]!=stage:
+        # A stage the Task stands at is judged as it stands (its head's verdict closes it); a later stage is admitted
+        # once the verdicts before it are passed, which is the stage the lead's next step names.
+        advance_held(state,issue,task)
     if task["stage"]!=stage or stage not in NEXT:
         raise Refused("stage is not eligible")
     if task["active"]:
@@ -455,7 +458,8 @@ def stage_refusal(state,issue,stage):
         return None
     # The stage the Task stands at is the first one with no verdict on its head: the stage admission would authorize.
     task=copy.deepcopy(task)
-    advance_held(state,issue,task)
+    if task.get("stage")!=stage:
+        advance_held(state,issue,task)
     if stage=="refinement" and task.get("stage")!="plan":
         return None
     if stage!="refinement" and (stage not in NEXT or task.get("stage")!=stage):
