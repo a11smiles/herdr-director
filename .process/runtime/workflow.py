@@ -387,6 +387,42 @@ def void_recheck(state,task,stage):
                 and turn.get("head") and turn.get("head")==turn.get("inputHead") and not task.get("metadataCorrection"))
 
 
+def close_correction(task,action_id):
+    """Record that development turn `action_id` answered the Task's correction: it is resolved, and the stages that
+    judge its head again (the completion check too when a gate or a publication stands behind it) are owed."""
+    task["resolved"].append(task["correction"])
+    task["rechecks"]={stage:action_id for stage in ("conformance","qa")}
+    if task.pop("gateCorrection",None) or task.get("publication"):
+        task["rechecks"]["completion"]=action_id
+
+
+def answered_gate(state,task):
+    """The development turn that answered this Task's delivery gate correction with a new head, or None. Its head is the
+    Task's delivered one, it was given the head the finding was found on and the finding itself, and it settled approved:
+    the correction is answered by that head whether or not the settlement that should have recorded it did (a turn that
+    also asked for network facts settles as a retry, and the correction stayed bound to the head it was given)."""
+    gate=task.get("gateCorrection") or {}
+    last=state.get("actions",{}).get(task.get("artifact")) or {}
+    if (not gate.get("digest") or task.get("stage")!="development" or task.get("active") or last.get("stage")!="development"
+            or last.get("status")!="settled" or last.get("disposition")!="approved" or not last.get("head")
+            or last.get("gateEvidence")!=gate["digest"] or last.get("inputHead")!=gate.get("head")
+            or last["head"]==gate.get("head") or task.get("correction") not in (None,gate["digest"])):
+        return None
+    return last
+
+
+def settle_answered_gate(state,task):
+    """Settle the delivery gate correction answered by the Task's delivered head as the turn's own settlement would have,
+    and say whether it was. The Task then stands at the review of that head, and the gate is measured again on it."""
+    last=answered_gate(state,task)
+    if not last:
+        return False
+    task["correction"]=task["gateCorrection"]["digest"]
+    close_correction(task,last["id"])
+    task.update(stage=NEXT["development"],correction=None)
+    return True
+
+
 def advance_held(state,issue,task):
     """Move `task` along its pipeline past every review stage whose approving verdict this delivered head and plan
     already hold, and return the stages it passed. It stops at the first stage whose receipt is missing, at a stage
@@ -396,6 +432,10 @@ def advance_held(state,issue,task):
     The lead's next step, the dispatch's admission and the settlement of a development turn all call this, so the
     stage the process names is the stage its admission accepts."""
     passed=[]
+    if settle_answered_gate(state,task):
+        # The head development delivered for the gate's finding answers it: the process publishes and measures that head, it
+        # does not hand the lead a dispatch of development for a finding bound to the head it replaced.
+        passed.append("development")
     history=state["stages"].get(f"{issue}/development",[])
     last=state["actions"].get(history[-1]) if history else None
     if (task.get("stage")=="development" and not task.get("active") and not task.get("correction")
@@ -604,10 +644,7 @@ def finish_stage(state,issue,action_id,epoch,outcome):
         pass
     elif action["disposition"]=="approved":
         if task["correction"]:
-            task["resolved"].append(task["correction"])
-            task["rechecks"] = {stage: action_id for stage in ("conformance", "qa")}
-            if task.pop("gateCorrection",None) or task.get("publication"):
-                task["rechecks"]["completion"]=action_id
+            close_correction(task,action_id)
         task.update(stage=NEXT[action["stage"]],correction=None)
         if action["stage"]=="development":
             from .convergence import stop_unchanged,unchanged_loop

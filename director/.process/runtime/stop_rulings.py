@@ -157,6 +157,20 @@ def held_forward(state,issue,stage):
     return stage in advance_held(scratch,issue,held)
 
 
+def gate_unmatched(state,issue):
+    """Whether, once this held Task is resumed (on a copy), its delivery gate correction belongs to a head no turn answered
+    (scope_amendment.unbound_gate says 'close'). Nothing is written."""
+    import copy
+    from .owner_stop import resume
+    from .scope_amendment import unbound_gate
+    scratch=copy.deepcopy(state)
+    held=scratch["tasks"].get(str(issue))
+    if not held or not held.get("ownerDecision"):
+        return False
+    resume(scratch,issue,held,grant=0)
+    return unbound_gate(scratch,held)=="close"
+
+
 def admitted_again(state,issue,task,stage):
     """Whether the dispatch of `stage` this held Task was refused is owed and admitted once the Task is resumed, by
     the one rule (workflow.draft_turn, workflow.stage_refusal) the step and its refusal both read. The Task is
@@ -246,12 +260,28 @@ def reexamine(state,issue,record,now,*,entry=False,declares=None):
         from .owner_stop import resume
         from .workflow import advance_held
         resume(state,issue,record,grant=0)
+        from .workflow import answered_gate
+        answered=answered_gate(state,record)
         passed=advance_held(state,issue,record)
         record.pop("slotResumed",None)
         record.update(slotWait=now)
+        if answered:
+            return what+(f": the head {answered['head'][:12]} development delivered answers the delivery gate correction it was "
+                         f"given; the Task stands at {record['stage']} and the gate is measured again on that head, and no "
+                         "Governor turn is spent on it")
         return what+(f": the {named} dispatch the process named is closed because this head and plan already hold the approving "
                      f"{' and '.join(passed)} verdict{'s' if len(passed)>1 else ''}; the Task stands at {record['stage']} and no "
                      "Governor turn is spent on it")
+    if named=="development" and gate_unmatched(state,issue):
+        # The stop is a development dispatch for a delivery gate correction that belongs to a head no turn of the Task
+        # answered (scope_amendment.unbound_gate): it is closed and the head published now is measured again.
+        from .owner_stop import resume
+        from .scope_amendment import close_gate
+        resume(state,issue,record,grant=0)
+        close_gate(record)
+        record.pop("slotResumed",None)
+        record.update(slotWait=now)
+        return what+": the delivery gate correction the development dispatch was refused for belongs to a head that no turn answered; it is closed and the published head is measured again, and no Governor turn is spent on it"
     if named and admitted_again(state,issue,record,named):
         # The stop is a step the process named and then refused. By the rule as it reads now the step is admitted:
         # whatever refused it (an ended turn, a count, a cause) no longer holds. The Task goes on from where it stood;

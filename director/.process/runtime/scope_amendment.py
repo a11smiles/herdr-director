@@ -177,48 +177,66 @@ def withdraw(state, key, task, now, *, started=None):
 
 
 def unbound_gate(state, task):
-    """'rebind' or 'close' for an idle Task at development whose delivery gate correction is no longer the Task's
-    correction, else None. A scope decision cleared the correction and left the finding: on the head it was found
-    on it is owed again; on a head the Task has since replaced it measures nothing that exists."""
+    """'rebind', 'answer' or 'close' for an idle Task at development whose delivery gate correction is not bound to the
+    head the Task stands on, else None. A scope decision cleared the correction and left the finding: on the head it was
+    found on it is owed again. On a head the Task has since replaced the finding measures nothing that exists: it is
+    answered when the turn that delivered the new head was given it (workflow.answered_gate), and closed when no head
+    answers it, so the gate is measured again on the published head."""
     gate = task.get("gateCorrection") or {}
-    if task.get("stage") != "development" or task.get("active") or not gate.get("digest") or task.get("correction") == gate["digest"]:
+    if task.get("stage") != "development" or task.get("active") or not gate.get("digest"):
         return None
     head = (state.get("actions", {}).get(task.get("artifact")) or {}).get("head")
-    return "rebind" if gate.get("head") == head and task.get("correction") is None else "close" if gate.get("head") != head else None
+    if gate.get("head") == head:
+        return "rebind" if task.get("correction") is None else None
+    from .workflow import answered_gate
+    return "answer" if answered_gate(state, task) else "close"
+
+
+def close_gate(task):
+    """Close the delivery gate correction no head answers: it is resolved, and a published Task returns to its completion
+    check, which measures the head that is published now."""
+    gate = task.pop("gateCorrection")
+    if task.get("correction") == gate["digest"]:
+        task["correction"] = None
+    if gate["digest"] not in task.setdefault("resolved", []):
+        task["resolved"].append(gate["digest"])
+    if (task.get("publication") or {}).get("pr") and not task.get("correction"):
+        task["stage"] = "verify-task-completion"
 
 
 def settle_gates(cfg, store, snapshot, enabled, *, write=None, out=None):
-    """Bind every such gate correction to its Task again, or close it and return a published Task to its completion
-    check, which measures the head that is published now. Otherwise the development dispatch the process names is
-    refused as belonging to another head, and no turn of anybody gets past that."""
+    """Bind every such gate correction to its Task again, answer it by the head that delivered it, or close it and return
+    a published Task to its completion check, which measures the head that is published now. Otherwise the development
+    dispatch the process names is refused as belonging to another head, and no turn of anybody gets past that."""
     from .owner_stop import _write
+    from .workflow import settle_answered_gate
     say = out or (lambda text: print(text, file=sys.stderr, flush=True))
     changed = False
     for key, task in snapshot.get("tasks", {}).items():
         what = unbound_gate(snapshot, task)
         if not what or key in snapshot.get("landedTasks", {}):
             continue
+        found = dict(task["gateCorrection"])
 
         def change(state, live, what=what):
             if unbound_gate(state, live) != what:
                 return
-            gate = live["gateCorrection"]
             if what == "rebind":
-                live["correction"] = gate["digest"]
+                live["correction"] = live["gateCorrection"]["digest"]
                 return
-            live.pop("gateCorrection")
-            if gate["digest"] not in live.setdefault("resolved", []):
-                live["resolved"].append(gate["digest"])
-            if (live.get("publication") or {}).get("pr") and not live.get("correction"):
-                live["stage"] = "verify-task-completion"
+            if what == "answer":
+                settle_answered_gate(state, live)
+                return
+            close_gate(live)
 
         if (write or _write)(store, snapshot, enabled, key, task, change):
             changed = True
-            gate = task["gateCorrection"]
-            say(f"Task #{key} delivery gate correction {gate['digest'][:12]} "
+            say(f"Task #{key} delivery gate correction {found['digest'][:12]} "
                 + ("is its correction again: the plan was succeeded and the finding on this head is still owed" if what == "rebind"
-                   else f"is closed: it was found on {str(gate.get('head'))[:12]}, which the Task has replaced, and the "
-                        "published head is measured again"))
+                   else "is answered by the head development delivered for it: the Task stands at its review and the gate is "
+                        f"measured again on that head (the finding was found on {str(found.get('head'))[:12]})" if what == "answer"
+                   else f"is closed: it was found on {str(found.get('head'))[:12]}, which the Task has replaced, and no head "
+                        "answers it; the published head is measured again"))
     return changed
 
 

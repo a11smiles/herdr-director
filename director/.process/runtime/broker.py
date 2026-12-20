@@ -11,7 +11,7 @@ from .journal import Conflict
 from .director import archive_stopped_jobs, occupied_issues, claim, finished_local_director, needs_local_worker_recovery, retire
 from .context import recovery_brief
 from .herdr import address
-from .workflow import authorize_correction, authorize_stage, authorize_draft, begin_task, finish_stage, reviewed_head
+from .workflow import authorize_correction, authorize_stage, authorize_draft, begin_task, finish_stage, reviewed_head, settle_answered_gate
 from .reviews import Correction, record_stop, spend_review_permission, register_remeasurement
 from .migration import history_baseline
 from .admission import LaunchHeld,resource_scope, release_claims
@@ -635,6 +635,8 @@ class Broker:
             # turn lost to the process, and the same stage is owed again with the answers.
             settle(state, action["id"], request["epoch"], request["target"])
             state["tasks"][str(action["issue"])]["active"] = None
+            # A head it delivered for a delivery gate's finding answers the finding: nothing is owed again for it.
+            settle_answered_gate(state, state["tasks"][str(action["issue"])])
         else:
             finish_stage(state, request["issue"], action["id"], request["epoch"], request["target"])
             if shape.handoff:

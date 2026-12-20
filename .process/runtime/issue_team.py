@@ -450,6 +450,11 @@ def team_status(channel,state,issue):
         next_action=finding_step(channel.cfg,task,issue,role)
     if not next_action and stage=="development" and not task.get("active") and (task.get("launchAdmission") or {}).get("requiresStart"):
         next_action=development_handoff(task,issue,role)
+    if (next_action and task and stage=="development" and not task.get("active") and next_action.get("next")=="dispatch-role"
+            and (next_action.get("gateFinding") or next_action.get("baseMerge")) and admission_wait(channel,state,issue,stage,role)):
+        # A gate's or a merge's correction is a step the lead is told to take only when the dispatch is admitted: when
+        # it is refused the lead is told what is owed and by whom (the wait below), never a dispatch it would be refused.
+        next_action=None
     return dict(issue=issue,stage=stage,role=role,
                 nextAction=next_action,wait=admission_wait(channel,state,issue,stage,role) if not next_action else None,
                 selfStage=local,assignment=own,reviewVerdict=(state["actions"].get(
@@ -476,6 +481,8 @@ def admission_wait(channel,state,issue,stage,role):
         owed_by,owed="the process","it reads the Task's readiness evidence again on its next pass"
     elif "Governor" in refused:
         owed_by,owed="the Governor","its ruling on the disputed finding"
+    elif "belongs to another task head" in refused:
+        owed_by,owed="the process","to answer the gate correction by the head development delivered, or to measure the gate again"
     elif "review receipt" in refused:
         owed_by,owed="the process","its correction or dispute of the head's rejecting verdict"
     else:

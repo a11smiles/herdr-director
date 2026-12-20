@@ -2,6 +2,7 @@
 import runtime_loaded  # noqa: F401  (before anything here replaces a runtime name)
 import copy
 import itertools
+import tempfile
 import unittest
 from types import SimpleNamespace
 
@@ -53,27 +54,45 @@ def held_task(state, stage):
 
 
 class HeldReceiptRouteTests(unittest.TestCase):
+    def named_is_admitted(self, channel, state, label):
+        """The step the router names for Task #123 is a dispatch its admission accepts, or a wait that names what is owed."""
+        status = routed_status(channel, state, 123)
+        named = status["stage"]
+        if status["nextAction"] or named not in (*REVIEWS, "development"):
+            return status
+        if status["wait"]:
+            self.assertEqual((status["wait"]["next"], status["wait"]["stage"]), ("await-admission", named), label)
+            self.assertTrue(status["wait"]["owedBy"] and status["wait"]["owed"], label)
+            self.assertIsNotNone(dispatch_error(channel, state, 123, named), label)
+            return status
+        self.assertIsNone(dispatch_error(channel, state, 123, named), label)
+        if named in REVIEWS:
+            self.assertIsNone(reviewed_head(state, 123, named, held_task(state, named)), label)
+        return status
+
     def test_the_stage_the_router_names_is_admitted_or_the_router_names_a_wait(self):
-        names, trail = {}, []
+        names = {}
         for at, kinds, dispute, answered in itertools.product(REVIEWS, itertools.product(VERDICT, repeat=3), (False, True), (False, True)):
             held = dict(zip(REVIEWS, kinds))
             channel, state = synthetic(at, held, dispute, answered)
-            label = f"{at} {held} dispute={dispute} answered={answered}"
-            status = routed_status(channel, state, 123)
-            trail.append(status)
-            named = status["stage"]
+            named = self.named_is_admitted(channel, state, f"{at} {held} dispute={dispute} answered={answered}")["stage"]
             names[named] = names.get(named, 0) + 1
-            if status["nextAction"] or named not in (*REVIEWS, "development"):
-                continue
-            if status["wait"]:
-                self.assertEqual((status["wait"]["next"], status["wait"]["stage"]), ("await-admission", named), label)
-                self.assertTrue(status["wait"]["owedBy"] and status["wait"]["owed"], label)
-                self.assertIsNotNone(dispatch_error(channel, state, 123, named), label)
-                continue
-            self.assertIsNone(dispatch_error(channel, state, 123, named), label)
-            if named in REVIEWS:
-                self.assertIsNone(reviewed_head(state, 123, named, held_task(state, named)), label)
         self.assertGreater(len(names), 3)
+
+    def test_a_delivery_gate_correction_bound_to_a_replaced_head_is_never_named_as_a_dispatch_the_admission_refuses(self):
+        from test_gate_answer_head import stale_gate
+        with tempfile.TemporaryDirectory() as folder:
+            for answered in (True, False):
+                state, task = stale_gate(answered)
+                channel = SimpleNamespace(cfg=dict(machine="local", witness=folder + "/witness",
+                                                   targets={name: {"role": name} for name in (*REVIEWS, "development")}),
+                                          enabled=lambda: True, broker=None)
+                status = self.named_is_admitted(channel, state, f"answered={answered}")
+                # answered: the review of its head is named; not: the lead is told what the process owes, no dispatch
+                self.assertEqual((status["stage"], status["nextAction"], bool(status["wait"])),
+                                 ("conformance", None, False) if answered else ("development", None, True))
+                if not answered:
+                    self.assertIn("answer the gate correction", status["wait"]["owed"])
 
     def test_a_head_that_holds_approving_verdicts_is_routed_past_them_and_a_rejecting_one_is_not(self):
         channel, state = synthetic("conformance", dict(conformance="approved", qa="approved", completion="approved"), False, True)
