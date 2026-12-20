@@ -14,6 +14,12 @@ from kit.runtime.worker_receipts import action_area,receive
 
 
 class CaseDecisionTests(unittest.TestCase):
+    def setUp(self):
+        # The process reads the issues a Task names before it dispatches; this world has no tracker.
+        reading=patch("kit.runtime.issue_text.read_issue",return_value=dict(title="Task",state="open",type="Task",body=""))
+        reading.start()
+        self.addCleanup(reading.stop)
+
     def test_2141_reindex_pair_and_2804_runner_require_the_measured_case_before_qa_approval(self):
         for issue in (2141,2804):
             for correct in (False,True):

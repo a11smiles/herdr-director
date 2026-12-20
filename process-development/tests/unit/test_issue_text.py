@@ -5,6 +5,7 @@ import tempfile
 import unittest
 
 from kit.runtime import issue_text
+from kit.runtime.admission import LaunchHeld
 
 SLUG = "example/project"
 
@@ -17,7 +18,7 @@ class IssueTextTests(unittest.TestCase):
     def attached(self, table, criteria, plan="", own=123):
         folder = Path(tempfile.mkdtemp())
         self.addCleanup(lambda: __import__("shutil").rmtree(folder, ignore_errors=True))
-        lines = issue_text.attach(folder, SLUG, own, criteria, plan, read=fake(table))
+        lines = issue_text.attach(folder, SLUG, own, criteria, plan, read=fake(table),sleep=lambda seconds: None)
         return folder / "issues", lines
 
     def test_named_issues_are_attached_as_read_only_text(self):
@@ -49,3 +50,18 @@ class IssueTextTests(unittest.TestCase):
 
     def test_numbers_ignore_other_repositories_and_repeats(self):
         self.assertEqual(issue_text.numbers("a#456 other/repo#789 #123 (#123) &#39;"), [123])
+
+    def test_a_read_that_fails_is_retried_and_a_late_answer_is_used(self):
+        answers = [None, None, dict(title="T", state="open", type="Task", body="")]
+        pauses = []
+        issue = issue_text.read_retrying(SLUG, 456, read=lambda repo, number: answers.pop(0), sleep=pauses.append)
+        self.assertEqual(issue["title"], "T")
+        self.assertEqual(len(pauses), 2)
+
+    def test_the_dispatch_is_held_while_the_task_or_a_criterion_issue_is_unreadable(self):
+        table = {123: dict(title="Task", state="open", type="Task", body="Parent: #456")}
+        with self.assertRaisesRegex(LaunchHeld, "issue #789 could not be read"):
+            issue_text.require_readable(SLUG, 123, ["see #789"], read=fake(table), sleep=lambda seconds: None)
+        with self.assertRaisesRegex(LaunchHeld, "issue #123 could not be read"):
+            issue_text.require_readable(SLUG, 123, [], read=fake({}), sleep=lambda seconds: None)
+        issue_text.require_readable(SLUG, 123, [], read=fake(table), sleep=lambda seconds: None)

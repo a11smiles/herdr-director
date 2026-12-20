@@ -135,6 +135,9 @@ def admitted_stage(state, issue, stage, cause, epoch, capacity=None, require_pla
         require_project_resources(state,issue,stage,project_admission,capacity)
     from .case_evidence import require_decision
     decision_evidence=require_decision(premise_config,state,issue,"dispatch")
+    from .issue_text import STAGES as ISSUE_STAGES,require_readable
+    if premise_config and stage in ISSUE_STAGES:
+        require_readable(premise_config["project"],issue,task.get("criteria") or [])
     if interrupted and check_interrupted:
         check_interrupted(state,issue,interrupted,plan)
     if stage=="development" and task.get("resourceAssessment") and task["resourceAssessment"]!=plan:

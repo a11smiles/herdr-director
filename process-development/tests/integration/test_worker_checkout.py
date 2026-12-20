@@ -147,6 +147,9 @@ class WorkerCheckoutTests(unittest.TestCase):
                 gh.write_text("""#!/usr/bin/env python3
 import json,os,sys
 from pathlib import Path
+if sys.argv[1]=="api" and "/issues/" in sys.argv[2]:
+    print(json.dumps(dict(title="Task",state="open",body="")))
+    sys.exit(0)
 assert sys.argv[1:3]==["api","graphql"] and "issue=2" in sys.argv and "repo=worker" in sys.argv
 row=dict(isArchived=False,project=dict(number=1,owner=dict(login="example"),field=dict(__typename="ProjectV2IterationField")),
          iteration=dict(title=(Path(os.environ["HOME"])/"iteration").read_text()))

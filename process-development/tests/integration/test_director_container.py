@@ -42,6 +42,14 @@ class DirectorContainerTests(unittest.TestCase):
             root = Path(tmp)
             env = dict(HOME=tmp, HC_SESSION="vet", HC_SOCKET=str(root/"hc"), DOCKER_HOST=endpoint,
                        PATH=os.pathsep.join([str(Path(hc).parent),str(Path(docker).parent),"/usr/bin","/bin"]))
+            # The process reads the issues a Task names before it dispatches; this world has no tracker but this answer.
+            (root/"tracker").mkdir()
+            reader=root/"tracker/gh"
+            reader.write_text("#!/usr/bin/env python3\nimport json,sys\n"
+                              "if sys.argv[1:2]==['api'] and '/issues/' in sys.argv[2]:\n"
+                              "    print(json.dumps(dict(title='Task',state='open',body='')))\n    sys.exit(0)\nsys.exit(1)\n")
+            reader.chmod(0o755)
+            env["PATH"]=str(root/"tracker")+os.pathsep+env["PATH"]
             if hosted:
                 configure_provider(root,env,hosted)
             for name in ("XDG_RUNTIME_DIR","XDG_CONFIG_HOME","XDG_STATE_HOME","XDG_DATA_HOME","XDG_CACHE_HOME"):
