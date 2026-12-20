@@ -87,7 +87,19 @@ class ScheduledJournal:
 
 def collect_due(cfg, store, now, read_queue=train_inventory, read_reviews=None, *,
                 job_name=None, since=None, observe=observe_train,read_questions=None,read_progress=progress_inventory,
-                director_window=automation_window,read_riders=None):
+                director_window=automation_window,read_riders=None,budget=300):
+    from . import check_budget
+    check_budget.start(budget)
+    try:
+        return _collect_due(cfg,store,now,read_queue,read_reviews,job_name=job_name,since=since,observe=observe,
+                            read_questions=read_questions,read_progress=read_progress,director_window=director_window,
+                            read_riders=read_riders)
+    finally:
+        check_budget.clear()
+
+
+def _collect_due(cfg, store, now, read_queue, read_reviews, *, job_name, since, observe, read_questions, read_progress,
+                 director_window, read_riders):
     train=cfg.get("trainEnabled") is True
     session=cfg.get("sessionTimersEnabled") is True
     if not train and not session:

@@ -339,6 +339,7 @@
   "runtime/review_wait.py",
   "runtime/referral.py",
   "runtime/seat_yield.py",
+  "runtime/check_budget.py",
   "runtime/choice_ruling.py",
   "runtime/refused_answer.py",
   "runtime/held_gate.py",

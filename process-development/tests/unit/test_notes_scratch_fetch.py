@@ -149,6 +149,13 @@ class Budget(Fixture):
                                                       log=lambda line: None, check_seconds=-1)
         self.assertEqual([row["pr"] for row in held["candidates"]], [])
         self.assertEqual({row["detail"] for row in held["excluded"]}, {"not ready this build: notes pending"})
+        # and so does the scheduled check as a whole: the notes of a member are not read past its end
+        from kit.runtime import check_budget
+        check_budget.start(-5)
+        self.addCleanup(check_budget.clear)
+        held = metadata_assessment.without_unrecorded(self.cfg, self.state, self.binding, inventory, count=lambda *a, **kw: 0,
+                                                      log=lambda line: None)
+        self.assertEqual([row["pr"] for row in held["candidates"]], [])
 
 
 if __name__ == "__main__":

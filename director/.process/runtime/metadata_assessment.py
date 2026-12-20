@@ -392,7 +392,7 @@ def unrecorded(cfg,state,binding,pr,head,issue,*,run=subprocess.run,deadline=Non
     return backfill_notes(cfg,state,binding,pr,head,issue,run=run,push=False,deadline=deadline)
 
 
-PENDING="not ready this build: notes pending"
+PENDING="not ready this build: notes pending"  # check_budget.PENDING % "notes"
 MEMBER_SECONDS=60
 CHECK_SECONDS=240
 
@@ -409,7 +409,10 @@ def without_unrecorded(cfg,state,binding,observed,*,count=None,log=None,member_s
     count=count or unrecorded
     log=log or announce
     member_seconds=MEMBER_SECONDS if member_seconds is None else member_seconds
+    from . import check_budget
     last=time.monotonic()+(CHECK_SECONDS if check_seconds is None else check_seconds)
+    if check_budget.end() is not None:
+        last=min(last,check_budget.end())
     out,found=[],[]
     for row in observed["candidates"]:
         try:

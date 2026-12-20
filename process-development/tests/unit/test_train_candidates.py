@@ -39,6 +39,16 @@ class TrainCandidateTests(unittest.TestCase):
         self.assertEqual(result["excluded"],[dict(issue=1,pr=9,head=a["headRefOid"],reason="review-comments-unreadable")])
         self.assertIn("Task #1: PR #9 is held out of the train: its review comments could not be read (GitHub answered "
                       "without the review threads of pull request #9)",out.getvalue())
+        # past the check's own end, no member's comments are read: each is held out of this build and the answer is still given
+        from kit.runtime import check_budget
+        read = Mock(side_effect=[dict(data=dict(nodes=nodes))])
+        check_budget.start(-10)
+        self.addCleanup(check_budget.clear)
+        with patch("kit.runtime.train_candidates.status_queue",return_value=board):
+            late = train_inventory(self.binding,"Ready",read=read,comments=Mock(side_effect=AssertionError("read after the end")))
+        self.assertEqual(late["candidates"],[])
+        self.assertEqual([(row["pr"],row["detail"]) for row in late["excluded"]],[(9,"not ready this build: inventory pending"),
+                                                                              (3,"not ready this build: inventory pending")])
 
     def test_a_pull_request_with_an_unresolved_review_comment_joins_no_train(self):
         a,b = self.pull(9),self.pull(3)

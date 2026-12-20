@@ -249,7 +249,12 @@ def review_checkout(binding):
         clone = Path(scratch)/"verification"
         git = ["git","-c","core.hooksPath=/dev/null","-C",binding["root"]]
         origin = subprocess.check_output([*git,"remote","get-url","origin"],text=True,timeout=30).strip()
-        reply = remote_retry.run([*git,"clone","--no-local","--single-branch","--branch",binding["branch"],
+        # The owner's checkout already holds almost every object of the default branch: the clone borrows them
+        # (alternates) and downloads only what the checkout lacks, instead of the whole history on every call.
+        from .scratch_repo import checkout_objects
+        objects = checkout_objects(binding["root"])
+        borrowed = ["--reference-if-able",str(Path(objects).parent)] if objects else []
+        reply = remote_retry.run([*git,"clone","--no-local","--single-branch","--branch",binding["branch"],*borrowed,
                                 "--",origin,clone],stdin=subprocess.DEVNULL,capture_output=True,timeout=240)
         if reply.returncode:
             raise Refused("the project's remote could not be reached; nothing was decided and the step runs again"

@@ -99,6 +99,9 @@ class ReviewCheckoutAndPatchTests(unittest.TestCase):
             self.assertEqual((source["slug"], source["branch"]), ("org/repo", "main"))
             self.assertNotEqual(path, self.clone)
             self.assertEqual(git(path, "rev-parse", "HEAD"), self.base)
+            # the clone borrows the objects the owner's checkout holds and stores none of its own
+            self.assertEqual((path/".git/objects/info/alternates").read_text().strip(), str((self.clone/".git/objects").resolve()))
+            self.assertEqual(git(path, "count-objects", "-v").splitlines()[0], "count: 0")
         self.assertFalse(path.exists())
         with self.assertRaisesRegex(Refused, "cannot clone"), review_checkout(dict(self.binding, branch="missing")):
             pass
