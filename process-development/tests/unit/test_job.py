@@ -99,7 +99,12 @@ class JobEntryTests(unittest.TestCase):
         store.state["owner"]=dict(machine="m",terminal="t1")
         cfg=dict(project="r",machine="m",worktree="/fixture",trainEnabled=True)
         when=datetime.fromisoformat("2026-12-07T19:20:00+00:00")
-        read=Mock(return_value=dict(scanned=2,items=[dict(issue=1),dict(issue=2)],candidates=[],excluded=[]))
+        from kit.runtime import check_budget
+        left=[]
+        def answer(*a,**k):
+            left.append(check_budget.remaining())
+            return dict(scanned=2,items=[dict(issue=1),dict(issue=2)],candidates=[],excluded=[])
+        read=Mock(side_effect=answer)
         policy=dict(timezone="UTC",jobs={"train-build":dict(group="train",minutes=[17])})
         binding=dict(slug="r",project=dict(train=dict(readyStatus="Ready")))
         observe=Mock(return_value=dict(terminal="t1",sinceMs=0))
@@ -107,6 +112,8 @@ class JobEntryTests(unittest.TestCase):
                 patch("kit.runtime.job_cli.close_emptied_draft_train") as close:
             rows=collect_due(cfg,store,when,read,since=when.replace(hour=18),director_window=observe)
         self.assertEqual([(r["result"],r["state"]) for r in rows],[("empty-train","complete")])
+        # the check timed itself while it read, and no budget outlives it
+        self.assertTrue(0 < left[0] <= 300 and check_budget.remaining() is None)
         close.assert_called_once_with(binding,"r/train-build/2026-12-07T19:17:00+00:00")
 
     def test_queue_entry_reads_github_without_writing_project_status(self):

@@ -5,6 +5,7 @@ import re
 import subprocess
 import sys
 
+from . import check_budget
 from .delivery import SHA
 from .dispatch import Refused
 from .tracker import query, status_queue
@@ -121,17 +122,41 @@ def security_owed(binding,rows,*,run=None,checkout=None):
         tool = Path(__file__).resolve().parents[1]/"scripts/pr-metadata"
         with (checkout or review_checkout)(binding) as source:
             root = source["root"]
-            for number,head in rows:
-                reply = (run or subprocess.run)([tool,str(number),"--notes-only","--expected-head",head,"--validate"],cwd=root,
-                                                env=dict(os.environ,PROCESS_PROJECT_ROOT=root),stdin=subprocess.DEVNULL,
-                                                capture_output=True,text=True,timeout=180)
+            def validate(number,head):
+                if check_budget.expired(5):
+                    return number,check_budget.PENDING%"metadata"
+                try:
+                    reply = (run or subprocess.run)([tool,str(number),"--notes-only","--expected-head",head,"--validate"],cwd=root,
+                                                    env=dict(os.environ,PROCESS_PROJECT_ROOT=root),stdin=subprocess.DEVNULL,
+                                                    capture_output=True,text=True,timeout=check_budget.limit(180))
+                except subprocess.TimeoutExpired:
+                    if check_budget.remaining() is None:
+                        raise
+                    return number,check_budget.PENDING%"metadata"
                 lines = [row[2:] for row in (reply.stdout or "").splitlines() if row.startswith("- ")]
                 line = next((row for row in lines if SECURITY_OWED in row),lines[0] if lines else None)
-                if reply.returncode==1 and line:
-                    found[number] = line
+                return (number,line) if reply.returncode==1 and line else None
+            # Each member's validation is its own read of the hosted state: they run side by side (the gateway still
+            # spaces the requests), so a train of N members costs about the slowest few, not their sum.
+            from concurrent.futures import ThreadPoolExecutor
+            with ThreadPoolExecutor(max_workers=VALIDATORS) as pool:
+                for result in pool.map(lambda row:_quiet(validate,*row),rows):
+                    if result:
+                        found[result[0]] = result[1]
     except (Refused,OSError,KeyError,TypeError,ValueError,subprocess.SubprocessError):
         pass
     return found
+
+
+VALIDATORS = 4
+
+
+def _quiet(validate,number,head):
+    """One member's validation; a validator that cannot be read finds nothing wrong with that member."""
+    try:
+        return validate(number,head)
+    except (Refused,OSError,KeyError,TypeError,ValueError,subprocess.SubprocessError):
+        return None
 
 
 def train_inventory(binding,ready,*,read=query,comments=open_comments,metadata=security_owed,hosted=None):
@@ -165,6 +190,10 @@ def train_inventory(binding,ready,*,read=query,comments=open_comments,metadata=s
                     inferred = head is None and legacy_ready(pr,item.get("statusUpdatedAt"))
                     if head != pr["headRefOid"] and not inferred:
                         excluded.append(dict(issue=issue,pr=number,head=pr["headRefOid"],reason="head-moved" if head else "missing-ready-head"))
+                        continue
+                    if number not in prs and number not in commented and check_budget.expired(5):
+                        excluded.append(dict(issue=issue,pr=number,head=pr["headRefOid"],detail=check_budget.PENDING%"inventory",
+                                             reason="metadata-out-of-compliance"))
                         continue
                     if number not in prs and number not in commented:
                         try:
