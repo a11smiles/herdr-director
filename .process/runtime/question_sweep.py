@@ -22,6 +22,7 @@ from .train_source import git
 
 
 EVIDENCE_BRIEF=(
+    "Acknowledge this assignment first by running /run/process-grant/process-worker ack through the workspace tool. "
     "Read the Question and its whole conversation in /run/process-grant/packet.json: body is the Question, thread is every "
     "comment in order. Each thread entry has a role: owner (the product owner's reply) or process-follow-up (an earlier "
     "follow-up from this process, with its full text). answer is the owner's latest reply; respondsTo is the "
@@ -42,8 +43,12 @@ EVIDENCE_BRIEF=(
     "followUpRounds is how many follow-ups this Question already had. When followUpRounds is 2 or more, a further "
     "follow-up must also carry a reason field: one or two sentences saying why the thread cannot decide the point. The "
     "broker never resolves a Question for you; only the owner's answer can.\n\n"
-    "Acknowledge first, then settle approved with a JSON object with exactly these fields: issue (the Question number), "
-    "answer (the comment ID in answer.id of the packet), route, text and evidence, plus reason when a follow-up needs one.\n\n"
+    "Write a JSON object with exactly these fields to /tmp/assessment.json: issue (the Question number), "
+    "answer (the comment ID in answer.id of the packet), route, text and evidence, plus reason when a follow-up needs one. "
+    "Then return it by running /run/process-grant/process-worker settle approved /tmp/assessment.json through the "
+    "workspace tool, which runs any command in your worker: the workspace tool itself has no settle function, and "
+    "the executable is how the result reaches the broker. Printing the JSON in your reply returns nothing and the "
+    "assessment is lost; your assignment is complete only when settle prints its receipt.\n\n"
     "The evidence field is checked by the broker before anything is published: it must be one unbroken piece of "
     "the packet's answer.body, copied character for character (same case, punctuation, spacing and line breaks), and "
     "nothing else. Put no label, speaker name, prefix, surrounding quotation marks, ellipsis or summary in it, and do "
@@ -371,6 +376,12 @@ def advance_sweep(cfg,store,binding,slot,enabled,capacity,*,observe=question_evi
             evidence=save_bytes(archive,canonical(packet))
             cause="question/"+evidence
             action=next((live["actions"][r] for r in reversed(history) if live["actions"][r]["cause"]==cause),None)
+            if lost_analyst(action):
+                # The analyst's session ended without returning a result: the assessment is given once more, with the
+                # same brief. A second silent session is a fault the process names, never a silent drop of the answer.
+                if sum(1 for r in history if live["actions"][r]["cause"]==cause and lost_analyst(live["actions"][r]))>=SILENT_LIMIT:
+                    raise Refused("the analyst's session ended twice without returning an assessment: this is a defect in the process")
+                action=None
             processed=(live.get("questionPublications",{}).get(str(number)) or {})
             def fence():
                 current()
@@ -458,6 +469,15 @@ def advance_sweep(cfg,store,binding,slot,enabled,capacity,*,observe=question_evi
         numbers=",".join(str(number) for number,_ in pending)
         raise Refused("Question sweep needs reconciliation for "+numbers+": "+
                       "; ".join(f"#{number} {waits_on(error)}" for number,error in pending)) from pending[0][1]
+
+
+SILENT_LIMIT=2
+
+
+def lost_analyst(action):
+    """Whether this turn was ended by the process because its analyst's session stopped without returning a result."""
+    return bool(action and action.get("status")=="settled" and action.get("disposition")=="interrupted"
+                and (action.get("idleClosed") or {}).get("silentAnalyst") and "assessment" not in action)
 
 
 def waits_on(error):

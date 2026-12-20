@@ -84,6 +84,10 @@ def standing(state, issue, now, seated):
     task = state.get("tasks", {}).get(str(issue))
     own = record.get("ownerDecision") or {}
     if (task_parked(task) if task else entry_parked(record)) or (task or {}).get("stage") == "owner-decision":
+        if own.get("waitsOn") and own.get("answering"):
+            # The owner has answered: nothing waits on them, the process applies the answer.
+            return "parked", "its %s is answered and is being applied by the process" % (
+                " and ".join("Question #%d" % n for n in own["waitsOn"]))
         who = ("the Governor" if own.get("governor") else "the process" if own.get("process") else
                "the Tasks that block it" if own.get("waitsOnTasks") or own.get("waitsOnFiling") else
                "the answer to its Question" if own.get("waitsOn") else "the owner")
@@ -243,7 +247,8 @@ def waiting(state, now):
         stage = record.get("stage") or record.get("next")
         if place == "parked":
             numbers = lambda name: ", ".join("#%d" % n for n in own.get(name) or [])
-            who = ("process" if own.get("governor") or own.get("process") or own.get("waitsOnFiling") else
+            who = ("process" if own.get("governor") or own.get("process") or own.get("waitsOnFiling")
+                   or own.get("waitsOn") and own.get("answering") else
                    "Task " + numbers("waitsOnTasks") if own.get("waitsOnTasks") else
                    "Question " + numbers("waitsOn") if own.get("waitsOn") else "owner")
             since = own.get("at")

@@ -46,7 +46,7 @@ def idle_closed(action):
     answered with the turn that ended."""
     closed=(action or {}).get("idleClosed")
     return bool(closed and action.get("status")=="settled" and action.get("disposition")=="interrupted"
-                and (action.get("stage") in ("plan","conformance","qa","completion","development") or (isinstance(closed,dict) and closed.get("seatYielded"))))
+                and (action.get("stage") in ("plan","conformance","qa","completion","development","question-sweep") or (isinstance(closed,dict) and closed.get("seatYielded"))))
 
 
 def resumed_past(state,issue,action):

@@ -341,12 +341,32 @@ class DebtServiceTests(unittest.TestCase):
         with self.environment() as seen, contextlib.redirect_stderr(error):
             seen["sweep"].side_effect = [full, full, KeyError("slot"), None, full]
             for _ in range(5):
+                service.__dict__.get("sweepRetries", {}).clear()
                 service.advance()
         lines = error.getvalue().splitlines()
         self.assertEqual(lines[0], "Question sweep pending s1: Question sweep needs reconciliation for 695: #695 project issue "
                                    "cap reached")
         self.assertRegex(lines[1], r"^Question sweep pending s1: KeyError 'slot' at \S+\.py:\d+ in \w+$")
         self.assertEqual(lines[2:], lines[:1])
+
+    def test_a_sweep_the_tracker_could_not_answer_is_tried_again_after_a_growing_wait(self):
+        self.store.state["jobs"] = {"s1": dict(job="question-sweep", state="open")}
+        service = DebtService(self.cfg, self.store, lambda: True, "cap", session_enabled=lambda: True)
+        now = [1000.0]
+        with self.environment() as seen, patch.object(debt_filing.time, "time", lambda: now[0]), \
+                contextlib.redirect_stderr(io.StringIO()):
+            seen["sweep"].side_effect = [OSError("tracker timed out"), OSError("tracker timed out"), None]
+            service.advance()
+            service.advance()                       # inside the wait: the tracker is not asked again
+            self.assertEqual(seen["sweep"].call_count, 1)
+            now[0] += 31
+            service.advance()
+            self.assertEqual(seen["sweep"].call_count, 2)
+            now[0] += 61
+            service.advance()                       # the second wait is longer, and a success clears it
+            self.assertEqual(seen["sweep"].call_count, 3)
+            now[0] += 5
+            self.assertEqual(service.sweepRetries, {})
 
     def test_each_open_item_is_routed_to_its_own_writer_and_failures_do_not_block_the_next(self):
         state = self.store.state

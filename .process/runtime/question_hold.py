@@ -44,12 +44,32 @@ def await_answer(state,answered):
         own=task["ownerDecision"]
         done=set(own["waitsOn"])<=set(answered)
         if done and own.get("ask"):
-            own.update(ask=False,answering=True)
+            own.update(ask=False,answering=True,reason=applying_reason(own))
+            changed=True
+        elif done and own.get("answering") and own.get("reason")!=applying_reason(own):
+            # A hold recorded before its wording was corrected says what is true now.
+            own["reason"]=applying_reason(own)
             changed=True
         elif not done and own.pop("answering",False):
             own["ask"]=True
+            own["reason"]=waiting_reason(own)
             changed=True
     return changed
+
+
+def names_of(own):
+    return " and ".join(f"Question #{row['number']} ({row['title']})" for row in own.get("questions",[]))
+
+
+def waiting_reason(own):
+    return "it waits on your answer to "+names_of(own)
+
+
+def applying_reason(own):
+    """What a Task held on Questions the owner has answered says: nothing is asked of the owner, the process applies it."""
+    many=len(own.get("questions",[]))>1
+    return ("its "+names_of(own)+(" are" if many else " is")+" answered and "+("are" if many else "is")+
+            " being applied by the process")
 
 
 def waiting(state):
@@ -96,10 +116,10 @@ def hold(state,issue,task,questions,now,*,quiet=False):
         # Another stop owns the Task, or a turn is still ending: the hold follows.
         return False
     stage=own["resume"] if own else task["stage"]
-    names=" and ".join(f"Question #{row['number']} ({row['title']})" for row in questions)
     receipt=hashlib.sha256(canonical([state["project"],issue,"question-hold",numbers])).hexdigest()
-    task["ownerDecision"]=dict(stage=stage,resume=stage,receipt=receipt,reason="it waits on your answer to "+names,
-                               ask=not quiet,at=now,waitsOn=numbers,questions=questions,**({"noticed":True} if quiet else {}))
+    task["ownerDecision"]=dict(stage=stage,resume=stage,receipt=receipt,reason=(applying_reason if quiet else waiting_reason)(dict(questions=questions)),
+                               ask=not quiet,at=now,waitsOn=numbers,questions=questions,
+                               **({"noticed":True,"answering":True} if quiet else {}))
     return park(state,issue,task)
 
 
@@ -896,6 +916,7 @@ class QuestionHolds(OwnerStops):
         self.read,self.queue,self.report=read,queue,report
         self.looked,self.prompted=0,{}
         self.closed,self.answered,self.blockers,self.recorded=set(),set(),{},{}
+        self.answered_at,self.faulted={},{}
 
     def run(self):
         try:
@@ -922,6 +943,7 @@ class QuestionHolds(OwnerStops):
         for identity in untold(state):
             change(self.store,state,self.enabled,lambda live:identity in untold(live) and retell(live,identity,int(time.time())))
         board=self.look(binding,state)
+        question_faults(self.answered_at,self.faulted,time.time(),state)
         if self.looked:
             change(self.store,state,self.enabled,lambda live:await_answer(live,self.answered))
         advance(self.cfg,self.store,binding,state,self.enabled,closed=self.closed,answered=self.answered,read=self.read)
@@ -958,6 +980,8 @@ class QuestionHolds(OwnerStops):
         numbers={row["number"] for row in rows}-self.closed
         board=(self.queue or status_queue)(binding,"Answered") if numbers else None
         self.answered={item["issue"] for item in board["items"]}&numbers if board else set()
+        self.answered_at={item["issue"]:item["statusUpdatedAt"] for item in board["items"]
+                          if item["issue"] in self.answered and item.get("statusUpdatedAt")} if board else {}
         for issue in answered_tasks(state):
             self.recorded[issue]=list(state["tasks"][str(issue)].get("answerBlockers",[]))
             try:
@@ -968,6 +992,27 @@ class QuestionHolds(OwnerStops):
                 self.blockers.pop(issue,None)
         busy=any(job["job"]=="question-sweep" and job["state"]!="complete" for job in state.get("jobs",{}).values())
         return board if self.answered and not busy else None
+
+
+FAULT_AFTER=900
+FAULT_EVERY=600
+
+
+def question_faults(answered_at,said,now,state=None,*,out=None):
+    """The invariant of an answered Question: it is assessed and applied by the process within minutes of its answer.
+    One that is still on the Answered queue after FAULT_AFTER seconds is a fault of the process, said every ten minutes."""
+    say=out or (lambda text:print(text,file=sys.stderr,flush=True))
+    held_for=state.get("productQuestions",{}) if state else {}
+    for number,stamp in sorted(answered_at.items()):
+        try:
+            since=datetime.fromisoformat(stamp.replace("Z","+00:00")).timestamp()
+        except (ValueError,AttributeError):
+            continue
+        if any(row.get("number")==number and row.get("applied") for row in held_for.values()):
+            continue
+        if now-since>=FAULT_AFTER and now-said.get(number,0)>=FAULT_EVERY:
+            said[number]=now
+            say(f"Question fault: #{number} answered {int((now-since)//60)} minutes ago and not applied")
 
 
 def open_task_blockers(binding,issue,report=None,*,recorded=(),read=None):

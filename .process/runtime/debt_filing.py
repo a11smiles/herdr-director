@@ -561,14 +561,21 @@ class DebtService:
         if self.session_enabled and self.session_enabled():
             from .question_sweep import advance_sweep
             waits=self.__dict__.setdefault("sweepWaits",{})
+            retries=self.__dict__.setdefault("sweepRetries",{})
             for slot,job in state.get("jobs",{}).items():
                 if job["job"]=="question-sweep" and job["state"]!="complete":
+                    # A slot the tracker could not answer is tried again after a growing wait, up to ten minutes.
+                    if time.time()<retries.get(slot,(0,0))[1]:
+                        continue
                     try:
                         advance_sweep(self.cfg,self.store,project_binding(self.cfg["worktree"]),slot,
                                       self.session_enabled,self.capacity)
                         waits.pop(slot,None)
+                        retries.pop(slot,None)
                     except (OSError,ValueError,KeyError,RuntimeError,subprocess.SubprocessError) as error:
                         from .question_sweep import waits_on
+                        failed=retries.get(slot,(0,0))[0]+1
+                        retries[slot]=(failed,time.time()+min(600,15*2**min(failed,6)))
                         # Said when it starts and when its reason changes, not once a pass while it lasts.
                         reason=waits_on(error)
                         if waits.get(slot)!=reason:

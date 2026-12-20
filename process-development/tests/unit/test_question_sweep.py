@@ -141,3 +141,32 @@ class QuestionPublicationTests(unittest.TestCase):
                 tick("second")
                 self.assertEqual(self.store.state["jobs"]["second"]["decisions"],{"2":"already-published"})
                 self.assertEqual((spawned.call_count,publisher.call_count),(1,1))
+
+    def test_an_analyst_that_stopped_without_a_result_is_given_the_assessment_once_more(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            cfg=dict(project="r",machine="m",witness=str(root/"head"),checkoutRoot=str(root/"workers"),
+                     workerImage="fixture",targets={"question-sweep":dict(harness="codex",role="business-analyst",model="test-model")})
+            self.store.state.update(actions={},jobs={"first":dict(issues=[2],decisions={},state="reserved")})
+            launched=[]
+            def launch(config,store,enabled,source,head,spec,command,files,action,*,writable):
+                launched.append(action["id"])
+                return "question-worker-%d"%len(launched)
+            def tick():
+                advance_sweep(cfg,self.store,self.binding,"first",lambda:True,None,observe=lambda *_:self.packet,
+                              queue=lambda *_:dict(items=[dict(issue=2)]),publish=Mock(return_value="Resolved"))
+            def silent():
+                row=self.store.state["actions"][launched[-1]]
+                row.update(status="settled",disposition="interrupted",voided=True,idleClosed=dict(silentAnalyst=True))
+            with patch("kit.runtime.question_sweep.review_checkout",return_value=nullcontext(dict(root=tmp))), \
+                    patch("kit.runtime.question_sweep.git",return_value="a"*40), \
+                    patch("kit.runtime.reviewer_launch.send_reviewer",side_effect=launch):
+                tick()
+                silent()
+                tick()                                  # the same Question and answer are assessed again, by a new turn
+                self.assertEqual(len(set(launched)),2)
+                silent()
+                with self.assertRaisesRegex(Refused,"ended twice without returning"):
+                    tick()                              # never a third, never a silent drop of the answer
+                self.assertEqual(len(launched),2)
+                self.assertEqual(self.store.state["jobs"]["first"]["decisions"],{})
