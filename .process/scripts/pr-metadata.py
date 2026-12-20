@@ -1460,16 +1460,16 @@ def lane_of(pr, head, default_branch):
     return None, None
 
 
-def evaluate(slug, pr, default_branch, found, settings, notes_only=False):
+def evaluate(slug, pr, default_branch, found, settings, notes_only=False, lane=None):
     """Everything the script computes for a PR at its head: the contribution, the lane, the risk floor and the
     confidence. The intermediate security review is looked up when the floor reaches security.intermediateMinLevel
-    or the lane is High."""
+    or the lane is High. `lane` is the lane the body is about to carry (a raised one), taken in place of the body's."""
     head = pr["headRefOid"]
     computed = contribution(pr, head, default_branch, found, settings, ledger=not notes_only)
     paths = changed_paths(computed["base"], head)
     floor, _, matched = risk_floor(paths, settings)
     sources = domain_sources(matched, stream_domains(pr, settings))
-    lane, lane_source = lane_of(pr, head, default_branch)
+    lane, lane_source = (lane, "pr-body") if lane else lane_of(pr, head, default_branch)
     needs_review = level(floor) >= level(settings["security"]["intermediateMinLevel"]) or lane == "High"
     covered = principal_covers(floor, settings["security"])
     confidence = confidence_of(slug, pr, head, settings, paths, needs_review, covered)
@@ -1662,6 +1662,14 @@ def pr_description(slug, pr, default_branch, found, settings, notes_only=False, 
     meta["attribution"] = attribution
     merge_assessments(meta, computed)
     settle_levels(meta, computed, assess)
+    if assess is not None:
+        required = RISK_LANES[meta["assessments"]["risk"]["level"]]
+        if computed["lane"] is None or lane_rank(computed["lane"]) < lane_rank(required):
+            # The lane is about to be raised: the confidence and the security review are those of the final lane, so a
+            # PR raised to High is not recorded as reviewed on the strength of a lane that no longer holds.
+            final = evaluate(slug, pr, default_branch, found, settings, notes_only, lane=required)
+            merge_assessments(meta, final)
+            settle_levels(meta, final, assess)
     body = replace_block(pr["body"] or "", match, render("pr-metadata:", meta))
     if assess is not None:
         body = raise_lane(body, meta["assessments"]["risk"]["level"], computed)
@@ -2088,13 +2096,18 @@ def recorded_contribution(pr, commits, found, settings, train_head, train_counts
         raise Stale("#%d: %s" % (number, error))
     if value is None:
         raise Stale("#%d has no pr-metadata block" % number)
-    actual = retained_from(train_counts, commits, agent_commits(commits, found, settings),
-                           settings["enforceAttribution"])[0]
+    actual, _, _, counted = retained_from(train_counts, commits, agent_commits(commits, found, settings),
+                                          settings["enforceAttribution"])
     attribution = value.get("attribution") if isinstance(value.get("attribution"), dict) else {}
     recorded = attribution.get("retained") if isinstance(attribution.get("retained"), dict) else {}
     if {key: recorded.get(key) for key in actual} != actual:
         raise Stale("#%d's retained lines at the train head %s are %s, but its block records %s"
                     % (number, train_head, json.dumps(actual), json.dumps(recorded)))
+    # A train merges nothing out of compliance: the member is held to the checks its own --validate applies to the data.
+    measured = {"attribution": {"retained": actual, "contributionBand": band(actual["agentLines"], actual["humanLines"], counted)}}
+    unmet = compliance_failures(lambda name: field(value, name), measured, settings)
+    if unmet:
+        raise Stale("#%d's block is out of compliance: %s" % (number, "; ".join(unmet)))
     agents = {}
     for entry in value.get("agents") or []:
         if isinstance(entry, dict) and isinstance(entry.get("id"), str):

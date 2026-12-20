@@ -518,6 +518,28 @@ class HostedSessionTests(AgentLogsCase):
         self.assertEqual((first["bound"], second["bound"]), (T0 + 1000, T0 + 1000 + self.logs["TURN_OPEN"]))
         self.assertEqual(self.row(started=T0 + 900)["repo"], "o/one")
 
+    def test_a_start_record_with_a_harness_that_is_not_a_name_is_skipped_not_fatal(self):
+        self.turns(self.start("a", T0 + 90, "o/one", harness=[]), self.start("b", T0 + 91, "o/one", harness={}),
+                   self.start("c", T0 + 92, "o/one", harness=None))
+        self.assertEqual([turn["start"] for turn in self.logs["hosted_turns"]()], [T0 + 92])
+        self.assertEqual(self.row()["repo"], "o/one")
+
+    def test_the_next_start_bounds_each_turn_of_its_own_folder_and_ties_share_it(self):
+        self.turns(self.start("a", T0 + 10, "o/one"), self.start("b", T0 + 10, "o/one"), self.start("c", T0 + 20, "o/one"),
+                   self.start("d", T0 + 15, "o/two", cwd=SLOT + "-other"))
+        found = [(turn["cwd"], turn["start"] - T0, turn["bound"] - T0) for turn in self.logs["hosted_turns"]()]
+        open_for = self.logs["TURN_OPEN"]
+        self.assertEqual(found, [(SLOT, 10, 20), (SLOT, 10, 20), (SLOT + "-other", 15, 15 + open_for), (SLOT, 20, 20 + open_for)])
+
+    def test_consecutive_turns_of_one_project_never_lend_a_session_to_the_wrong_task(self):
+        end = lambda turn, at: {"event": "end", "turn": turn, "at": at, "schema": 1}  # noqa: E731
+        self.turns(self.start("a", T0 + 100, "o/one", issue=456, role="csharp-api-developer"), end("a", T0 + 200),
+                   self.start("b", T0 + 201, "o/one", issue=789, role="architect"), end("b", T0 + 300))
+        for started in (T0 + 190, T0 + 200.5):  # both turns cover the session once the slack counts
+            row = self.row(started=started)
+            self.assertEqual((row["repo"], row["task"], row["role"]), ("o/one", None, "unknown"))
+        self.assertEqual((self.row(started=T0 + 120)["task"], self.row(started=T0 + 120)["role"]), (456, "developer"))
+
     def test_conversation_stores_attribute_sessions_from_before_turns_were_recorded(self):
         witness = self.root / "state" / "projects" / "abc" / "head"
         meta = witness.parent / "head.conversations" / "123-development-0123456789abcdef" / "meta.json"
