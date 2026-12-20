@@ -302,14 +302,13 @@ def require_verified_provenance(train,prepared,storage):
         raise Refused("the final provenance evidence differs from the train at merge time")
 
 
-def inspect_open_train(binding,branch,train,carried=()):
+def inspect_open_train(binding,branch,train):
     """The hosted train exactly as reviewed: open, on its branch, unedited and free of conflicts. A review thread
-    never rejects it: `uncarried` lists the open threads the backlog does not hold yet."""
+    never rejects it; the promotion service holds the train while one is unresolved."""
     pull = inspect_pull(binding,train["pr"],train["head"],include_body=True,promotion=True)
     if (pull["state"]!="OPEN" or pull["base"]!=binding["branch"] or pull["headBranch"]!=branch
             or hashlib.sha256(pull["body"].encode()).hexdigest()!=train["body"]):
         raise ReviewEvidenceChanged("the hosted train changed after provenance review")
-    pull["uncarried"] = [row["thread"] for row in pull["unresolved"] if row["thread"] not in carried]
     if pull.get("mergeable")=="CONFLICTING" or pull["mergeState"]=="DIRTY":
         raise TrainRejected("train conflicts with the default branch")
     return pull
@@ -333,10 +332,10 @@ def promote_verified(binding,observation,prepared,storage,lock,*,run=subprocess.
         if git(source["root"],"rev-parse","HEAD")!=train["base"]:
             raise ReviewEvidenceChanged("default branch advanced before the merge")
         branch = observation["branch"]
-        pull = inspect_open_train(binding,branch,train,prepared.get("carriedThreads",()))
-        if pull["uncarried"]:
-            # A thread opened since the last pass is recorded for the backlog on the next one; the merge waits for that.
-            return waiting("a review thread opened since the last pass is being recorded for the backlog")
+        pull = inspect_open_train(binding,branch,train)
+        if pull["unresolved"]:
+            # A thread opened after the service last read the train: the merge waits for it to be resolved.
+            return waiting("a review thread opened since the last pass is unresolved on the train")
         ready = ["gh","pr","ready",str(train["pr"]),"--repo",binding["slug"]]
         hosted = dict(check=True,cwd=source["root"],pass_fds=(lock,),text=True,capture_output=True,timeout=90)
         if pull["draft"]:

@@ -446,21 +446,28 @@ class PromotionService:
                     or (current.get("next") in {"screen-promotion-inventory","verify-promotion-exemptions"}
                         and "included" not in current))
 
-    def carry_threads(self,run,candidate,fence):
-        """Hand the train's open review threads to the backlog before the merge is inspected; the step itself never
-        stops the train."""
-        from .train_threads import carry_review_threads,FAILURES
+    def hold_for_threads(self,run,candidate):
+        """The train is not promoted while a review comment on it is unresolved, or while its threads cannot be read.
+        The held slot keeps its record unchanged, stays pending and is looked at again on the next poll; the held set
+        is said once each time it changes. Returns True when the train is held."""
+        from .train_threads import open_threads,FAILURES
+        train = run.observation["train"]
         try:
-            train = run.observation["train"]
-            carried = carry_review_threads(self.cfg,self.store,run.binding,train,read_record(run.binding,train)["included"],fence)
+            rows = open_threads(run.binding,train["pr"])
         except FAILURES as error:
-            print("Train review threads pending",fault(error),*([str(error)[:400]] if isinstance(error,Refused) else []),
-                  file=sys.stderr,flush=True)
-            return candidate
-        updated = {key:value for key,value in candidate.items() if key!="carriedThreads"}
-        if carried:
-            updated["carriedThreads"] = carried
-        return updated
+            words = f"Train PR #{train['pr']} is held at its slot: its review comments cannot be read ({fault(error)}); it is promoted when they can be and none is unresolved"
+        else:
+            if not rows:
+                self.held_say = None
+                return False
+            words = (f"Train PR #{train['pr']} is held at its slot: {len(rows)} review comment{'' if len(rows)==1 else 's'} "
+                     f"{'is' if len(rows)==1 else 'are'} unresolved ({', '.join(sorted({row['path'] for row in rows}))}); "
+                     "it is promoted when they are resolved")
+        if words != getattr(self,"held_say",None):
+            self.held_say = words
+            print(words,file=sys.stderr,flush=True)
+        run.preparation = candidate
+        return True
 
     def publish_train(self,run,candidate):
         """Rebuild or finish the train under a fence that proves the slot was not lost before publication."""
@@ -477,8 +484,8 @@ class PromotionService:
                 run.observation,run.preparation = promotion_rebuild.rebuild(run.binding,run.slot,run.observation,candidate,
                     storage,self.cfg["workerImage"],run.lock.fileno(),seam.screen,seam.observe,fence,record=read_record)
             else:
-                if candidate["next"]=="merge-verified-train":
-                    candidate = self.carry_threads(run,candidate,fence)
+                if candidate["next"]=="merge-verified-train" and self.hold_for_threads(run,candidate):
+                    return True
                 run.observation,run.preparation,run.report = promotion_finish.finish(run.binding,run.observation,run.slot,
                     candidate,state,storage,run.lock.fileno(),read_record,seam.observe,fence,self.provenance)
         except ReviewEvidenceChanged:
