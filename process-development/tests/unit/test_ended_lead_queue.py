@@ -22,7 +22,7 @@ def project():
 def swept(state):
     done = []
     write = lambda store, snap, enabled, key, task, change: change(snap, snap["tasks"][key]) or True
-    review_wait.sweep(None, state, lambda: True, write=write, clock=lambda: 500, out=done.append, seen={}, monotonic=lambda: 0)
+    review_wait.sweep(None, state, lambda: True, write=write, clock=lambda: 500, out=done.append)
     return done
 
 

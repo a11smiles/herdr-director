@@ -55,9 +55,9 @@ class StartGateSeatTests(unittest.TestCase):
         # Selection and the queue see a free seat; the Task is not in the queue while the hold stands.
         director.require_slot(state, seats(state, {"t2", "t3"}), 3, 999)
         self.assertNotIn("slotWait", state["tasks"]["123"])
-        # A seated lead keeps its seat while the hold is young.
+        # A seated lead holds no seat either while the hold stands: nothing it could do is admissible, and no idle wait is counted.
         state["actions"]["l123"].update(status="acknowledged", disposition=None)
-        self.assertIn(123, seats(state, {"t1", "t2", "t3"}))
+        self.assertNotIn(123, seats(state, {"t1", "t2", "t3"}))
 
     def test_the_start_recorded_lifts_the_hold_and_the_task_queues_for_a_seat_it_never_held(self):
         state = live_shape()

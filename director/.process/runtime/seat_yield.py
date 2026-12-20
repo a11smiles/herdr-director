@@ -1,14 +1,13 @@
-"""A seat whose team does nothing is given to the next work, whatever the cause.
+"""A lead that leaves an owed step undone is stood down: the one idle bound that remains.
 
-A lead that sits idle for fifteen minutes with a step owed, no worker turn out and nothing changed for its Task is
-stood down. The Task keeps its stage and every record, and goes to the back of the slot queue with the reason. The
-queue and selection have the seat first; the Task is seated again in its turn with a new lead that is told the step.
-A Task that yields twice at the same step with nothing changed between goes to the Governor instead of cycling.
+A lead that sits idle for fifteen minutes with an admissible step owed to it, no worker turn out and nothing changed
+for its Task is stood down. The Task keeps its stage and every record, and goes to the back of the slot queue with the
+reason. A Task that yields twice at the same step with nothing changed between goes to the Governor instead of cycling.
 
-A seat is kept while a worker is at its turn, the lead is working, or the lead waits on the broker's answer. When the
-process holds the next move (an await step, a file another Task edits, a stage the process carries, a turn that was
-launched and returned nothing) the wait is bounded at thirty minutes without a change: then the seat yields as well,
-and the Task stays out of the queue until its state changes. A launch the process delays is bounded by that delay."""
+Whether a Task holds a seat at all is not decided here: seats.holders is the one definition. A wait of any kind (a
+hold, a park, a file wait, a stage the process carries, a refused dispatch, an `await` step) holds no seat at once and
+needs no bound; only a lead that is told a step it can take and leaves it undone is bounded, and so is a worker turn
+that was sent and returned nothing."""
 import hashlib
 import re
 import subprocess
@@ -24,20 +23,8 @@ IDLE_AFTER = 900
 LEAD_STILL = 60
 # How long a yielded Task leaves the seat to the queue and to selection before it may take one again.
 REST = 300
-# How long the process may hold the next move with nothing changed before the seat yields, and how long such a Task
-# then stays out of the queue while its state is still the same.
+# How long a worker turn that was sent and returned nothing keeps the seat of its Task before the lead is stood down.
 HELD_AFTER = 1800
-HELD_REST = 1800
-# How long an existing pull request that is verified complete keeps its seat: only the hourly delivery review is left,
-# and that review needs no team.
-FINISHED_AFTER = 120
-# How long a seat is kept while the next move is the process's own (a stage it carries, a step it holds, a gate outside
-# the team): the lead has nothing to do, so the seat goes to the queue and to selection after the same short wait.
-PROCESS_AFTER = 120
-# How long a seat is kept for a dispatch that waits for files another Task is editing. Nothing is the lead's to do
-# and the process sends the dispatch itself, so the seat goes to the queue at once; the Task keeps its place in line
-# for the files (admission.file_line) and for a seat (director.slot_queue).
-FILES_AFTER = 120
 # Worker stages whose idle turns idle_worker ends: an acknowledged turn of one of them has its own bound.
 ATTENDED = ("plan", "conformance", "qa", "development", "security")
 STAMPS = ("reservedAt", "sendClaimedAt", "acknowledgedAt", "settledAt")
@@ -146,16 +133,6 @@ def attended(row):
     return row.get("status") == "acknowledged" and row.get("stage") in ATTENDED
 
 
-def file_wait(state, lead):
-    """The wait of a seat whose dispatch is in the file queue, or None. The process sends that dispatch itself when
-    the files are free, so the step is nobody's meanwhile: the seat is never taken for it as an idle lead's."""
-    from .admission import file_waits
-    wait = next((row for number, row in file_waits(state) if number == lead["issue"]), None)
-    return wait and dict(kind="files", bound=FILES_AFTER, ends=[], since=int(wait.get("since") or 0),
-                         step="its dispatch waits for files another Task is editing: "
-                         f"{' '.join(str(wait.get('reason') or '').split())[:200]}; the release of those files ends the wait")
-
-
 def gates_measured(state, issue):
     """Why a registered Task whose published head the process is measuring needs no team, or None. Its failed
     delivery gates each have an owner outside the team's seat (gate_findings.OWNERS): the process returns the Task to
@@ -213,62 +190,19 @@ def no_team_reason(state, issue, now=None, *, asking=False):
 
 
 def process_wait(channel, state, lead):
-    """Why nobody owes this seat a step although no worker is at a turn, as dict(step, kind, bound, ends), or None
-    while the wait has a bound of its own.
-
-    kind "held": the process holds the next move, and what ends the wait is named in the step. kind "files": the
-    dispatch is in the file queue; no ruling frees files, so it never goes to the Governor. kind "process": the
-    Task is at a stage the process carries, which needs no team. kind "owed": the step would be the lead's, and the
-    process refuses it."""
-    from .issue_team import PROCESS_HELD, team_status
-    issue = lead["issue"]
+    """The one wait of a seat that still has a bound: a worker turn that was sent and returned nothing, as
+    dict(step, kind, bound, ends), or None. Every other wait (a step the process holds, a file wait, a stage it
+    carries, a refused dispatch) holds no seat at all: seats.fill takes it at once."""
     try:
         out = turns_out(state, lead)
-        if out:
-            if any(attended(row) for row in out):
-                return None
+        if out and not any(attended(row) for row in out):
             row = out[0]
             return dict(kind="held", bound=HELD_AFTER, ends=sorted(item["id"] for item in out),
                         step=f"the {row['stage']} turn {row['id'][:12]} is {row['status']} and has returned nothing; "
                              "a worker that acknowledges it or a result ends the wait")
-        if any(review.get("running") and review.get("issue") == issue for review in state.get("taskPRReviewAttempts", {}).values()):
-            return None
-        status = team_status(channel, state, issue)
-        step = status.get("nextAction") or {}
-        named = str(step.get("next") or "")
-        if named in PROCESS_HELD or named.startswith("await"):
-            why = " ".join(str(step.get("reason") or "").split())
-            return dict(kind="held", bound=PROCESS_AFTER, ends=[], step=f"{named}{': ' + why if why else ''}; the process holds "
-                        "this step and a change of the Task's state ends the wait")
-        wait = file_wait(state, lead)
-        if wait:
-            return wait
-        if step:
-            # A launch the process delays after failed launches: the delay is its bound.
-            return None
-        stage = status.get("stage")
-        if status.get("role") and stage in channel.cfg.get("targets", {}):
-            from .admission import FilesHeld
-            from .director_channel import dispatch_error
-            error = dispatch_error(channel, state, issue, stage)
-            refused = error and (" ".join(str(error).split()) or fault(error))
-            if isinstance(error, FilesHeld):
-                # Files another Task edits: the dispatch joins the file queue and the process sends it when they are free.
-                return dict(kind="files", bound=FILES_AFTER, ends=[], queue=(status["role"], error),
-                            step=f"its {stage} dispatch waits for files another Task is editing: {refused[:200]}; the "
-                                 "release of those files ends the wait")
-            from .admission import LaunchHeld
-            # A gate outside the team (an owner's Question, the iteration, a start) is no step the lead can take.
-            return refused and dict(kind="owed", bound=PROCESS_AFTER if isinstance(error, LaunchHeld) else IDLE_AFTER, ends=[],
-                                    step=f"dispatching {stage} is refused: {refused}")
-        done = needs_no_team(state, issue) or gates_measured(state, issue)
-        if done:
-            return dict(kind="process", bound=FINISHED_AFTER, ends=[], step=done)
-        error = " ".join(str(record_of(state, issue).get("publicationError") or "").split())[:200]
-        return dict(kind="process", bound=PROCESS_AFTER, ends=[],
-                    step=f"the process is at {stage} and has not moved it{': ' + error if error else ''}")
     except (KeyError, TypeError, ValueError):
-        return None
+        pass
+    return None
 
 
 def unread_result(cfg, state, lead):
@@ -540,33 +474,15 @@ def stop(state, issue, record, step, now, *, scope=(), defect=False, told=None):
 
 
 def resting(state, issue, now):
-    """Whether this Task yielded its seat a moment ago: the queue and selection have the seat first."""
+    """Whether this Task yielded an idle seat a moment ago, with its step undone: the queue and selection have the
+    seat first for REST seconds. A Task that waited for anything else never rests: it holds no seat meanwhile
+    (seats.waiting) and is seated again the moment its state changes."""
     record = record_of(state, issue)
     since = record.get("slotYielded")
     if not since or record.get("slotWait") != since:
         return False
-    last = (record.get("seatYields") or [{}])[-1]
-    if last.get("kind") == "files":
-        # It waits for files: a new lead has nothing to send until a Task that holds them lets go. A refusal that
-        # names no Task is not seated for again and again: it rests until the Task's own state changes.
-        wait = state.get("fileWaits", {}).get(str(issue)) or {}
-        if wait.get("files"):
-            # It is not seated to learn that it must still wait: it takes no seat while the files it asked for are
-            # not free for it, whoever the refusal named then.
-            from .admission import files_free
-            if not files_free(state, issue, wait["files"], now):
-                return True
-        if last.get("blockers"):
-            return any(holds_files(state, number) for number in last["blockers"])
-        return mark(state, issue) == last.get("mark")
-    if last.get("kind") in ("held", "process"):
-        # The process held the next move: a new lead has nothing to do until the Task's state changes. A stage the
-        # process carries needs no team at all; any other such wait is looked at again by a lead after a while.
-        if last["kind"] == "process":
-            from .review_wait import PROCESS_STAGES
-            stage = str(record.get("stage") or "")
-            return mark(state, issue) == last.get("mark") or stage in PROCESS_STAGES or stage.startswith("adjudicate")
-        return mark(state, issue) == last.get("mark") and now - since < HELD_REST
+    if ((record.get("seatYields") or [{}])[-1]).get("kind") in ("files", "held", "process"):
+        return False
     return now - since < REST
 
 
@@ -662,8 +578,7 @@ def yield_idle_seat(channel, area, state, lead, *, clock=time.time, observe=None
     if failure:
         found = failed_check(channel, state, lead, failure)
     else:
-        found = file_wait(state, lead) if step else None
-        found = found or (dict(kind="owed", bound=IDLE_AFTER, ends=None, step=step) if step else process_wait(channel, state, lead))
+        found = dict(kind="owed", bound=IDLE_AFTER, ends=None, step=step) if step else process_wait(channel, state, lead)
     if not found:
         return False
     if found.get("queue"):

@@ -83,8 +83,8 @@ class LeftBehind(unittest.TestCase):
         channel.say_no_selection = said.append
         DirectorChannel.collect_bootstrap(channel)
         self.assertEqual(len(said), 1)
-        self.assertEqual(said[0], "every team seat is taken (3): #340 at development, registered and waiting for its lead; "
-                         "#361 at qa, its lead open in t569; #434 at plan, its lead open in t56w")
+        self.assertEqual(said[0], "every team seat is taken (3): #340 development (lead launching); "
+                         "#361 qa (lead live); #434 plan (lead live)")
 
 
 class OneLine(unittest.TestCase):
@@ -215,11 +215,12 @@ class OneLine(unittest.TestCase):
         ended = int(time.time()) - 90
         state["actions"]["old"].update(settledAt=ended, kitReplaced=dict(kit="a", release="b", at=ended))
         state["actions"]["old"].pop("seatYield")
-        self.assertEqual(place_of(state, 341)[:2], (
-            "seated", "its lead ended 1 minute(s) ago and its replacement is being seated; its team is at development"))
+        self.assertEqual(place_of(state, 341)[:2], ("seated", "its team is at development"),
+                         "a Task between two leads holds its seat for the launch grace only (seats.holders)")
         # a replacement that has not come within the bound is a Task without a place
         self.assertEqual((places.replacing(state, 341, ended + 90), places.replacing(state, 341, ended + places.REPLACE_WITHIN)), (90, None))
         state["actions"]["old"]["settledAt"] = ended - places.REPLACE_WITHIN
+        state["tasks"]["341"]["slotAt"] = ended - 1000
         self.assertEqual(place_of(state, 341)[:2], ("none", "tracked at development with no team seated in this epoch"))
         # a lead that gave its seat up is not being replaced
         state["actions"]["old"].update(settledAt=ended, seatYield=dict(step="s", at=ended))

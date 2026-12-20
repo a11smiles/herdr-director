@@ -1028,6 +1028,15 @@ def wake_architect(channel,area,state,lead):
 
 def service(channel):
     _,state=channel.store.read()
+    if getattr(getattr(channel,"broker",None),"capacity",None) and time.monotonic()>=channel.__dict__.get("seatsAt",0):
+        # The seats pass: a seat that holds no work is taken, the first Task with work is seated (seats.fill).
+        channel.seatsAt=time.monotonic()+15
+        try:
+            from .seats import fill
+            fill(channel)
+        except Exception as error:
+            print("Seats pass pending",fault(error),file=sys.stderr,flush=True)
+        _,state=channel.store.read()
     for key,job in list(channel.mailbox_jobs.items()):
         if job.done():
             # The same outcome of the same lead is said once, not on every pass.

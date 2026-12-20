@@ -93,16 +93,19 @@ def standing(state, issue, now, seated):
                "the answer to its Question" if own.get("waitsOn") else "the owner")
         return "parked", "waits for %s%s: %s" % (who, " (process defect)" if own.get("defect") else "",
                                                 " ".join(str(own.get("reason") or own.get("stopped") or own.get("question") or "").split())[:240])
-    if seated_lead(state, issue):
-        return "seated", "lead %s" % seated_lead(state, issue)["id"][:12]
-    if unseated(state, issue):
-        return "held", " ".join(str(record["dispatchWait"].get("reason")).split())[:240]
+    from .seats import holders, waiting
+    held = holders(state, None, now)
+    if issue in held:
+        return "seated", "%s%s" % (held[issue], ", lead %s" % seated_lead(state, issue)["id"][:12] if seated_lead(state, issue) else "")
     queue = slot_queue(state, now)
     if issue in queue:
         return "queued", "position %d of %d in the slot queue" % (queue.index(issue) + 1, len(queue))
+    found = waiting(state, issue, now)
+    if found:
+        return "held", " ".join(str(found[1]).split())[:240]
     if resting(state, issue, now):
         return "resting", "yielded its seat; the queue and selection go first"
-    return "unseated", "no lead and not in the slot queue: selection or the repair queue seats it"
+    return "unseated", "it has work a team can take and no seat yet: the next seats pass queues it"
 
 
 def lead_admission(desk, state, issue):
@@ -122,7 +125,7 @@ def one(desk, state, issue, now):
     from .director_channel import bound_stage, dispatch_error
     from .dispatch_wait import OPEN, record_of, seated_lead
     from .issue_team import owed_step, team_status
-    from .seat_yield import process_wait
+    from .seats import waiting
     task = state.get("tasks", {}).get(str(issue))
     record = record_of(state, issue)
     place, detail = standing(state, issue, now, None)
@@ -147,9 +150,9 @@ def one(desk, state, issue, now):
         elif out:
             row["owner"] = "a worker or the process: " + ", ".join(row["turnsOut"])
         else:
-            wait = process_wait(desk, state, lead)
-            row["owner"] = ("the process: %s (seat bound %d minutes)" % (" ".join(str(wait["step"]).split())[:240], wait["bound"] // 60)
-                            if wait else "the process: a wait with its own bound")
+            found = waiting(state, issue, now)
+            row["owner"] = ("the process: %s (no seat is held meanwhile)" % " ".join(str(found[1]).split())[:240]
+                            if found else "the process: a launch or a delivery in flight")
     else:
         error = lead_admission(desk, state, issue)
         row["gates"].append(dict(gate="lead admission", refused=said(error), owner=owner_of(error)))

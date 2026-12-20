@@ -66,40 +66,6 @@ def process_carried(state, key):
     return not live and not task.get("active") and (stage in PROCESS_STAGES or stage.startswith("adjudicate"))
 
 
-# How long a registered Task may hold a seat with no lead and no launch on its way before the seat is given back.
-LEADERLESS_AFTER = 180
-# When this broker first saw each Task in that state: (project, Task, epoch) -> seconds.
-LEADERLESS_SEEN = {}
-
-
-# How long the team service may take to replace an interrupted lead before the Task gives its seat back: a lead
-# whose replacement is refused is no launch on its way.
-REPLACE_AFTER = 600
-
-
-def leaderless(state, key, task, replacing=False):
-    """Whether this Task holds a seat by its registration alone: no lead is seated or on its way, no turn of it is
-    out, and no stood-down or interrupted lead is left for the team service to call back or replace. With
-    `replacing`, a lead that was interrupted and waits for its replacement is the one asked about."""
-    stage = str(task.get("stage") or "")
-    epoch = state.get("epoch")
-    if (task.get("slotEpoch") != epoch or task.get("slotWait") or task.get("active") or key in state.get("landedTasks", {})
-            or key in state.get("slotLent", {}) or stage in ("complete", "done", "recover-development", "await-split-delivery", "owner-decision")
-            or process_carried(state, key)):
-        return False
-    lead = team_lead(state, key)
-    waiting = lead.get("epoch") == epoch and lead.get("status") == "settled" and lead.get("disposition") == "interrupted"
-    if waiting != replacing or (lead.get("epoch") == epoch and lead.get("status") == "settled" and lead.get("disposition") == STOOD_DOWN):
-        return False
-    return not any(row.get("issue") == int(key) and row.get("epoch") == epoch and row.get("status") != "settled"
-                   for row in state.get("actions", {}).values())
-
-
-def release_leaderless(task, now):
-    """Give the seat back: the Task waits for the next free one ahead of new work, and its lead is seated for it then."""
-    task.update(slotWait=now, slotYielded=now, slotResumed=True)
-
-
 def returned_to_work(state, key, task):
     """Whether a Task whose lead was stood down has been sent back to a stage that needs a team."""
     stage = str(task.get("stage") or "")
@@ -134,11 +100,11 @@ def call_back(state, key, task, now):
     team_lead(state, key)["disposition"] = "interrupted"
 
 
-def sweep(store, snapshot, enabled, *, write=None, clock=time.time, out=None, seen=None, monotonic=time.monotonic):
-    """Stand down every lead that only waits for a review, call back every Task a review returned to work, and give
-    back the seat of every Task that holds one with no lead and no launch on its way for LEADERLESS_AFTER seconds."""
+def sweep(store, snapshot, enabled, *, write=None, clock=time.time, out=None):
+    """Stand down every lead that only waits for a review, and call back every Task a review returned to work. A seat
+    held by registration alone is no longer given back here: seats.holders counts a lead launch for LAUNCH_GRACE
+    seconds and no more."""
     import sys
-    seen = LEADERLESS_SEEN if seen is None else seen
     if write is None:
         from .owner_stop import _write as write
     say = out or (lambda text: print(text, file=sys.stderr, flush=True))
@@ -160,17 +126,4 @@ def sweep(store, snapshot, enabled, *, write=None, clock=time.time, out=None, se
                 say(f"Task #{key} was returned to {task['stage']} after its lead ended with its Ready: its lead is replaced and "
                     "it keeps its place in the queue")
                 changed = True
-        elif leaderless(snapshot, key, task) or leaderless(snapshot, key, task, True):
-            replacing = leaderless(snapshot, key, task, True)
-            first = seen.setdefault((snapshot.get("project"), key, snapshot.get("epoch")), monotonic())
-            if monotonic() - first >= (REPLACE_AFTER if replacing else LEADERLESS_AFTER) and write(
-                    store, snapshot, enabled, key, task,
-                    lambda state, live, key=key: leaderless(state, key, live, replacing) and release_leaderless(live, int(clock()))):
-                seen.pop((snapshot.get("project"), key, snapshot.get("epoch")), None)
-                say(f"Task #{key} held a seat at {task.get('stage')} with no lead and no launch on its way for "
-                    f"{(REPLACE_AFTER if replacing else LEADERLESS_AFTER) // 60} minutes: the seat is given back and the Task takes the next free one ahead of new work")
-                changed = True
-    for mark in [mark for mark in seen if mark[0] == snapshot.get("project") and not any(
-            leaderless(snapshot, mark[1], snapshot.get("tasks", {}).get(mark[1]) or {}, replacing) for replacing in (False, True))]:
-        seen.pop(mark)
     return changed

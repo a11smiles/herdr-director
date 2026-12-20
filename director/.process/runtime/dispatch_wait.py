@@ -3,7 +3,8 @@
 A hold is a refusal the team cannot lift: a gate outside the Task (the selected iteration, the Requirement review,
 files or resources, the project's start gate), a recorded review stop, or a full team cap. When the dispatch of a
 seated Task is held, or its replacement lead is refused admission by such a gate, the wait is written on the Task with
-its reason. A hold that has stood five minutes with nothing moving frees the seat: the lead is stood down and the Task
+its reason. A Task in a hold holds no seat at all (seats.holders), and seats.fill stands its lead down in the pass that sees the hold; the five minutes
+below are the second path for a hold the pass has not yet read. A hold that has stood five minutes with nothing moving frees the seat: the lead is stood down and the Task
 takes no seat while the hold stands. The five minutes count from the last time the hold's reason changed, a turn of
 the Task moved, or the review of the Requirement the hold names moved; while that review is out the seat is kept.
 A hold that has stood an hour is a defect line of `process-broker places`. The process asks the same admission again every pass and, when it admits, drops the wait:

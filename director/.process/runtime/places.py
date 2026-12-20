@@ -132,7 +132,8 @@ def task_place(state,issue,*,cap=None,seated=None):
     from .seat_yield import place_note,resting
     from .dispatch_wait import place_note as held_note,unseated
     key=str(issue)
-    seated=teamed_issues(state) if seated is None else seated
+    from .seats import holders
+    seated=set(holders(state,None)) if seated is None else seated
     task=state.get("tasks",{}).get(key)
     entry=state.get("migrationInventory",{}).get(key)
     waiting=line_up(state)
@@ -150,6 +151,9 @@ def task_place(state,issue,*,cap=None,seated=None):
             if own.get("governor") or own.get("process"):
                 return "parked","waits for the process, not the owner: "+str(own.get("reason"))+held_note(own),None
             return "parked","waits for the owner: "+str(own.get("reason") or own.get("question") or "an owner decision"),None
+        if issue in seated:
+            # A seat is work in hand (seats.holders): whatever else is recorded of the Task, it is seated while it holds one.
+            return "seated","its team is at "+str(stage),None
         if released and issue in waiting:
             return "queued","released and waits for a free team slot"+place_note(task),waiting.index(issue)+1
         if unseated(state,issue):
@@ -253,12 +257,12 @@ def train_wait(binding,state,row,now):
 
 def places(binding,state,rows,*,cap=None,now=None):
     """One row per open pull request: dict(pr, issue, place, detail, position, defect)."""
-    from .director import teamed_issues
+    from .seats import holders
     from .train_cleanup import members
     prefix=((binding.get("project") or {}).get("train") or {}).get("branchPrefix")
     trains={row["number"]:members(row.get("body")) for row in rows if prefix and row["headRefName"].startswith(prefix)}
     riding={number:train for train,included in trains.items() for number in included}
-    seated=teamed_issues(state)
+    seated=set(holders(state,None))
     found=[]
     for row in sorted(rows,key=lambda item:item["number"]):
         number=row["number"]

@@ -5,6 +5,11 @@ from unittest.mock import Mock
 from kit.runtime import director
 from kit.runtime.director_channel import DirectorChannel, unselected
 
+def held_by(state, live, now):
+    from kit.runtime import seats as definition
+    return definition.holders(state, live, now)
+
+
 
 def journal(lead_status="settled", **entry):
     """Task #160 with its team at work, complete Task #432 whose lead is still open, and existing PR #440 of Task #413
@@ -22,21 +27,25 @@ def journal(lead_status="settled", **entry):
 class SeatTests(unittest.TestCase):
     def test_an_existing_pull_request_whose_team_has_ended_holds_no_seat(self):
         live = {"t1", "t2"}
-        self.assertEqual(director.seat_holders(journal(), live),
-                         ["#160 at qa, its lead open in t1", "#432 at complete, its lead open in t2"])
+        # #432 is complete and waits for its delivery review: its lead has no step, so it holds no seat.
+        self.assertEqual(director.seat_holders(journal(), live), ["#160 qa (lead live)"])
         seated = director.seat_holders(journal("acknowledged"), live | {"t3"})
-        self.assertEqual(seated[1], "#413 existing PR #440, its lead open in t3")
-        self.assertEqual(len(seated), 3)
+        self.assertEqual(seated[1], "#413 existing PR #440 (lead live)")
+        self.assertEqual(len(seated), 2)
 
     def test_a_seat_says_when_its_lead_is_recorded_but_not_running_or_unowned(self):
         gone = director.seat_holders(journal("acknowledged"), {"t1", "t2"})
-        self.assertIn("#413 existing PR #440, its lead recorded but not running", gone)
+        self.assertIn("#413 existing PR #440 (lead launching)", gone, "a recorded lead counts for the launch grace only")
+        from kit.runtime import seats
+        late = held_by(dict(journal("acknowledged"), actions=dict(journal("acknowledged")["actions"],
+                             lead413=dict(journal("acknowledged")["actions"]["lead413"], acknowledgedAt=100))), {"t1", "t2"}, 100 + seats.LAUNCH_GRACE + 1)
+        self.assertNotIn(413, late, "after the launch grace a lead recorded but not running holds no seat")
         stray = director.seat_holders(journal(), {"t1", "t2", "t9"})
         self.assertIn("terminal t9, which no recorded action owns", stray)
 
     def test_a_finished_existing_pull_request_stays_out_of_the_seats(self):
         done = journal(completionCheck=dict(next="complete"))
-        self.assertEqual(len(director.seat_holders(done, {"t1", "t2"})), 2)
+        self.assertEqual(len(director.seat_holders(done, {"t1", "t2"})), 1)
 
 
 class SilenceTests(unittest.TestCase):
@@ -59,8 +68,7 @@ class SilenceTests(unittest.TestCase):
 
     def test_full_seats_name_who_holds_each_one(self):
         text = DirectorChannel.full_seats(self.channel(lambda: (3, {"t1", "t2", "t3"})), journal("acknowledged"))
-        self.assertEqual(text, "every team seat is taken (3): #160 at qa, its lead open in t1; "
-                               "#413 existing PR #440, its lead open in t3; #432 at complete, its lead open in t2")
+        self.assertEqual(text, "every team seat is taken (3): #160 qa (lead live); #413 existing PR #440 (lead live)")
         unread = DirectorChannel.full_seats(self.channel(Mock(side_effect=OSError("hc"))), journal())
         self.assertRegex(unread, r"^every team seat is taken, and who holds them could not be read \(OSError at director_channel\.py:\d+ in full_seats\)$")
 

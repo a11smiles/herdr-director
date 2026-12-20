@@ -341,17 +341,13 @@ def slot_rows(state):
 
 
 def slot_queue(state,now=None):
-    """The Tasks released from a hold or a park that wait for a free team slot, in the order they take one
-    (wait_order). A Task that yielded an idle seat a moment ago is not in the queue yet: the rest of the queue and
-    selection go first."""
+    """The Tasks released from a hold, a park or a seat that had no work, that wait for a free team slot, in the order
+    they take one (wait_order). Only a Task with a step a team can take now stands in it (seats.waiting): one that
+    waits for anything else keeps its place and takes no seat, and costs none, until its state changes."""
     from .seat_yield import resting
-    from .dispatch_wait import unseated
+    from .seats import waiting
     now=time.time() if now is None else now
-    # A Task whose dispatch the process holds takes no seat until the hold lifts.
-    from .seat_yield import no_team_reason
-    # A Task with no team step owed holds no place in the queue: a lead seated for it would idle and yield again.
-    return [issue for _,issue in sorted(slot_rows(state)) if not resting(state,issue,now) and not unseated(state,issue)
-            and not no_team_reason(state,issue,now)]
+    return [issue for _,issue in sorted(slot_rows(state)) if not resting(state,issue,now) and not waiting(state,issue,now)]
 
 
 def waiting_routes(state):
@@ -430,14 +426,14 @@ def kept_slots(state,occupied,*,lent=True):
            for key,entry in state.get("migrationInventory",{}).items() if key not in state.get("tasks",{})}
     holds.update({key:task["ownerDecision"].get("waitsOnTasks") or [] for key,task in state.get("tasks",{}).items()
                   if blocked(task)})
-    from .seat_yield import no_team_reason
+    from .seats import waiting as cannot_work
     kept={}
     for key,numbers in holds.items():
         # A slot is kept only for a blocker that can take a seat now: one held for the Governor, or with no team step
         # owed, would leave the slot empty.
         waiting=[number for number in numbers if str(number) not in state.get("landedTasks",{})
                  and state.get("tasks",{}).get(str(number),{}).get("stage") not in {"complete","done"}
-                 and str(number) not in away and not no_team_reason(state,number)]
+                 and str(number) not in away and not cannot_work(state,number)]
         if waiting and not occupied.intersection(waiting):
             kept[int(key)]=waiting
     return kept
@@ -494,96 +490,29 @@ def require_slot(state,occupied,cap,issue=None,*,behalf=None):
 
 
 def occupied_issues(state, terminals):
-    from .owner_park import parked
-    # A released Task that waits for a slot holds none, exactly like a parked one.
-    from .review_wait import process_carried
-    recorded=state
-    from .dispatch_wait import unseated
-    # A Task whose dispatch the process holds, with no lead seated, holds no seat either: the hold names what it
-    # waits for, and the Task takes its place in the queue when it lifts (dispatch_wait.release).
-    state=dict(state,tasks={key:dict(task,stage="owner-decision") if task.get("slotWait") or unseated(recorded,key) else task
-                            for key,task in state.get("tasks",{}).items()})
-    occupied=set(terminals)
-    # A registered blocker whose slot is lent and that has no team holds no seat by its registration alone.
-    lent=set(state.get("slotLent",{}))-set(map(str,teamed_issues(state)))
-    for key,task in state.get("tasks",{}).items():
-        if ("slotEpoch" in task and task["slotEpoch"]==state.get("epoch") and key not in lent and
-                task.get("stage") not in {"complete","done","recover-development","await-split-delivery","owner-decision"}
-                and key not in state.get("landedTasks",{}) and not process_carried(recorded,key)):
-            occupied.add(int(key))
-    for receipt, action in state.get("actions",{}).items():
-        terminal=action.get("terminal")
-        if (not terminal and action.get("transport") == "send-claimed" and action.get("status") == "reserved"
-                and action.get("epoch") == state.get("epoch") and type(action.get("issue")) is int):
-            terminal = getattr(terminals, "pending_by_receipt", {}).get(receipt)
-        issue=action.get("issue")
-        if terminal in terminals:
-            occupied.discard(terminal)
-        if type(issue) is not int:
-            continue
-        if action.get("stage") in BESIDE_TEAMS or action.get("planningSubject")=="correction":
-            # A Requirement's criteria correction is the analyst's work beside the teams, not a Task team.
-            continue
-        task=state.get("tasks",{}).get(str(issue),{})
-        if action.get("stage")=="issue-team" and task.get("stage")=="await-split-delivery":
-            continue
-        if action["status"]!="settled" and left_behind(recorded,action,terminals):
-            # A turn left out when its Task gave up its seat: its worker is gone and the Task waits in the queue.
-            continue
-        if action["status"]=="settled" and terminal not in terminals and process_carried(recorded,str(issue)):
-            # A Task whose lead was stood down and which the process carries holds no seat by a turn that has ended.
-            continue
-        unfinished=(bool(task) and task.get("stage") not in
-                    {"complete","done","recover-development","await-split-delivery","owner-decision"}
-                    and str(issue) not in state.get("landedTasks",{}))
-        continuing=unfinished and task.get("scope_evidence")
-        if action.get("repairPr") and action.get("repairPublication")=="pending":
-            continuing=True
-        adopted=state.get("migrationInventory",{}).get(str(issue),{})
-        if not task and (parked(adopted) or adopted.get("slotWait")):
-            # An existing PR that waits for its owner, or for a free slot after its owner resumed it, holds no
-            # slot: its team was released.
-            continue
-        # A settled turn on an existing pull request holds no seat by itself. Its seated lead or an open turn holds
-        # it; once both have ended nobody works it, and selection seats it again in its turn.
-        if ((terminal in terminals and (action["status"]!="settled" or unfinished)) or (action.get("epoch",state.get("epoch"))==state.get("epoch")
-                and (action["status"]!="settled" or continuing))):
-            occupied.add(issue)
-    for review in state.get("taskPRReviewAttempts",{}).values():
-        if review.get("running") and review.get("issue"):
-            occupied.add(review["issue"])
-    return occupied
+    """The issues that hold a team seat, with every terminal no action owns: seats.holders is the one definition (a
+    Task holds a seat only while it has work in hand), and this is the set it names."""
+    from .seats import holders
+    return set(holders(state, terminals))
 
 
 def seat_holders(state,terminals,cap=None):
-    """One phrase per occupied team seat, in order: the Task, where it stands, and whether anyone works it. With the
-    cap, the seats selection leaves free for others are named as well, so the phrases count every seat that is
-    taken: a free seat is left for the Task that waits for it in the slot queue (require_slot) and a kept one for the
-    blocker of a held Task."""
-    teams=state.get("issueTeams",{})
+    """One phrase per team seat that is taken, in order: the Task, where it stands, and the work it has in hand (seats.
+    holders). With the cap, the seats selection leaves free for others are named as well: a free seat is left for the
+    Task that waits for it in the slot queue (require_slot) and a kept one for the blocker of a held Task."""
+    from .seats import holders
+    held=holders(state,terminals)
     rows=[]
-    for holder in sorted(occupied_issues(state,terminals),key=str):
+    for holder,why in held.items():
         if type(holder) is not int:
             rows.append(f"terminal {holder}, which no recorded action owns")
             continue
         task=state.get("tasks",{}).get(str(holder))
         adopted=state.get("migrationInventory",{}).get(str(holder),{})
-        lead=state.get("actions",{}).get(teams.get(str(holder))) or {}
-        where=(f"at {task.get('stage')}" if task else
-               f"existing PR #{adopted['pr']}" if adopted.get("pr") else "with a turn out")
-        out=sorted({str(row.get("stage")) for row in state.get("actions",{}).values() if row.get("issue")==holder
-                    and row.get("status") not in (None,"settled") and row.get("stage") not in ("issue-team","backlog-filing")})
-        if out:
-            where+=" with "+", ".join(out)+" out"
-        if lead.get("status") not in (None,"settled") and lead.get("terminal") in terminals:
-            team=f"its lead open in {lead['terminal']}"
-        elif lead.get("status") not in (None,"settled"):
-            team="its lead recorded but not running"
-        else:
-            team="registered and waiting for its lead" if task and task.get("slotEpoch")==state.get("epoch") else "no lead"
-        rows.append(f"#{holder} {where}, {team}")
+        where=(task.get("stage") if task else f"existing PR #{adopted['pr']}" if adopted.get("pr") else "a turn out")
+        rows.append(f"#{holder} {where} ({why})")
     if cap is not None:
-        rows+=seats_left_for_others(state,occupied_issues(state,terminals),cap)
+        rows+=seats_left_for_others(state,set(held),cap)
     return rows
 
 

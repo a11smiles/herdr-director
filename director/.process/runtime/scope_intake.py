@@ -524,6 +524,7 @@ def register_once(ctx,issue,candidates):
         entry.update(iteration_start(ctx.queue,selected))
         if capacity:
             entry["slotEpoch"]=epoch
+            entry["slotAt"]=int(time.time())
             entry["startGroup"]=origin
             entry["groupOrder"]=len(registered)
         entry.update(scope_evidence=evidence,historyBaseline=history_baseline({"newTask":True}),

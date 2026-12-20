@@ -1,7 +1,12 @@
 import unittest
 
 from kit.runtime import director, review_wait
-from kit.runtime.review_wait import LEADERLESS_AFTER, STOOD_DOWN
+from kit.runtime.review_wait import STOOD_DOWN
+
+def held_by(state, live, now):
+    from kit.runtime import seats as definition
+    return definition.holders(state, live, now)
+
 
 
 def project(cap=3):
@@ -68,43 +73,13 @@ class LeaderlessSeatTests(unittest.TestCase):
         self.assertFalse(review_wait.process_carried(state, "123"))
         self.assertTrue(review_wait.returned_to_work(state, "123", state["tasks"]["123"]))
 
-    def test_a_registered_task_with_no_lead_and_no_launch_gives_its_seat_back_within_the_bound(self):
+    def test_a_registered_task_with_no_lead_and_no_launch_gives_its_seat_back_after_the_launch_grace(self):
+        from kit.runtime import seats
         state = project()
         del state["actions"]["l456"], state["issueTeams"]["456"]
-        store, said, seen, clock = Journal(state), [], {}, [1000.0]
-        run = lambda: review_wait.sweep(store, store.state, lambda: True, write=write, out=said.append, seen=seen,
-                                        monotonic=lambda: clock[0], clock=lambda: 77)
-        self.assertFalse(run())
-        self.assertNotIn("slotWait", state["tasks"]["456"])
-        clock[0] += LEADERLESS_AFTER - 1
-        self.assertFalse(run())
-        clock[0] += 1
-        self.assertTrue(run())
-        task = state["tasks"]["456"]
-        self.assertEqual((task["slotWait"], task["slotResumed"]), (77, True))
-        self.assertNotIn(456, seated(state, {"t3"}))
-        self.assertEqual(len(said), 1)
-        self.assertIn("Task #456 held a seat at development with no lead and no launch on its way", said[0])
-        self.assertFalse(run(), "said and done once")
-        self.assertEqual(seen, {})
+        state["tasks"]["456"]["slotAt"] = 1000
+        live = {"t3"}
+        self.assertEqual(held_by(state, live, 1000 + seats.LAUNCH_GRACE).get(456), "lead launching")
+        self.assertNotIn(456, held_by(state, live, 1001 + seats.LAUNCH_GRACE))
 
-    def test_a_launch_on_its_way_or_a_lead_to_replace_keeps_the_wait_from_starting(self):
-        for name, change in (("lead reserved", lambda s: s["actions"]["l456"].update(status="reserved")),
-                             ("turn out", lambda s: s["actions"].update(x=dict(id="x", issue=456, stage="qa", status="launched", epoch=4))),
-                             ("lead to replace", lambda s: s["actions"]["l456"].update(status="settled", disposition="interrupted"))):
-            with self.subTest(name):
-                state = project()
-                change(state)
-                self.assertFalse(review_wait.leaderless(state, "456", state["tasks"]["456"]))
-        state = project()
-        self.assertFalse(review_wait.leaderless(state, "123", state["tasks"]["123"]), "carried by the process")
 
-    def test_a_lead_that_came_back_clears_the_wait(self):
-        state = project()
-        del state["actions"]["l456"]
-        store, seen = Journal(state), {}
-        review_wait.sweep(store, state, lambda: True, write=write, out=lambda text: None, seen=seen, monotonic=lambda: 5.0)
-        self.assertEqual(list(seen), [("o/r", "456", 4)])
-        state["actions"]["l456"] = dict(id="l456", issue=456, status="acknowledged", epoch=4, terminal="t2")
-        review_wait.sweep(store, state, lambda: True, write=write, out=lambda text: None, seen=seen, monotonic=lambda: 5.0)
-        self.assertEqual(seen, {})

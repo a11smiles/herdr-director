@@ -4,9 +4,19 @@ from types import SimpleNamespace
 
 from unittest.mock import patch
 
-from kit.runtime import director, review_wait, seat_yield
+from kit.runtime import director, seat_yield
 from kit.runtime.admission import LaunchHeld
 from kit.runtime.broker import CapacityFull
+
+def held_by(state, live, now):
+    from kit.runtime import seats as definition
+    return definition.holders(state, live, now)
+
+
+def queue_of(state, now):
+    from kit.runtime import foresee as reading
+    return reading.standing(state, 123 if 'empty' in __file__ else 7, now, None)[0]
+
 
 HEAD = "a" * 40
 
@@ -41,14 +51,6 @@ def refused(state, cap=3):
         return str(error)
 
 
-def swept(state, now, seen):
-    done = []
-    write = lambda store, snap, enabled, key, task, change: change(snap, snap["tasks"][key]) or True
-    review_wait.sweep(None, state, lambda: True, write=write, clock=lambda: now, out=done.append, seen=seen,
-                      monotonic=lambda: now)
-    return done
-
-
 class EmptySeatTests(unittest.TestCase):
     def test_a_task_whose_next_step_is_the_process_s_holds_no_seat_and_one_that_needs_a_lead_does(self):
         state = project()
@@ -64,15 +66,16 @@ class EmptySeatTests(unittest.TestCase):
         state["actions"]["r131"] = dict(id="r131", issue=131, stage="requirement-review", epoch=3, status="acknowledged", terminal="t4")
         self.assertEqual(seats(state, ("t2", "t3", "t4")), {456, 789})
 
-    def test_a_task_that_needs_a_lead_none_is_launched_for_gives_the_seat_back_and_queues(self):
-        state, seen = project(), {}
-        state["tasks"]["123"]["completionCheck"]["next"] = "review-task-security"
-        self.assertEqual(swept(state, 1000, seen), [])
-        self.assertEqual(swept(state, 1000 + review_wait.REPLACE_AFTER - 1, seen), [])
-        said = swept(state, 1000 + review_wait.REPLACE_AFTER, seen)
-        self.assertEqual(len(said), 1)
-        self.assertIn("seat is given back", said[0])
-        self.assertEqual((seats(state), state["tasks"]["123"]["slotWait"]), ({456, 789}, 1000 + review_wait.REPLACE_AFTER))
+    def test_a_task_that_needs_a_lead_none_is_launched_for_gives_the_seat_back_after_the_launch_grace_and_queues(self):
+        from kit.runtime import seats as definition
+        state = project()
+        state["tasks"]["123"].update(completionCheck=dict(next="review-task-security", head=HEAD, pr=900), slotAt=1000)
+        self.assertEqual(held_by(state, {"t2", "t3"}, 1000 + definition.LAUNCH_GRACE).get(123), "lead launching")
+        self.assertNotIn(123, held_by(state, {"t2", "t3"}, 1001 + definition.LAUNCH_GRACE), "the launch is not counted after its grace")
+        definition.release(state, 123, 1001 + definition.LAUNCH_GRACE, ("process", "it has no lead and no launch on its way"))
+        self.assertEqual((seats(state), state["tasks"]["123"]["slotWait"], state["tasks"]["123"]["slotResumed"]),
+                         ({456, 789}, 1001 + definition.LAUNCH_GRACE, True))
+        self.assertEqual(queue_of(state, 5000), "queued", "it keeps its place and is seated in its turn")
 
     def test_the_selection_line_names_every_seat_it_counts(self):
         state = project()
@@ -89,11 +92,12 @@ class EmptySeatTests(unittest.TestCase):
 
 
 def waits(state, status, error=None):
-    """What an idle lead of #123 waits on, with the team service naming `status` as its step."""
+    """Why the Task of #123, whose lead is running, has no step a team can take now, with the team service naming `status`."""
+    from kit.runtime import seats as definition
     state["actions"]["l123"].update(status="acknowledged", disposition=None)
     with patch("kit.runtime.issue_team.team_status", return_value=status), \
             patch("kit.runtime.director_channel.dispatch_error", return_value=error):
-        return seat_yield.process_wait(SimpleNamespace(cfg=dict(targets=dict(plan={}))), state, state["actions"]["l123"])
+        return definition.admission_wait(SimpleNamespace(cfg=dict(targets=dict(plan={}))), state, 123)
 
 
 class InvariantTests(unittest.TestCase):
@@ -106,12 +110,12 @@ class InvariantTests(unittest.TestCase):
 
 
 class IdleSeatTests(unittest.TestCase):
-    def test_a_lead_whose_next_move_is_the_process_s_or_a_gate_outside_the_team_gives_the_seat_up_at_once(self):
-        process = waits(project(), dict(nextAction=dict(next="await-task-start"), stage="development"))
-        self.assertEqual((process["kind"], process["bound"]), ("held", seat_yield.PROCESS_AFTER))
+    def test_a_lead_whose_next_move_is_the_process_s_or_a_gate_outside_the_team_holds_no_seat_at_once(self):
+        process = waits(project(), dict(nextAction=dict(next="await-task-start"), stage="development", role="developer"))
+        self.assertEqual(process["cause"], "held")
         gate = waits(project(), dict(nextAction=None, role="architect", stage="plan"), LaunchHeld("open blocking Questions: #791"))
-        self.assertEqual((gate["kind"], gate["bound"]), ("owed", seat_yield.PROCESS_AFTER))
-        self.assertLessEqual(seat_yield.PROCESS_AFTER, 2 * 60)
+        self.assertEqual(gate["cause"], "refused")
+        self.assertIsNone(waits(project(), dict(nextAction=dict(next="dispatch-development"), stage="development", role="developer")))
 
 
 if __name__ == "__main__":

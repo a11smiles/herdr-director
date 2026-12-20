@@ -12,6 +12,16 @@ from unittest.mock import patch
 from kit.runtime import director, issue_team, places, seat_yield
 from kit.runtime.broker import CapacityFull
 
+def held_by(state, live, now):
+    from kit.runtime import seats as definition
+    return definition.holders(state, live, now)
+
+
+def queue_of(state, now):
+    from kit.runtime import foresee as reading
+    return reading.standing(state, 123 if 'empty' in __file__ else 7, now, None)[0]
+
+
 STEP = "dispatch plan with process-director dispatch-role 7 plan-reviewer"
 NOW = 10_000
 IDLE = dict(state="live", address="t2", status=dict(state="idle"), status_ms=(NOW - 100) * 1000)
@@ -128,40 +138,25 @@ class SeatYieldTests(unittest.TestCase):
         state["actions"]["w"] = dict(id="w", issue=7, stage="development", status="acknowledged", epoch=1)
         self.assertIsNone(seat_yield.failed_check(self.channel, state, lead, "KeyError at x.py:1"))
 
-    def test_a_dispatch_refused_for_files_joins_the_file_queue_and_never_goes_to_the_governor(self):
-        from kit.runtime.admission import FilesHeld
+    def test_a_dispatch_refused_for_files_holds_no_seat_at_once_and_never_goes_to_the_governor(self):
+        from kit.runtime import seats
         state = self.store.read()[1]
         lead = state["actions"]["lead"]
         state["tasks"]["8"] = dict(stage="development")
-        held = FilesHeld("write scope overlaps task #8", ["a.py"])
-        queued = []
-        run = lambda live, now: seat_yield.yield_idle_seat(self.channel, self.area, live, live["actions"]["lead"], clock=lambda: now,
-                                                           observe=lambda *a: IDLE, close=lambda *a: None, waiting=lambda area: False)
-        wait = dict(kind="files", bound=seat_yield.HELD_AFTER, ends=[], queue=("developer", held), step="its development dispatch waits")
-        with patch.object(seat_yield, "idle_step", return_value=None), patch.object(seat_yield, "process_wait", return_value=wait), \
-                patch.object(issue_team, "queue_file_wait", side_effect=lambda channel, lead, packet, error, **more: queued.append(packet["role"])):
-            self.assertFalse(run(state, NOW + 5000))
-        self.assertEqual(queued, ["developer"], "the process queues the dispatch itself, as it does a lead's own refusal")
-        # Once queued, the step the lead would owe is nobody's: the seat is free after two minutes, then rests while #8 edits.
-        state["fileWaits"] = {"7": dict(lead="lead", role="developer", since=NOW, files=["a.py"], reason=str(held))}
-        self.store.state = copy.deepcopy(state)
-        self.assertEqual(seat_yield.file_wait(state, lead)["kind"], "files")
-        with patch.object(seat_yield, "idle_step", return_value=STEP), patch("kit.runtime.herdr.worker_launch_parent", return_value=None):
-            self.assertFalse(run(state, NOW + 100))
-            self.assertTrue(run(state, NOW + 500))
-        after = self.store.state
-        row = after["tasks"]["7"]["seatYields"][-1]
-        self.assertEqual(seat_yield.FILES_AFTER, 120)
-        self.assertIn("yielded its seat after 2 idle minutes", row["reason"])
-        self.assertEqual((row["kind"], row["blockers"], after["tasks"]["7"]["stage"]), ("files", [8], "plan"))
-        self.assertTrue(seat_yield.resting(after, 7, NOW + 90000), "while #8 holds the files")
-        again = copy.deepcopy(after)
-        again["tasks"]["7"]["seatYields"].append(dict(row, at=NOW + 1))
-        self.assertEqual(seat_yield.give_up(again, dict(lead, status="acknowledged"), "its dispatch waits for files: task #8", NOW + 2, kind="files"),
+        state["fileWaits"] = {"7": dict(lead="lead", role="developer", since=NOW, files=["a.py"], reason="write scope overlaps task #8")}
+        # No idle bound: the wait for files holds no seat the moment it is recorded, and its Task rests nowhere.
+        with patch("kit.runtime.admission.files_free", return_value=False):
+            self.assertEqual(seats.waiting(state, 7, NOW)[0], "files")
+            self.assertNotIn(7, held_by(state, {"t2"}, NOW))
+        state["tasks"]["7"]["seatYields"] = [dict(kind="files", blockers=[8], step="x", mark=seat_yield.mark(state, 7), at=NOW)]
+        state["tasks"]["7"].update(slotWait=NOW, slotYielded=NOW)
+        self.assertFalse(seat_yield.resting(state, 7, NOW + 1), "waiting is decided by seats.waiting, not by a rest")
+        self.assertEqual(seat_yield.give_up(state, dict(lead, status="acknowledged"), "its dispatch waits for files: task #8", NOW + 2, kind="files"),
                          "yielded", "a second such yield is no case for the Governor")
-        after["tasks"]["8"]["stage"] = "complete"
-        self.assertFalse(seat_yield.holds_files(after, 8))
-        self.assertFalse(seat_yield.resting(after, 7, NOW + 90000))
+        state["tasks"]["8"]["stage"] = "complete"
+        state.pop("fileWaits")
+        self.assertFalse(seat_yield.holds_files(state, 8))
+        self.assertIsNone(seats.waiting(state, 7, NOW + 90000), "its state changed: it has a step again")
 
     def test_a_second_yield_at_the_same_step_with_nothing_changed_goes_to_the_governor(self):
         def reseat(state, name):
@@ -252,15 +247,16 @@ class MeasuredTaskTests(unittest.TestCase):
     def test_a_published_head_the_process_is_measuring_frees_its_seat_in_minutes_and_takes_none_meanwhile(self):
         from kit.runtime.director_channel import DirectorChannel
         from kit.runtime.dispatch import Refused
-        found = self.wait()
-        self.assertEqual((found["kind"], found["bound"]), ("process", seat_yield.FINISHED_AFTER))
-        self.assertEqual(found["step"], "PR #656 is published on aaaaaaaaaaaa and its completion fails provenance: the process "
-                                        "owns that, which needs no team")
+        from kit.runtime import seats
+        found = seats.waiting(self.state, 7, NOW)
+        self.assertEqual(found, ("process", "PR #656 is published on aaaaaaaaaaaa and its completion fails provenance: the process "
+                                            "owns that, which needs no team"))
+        self.assertNotIn(7, held_by(self.state, {"t2"}, NOW), "no idle bound: it holds no seat at once")
         with self.assertRaisesRegex(Refused, "takes no seat: PR #656 is published"):
             DirectorChannel.assign_team(SimpleNamespace(), 7, self.state)
         task = self.state["tasks"]["7"]
         self.state["tasks"]["7"] = dict(task, completionCheck=dict(next="await-task-checks", head="a" * 40))
-        self.assertIn("waits for its hosted checks", self.wait()["step"])
+        self.assertIn("waits for its hosted checks", seats.waiting(self.state, 7, NOW)[1])
         for change in (dict(stage="development"), dict(active="turn"), dict(completionCheck=dict(next="resolve-task-gates", head="b" * 40)),
                        dict(completionCheck=dict(next="correct-task-metadata", head="a" * 40))):
             self.state["tasks"]["7"] = dict(task, **change)
@@ -283,18 +279,18 @@ class FinishedExistingTests(unittest.TestCase):
             return seat_yield.process_wait(self.channel, self.state, self.lead)
 
     def test_a_verified_complete_existing_pr_frees_its_seat_in_minutes_and_any_other_state_keeps_the_long_bound(self):
-        found = self.wait()
-        self.assertEqual((found["kind"], found["bound"], found["ends"]), ("process", seat_yield.FINISHED_AFTER, []))
-        self.assertEqual(found["step"], "PR #56 is verified complete on aaaaaaaaaaaa and waits for the hourly delivery review, "
-                                        "which needs no team")
-        self.assertLess(seat_yield.FINISHED_AFTER, seat_yield.HELD_AFTER)
+        from kit.runtime import seats
+        found = seats.waiting(self.state, 7, NOW)
+        self.assertEqual(found, ("process", "PR #56 is verified complete on aaaaaaaaaaaa and waits for the hourly delivery review, "
+                                            "which needs no team"))
+        self.assertNotIn(7, held_by(self.state, {"t2"}, NOW), "no idle bound: it holds no seat at once")
         entry = self.state["migrationInventory"]["7"]
         for change in (dict(completionCheck=dict(next="resolve-existing-pr-gates", head="a" * 40, failed=["reviewed"])),
                        dict(completionCheck=dict(next="complete", head="b" * 40)), dict(verifyCompletion=False),
                        dict(ownerDecision=dict(reason="stopped"))):
             self.state["migrationInventory"]["7"] = dict(entry, **change)
             self.assertIsNone(seat_yield.finished(self.state, 7), change)
-            self.assertEqual(self.wait()["bound"], seat_yield.PROCESS_AFTER, change)
+            self.assertIsNone(self.wait(), "a state that is not verified complete has no bounded wait of its own")
         self.state["migrationInventory"]["7"] = entry
         self.state["tasks"]["7"] = dict(stage="complete")
         self.assertIsNone(seat_yield.finished(self.state, 7), "a registered Task is carried by its own stages")
@@ -307,7 +303,8 @@ class FinishedExistingTests(unittest.TestCase):
         self.state["actions"]["rev"] = dict(review, disposition="approved")
         self.assertEqual(seat_yield.needs_no_team(self.state, 7), "PR #56 is verified complete on aaaaaaaaaaaa and its delivery "
                          "review approved it: it waits for the train, which needs no team")
-        self.assertEqual(self.wait("anything")["bound"], seat_yield.FINISHED_AFTER, "a lead already seated for it is stood down")
+        from kit.runtime import seats
+        self.assertEqual(seats.waiting(self.state, 7, NOW)[0], "process", "a lead already seated for it holds no seat")
         with patch("kit.runtime.issue_team.assign", side_effect=AssertionError("no lead is assigned")), \
                 self.assertRaisesRegex(Refused, "the pull request takes no seat: PR #56 is verified complete"):
             DirectorChannel.assign_team(SimpleNamespace(), 7, self.state)
@@ -324,32 +321,19 @@ class FinishedExistingTests(unittest.TestCase):
         self.state["actions"]["rev2"]["head"] = "b" * 40
         self.assertIsNotNone(seat_yield.needs_no_team(self.state, 7), "a review of another head says nothing about this one")
 
-    def test_the_seat_is_given_up_two_minutes_after_the_last_turn_and_the_task_rests_until_its_state_changes(self):
-        area_root = tempfile.TemporaryDirectory()
-        self.addCleanup(area_root.cleanup)
-        area = Path(area_root.name)
-        (area / "outbox").mkdir()
-        (area / "grant/team-replies").mkdir(parents=True)
+    def test_the_seat_is_given_up_at_once_and_the_task_is_queued_again_when_its_state_changes(self):
+        from kit.runtime import seats
         self.state["actions"]["plan1"].update(stage="qa", settledAt=NOW - 130)
-        store, closed, said = Store(self.state), [], []
-        channel = SimpleNamespace(cfg=self.channel.cfg, enabled=lambda: True, store=store)
-        def check(now):
-            state = store.read()[1]
-            with patch.object(seat_yield, "idle_step", return_value=None), patch("kit.runtime.herdr.worker_launch_parent", return_value=None), \
-                    patch("kit.runtime.issue_team.team_status", return_value=dict(stage="await-publication-verification", role=None, nextAction=None)):
-                return seat_yield.yield_idle_seat(channel, area, state, state["actions"]["lead"], clock=lambda: now, observe=lambda *a: IDLE,
-                                                  close=lambda cfg, live, lead: closed.append(lead["id"]), out=said.append)
-        self.assertFalse(check(NOW - 20), "under two minutes since the last turn")
-        self.assertTrue(check(NOW))
-        self.assertEqual(closed, ["lead"])
-        self.assertIn("Task #7 yielded its seat after 2 idle minutes: PR #56 is verified complete on aaaaaaaaaaaa", said[0])
-        self.assertIn("takes a seat again when its state changes", said[0])
-        entry = store.state["migrationInventory"]["7"]
-        self.assertEqual((entry["seatYields"][-1]["kind"], store.state["actions"]["lead"]["disposition"]), ("process", "interrupted"))
-        self.assertTrue(seat_yield.resting(store.state, 7, NOW + 7200), "nothing changed: no lead is seated for it again")
-        store.state["actions"]["review"] = dict(id="review", issue=7, stage="delivery-review", status="settled",
-                                                disposition="revision-required", epoch=1, settledAt=NOW + 60)
-        self.assertFalse(seat_yield.resting(store.state, 7, NOW + 120), "a Not Ready is a change: its team is seated again")
+        self.state["actions"]["lead"].update(status="acknowledged", terminal="t2")
+        self.assertEqual(held_by(self.state, {"t2"}, NOW), {}, "no idle minutes: the lead has nothing to do")
+        seats.release(self.state, 7, NOW, seats.waiting(self.state, 7, NOW))
+        entry = self.state["migrationInventory"]["7"]
+        self.assertEqual((entry["seatYields"][-1]["kind"], entry["slotWait"], entry["slotResumed"],
+                          self.state["actions"]["lead"]["disposition"]), ("held", NOW, True, "interrupted"))
+        self.assertEqual(queue_of(self.state, NOW), "held", "nothing is queued for a seat it cannot work")
+        self.state["actions"]["review"] = dict(id="review", issue=7, stage="delivery-review", status="settled", head="a" * 40,
+                                               assessment="x", disposition="revision-required", epoch=1, settledAt=NOW + 60)
+        self.assertEqual(queue_of(self.state, NOW + 120), "queued", "a Not Ready is a change: its team is seated again")
 
 
 class ProcessWaitTests(unittest.TestCase):
@@ -365,25 +349,18 @@ class ProcessWaitTests(unittest.TestCase):
                 patch("kit.runtime.workflow.stage_refusal", return_value=refused):
             return seat_yield.process_wait(self.channel, self.state, self.lead)
 
-    def test_every_state_without_an_owed_step_is_a_bounded_wait_or_a_refused_step(self):
+    def test_the_only_wait_that_keeps_a_bound_is_a_turn_that_was_sent_and_returned_nothing(self):
         kinds = lambda found: found and (found["kind"], found["bound"], found["ends"])
         self.assertIsNone(self.wait({}), "the lead owes the dispatch: that is the reminder's and the idle rule's case")
-        self.assertEqual(kinds(self.wait({}, refused="this head and plan already have a review receipt")), ("owed", seat_yield.IDLE_AFTER, []))
-        held = self.wait(dict(nextAction=dict(next="await-task-start", reason="the start gate")))
-        self.assertEqual(kinds(held), ("held", seat_yield.PROCESS_AFTER, []))
-        self.assertIn("await-task-start: the start gate; the process holds this step", held["step"])
-        self.assertEqual(self.wait(dict(nextAction=dict(next="route-owner-decision")))["kind"], "held")
-        self.assertIsNone(self.wait(dict(nextAction=dict(next="dispatch-development"))), "a delayed launch has its own bound")
-        self.state["tasks"]["7"]["publicationError"] = "task branch was changed by another writer"
-        carried = self.wait(dict(stage="publish-task-pr", role=None))
-        self.assertEqual((carried["kind"], carried["step"]), ("process", "the process is at publish-task-pr and has not moved it: "
-                                                               "task branch was changed by another writer"))
+        # A refused dispatch, a held step, a stage the process carries and a file wait are no wait of this seat: they hold none.
+        self.assertIsNone(self.wait({}, refused="this head and plan already have a review receipt"))
+        self.assertIsNone(self.wait(dict(nextAction=dict(next="await-task-start", reason="the start gate"))))
         self.state["fileWaits"] = {"7": dict(lead="lead", since=5, reason="src/a.ts is held by #9")}
-        self.assertIn("waits for files another Task is editing: src/a.ts is held by #9", self.wait({})["step"])
+        self.assertIsNone(self.wait({}))
         self.state.pop("fileWaits")
         self.state["actions"]["sec"] = dict(id="s" * 64, issue=7, stage="security", status="launched", epoch=1, reservedAt=NOW - 4000)
         stale = self.wait({})
-        self.assertEqual((stale["kind"], stale["ends"]), ("held", ["s" * 64]))
+        self.assertEqual((stale["kind"], stale["ends"], stale["bound"]), ("held", ["s" * 64], seat_yield.HELD_AFTER))
         self.assertIn("the security turn ssssssssssss is launched and has returned nothing", stale["step"])
         self.state["actions"]["dev"] = dict(id="d" * 64, issue=7, stage="development", status="acknowledged", epoch=1)
         self.assertIsNone(self.wait({}), "a worker at its turn is ended by the idle-worker rule if it stops")
@@ -408,12 +385,10 @@ class ProcessWaitTests(unittest.TestCase):
         task, turn = state["tasks"]["7"], state["actions"]["s" * 64]
         self.assertEqual((turn["status"], turn["disposition"], turn["idleClosed"]["seatYielded"]), ("settled", "interrupted", True))
         self.assertEqual(task["seatYields"][-1]["reason"], "yielded its seat after 30 idle minutes: " + step)
-        self.assertTrue(seat_yield.resting(state, 7, later + seat_yield.REST), "no lead has anything to do while nothing changed")
-        self.assertFalse(seat_yield.resting(state, 7, later + seat_yield.HELD_REST), "then a lead looks at it again")
-        task["correction"] = "c" * 64
-        self.assertFalse(seat_yield.resting(state, 7, later + 10), "a change of state ends the rest at once")
+        self.assertFalse(seat_yield.resting(state, 7, later + 10), "a Task that waited on the process does not rest: seats.waiting decides")
         self.assertIn("while the process held its next step", seat_yield.brief_note(state, 7))
         with self.subTest("a stage the process carries is never stopped and needs no team until it leaves that stage"):
+            from kit.runtime import seats
             state = seated()
             lead, task = state["actions"]["lead"], state["tasks"]["7"]
             task["stage"] = "verify-task-completion"
@@ -421,21 +396,19 @@ class ProcessWaitTests(unittest.TestCase):
             for name in ("lead", "lead2"):
                 self.assertEqual(seat_yield.give_up(state, state["actions"].setdefault(name, dict(lead, id=name)), words, NOW, kind="process"), "yielded")
             self.assertEqual((task["stage"], len(task["seatYields"]), "ownerDecision" in task), ("verify-task-completion", 2, False))
-            self.assertTrue(seat_yield.resting(state, 7, NOW + 10 * seat_yield.HELD_REST))
-            # its hosted checks finished and the check answers with the security review: with no lead seated, the
-            # process dispatches it, so the Task needs no team and rests where it is
+            self.assertEqual(seats.waiting(state, 7, NOW)[0], "process")
             task.update(publication=dict(pr=700, head="5" * 40), completionCheck=dict(next="await-task-checks", head="5" * 40, checks=["verify"]))
-            self.assertTrue(seat_yield.resting(state, 7, NOW + 10), "hosted checks are the process's wait")
+            self.assertEqual(seats.waiting(state, 7, NOW)[0], "process", "hosted checks are the process's wait")
             task["completionCheck"] = dict(next="review-task-security", head="5" * 40, pr=700)
-            self.assertTrue(seat_yield.resting(state, 7, NOW + 10), "the process dispatches the review: no lead is owed")
+            self.assertIsNone(seats.waiting(state, 7, NOW), "the security review is a step its lead dispatches")
             task.update(active="s1")
-            self.assertTrue(seat_yield.resting(state, 7, NOW + 10), "the review is out")
+            self.assertIsNone(seats.waiting(state, 7, NOW), "the review is out")
             for name in ("publication", "completionCheck", "active"):
                 task.pop(name)
             task["stage"] = "complete"
-            self.assertTrue(seat_yield.resting(state, 7, NOW + 10), "a finished Task waits for its review without a lead")
+            self.assertEqual(seats.waiting(state, 7, NOW)[0], "parked", "a finished Task waits for its review without a lead")
             task["stage"] = "development"
-            self.assertFalse(seat_yield.resting(state, 7, NOW + 10))
+            self.assertIsNone(seats.waiting(state, 7, NOW))
         with self.subTest("a pull request that is measured again keeps what its yields recorded"):
             from kit.runtime.scope_intake import carry_history
             previous = dict(head="h", seatYields=[dict(step="x", mark="y", at=5, reason="r")], slotWait=5, slotYielded=5)

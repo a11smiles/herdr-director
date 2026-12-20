@@ -15,7 +15,6 @@ MOVED = "task belongs to Sprint 1; selected iteration is Sprint 2"
 def seen(state, error, step=None):
     """The foresight of this state when the dispatch admission answers `error` and the seated lead owes `step`."""
     with patch.object(issue_team, "owed_step", return_value=step), \
-            patch("kit.runtime.seat_yield.process_wait", return_value=dict(step="held step", bound=1800)), \
             patch("kit.runtime.director_channel.bound_stage", return_value="plan"), \
             patch("kit.runtime.director_channel.dispatch_error", return_value=error):
         return {row["issue"]: row for row in foresee.foresee(CFG, state, now=1000)}
@@ -29,7 +28,7 @@ class ForesightTests(unittest.TestCase):
         self.assertEqual((row["place"], row["kind"], row["stage"], row["turnsOut"]), ("seated", "Task", "plan", []))
         self.assertEqual([(gate["gate"], gate["refused"]) for gate in row["gates"]], [("dispatch plan", MOVED)])
         self.assertIn("a named wait (gate)", row["gates"][0]["owner"])
-        self.assertEqual(row["owner"], "the process: held step (seat bound 30 minutes)")
+        self.assertEqual(row["owner"], "the process: a launch or a delivery in flight")
         self.assertEqual(state, before)
         admitted = seen(state, None, step="dispatch plan with process-director dispatch-role 432 plan-role")[432]
         self.assertEqual((admitted["gates"][0]["refused"], admitted["owner"]),
@@ -73,7 +72,7 @@ class UnderWorkTests(unittest.TestCase):
         rows = {row["issue"]: row for row in foresee.waiting(state, 1000)}
         self.assertEqual([(rows[n]["who"], rows[n]["since"]) for n in (123, 456, 432)],
                          [("Question #31, #32", 900), ("Task #789", 910), ("process", 920)])
-        self.assertEqual((rows[789]["who"], rows[789]["reason"]), ("process", "the process takes its publish-task-pr step itself"))
+        self.assertEqual((rows[789]["who"], rows[789]["reason"]), ("process", "the process publishes this Task's pull request, which needs no team"))
         state["tasks"]["123"].pop("ownerDecision")
         self.assertEqual(foresee.waiting(state, 1000)[0]["who"], "owner")
         self.assertEqual(task["stage"], "owner-decision")
