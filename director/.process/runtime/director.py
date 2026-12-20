@@ -348,7 +348,10 @@ def slot_queue(state,now=None):
     from .dispatch_wait import unseated
     now=time.time() if now is None else now
     # A Task whose dispatch the process holds takes no seat until the hold lifts.
-    return [issue for _,issue in sorted(slot_rows(state)) if not resting(state,issue,now) and not unseated(state,issue)]
+    from .seat_yield import no_team_reason
+    # A Task with no team step owed holds no place in the queue: a lead seated for it would idle and yield again.
+    return [issue for _,issue in sorted(slot_rows(state)) if not resting(state,issue,now) and not unseated(state,issue)
+            and not no_team_reason(state,issue,now)]
 
 
 def waiting_routes(state):
@@ -427,11 +430,14 @@ def kept_slots(state,occupied,*,lent=True):
            for key,entry in state.get("migrationInventory",{}).items() if key not in state.get("tasks",{})}
     holds.update({key:task["ownerDecision"].get("waitsOnTasks") or [] for key,task in state.get("tasks",{}).items()
                   if blocked(task)})
+    from .seat_yield import no_team_reason
     kept={}
     for key,numbers in holds.items():
+        # A slot is kept only for a blocker that can take a seat now: one held for the Governor, or with no team step
+        # owed, would leave the slot empty.
         waiting=[number for number in numbers if str(number) not in state.get("landedTasks",{})
                  and state.get("tasks",{}).get(str(number),{}).get("stage") not in {"complete","done"}
-                 and str(number) not in away]
+                 and str(number) not in away and not no_team_reason(state,number)]
         if waiting and not occupied.intersection(waiting):
             kept[int(key)]=waiting
     return kept
