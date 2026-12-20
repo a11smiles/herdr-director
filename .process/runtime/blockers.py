@@ -6,6 +6,11 @@ from .tracker import query
 
 
 def blocker_report(binding,issue,*,read=query):
+    return blocker_node(binding,issue,read=read)[1]
+
+
+def blocker_node(binding,issue,*,read=query):
+    """(the issue as the tracker returned it, its blocker report): one read of the issue and one of its blockers."""
     if type(issue)!=int or issue<1:
         raise Refused("expected a positive issue number")
     native=runpy.run_path(str(Path(__file__).resolve().parents[1]/"scripts/ready-check.py"))
@@ -33,7 +38,7 @@ def blocker_report(binding,issue,*,read=query):
             rows[key]=dict(repository=f"{owner}/{repo}",number=number,state=edge["state"],
                            type=(edge.get("type") or {}).get("name"),
                            rule=native["relationship_rule"](task,edge,binding["project"].get("labels",{})))
-    return dict(repository=binding["slug"],issue=issue,relationships=[rows[key] for key in sorted(rows)])
+    return task,dict(repository=binding["slug"],issue=issue,relationships=[rows[key] for key in sorted(rows)])
 
 
 def dependency_graph(binding,issue,*,observe=blocker_report):

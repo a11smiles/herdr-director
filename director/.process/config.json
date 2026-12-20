@@ -104,6 +104,7 @@
     "kind": "github-project",
     "iterationRequirementCap": 15,
     "iterationTaskCap": 150,
+    "featureBlockers": "order",
     "statusField": "Status",
     "iterationField": "Iteration",
     "doneStatus": "Done",

@@ -31,12 +31,12 @@ class StartAdoptionTests(unittest.TestCase):
 
     def test_a_task_that_fails_its_written_readiness_is_reported_with_the_reason(self):
         gaps = [dict(issue=3, reason="Condition 2 failed: the body has no Lane line")]
-        measured = lambda root, issue: dict(issue=issue, ready=issue == 4, gaps=[] if issue == 4 else gaps)
+        measured = lambda root, issue, **_: dict(issue=issue, ready=issue == 4, gaps=[] if issue == 4 else gaps)
         with patch("kit.runtime.tracker.task_readiness", measured), patch("kit.runtime.scope_intake.task_readiness", measured):
             result = self.select(ready=ready_in_checkout)
         self.assertEqual((result["next"], result["issue"]), ("dispatch", 4))
         self.store.state["tasks"].clear()
-        measured = lambda root, issue: dict(issue=issue, ready=False, gaps=gaps)
+        measured = lambda root, issue, **_: dict(issue=issue, ready=False, gaps=gaps)
         with patch("kit.runtime.tracker.task_readiness", measured), patch("kit.runtime.scope_intake.task_readiness", measured):
             held = self.select(ready=ready_in_checkout)
         self.assertEqual(held["next"], "correct-task-readiness")

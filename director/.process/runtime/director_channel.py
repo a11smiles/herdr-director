@@ -856,7 +856,7 @@ class DirectorChannel:
         self.open_iterations=seen
         def gaps(issue):
             try:
-                return [gap["reason"] for gap in task_readiness(binding["root"],issue,assign=lambda *_:False)["gaps"]]
+                return [gap["reason"] for gap in task_readiness(binding["root"],issue,assign=lambda *_:False,ancestors=True)["gaps"]]
             except (Refused,OSError,subprocess.SubprocessError) as error:
                 return [str(error) or "readiness could not be measured"]
         from .scope_intake import passed_over

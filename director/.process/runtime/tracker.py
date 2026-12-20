@@ -342,10 +342,19 @@ def recommend(queue, claimed, ready):
 MEASURED={}  # (checkout, Task) -> the conditions its last readiness check failed, in the check's own words
 
 
+ANCESTOR_ONLY=set()  # (checkout, Task) whose last readiness check failed only on an ancestor's blocker
+
+
 def ready_in_checkout(root, issue):
-    MEASURED.pop((str(root),int(issue)),None)
-    found=task_readiness(root,issue)
-    MEASURED[(str(root),int(issue))]=[gap["reason"] for gap in found["gaps"]]
+    """Whether selection may start the Task. Only here, and in the reports of why a Task waits, does the Task's
+    Requirement or Feature count (runtime/ancestor_blockers): a Task already under work is never stopped by it."""
+    key=(str(root),int(issue))
+    MEASURED.pop(key,None)
+    ANCESTOR_ONLY.discard(key)
+    found=task_readiness(root,issue,ancestors=True)
+    MEASURED[key]=[gap["reason"] for gap in found["gaps"]]
+    if found["gaps"] and all(gap.get("ancestor") for gap in found["gaps"]):
+        ANCESTOR_ONLY.add(key)
     return found["ready"]
 
 
@@ -393,7 +402,7 @@ def assign_default_lane(root,issue,*,run=subprocess.run,lane=DEFAULT_LANE):
     return True
 
 
-def task_readiness(root,issue,*,assign=assign_default_lane):
+def task_readiness(root,issue,*,assign=assign_default_lane,ancestors=False,ancestor_reason=None):
     executable = Path(__file__).resolve().parents[1] / "scripts/ready-check"
     def measure():
         return subprocess.run([executable, str(issue)], cwd=root,
@@ -436,4 +445,10 @@ def task_readiness(root,issue,*,assign=assign_default_lane):
         gaps=[dict(issue=issue,reason=line.decode(errors="replace")) for line in reasons or lines[-1:]]
     else:
         raise Refused(f"readiness measurement unavailable for Task #{issue}")
+    if ancestors:
+        # Starting only: started_gaps and every caller that judges work under way leave `ancestors` False.
+        from .ancestor_blockers import task_reason
+        held=(ancestor_reason or task_reason)(root,issue)
+        if held:
+            gaps.append(dict(issue=issue,reason=held,ancestor=True))
     return dict(issue=issue,ready=not gaps,gaps=gaps,notes=notes,size=sizing)

@@ -91,6 +91,7 @@ class RequirementSizeTests(unittest.TestCase):
             with patch("kit.runtime.tracker.subprocess.run",return_value=native), \
                     patch("kit.runtime.config.project_binding",return_value=self.binding), \
                     patch("kit.runtime.blockers.blocker_report",return_value=dict(relationships=[])) as dependencies, \
+                    patch("kit.runtime.ancestor_blockers.task_reason",return_value=""), \
                     patch("kit.runtime.requirement_size.task_sizing",side_effect=measure):
                 # An oversized Requirement is a note for the analyst. It never holds its Tasks back.
                 self.assertTrue(ready_in_checkout(root,2))
