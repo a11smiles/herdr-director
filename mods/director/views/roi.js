@@ -386,9 +386,8 @@ function contribution(M) {
 
 function funnelPanel(M) {
   const t = theme(), F = M.funnel;
-  const colors = ["#3FBFA0", "#3987e5", "#199e70", "#c98500"];
   return panel("roi-funnel", `Where PRs fall out · ${rate(F.rolled)} make it through`,
-    bars(F.stages.map((s, i) => [`roi-f-${i}`, s.label, s.rate ?? 0, 1, colors[i], stageFallout(s).text, s.provisional ? `${s.note} (${s.provisional} still inside their window, counted as passing for now)` : s.note, rateColor(s.rate)])),
+    bars(F.stages.map((s, i) => [`roi-f-${i}`, s.label, s.rate ?? 0, 1, rateColor(s.rate), stageFallout(s).text, s.provisional ? `${s.note} (${s.provisional} still inside their window, counted as passing for now)` : s.note, rateColor(s.rate)])),
     dimLine("Stage pass rates multiply: four stages at 95% roll up to 81% (§4.6). Trains are read from train-metadata, else from the train PR's Included PRs table and Left out list; set roi.trainChecks to use check runs instead. A stage with no data is left out of the product."));
 }
 
