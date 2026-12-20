@@ -73,6 +73,14 @@ def import_head(area, source, head, *, scope,attribution=None,protected=(),beyon
         changed=subprocess.check_output(["git","--no-replace-objects","-C",str(repo),"diff",
             "--no-ext-diff","--no-renames","--name-only","-z",base,head,"--"],env=git_env,timeout=120)
         files=[os.fsdecode(p) for p in changed.split(b"\0") if p]
+        if source.get("main") and files:
+            # The developer merged the default branch the process carried (refs/process/main): what arrived from it
+            # unchanged is not the developer's change. Only a file that differs from main's own version is.
+            git_env_main=subprocess.run(["git","--no-replace-objects","-C",str(repo),"diff","--no-ext-diff","--no-renames",
+                "--name-only","-z",source["main"],head,"--"],env=git_env,capture_output=True,timeout=120)
+            if git_env_main.returncode==0:
+                own={os.fsdecode(p) for p in git_env_main.stdout.split(b"\0") if p}
+                files=[name for name in files if name in own]
         if protected and any(protected_path(name,protected) for name in files):
             raise Refused("developer changes include a project-protected path")
         # A scope entry covers itself and, when it names a directory, everything inside it.
@@ -115,6 +123,8 @@ def import_head(area, source, head, *, scope,attribution=None,protected=(),beyon
         if git("-C",str(repo),"cat-file","-t",head) != "commit":
             raise Refused("developer head must name a commit")
         git("-C",str(repo),"merge-base","--is-ancestor",base,head)
+        if source.get("main"):
+            git("-C",str(repo),"fetch","--update-shallow","--no-tags",Path(source["repository"]).resolve(strict=True).as_uri(),source["main"])
         git("-C",str(repo),"update-ref","refs/heads/result",head)
         if source.get("verifiedHistory") and git("ls-remote",Path(source["repository"]).as_uri(),"refs/notes/agent"):
             git("-C",str(repo),"fetch","--no-tags",Path(source["repository"]).as_uri(),"refs/notes/agent:refs/notes/agent")

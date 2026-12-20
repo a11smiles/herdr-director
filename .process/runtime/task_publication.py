@@ -420,6 +420,7 @@ class TaskPublication:
         self.pool = ThreadPoolExecutor(max_workers=1)
         self.future,self.next_at = None,0
         self.held,self.merges,self.drops,self.paced = {},{},{},{}
+        self.main_seen = None
         self.reruns,self.stalled = set(),{}
         self.retriggers = RETRIGGERS
         self.threads_at = {}
@@ -450,6 +451,7 @@ class TaskPublication:
                 complete = partial(complete_task,assess=partial(assess_task,self.cfg))
             funcs = dict(publish=publish,materialize=materialize,complete=complete,start=start)
             base = {}
+            self.main_seen = None
             read_at=time.monotonic()
             self.retriggers=RETRIGGERS
             for key,task in state.get("tasks",{}).items():
@@ -469,6 +471,9 @@ class TaskPublication:
                 starting = (task["stage"]=="development" and not task.get("active")
                             and (task.get("launchAdmission") or {}).get("requiresStart")
                             and (task.get("started") or {}).get("plan")!=task.get("approvedPlan"))
+                if not starting and self._refresh_base(binding,state,key,task,witness):
+                    # The Task's base was brought up to the default branch: its other steps are taken from the record as it is now.
+                    continue
                 dropped = not starting and self._train_dropped(state,key,task)
                 # A published Task whose recorded check failed a gate is routed whatever stage it was left in.
                 parked = not starting and not dropped and gate_findings.parked(state,task)
@@ -756,6 +761,59 @@ class TaskPublication:
             print(f"Task #{turn.key} returns to development: the train left PR #{drop['pr']} out for a conflict with "
                   f"PR #{drop.get('against_pr')} in {', '.join(drop['files'])[:300]}",file=sys.stderr,flush=True)
         return changes
+
+    def _refresh_base(self,binding,state,key,task,witness):
+        """Bring the base of a Task that is owed a development turn up to the default branch's head (base_refresh): the
+        process merges the default branch into the Task's head, or carries it to the developer when the merge
+        conflicts, and holds the dispatch when the files its plan and criteria name are still missing. True when
+        the journal was written."""
+        from . import base_refresh
+        if not base_refresh.due(task) or self._paced("refresh",key) is None:
+            return False
+        try:
+            if self.main_seen is None:
+                from .base_merge import default_head
+                self.main_seen = default_head(binding)
+            from .plans import read_plan
+            def text_of(record):
+                try:
+                    return read_plan(witness.with_suffix(".plans"),record["approvedPlan"]).decode("utf-8","replace")
+                except (OSError,ValueError,KeyError):
+                    return ""
+            def absent_of(tip,paths):
+                return base_refresh.missing(tip["repository"],tip["revision"],paths) if paths else []
+            now = int(time.time())
+            changes = base_refresh.refresh_task(self.cfg,state,int(key),self.main_seen,now,branch=binding["branch"],
+                                                text_of=text_of,absent_of=absent_of)
+        except Exception as error:
+            self._paced("refresh",key,error,f"Task #{key} base refresh")
+            return False
+        self._paced("refresh",key,False)
+        if not changes:
+            return False
+        fence = self._fence(state,key,task)
+        for _ in range(8):
+            try:
+                tip,live = fence()
+            except Refused:
+                return True
+            except RecordMoved:
+                return True
+            refreshed = base_refresh.record(live,int(key),dict(changes),now)
+            try:
+                self.store.append(tip,live)
+            except Conflict:
+                continue
+            found = live["tasks"][key]
+            if found.get("baseHold"):
+                print(f"Task #{key} dispatch held: "+found["baseHold"]["reason"][:300],file=sys.stderr,flush=True)
+            elif refreshed:
+                what = found.get("baseRefreshed") or found.get("baseConflict")
+                print(f"Task #{key} base brought up to {binding['branch']} {what['base'][:12]}: "
+                      +("merged by the process" if found.get("baseRefreshed") else "conflict in "+", ".join(what["files"])[:300]
+                        +" left to its developer"),file=sys.stderr,flush=True)
+            return True
+        raise Conflict("base refresh needs journal reconciliation")
 
     def _base_moved(self,turn):
         """The changes that send a Task whose head conflicts with the default branch back to development, or None."""

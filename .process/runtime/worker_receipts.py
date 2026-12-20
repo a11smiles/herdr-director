@@ -49,6 +49,13 @@ def publish_grant_reply(path,result):
 
 
 def source_for(cfg, state, issue):
+    """Where this Task's turn starts: its delivered head or admitted base, brought up to the default branch by the
+    process before a developer is given it (base_refresh)."""
+    from .base_refresh import apply
+    return apply(cfg,state["tasks"][str(issue)],plain_source(cfg,state,issue))
+
+
+def plain_source(cfg, state, issue):
     artifact = state["tasks"][str(issue)].get("artifact")
     if not artifact:
         source = (state["tasks"][str(issue)].get("launchAdmission") or {}).get("source")
@@ -283,6 +290,9 @@ def verify_worker_head(cfg, area, state, action, head, attribution=None):
         from .reviews import handoff_scope
         scope = handoff_scope(witness_area(cfg,".plans"),state,action,read=read_plan,extract=extract_scope)
         source = source_for(cfg, state, action["issue"])
+        if source.get("main"):
+            # Merging the default branch the process carried touches the files left in conflict, whatever the scope names.
+            scope = [*scope,*state["tasks"][str(action["issue"])]["baseConflict"]["files"]]
     from .base_merge import pending,unresolved
     merge = action.get("baseMerge") if action.get("repairPr") else pending(state["tasks"][str(action["issue"])])
     if merge and (action.get("repairPr") or action.get("gateEvidence")==merge["digest"]):
@@ -305,6 +315,8 @@ def verify_worker_head(cfg, area, state, action, head, attribution=None):
         action["outOfPlan"] = sorted(beyond)
     else:
         action.pop("outOfPlan",None)
+    if not action.get("repairPr") and source.get("main"):
+        merge = dict(files=state["tasks"][str(action["issue"])]["baseConflict"]["files"])
     if merge:
         left = unresolved(area/("verified-"+head+".git"),head,merge["files"])
         if left:

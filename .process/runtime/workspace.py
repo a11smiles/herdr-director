@@ -9,7 +9,7 @@ import subprocess
 from .dispatch import Refused
 
 
-def checkout(root, repository, project, action, revision, *, writable, verified_history=False, branch=None):
+def checkout(root, repository, project, action, revision, *, writable, verified_history=False, branch=None, main=None):
     if not re.fullmatch(r"[a-f0-9]{64}", action) or not re.fullmatch(r"(?:[a-f0-9]{40}|[a-f0-9]{64})", revision):
         raise Refused("worker provisioning requires exact action and commit identities")
     root = Path(root)
@@ -84,6 +84,14 @@ def checkout(root, repository, project, action, revision, *, writable, verified_
     run("init","--template=","--quiet","--object-format="+("sha1" if len(revision)==40 else "sha256"))
     run("fetch","--quiet","--no-tags","--no-write-fetch-head","--no-auto-maintenance",
         "--update-shallow" if verified_history else "--depth=1",Path(repository).resolve(strict=True).as_uri(),revision)
+    if main:
+        # The default branch's commit the process could not merge cleanly: held locally, with its history, for the
+        # developer to merge offline (`git merge refs/process/main`).
+        if not re.fullmatch(r"(?:[a-f0-9]{40}|[a-f0-9]{64})", main):
+            raise Refused("worker provisioning requires an exact default-branch commit")
+        run("fetch","--quiet","--no-tags","--no-write-fetch-head","--no-auto-maintenance","--update-shallow",
+            Path(repository).resolve(strict=True).as_uri(),main)
+        run("update-ref","refs/process/main",main)
     run("update-ref","--no-deref","HEAD",revision)
     if branch:
         run("check-ref-format","--branch",branch)

@@ -150,6 +150,10 @@ def admitted_stage(state, issue, stage, cause, epoch, capacity=None, require_pla
     if (stage=="development" and (task.get("launchAdmission") or {}).get("requiresStart")
             and (task.get("started") or {}).get("plan")!=task.get("approvedPlan")):
         raise LaunchHeld("awaiting the project's task-start gate for the approved plan")
+    from .base_refresh import held as base_held
+    if stage=="development" and base_held(task):
+        # The Task's base was brought up to the default branch and still lacks files its plan or criteria name (base_refresh).
+        raise LaunchHeld(base_held(task))
     action = authorize_draft(state,issue,epoch) if stage=="refinement" else authorize_stage(state, issue, stage, epoch)
     if decision_evidence:
         action["dispatchEvidence"]=decision_evidence
