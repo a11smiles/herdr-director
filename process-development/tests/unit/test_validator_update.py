@@ -48,9 +48,9 @@ class Hosted:
             return [dict(row, head=dict(row["head"], sha=self.tip(row["head"]["ref"]))) for row in self.pulls if row["state"] == "open"]
         if args[2] == "POST" and args[3].endswith("/pulls"):
             self.pulls.append(dict(number=50 + len(self.pulls), state="open", title=fields["title"], body=fields["body"],
-                                   head=dict(ref=fields["head"], repo=dict(full_name="o/r"))))
+                                   user=dict(login="writer"), head=dict(ref=fields["head"], repo=dict(full_name="o/r"))))
         elif args[2] == "PATCH":
-            next(row for row in self.pulls if args[3].endswith(f"/{row['number']}"))["state"] = fields["state"]
+            next(row for row in self.pulls if args[3].endswith(f"/{row['number']}")).update(fields)
         return {}
 
     def tip(self, branch):
@@ -80,13 +80,13 @@ class UpdatePullRequest(unittest.TestCase):
         made = validator_update.plan(hosted.binding, hosted.root, hosted.base, RELEASE)
         self.assertEqual(sorted(made["files"]), [".github/process-validator/pr-metadata.py", ".github/workflows/trusted-train.yml"])
         self.assertEqual((made["branch"], made["title"], made["risk"], made["lane"], made["stat"][".github/process-validator/pr-metadata.py"]),
-                         ("process/validator-aaaaaaaaaaaa", "[process] Update the hosted validator to kit release aaaaaaaaaaaa",
+                         ("process/validator-" + validator_update.digest(made["files"])[:12], "[process] Update the hosted validator to kit release aaaaaaaaaaaa",
                           "R3", "High", (2, 1)))
         self.assertTrue(made["body"].startswith("Lane: High\n\nProcess validator update."))
         self.assertIn("- `.github/workflows/trusted-train.yml` (+1 -0)", made["body"])
         self.assertIn("Risk floor by the project's risk rules: R3 (ci-cd).", made["body"])
         shown = validator_update.lines(hosted.binding, made)
-        self.assertEqual((shown[0], shown[-1]), (f"Update pull request for o/r: branch process/validator-aaaaaaaaaaaa on main at {hosted.base[:12]}",
+        self.assertEqual((shown[0], shown[-1]), (f"Update pull request for o/r: branch {made['branch']} on main at {hosted.base[:12]}",
                                                  "2 files changed, 3 insertions(+), 1 deletions(-)"))
         for name, content in made["files"].items():
             (hosted.root / name).parent.mkdir(parents=True, exist_ok=True)
@@ -96,32 +96,57 @@ class UpdatePullRequest(unittest.TestCase):
         with self.assertRaisesRegex(validator_update.Refused, "release that would be delivered is unknown"):
             validator_update.plan(hosted.binding, hosted.root, hosted.base, None)
 
-    def test_one_pull_request_is_opened_once_and_the_one_of_an_earlier_release_is_closed(self):
+    def test_the_update_is_identified_by_its_content_and_a_new_kit_release_with_the_same_files_changes_nothing(self):
         hosted = self.hosted
         earlier = validator_update.plan(hosted.binding, hosted.root, hosted.base, EARLIER)
         first = validator_update.publish(hosted.binding, hosted.root, earlier, read=hosted.read, fence=hosted.fence)
-        self.assertEqual((first["pr"], first["opened"], first["closed"], hosted.fenced), (50, True, [], 2))
-        self.assertEqual(hosted.tip("process/validator-bbbbbbbbbbbb"), first["head"])
+        self.assertEqual((first["pr"], first["opened"], first["updated"], first["closed"], hosted.fenced), (50, True, False, [], 2))
+        self.assertEqual(first["branch"], "process/validator-" + validator_update.digest(earlier["files"])[:12])
+        self.assertEqual(hosted.tip(first["branch"]), first["head"])
         self.assertEqual(sorted(git(hosted.root, "diff", "--name-only", hosted.base, first["head"]).splitlines()), sorted(earlier["files"]))
         self.assertEqual(git(hosted.root, "show", "-s", "--format=%an <%ae>%n%s%n%b", first["head"]).splitlines(),
                          ["writer <7+writer@users.noreply.github.com>", earlier["title"], "Lane: High"])
-        # the same plan again: the same commit, nothing pushed, nothing opened
-        before = len(hosted.writes())
-        again = validator_update.publish(hosted.binding, hosted.root, earlier, read=hosted.read, fence=hosted.fence)
-        self.assertEqual((again["head"], again["opened"], len(hosted.writes()), hosted.fenced), (first["head"], False, before, 2))
-        # a newer kit release: its own branch and pull request, and the earlier one is closed with the reason
+        # a newer kit release that delivers the same files, even on a moved default branch: nothing is written at all
+        before, rows = len(hosted.writes()), [dict(row) for row in hosted.pulls]
         made = validator_update.plan(hosted.binding, hosted.root, hosted.base, RELEASE)
-        newer = validator_update.publish(hosted.binding, hosted.root, made, read=hosted.read, fence=hosted.fence)
-        self.assertEqual((newer["pr"], newer["opened"], newer["closed"]), (51, True, [50]))
-        self.assertEqual([row["state"] for row in hosted.pulls], ["closed", "open"])
-        comment = next(call for call in hosted.calls if call[3:4] == ["repos/o/r/issues/50/comments"])
-        self.assertEqual(comment[-1], "body=Superseded by #51: the process now runs kit release aaaaaaaaaaaa.")
-        self.assertEqual(git(hosted.origin, "rev-parse", "refs/heads/main"), hosted.base, "the default branch is never written")
-        # a pull request somebody else opened from another branch is not the process's to close
-        hosted.pulls.append(dict(number=60, state="open", head=dict(ref="feature", repo=dict(full_name="o/r"))))
-        git(hosted.root, "push", "-q", "origin", hosted.base + ":refs/heads/feature")
-        validator_update.publish(hosted.binding, hosted.root, made, read=hosted.read, fence=hosted.fence)
-        self.assertEqual(hosted.pulls[-1]["state"], "open")
+        self.assertEqual(made["branch"], earlier["branch"])
+        again = validator_update.publish(hosted.binding, hosted.root, made, read=hosted.read, fence=hosted.fence)
+        self.assertEqual((again["pr"], again["head"], again["opened"], again["updated"], len(hosted.writes()), hosted.pulls, hosted.fenced),
+                         (50, first["head"], False, False, before, rows, 2))
+        # the default branch moved and a branch of another name delivers the same content: it is adopted, not closed
+        (hosted.root / "other.txt").write_text("more\n")
+        git(hosted.root, "add", "-A")
+        git(hosted.root, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "moved")
+        git(hosted.root, "push", "-q", "origin", "HEAD:main")
+        moved = git(hosted.root, "rev-parse", "HEAD")
+        git(hosted.root, "push", "-q", "origin", first["head"] + ":refs/heads/process/validator-cccccccccccc")
+        hosted.pulls[0]["head"]["ref"] = "process/validator-cccccccccccc"
+        adopted = validator_update.publish(hosted.binding, hosted.root, validator_update.plan(hosted.binding, hosted.root, moved, RELEASE),
+                                           read=hosted.read, fence=hosted.fence)
+        self.assertEqual((adopted["pr"], adopted["branch"], adopted["opened"], adopted["updated"], adopted["closed"], len(hosted.writes())),
+                         (50, "process/validator-cccccccccccc", False, False, [], before))
+        # changed content: the same pull request and branch are updated in place, with a new title and body
+        kit = dict(kit_files(hosted.root))
+        kit[hosted.root / ".github/workflows/trusted-train.yml"] = b"workflow two\n"
+        with patch.dict(validator_update.changed.__kwdefaults__, files=lambda root, strict=True: kit):
+            changed = validator_update.plan(hosted.binding, hosted.root, moved, RELEASE)
+            updated = validator_update.publish(hosted.binding, hosted.root, changed, read=hosted.read, fence=hosted.fence)
+        self.assertEqual((updated["pr"], updated["branch"], updated["opened"], updated["updated"], updated["closed"]),
+                         (50, "process/validator-cccccccccccc", False, True, []))
+        self.assertEqual((len(hosted.pulls), hosted.pulls[0]["title"], hosted.pulls[0]["body"]), (1, changed["title"], changed["body"]))
+        self.assertEqual(hosted.tip("process/validator-cccccccccccc"), updated["head"])
+        self.assertNotEqual(updated["head"], first["head"])
+        self.assertEqual(git(hosted.origin, "rev-parse", "refs/heads/main"), moved, "the default branch is never written")
+        # a second open update pull request is closed with the reason; one somebody else opened is not the process's
+        hosted.pulls.append(dict(number=60, state="open", user=dict(login="writer"), head=dict(ref="process/validator-dddddddddddd", repo=dict(full_name="o/r"))))
+        hosted.pulls.append(dict(number=61, state="open", user=dict(login="someone"), head=dict(ref="process/validator-eeeeeeeeeeee", repo=dict(full_name="o/r"))))
+        for name in ("dddddddddddd", "eeeeeeeeeeee"):
+            git(hosted.root, "push", "-q", "origin", hosted.base + ":refs/heads/process/validator-" + name)
+        with patch.dict(validator_update.changed.__kwdefaults__, files=lambda root, strict=True: kit):
+            last = validator_update.publish(hosted.binding, hosted.root, changed, read=hosted.read, fence=hosted.fence)
+        self.assertEqual((last["pr"], last["closed"], [row["state"] for row in hosted.pulls]), (50, [60], ["open", "closed", "open"]))
+        comment = next(call for call in hosted.calls if call[3:4] == ["repos/o/r/issues/60/comments"])
+        self.assertEqual(comment[-1], "body=Superseded by #50: the process keeps one validator update pull request open.")
         with self.assertRaisesRegex(validator_update.Refused, "authenticated GitHub account"):
             validator_update.commit(hosted.root, made, dict(login="bad login", id=7))
 
@@ -208,7 +233,8 @@ class UpdatePullRequest(unittest.TestCase):
         self.assertIn("(process-broker init-project in a checkout, delivered as a pull request)", said[0])
         result = validator_update.advance(cfg, hosted.binding, seen, release=RELEASE, read=hosted.read, checkout=hosted.checkout,
                                           fence=hosted.fence, tip=lambda binding: hosted.base, out=said.append)
-        self.assertEqual((result["pr"], result["opened"], hosted.pulls[0]["head"]["ref"]), (50, True, "process/validator-aaaaaaaaaaaa"))
+        self.assertEqual((result["pr"], result["opened"], hosted.pulls[0]["head"]["ref"]), (50, True, result["branch"]))
+        self.assertRegex(result["branch"], r"^process/validator-[0-9a-f]{12}$")
         self.assertEqual(hosted.pulls[0]["title"], "[process] Update the hosted validator to kit release aaaaaaaaaaaa")
         self.assertEqual(sorted(git(hosted.root, "diff", "--name-only", hosted.base, result["head"]).splitlines()),
                          [".github/process-validator/pr-metadata.py", ".github/workflows/trusted-train.yml"])
