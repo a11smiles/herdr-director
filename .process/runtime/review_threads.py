@@ -97,9 +97,11 @@ def authors(rows):
     return ", ".join(f"{name} {sum(1 for row in rows if row['author']==name)}" for name in names)
 
 
-def observe(store,binding,snapshot,enabled,read_at,*,read=read_threads,clock=time.time,out=None):
+def observe(store,binding,snapshot,enabled,read_at,*,read=read_threads,clock=time.time,out=None,extra=None):
     """Read each owned pull request's unresolved comments, record them against the head, and say once what is new."""
     changed=False
+    # The open threads of the draft train each member Task owes, as that member's own (train_threads).
+    train_rows=extra(binding,snapshot) if extra else {}
     for key,pr in owned(snapshot):
         if clock()-read_at.get(pr,0)<EVERY:
             continue
@@ -111,6 +113,8 @@ def observe(store,binding,snapshot,enabled,read_at,*,read=read_threads,clock=tim
             continue
         seen=(snapshot.get("reviewThreads") or {}).get(str(pr)) or {}
         threads=found["threads"] if found["state"]=="OPEN" else []
+        if threads or found["state"]=="OPEN":
+            threads=threads+[row for row in train_rows.get(pr,[]) if row["thread"] not in {t["thread"] for t in threads}]
         ids={row["thread"] for row in threads}
         fresh=[row for row in threads if row["thread"] not in seen.get("logged",[])]
         record=dict(issue=int(key),head=found["head"],threads=threads,logged=sorted(ids))
@@ -133,7 +137,9 @@ def observe(store,binding,snapshot,enabled,read_at,*,read=read_threads,clock=tim
                 continue
         if fresh:
             print(f"PR #{pr} has {len(threads)} unresolved review comment{'' if len(threads)==1 else 's'} "
-                  f"({authors(threads)}) on {found['head'][:12]}: Task #{key} owes each a correction or a reason",
+                  f"({authors(threads)}) on {found['head'][:12]}"
+                  +(f", {sum(1 for row in threads if row.get('train'))} on its draft train" if any(row.get("train") for row in threads) else "")
+                  +f": Task #{key} owes each a correction or a reason",
                   file=out or sys.stderr,flush=True)
     return changed
 
@@ -261,6 +267,18 @@ def contains(binding,older,newer,*,read=None):
     return read(["api",f'repos/{binding["slug"]}/compare/{older}...{newer}']).get("status") in ("ahead","identical")
 
 
+def on_train(binding,head,threads,*,read=None):
+    """Whether the correcting commit is on the draft train each of these comments sits on. A comment of a train is
+    answered only once the train carries the member's corrected head, so the train is the one that was corrected."""
+    if read is None:
+        from .tracker import query as read
+    for pr in sorted({row["train"]["pr"] for row in threads if row.get("train")}):
+        live=((read(["api",f'repos/{binding["slug"]}/pulls/{pr}']).get("head") or {}).get("sha"))
+        if not live or not contains(binding,head,live,read=read):
+            return False
+    return True
+
+
 def close_registered(binding,state,issue,task,storage,fence,live_head,*,answers=None,resolve=None,read=None):
     """Close the comments a registered Task's developer answered, once the answering commit is on the pull request.
     Returns the journal change that records it, or None."""
@@ -269,7 +287,7 @@ def close_registered(binding,state,issue,task,storage,fence,live_head,*,answers=
     done=list(task.get("threadsResolved",[]))
     closed=[]
     for digest,packet,action in answering_actions(state,issue,task,storage):
-        if not contains(binding,action["head"],live_head,read=read):
+        if not contains(binding,action["head"],live_head,read=read) or not on_train(binding,action["head"],packet["threads"],read=read):
             continue
         said=(answers or developer_answers)(binding,action["inputHead"],action["head"])
         if not packet.get("numbered"):

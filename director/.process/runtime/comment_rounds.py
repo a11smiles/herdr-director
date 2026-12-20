@@ -210,7 +210,8 @@ def answer(cfg,binding,task,decision,closure,*,close=None,load=read_plan):
         own=said.get(str(number))
         text=(f"Answered with a reason at {head[:12]}, which the Governor confirmed: {own} The Governor's ruling: {closure}"
               if own else f"Governor ruling for this pull request at {head[:12]}: {closure}")
-        if not close(binding,published.get("pr"),head,row["thread"],closure,body=text):
+        train=row.get("train")
+        if not close(binding,train["pr"] if train else published.get("pr"),None if train else head,row["thread"],closure,body=text):
             return None
         closed.append(row["thread"])
     return closed

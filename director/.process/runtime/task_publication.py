@@ -412,6 +412,8 @@ class TaskPublication:
         self.held,self.merges,self.drops,self.paced = {},{},{},{}
         self.reruns,self.stalled = set(),{}
         self.threads_at = {}
+        from .train_threads import DraftThreads
+        self.draft_threads = DraftThreads()
         self.open_pulls,self.pull_open = {},pull_open
         self.coverage,self.covered = {},covered_by_principal
 
@@ -972,7 +974,8 @@ class TaskPublication:
     def _follow_up(self,binding,state):
         try:
             # Every pass reads the unresolved review comments of every open pull request the process owns.
-            review_threads.observe(self.store,binding,self.store.read()[1],self.enabled,self.threads_at)
+            review_threads.observe(self.store,binding,self.store.read()[1],self.enabled,self.threads_at,
+                                   extra=self.draft_threads)
         except Exception as error:
             print("Review comments not read:",fault(error),str(error)[:200],file=sys.stderr,flush=True)
         advance_migrations(self.cfg,self.store,binding,self.store.read()[1],self.enabled)

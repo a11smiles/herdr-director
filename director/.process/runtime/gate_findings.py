@@ -259,6 +259,8 @@ def thread_comments(binding,unresolved,*,read=None):
     rows=[]
     for row in unresolved[:30]:
         entry=dict(thread=row["thread"],path=row.get("path"),line=row.get("line"),author=None,body="")
+        if row.get("train"):
+            entry["train"]=row["train"]
         try:
             node=(read(["api","graphql","-f","query="+THREADS,"-f","id="+row["thread"]]).get("data") or {}).get("node") or {}
             first=((node.get("comments") or {}).get("nodes") or [{}])[0]
@@ -300,7 +302,8 @@ def handled_elsewhere(binding,state,issue,published,head,threads,*,close=None):
         reply=(f"Handled elsewhere - the check {check} is carried as not run for this pull request and its run is "
                f"filed as backlog item #{carried[check]}; this comment cannot be satisfied before merge.") if check else None
         try:
-            if reply and close(binding,published.get("pr"),head,row["thread"],reply,body=reply):
+            train=row.get("train")
+            if reply and close(binding,train["pr"] if train else published.get("pr"),None if train else head,row["thread"],reply,body=reply):
                 done.append(row)
                 print(f"Task #{issue} review comment on PR #{published.get('pr')} is handled elsewhere: {check} is filed as "
                       f"backlog item #{carried[check]}",file=sys.stderr,flush=True)

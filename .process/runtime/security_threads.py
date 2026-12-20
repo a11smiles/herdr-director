@@ -128,13 +128,16 @@ def resolve_answered(binding,pr,head,threads,answers,fence,*,read=query,confirme
             if pending is not None:
                 pending.append(row["thread"])
             continue
+        # A comment on a draft train is answered and resolved on the train's own pull request, whatever its head.
+        train=row.get("train")
+        where,on=(train["pr"],None) if train else (pr,head)
         reply=read(["api","graphql","-f","query="+TAIL,"-f","id="+row["thread"]])
         node=(reply.get("data") or {}).get("node") or {}
         pull=node.get("pullRequest") or {}
         opened=((node.get("first") or {}).get("nodes") or [{}])[0]
         latest=((node.get("last") or {}).get("nodes") or [{}])[0]
-        if (reply.get("errors") or node.get("id")!=row["thread"] or pull.get("number")!=pr or pull.get("state")!="OPEN"
-                or pull.get("headRefOid")!=head or not opened.get("fullDatabaseId")):
+        if (reply.get("errors") or node.get("id")!=row["thread"] or pull.get("number")!=where or pull.get("state")!="OPEN"
+                or (on is not None and pull.get("headRefOid")!=on) or not opened.get("fullDatabaseId")):
             continue
         if not node["isResolved"]:
             fence()
@@ -142,7 +145,7 @@ def resolve_answered(binding,pr,head,threads,answers,fence,*,read=query,confirme
                 body=ANSWERED % (head,answers[number])
                 caller=caller or read(["api","user"])["login"]
                 if ((latest.get("author") or {}).get("login"),latest.get("body"))!=(caller,body):
-                    read(["api","--method","POST",f'repos/{binding["slug"]}/pulls/{pr}/comments/{opened["fullDatabaseId"]}/replies',
+                    read(["api","--method","POST",f'repos/{binding["slug"]}/pulls/{where}/comments/{opened["fullDatabaseId"]}/replies',
                           "-f","body="+body])
             if read(["api","graphql","-f","query="+RESOLVE,"-f","id="+row["thread"]]).get("errors"):
                 raise Refused("an answered review comment could not be resolved")
