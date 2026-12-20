@@ -136,18 +136,85 @@ def files_free(state,issue,files,now=None):
     return held_by(state,issue,files) is None and waiting_ahead(state,issue,files,now) is None
 
 
+def turn_out(state,number):
+    """Whether a worker of this Task is out, or a dispatch of its own is in flight: its work is being done now."""
+    return any(row.get("issue")==int(number) and row.get("status")!="settled"
+               and row.get("stage") not in ("issue-team","backlog-filing") for row in state.get("actions",{}).values())
+
+
+def line_key(state,number):
+    """Where a Task stands in the line for files, by the order every Task without a seat follows (director.wait_order):
+    the earliest iteration, then what its owner or a ruling resumed, then the longest wait, then the lowest number.
+    One total order, so two Tasks never both stand ahead of each other."""
+    from .director import wait_order
+    record=state.get("tasks",{}).get(str(number)) or state.get("migrationInventory",{}).get(str(number)) or {}
+    wait=state.get("fileWaits",{}).get(str(number)) or {}
+    return wait_order(record,wait.get("since") or record.get("slotWait") or 0,int(number))
+
+
+def behind_by_order(state,holder,issue):
+    """Whether this holder's claim cannot block `issue`: the holder edits nothing (no worker of its own is out, no
+    dispatch of its own in flight), waits for files itself, and stands after `issue` in the line. A claim belongs to
+    a turn in flight, or to the Task that is earlier in the line: otherwise two Tasks that overlap and both wait
+    would each wait for the other's claim and neither wait could end. What the holder wrote earlier is no reason to
+    keep the claim: its correction asks for the files again, in its place in the line."""
+    line={number for number,_ in file_line(state)}
+    if int(issue) not in line or int(holder) not in line or turn_out(state,holder):
+        return False
+    return line_key(state,issue)<line_key(state,holder)
+
+
+def blockers(state,issue,files):
+    """The Tasks whose claims keep a dispatch of `issue` for these files waiting, by the rules of check_files."""
+    files=set(files)
+    found=set()
+    for number,task in state.get("tasks",{}).items():
+        if number==str(issue) or number in state.get("landedTasks",{}) or releases(task) or behind_by_order(state,number,issue):
+            continue
+        claim=task.get("launchAdmission")
+        if files.intersection(claimed_files(task) if claim else task.get("declaredFiles",[])):
+            found.add(int(number))
+    return found
+
+
+def wait_cycles(state):
+    """The Tasks that wait for files on each other in a ring, each by the claim of the next, as sorted number lists.
+    The line's order already stops two waiters from standing ahead of each other; this is the check that nothing else
+    (a claim that does not release, an order that did not reach a Task) leaves a ring standing."""
+    waiting={number:wait.get("files",[]) for number,wait in file_line(state)}
+    edges={number:blockers(state,number,files)&set(waiting) for number,files in waiting.items()}
+    rings=[]
+    for start in sorted(edges):
+        path=[start]
+        def walk(node):
+            for nxt in sorted(edges[node]):
+                if nxt==start:
+                    rings.append(sorted(path))
+                    return True
+                if nxt not in path and nxt>start:
+                    path.append(nxt)
+                    if walk(nxt):
+                        return True
+                    path.pop()
+            return False
+        walk(start)
+    return rings
+
+
+def ring_yielders(state):
+    """The Tasks that give their claim up to break a ring of waits: every member that has no turn out, except the one
+    that stands first in the line, which goes first."""
+    given=set()
+    for ring in wait_cycles(state):
+        first=min(ring,key=lambda number:line_key(state,number))
+        given.update(number for number in ring if number!=first and not turn_out(state,number))
+    return given
+
+
 def behind(state,holder,issue):
-    """Whether this holder's claim cannot block `issue`: the holder edits nothing (no turn of its work is out) and
-    itself waits in the file queue behind `issue`. Otherwise the older waiter would wait for the holder's claim and
-    the holder for the older waiter's place, and neither wait could end."""
-    order=[number for number,_ in file_waits(state)]
-    if int(issue) not in order or int(holder) not in order or order.index(int(issue))>order.index(int(holder)):
-        return False
-    if state.get("stages",{}).get(f"{int(holder)}/development"):
-        # It has developed on these files: what it wrote is under review, and its correction edits them again.
-        return False
-    return not any(row.get("issue")==int(holder) and row.get("status")!="settled"
-                   and row.get("stage") not in ("issue-team","backlog-filing") for row in state.get("actions",{}).values())
+    """Whether this holder's claim cannot block `issue` (behind_by_order), or the holder gives its claim up to break a
+    ring of waits (ring_yielders)."""
+    return behind_by_order(state,holder,issue) or (int(holder) in ring_yielders(state) and not turn_out(state,holder))
 
 
 def claim_conflict(state,issue):

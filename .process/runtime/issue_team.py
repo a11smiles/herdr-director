@@ -1308,6 +1308,27 @@ def send_owed_dispatch(channel,area,state,lead,*,clock=time.time,observe=launch_
     return True
 
 
+RINGS=set()
+
+
+def note_wait_rings(state,out=None):
+    """Say, once for each ring, that Tasks wait for files on each other and which of them goes first. The wait is
+    broken by admission.ring_yielders in the same pass: the others give their claims up until that Task's turn ends."""
+    from .admission import line_key,wait_cycles
+    said=False
+    for ring in wait_cycles(state):
+        key=tuple(ring)
+        if key in RINGS:
+            continue
+        RINGS.add(key)
+        first=min(ring,key=lambda number:line_key(state,number))
+        print("File wait ring: "+", ".join(f"#{number}" for number in ring)+f" each wait for another's files; #{first} goes first "
+              "and the others wait for its turn to end (admission.wait_cycles, admission.ring_yielders)",
+              file=out or sys.stderr,flush=True)
+        said=True
+    return said
+
+
 def send_waiting_dispatch(channel,area,state,lead):
     """Send, for the lead that asked, the dispatch that waited for files, once they are free and no Task that waited
     longer wants them. True when it was sent."""
@@ -1315,6 +1336,7 @@ def send_waiting_dispatch(channel,area,state,lead):
     issue=lead["issue"]
     if adopt_refused_wait(channel,area,state,lead):
         _,state=channel.store.read()
+    note_wait_rings(state)
     wait=next((row for number,row in file_waits(state) if number==issue),None)
     if (not wait or wait.get("lead")!=lead["id"] or lead["status"]!="acknowledged" or not channel.enabled()
             or any(row.get("issue")==issue and row.get("status")!="settled" and row.get("stage") not in ("issue-team","backlog-filing")
