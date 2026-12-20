@@ -628,6 +628,11 @@ class Broker:
             reconcile_repair_outcome(state, action)
         elif action["stage"]=="refinement":
             self._settle_refinement(state, action, request, verified)
+        elif action.get("networkRetry"):
+            # The worker asked for network facts (network_facts.note_requests): the turn is settled and credited as a
+            # turn lost to the process, and the same stage is owed again with the answers.
+            settle(state, action["id"], request["epoch"], request["target"])
+            state["tasks"][str(action["issue"])]["active"] = None
         else:
             finish_stage(state, request["issue"], action["id"], request["epoch"], request["target"])
             if shape.handoff:

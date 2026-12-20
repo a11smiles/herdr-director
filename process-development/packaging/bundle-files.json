@@ -227,6 +227,7 @@
   "runtime/interrupted_work.py",
   "runtime/issue_team.py",
   "runtime/issue_text.py",
+  "runtime/network_facts.py",
   "runtime/broker_cli.py",
   "runtime/cli.py",
   "runtime/commission.py",

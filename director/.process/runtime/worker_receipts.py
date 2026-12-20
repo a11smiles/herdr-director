@@ -1086,6 +1086,9 @@ def receive(cfg, store, action_id, *, enabled=None):
             # A turn that answers every review comment with a reason settles on its unchanged head.
             from .comment_rounds import note_answers
             note_answers(cfg,store,state,action,packet["request"])
+            # A turn that asks for network facts it cannot fetch is dispatched again with the answers.
+            from .network_facts import note_requests
+            note_requests(cfg,store,state,action)
         action = broker.apply(packet["request"],packet["signature"])
     if action["status"] == "settled":
         if action.get("repairPr") and action["disposition"]=="approved" and action.get("repairPublication")!="superseded":
