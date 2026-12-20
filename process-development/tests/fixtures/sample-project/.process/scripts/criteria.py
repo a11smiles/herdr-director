@@ -112,7 +112,7 @@ def debt_items_refusal(spec, issue):
         if any(re.search(DEBT_CONJUNCTION, text, re.IGNORECASE) for text in (row["title"], outcome)):
             return "split compounded debt outcomes before filing"
         titles.add(row["title"])
-    if not re.search(r"(?<!\w)#" + str(issue) + r"\b", spec["requirement"]["body"]):
+    if issue is not None and not re.search(r"(?<!\w)#" + str(issue) + r"\b", spec["requirement"]["body"]):
         return "debt Requirement must cite the source Task"
     return None
 
