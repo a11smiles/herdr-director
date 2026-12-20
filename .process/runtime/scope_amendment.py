@@ -888,6 +888,38 @@ def draft_refusal(issue, extra):
             "recorded files")
 
 
+def narrows(decided, paths, resources):
+    """Whether a draft's Scope is a strict, non-empty subset of the recorded decision's files, with no more of the
+    other resources. The decision is a ceiling on what the Task may write: a draft that writes fewer files is
+    inside it and needs no grant."""
+    from .admission import resource_scope
+    if not paths or not set(paths) < set(decided["files"]):
+        return False
+    return resources is None or resources == resource_scope(dict(decided, files=list(paths)))
+
+
+def narrow_successor(state, issue, paths, now):
+    """Replace the recorded decision of this successor by one that lists only `paths`, which a draft of its plan
+    wrote as its Scope. The plan, its turns and its review count stay; nothing is added, so no grant is spent and
+    every later check (the start gate's recorded decision, write-file claims, hot files) reads the narrowed set.
+    Returns the new decision's identity, or None when the draft does not narrow the recorded decision."""
+    from .admission import resource_scope
+    from .authority import canonical
+    task = successor_task(state, issue)
+    if not task or not narrows(task["scopeDecisions"][task["scopeDecision"]]["resources"], paths, None):
+        return None
+    old = task["scopeDecisions"][task["scopeDecision"]]
+    removed = sorted(set(old["resources"]["files"]) - set(paths))
+    decision = dict(old, resources=resource_scope(dict(old["resources"], files=list(paths))),
+                    reason=old["reason"] + " | Narrowed while the successor was drafted: " + ", ".join(removed)
+                    + " leave the write scope")
+    identity = hashlib.sha256(canonical(decision)).hexdigest()
+    task["scopeDecisions"][identity] = decision
+    task.setdefault("scopeNarrowings", []).append(dict(decision=identity, removed=removed, replaces=task["scopeDecision"], at=now))
+    task.update(scopeDecision=identity, resources=decision["resources"], recheckClaims=True)
+    return identity
+
+
 def draft_gap(cfg, state, action):
     """The files the refused draft of this refinement turn lists beyond the recorded decision, read from the
     settlement the process handed back; empty when no draft was refused for scope or it no longer differs."""
@@ -907,6 +939,28 @@ def draft_gap(cfg, state, action):
         return []
     decided = task["scopeDecisions"][task["scopeDecision"]]["resources"]["files"]
     return sorted(set(paths) - set(decided))
+
+
+def refused_unadmitted(cfg, state, issue, action):
+    """Whether this refinement turn's draft was refused for its Scope against the recorded decision and the rule as it
+    reads now still refuses it. A held Task whose stop is this is not given another draft turn by a kit release that
+    left the rule as it was: the draft is read again and tested against the decision, and nothing is spent."""
+    from .plans import extract_scope
+    from .worker_receipts import action_area
+    task = state.get("tasks", {}).get(str(issue)) or {}
+    decision = (task.get("scopeDecisions") or {}).get(task.get("scopeDecision"))
+    if not decision or action.get("stage") != "refinement":
+        return False
+    try:
+        area = action_area(cfg, action["id"])
+        refused = json.loads((area / "grant/settle-refused.json").read_bytes())
+        if DRAFT_MARK not in str(refused.get("reason")) or refused.get("receipt") != action["id"]:
+            return False
+        raw = (area / "outbox" / (str(refused["assessment"]) + ".assessment")).read_bytes()[:1 << 20]
+        paths = extract_scope(json.loads(raw)["text"], task["criteria"])
+    except (OSError, ValueError, KeyError, TypeError, Refused):
+        return False
+    return paths != decision["resources"]["files"] and not narrows(decision["resources"], paths, None)
 
 
 def widen_successor(state, issue, added, reason, source, now, **who):

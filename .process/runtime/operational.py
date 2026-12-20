@@ -372,13 +372,18 @@ def kit_release():
     return release[0] if release else None
 
 
-def returnable(state,key,task,kit):
+def returnable(state,key,task,kit,cfg=None):
     """Whether this Task is held as a process defect on a refinement turn that referred its draft, was judged on
     another kit release, and has not yet been given a draft turn on this one. A release can change what a plan may
     say, and only a new draft can use that; each release gives the Task one."""
     from .owner_stop import stopping_action
     own=task.get("ownerDecision") or {}
     last=stopping_action(state,int(key),task) or {}
+    if cfg is not None and last:
+        from .scope_amendment import refused_unadmitted
+        if refused_unadmitted(cfg,state,key,last):
+            # The draft was refused for its Scope and the rule still refuses it: another turn would end the same way.
+            return False
     return bool(kit and task.get("stage")=="owner-decision" and own.get("governor")=="stop" and own.get("defect")
                 and own.get("resume")=="plan" and not task.get("approvedPlan") and not task.get("active")
                 and key not in state.get("landedTasks",{})
@@ -403,12 +408,12 @@ def return_holds(cfg,store,*,clock=time.time,release=kit_release):
     if not snapshot or not kit or (snapshot.get("owner") or {}).get("machine")!=cfg["machine"]:
         return []
     returned=[]
-    for key in [key for key,task in snapshot.get("tasks",{}).items() if returnable(snapshot,key,task,kit)]:
+    for key in [key for key,task in snapshot.get("tasks",{}).items() if returnable(snapshot,key,task,kit,cfg)]:
         for _ in range(8):
             tip,state=store.read()
             check_epoch(state,snapshot["epoch"])
             task=state.get("tasks",{}).get(key)
-            if not task or not returnable(state,key,task,kit):
+            if not task or not returnable(state,key,task,kit,cfg):
                 break
             return_hold(state,key,task,kit,int(clock()))
             try:
