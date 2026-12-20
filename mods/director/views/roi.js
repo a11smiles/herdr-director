@@ -11,7 +11,7 @@ import { theme, openOverlay } from "herdr";
 import { panel, muted, button, chip, shortDate, ago, icon } from "../lib/ui.js";
 import { pick, setPick, openRepos } from "../lib/nav.js";
 import { R, roiModel, roiRepo, periodDays, PERIODS, sourceStatus, refreshRoi, githubCovers } from "../lib/roi.js";
-import { DAY } from "../lib/roi-math.js";
+import { DAY, stageFallout } from "../lib/roi-math.js";
 
 // The categorical palette pm.js uses (validated for the dark surface); hues follow the entity.
 export const PALETTE = ["#3987e5", "#d95926", "#199e70", "#c98500", "#d55181", "#0ca30c"];
@@ -152,7 +152,7 @@ export function stackedBars(id, cols, fmt = compact) {
 }
 
 /** One labeled horizontal bar row. */
-export function hbar(id, label, value, max, color, text, tip, valueW) {
+export function hbar(id, label, value, max, color, text, tip, valueW, textColor) {
   const t = theme();
   if (tip != null && typeof tip !== "string") tip = String(tip);
   const v = Math.max(0, Math.min(value, max)), rest = Math.max(0, max - v);
@@ -163,7 +163,7 @@ export function hbar(id, label, value, max, color, text, tip, valueW) {
     .child(h_flex().flex_basis(0).flex_grow(3).min_w(40).h(14)
       .child(div().h_full().flex_basis(0).flex_grow(v).min_w(v > 0 ? 2 : 0).rounded_r(4).bg(color))
       .child(div().h_full().flex_basis(0).flex_grow(rest || (v ? 0 : 1))))
-    .child(div().flex_none().when(valueW != null, (el) => el.w(valueW)).text_right().font_family("JetBrains Mono").text_size(12).child(text));
+    .child(div().flex_none().when(valueW != null, (el) => el.w(valueW)).text_right().font_family("JetBrains Mono").text_size(12).when(textColor != null, (el) => el.font_semibold().text_color(textColor)).child(text));
 }
 
 /** Bar rows that line up: the number column is the same width in every row and in every card (room for 16
@@ -173,7 +173,7 @@ export function hbar(id, label, value, max, color, text, tip, valueW) {
 const BAR_VALUE_CHARS = 16;
 export function bars(rows) {
   const w = Math.ceil(Math.max(BAR_VALUE_CHARS, ...rows.map((r) => String(r[5] ?? "").length)) * 7.2) + 2;
-  return v_flex().gap(8).children(rows.map(([id, label, value, max, color, text, tip]) => hbar(id, label, value, max, color, text, tip, w)));
+  return v_flex().gap(8).children(rows.map(([id, label, value, max, color, text, tip, textColor]) => hbar(id, label, value, max, color, text, tip, w, textColor)));
 }
 
 /** A single horizontal stacked bar with a legend under it. parts: [{ key, label, v, color }]. */
@@ -388,7 +388,7 @@ function funnelPanel(M) {
   const t = theme(), F = M.funnel;
   const colors = ["#3FBFA0", "#3987e5", "#199e70", "#c98500"];
   return panel("roi-funnel", `Where PRs fall out · ${rate(F.rolled)} make it through`,
-    bars(F.stages.map((s, i) => [`roi-f-${i}`, s.label, s.rate ?? 0, 1, colors[i], s.rate == null ? "no data" : `${rate(s.rate)} · ${s.passed}/${s.reached}`, s.provisional ? `${s.note} (${s.provisional} still inside their window, counted as passing for now)` : s.note])),
+    bars(F.stages.map((s, i) => [`roi-f-${i}`, s.label, s.rate ?? 0, 1, colors[i], stageFallout(s).text, s.provisional ? `${s.note} (${s.provisional} still inside their window, counted as passing for now)` : s.note, rateColor(s.rate)])),
     dimLine("Stage pass rates multiply: four stages at 95% roll up to 81% (§4.6). Trains are read from train-metadata, else from the train PR's Included PRs table and Left out list; set roi.trainChecks to use check runs instead. A stage with no data is left out of the product."));
 }
 

@@ -876,6 +876,16 @@ export function periodFigures(data, conf, pStart, pEnd, now, shares = null) {
 }
 
 /**
+ * How one funnel stage reads under the heading "Where PRs fall out": the count that fell out, with the
+ * pass rate beside it, so a 100% pass is not read as 100% falling out. No PRs reached it: "no data".
+ */
+export function stageFallout(s) {
+  if (!s || !(s.reached > 0)) return { lost: null, text: "no data" };
+  const lost = s.reached - s.passed;
+  return { lost, text: `${lost} of ${s.reached} fell out · ${Math.round((s.passed / s.reached) * 100)}% pass` };
+}
+
+/**
  * Stage pass rates for the rolled acceptance funnel (§4.6). Train stages use the PR's first train
  * (ignoring trains that left it out for an administrative reason, such as its head changing):
  * with roi.trainChecks set and matching check runs on that train, its checks; otherwise derived from

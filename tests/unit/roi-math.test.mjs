@@ -173,6 +173,14 @@ test("funnel: stabilization counts merges still inside their window as passing f
   assert.equal(stab.reached, 3); assert.equal(stab.passed, 3); assert.equal(stab.provisional, 2);
   assert.ok(m.funnel.rolled > 0);
 });
+test("funnel row text states what fell out, not the pass rate alone", () => {
+  assert.equal(M.stageFallout({ reached: 12, passed: 12 }).text, "0 of 12 fell out · 100% pass");
+  assert.equal(M.stageFallout({ reached: 12, passed: 12 }).lost, 0);
+  assert.equal(M.stageFallout({ reached: 3, passed: 2 }).text, "1 of 3 fell out · 67% pass");
+  assert.equal(M.stageFallout({ reached: 4, passed: 0 }).text, "4 of 4 fell out · 0% pass");
+  assert.equal(M.stageFallout({ reached: 0, passed: 0 }).text, "no data");
+  assert.equal(M.stageFallout({ reached: 0, passed: 0 }).lost, null);
+});
 test("GitHub's billed cost is a TCAD line: inside the period, watched repos and org-wide lines, raising U", () => {
   const conf = { stabilizationDays: 28, enablementLabels: [], enablementLifeDays: 182, trainChecks: {} };
   const prs = [pr({ number: 1, createdAt: now - 20 * D, mergedAt: now - 19 * D }), pr({ number: 2, createdAt: now - 10 * D, mergedAt: now - 9 * D })];
