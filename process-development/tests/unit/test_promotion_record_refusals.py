@@ -270,11 +270,10 @@ class PromoteVerifiedTests(unittest.TestCase):
                 ("dirty", dict(mergeState="DIRTY"), pr.TrainRejected, "conflicts with the default branch")):
             with self.subTest(name), self.assertRaisesRegex(error, text):
                 inspect(**change)
-        # A review thread never rejects the train: the inspection only names the ones the backlog does not hold yet.
+        # A review thread never rejects the train; the promotion service holds it while one is unresolved.
         threads = [dict(thread="recorded"), dict(thread="new")]
         with patch.object(pr, "inspect_pull", return_value=dict(self.pull, unresolved=threads)):
-            self.assertEqual(pr.inspect_open_train(self.binding, "train/test", self.train)["uncarried"], ["recorded", "new"])
-            self.assertEqual(pr.inspect_open_train(self.binding, "train/test", self.train, ["recorded"])["uncarried"], ["new"])
+            self.assertEqual(pr.inspect_open_train(self.binding, "train/test", self.train)["state"], "OPEN")
 
     def test_the_merge_writer_reply_must_name_this_train_and_a_verified_merge(self):
         observation = dict(branch="train/test", train=self.train)

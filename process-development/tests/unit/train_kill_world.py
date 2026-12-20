@@ -410,7 +410,7 @@ class Hosted:
                     (promotion, "read_record", self.hosted_record), (promotion, "review_checkout", checkout),
                     (record, "review_checkout", checkout), (record, "git", lambda *_: self.tip),
                     (record, "inspect_pull", self.pull), (record, "current_train_checks", lambda *_, **__: True),
-                    (train_threads, "carry_review_threads", lambda *_, **__: []),
+                    (train_threads, "open_threads", lambda *_, **__: []),
                     (record.train_validation_runs, "__defaults__", (self.read,)),
                     (record.train_metadata_check_passed, "__defaults__", (self.read,))):
                 stack.enter_context(patch.object(target, name, value))

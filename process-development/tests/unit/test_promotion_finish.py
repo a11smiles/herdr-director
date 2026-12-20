@@ -99,16 +99,9 @@ class PromotionFinishTests(unittest.TestCase):
                 for fields in (dict(checkRollup="FAILURE"),dict(pendingChecks=["CodeQL"]),dict(mergeState="BLOCKED")):
                     inspect.return_value = dict(good,**fields)
                     self.assertIsNone(promote_verified(binding,observation,evidence,root,3,run=command))
-                # A thread the backlog does not hold yet waits one pass; it is never a rejection.
+                # A thread opened since the service last read the train waits; it is never a rejection.
                 inspect.return_value = dict(good,unresolved=[{"thread":"unresolved"}])
                 self.assertIsNone(promote_verified(binding,observation,evidence,root,3,run=command))
-                command.assert_not_called()
-                # A thread the backlog holds no longer keeps the merge from its remaining checks.
-                inspect.return_value = dict(good,unresolved=[{"thread":"unresolved"}],mergeState="BLOCKED")
-                with patch("kit.runtime.promotion_record.current_train_checks",return_value=True) as checks:
-                    self.assertIsNone(promote_verified(binding,observation,dict(evidence,carriedThreads=["unresolved"]),
-                                                       root,3,run=command))
-                    checks.assert_called_once()
                 command.assert_not_called()
                 inspect.return_value = dict(good,draft=True)
                 self.assertIsNone(promote_verified(binding,observation,evidence,root,3,run=command))
