@@ -25,11 +25,24 @@ from .herdr import launch_info, worker_launch_parent
 from .seat_yield import fault
 
 
-def filing_context(binding,source,read=query):
+def reporting_task(state,issue):
+    """The Task a report from a worker on a Question belongs to: the Task whose stop raised that Question."""
+    return next((int(row["issue"]) for row in (state or {}).get("productQuestions",{}).values()
+                 if row.get("number")==issue and row.get("issue")),None)
+
+
+def filing_context(binding,source,read=query,reporter=None):
+    """What the filing session reads. A report whose own issue is not a Task (a sweep of a Question) is filed under the
+    Task that raised that Question; when none is known it is filed uncited, and says so."""
     base="repos/"+binding["slug"]
     issue=read(["api",f"{base}/issues/{source}"])
-    if issue.get("number")!=source or (issue.get("type") or {}).get("name")!="Task":
-        raise Refused("incidental report must cite a Task in the registered repository")
+    found=dict(issue) if issue.get("number")==source else {}
+    if (found.get("type") or {}).get("name")!="Task":
+        task=read(["api",f"{base}/issues/{reporter}"]) if reporter else {}
+        if reporter and task.get("number")==reporter and (task.get("type") or {}).get("name")=="Task":
+            source,issue=reporter,dict(task,reportedOn=source)
+        else:
+            issue=dict(title="unknown",labels=[],unknown=True)
     pages=read(["api","--paginate","--slurp",base+"/issues?state=open&per_page=100"])
     features=[dict(number=row["number"],title=row["title"]) for page in pages for row in page
               if (row.get("type") or {}).get("name")=="Feature"]
@@ -40,8 +53,9 @@ def filing_context(binding,source,read=query):
     def names(endpoint,field):
         pages=read(["api","--paginate","--slurp",base+endpoint])
         return sorted({row[field] for page in pages for row in page})
+    extra={key:issue[key] for key in ("reportedOn","unknown") if key in issue}
     return dict(source=dict(number=source,title=issue["title"],labels=[row["name"] for row in issue["labels"]],
-                            milestone=(issue.get("milestone") or {}).get("title")),
+                            milestone=(issue.get("milestone") or {}).get("title"),**extra),
                 features=features,openDebt=debt,labels=names("/labels?per_page=100","name"),
                 milestones=names("/milestones?state=open&per_page=100","title"))
 
@@ -61,13 +75,15 @@ def verify_filing(packet,action,spec,outcome):
     if outcome!="approved" or not isinstance(spec,dict) or set(spec)!={"finding","feature","milestone","labels","requirement","tasks"}:
         raise Refused("architect must provide a scoped debt Requirement with child Tasks")
     context=packet["context"]
-    if (action["cause"]!=spec["finding"] or spec["finding"]!=packet["finding"] or action["issue"]!=context["source"]["number"]
+    source=context["source"]
+    if (action["cause"]!=spec["finding"] or spec["finding"]!=packet["finding"]
+            or action["issue"]!=source.get("reportedOn",source["number"])
             or type(spec["feature"])!=int or spec["feature"] not in {row["number"] for row in context["features"]}
             or spec["milestone"] not in context["milestones"] or not isinstance(spec["labels"],list)
             or "debt" not in spec["labels"] or not set(spec["labels"])<=set(context["labels"])):
         raise Refused("debt filing must identify its source, an open Feature, milestone and registered debt labels")
     parser=runpy.run_path(str(Path(__file__).resolve().parents[1]/"scripts/criteria.py"))
-    refusal=parser["debt_items_refusal"](spec,action["issue"])
+    refusal=parser["debt_items_refusal"](spec,None if source.get("unknown") else source["number"])
     if refusal:
         raise Refused(refusal)
 
@@ -196,7 +212,7 @@ def assign_filing(cfg,store,binding,identity,enabled,capacity,*,context=filing_c
         return
     storage=Path(cfg["witness"]).with_suffix(".incidental-evidence")
     packet=dict(finding=identity,observation=json.loads(read_plan(storage,item["digest"])),
-                context=context(binding,item["issue"]))
+                context=context(binding,item["issue"],reporter=reporting_task(state,item["issue"])))
     if item.get("answerScope"):
         from .question_hold import scope_packet
         packet["answerScope"]=scope_packet(cfg,state,binding,item)
@@ -205,7 +221,8 @@ def assign_filing(cfg,store,binding,identity,enabled,capacity,*,context=filing_c
     brief=("Read /run/process-grant/packet.json and the project's issue templates. File one independently "
            "verifiable debt outcome under the relevant open Feature. Submit settle approved <filing.json> "
            "with finding, feature, milestone, labels including debt, requirement {title,body}, "
-           "and tasks [{title,body}]. Cite the originating Task. Each item needs one observable criterion. "
+           "and tasks [{title,body}]. Cite the originating Task (the packet's source number; when the source says unknown, "
+           "cite none and write a Source line saying the source is unknown). Each item needs one observable criterion. "
            "Use the normal body templates. Write @requirement for the new parent number in child bodies. "
            "The packet's openDebt lists every open debt item: when one already covers this outcome, in any "
            "words, file nothing and settle notFiled naming its number. "
@@ -386,12 +403,29 @@ def filing_child(binding,parent,body,read=query):
     return matches[0] if matches else None
 
 
+def with_ticking(body):
+    """The Task body with its acceptance criteria closed by the Task template's ticking paragraph, which the architect's
+    body may lack or word differently. The paragraph is read from the writer's own template, never copied here."""
+    from .requirement_context import native
+    new=native("new_issue.py")
+    lines=body.split("\n")
+    start=next((n for n,line in enumerate(lines) if line.strip()=="### Acceptance criteria"),None)
+    if start is None:
+        return body
+    end=next((n for n in range(start+1,len(lines)) if lines[n].startswith("### ")),len(lines))
+    blocks=new["paragraphs"]("\n".join(lines[start+1:end]))
+    if blocks and not blocks[-1][0].startswith("- "):
+        blocks.pop()
+    closed=["\n".join(block) for block in blocks]+[new["ticking_paragraph"]()]
+    return "\n".join([*lines[:start+1],"","\n\n".join(closed),"",*lines[end:]])
+
+
 def file_native(binding,identity,spec,kind,parent,row,*,check_only=False,planning=False,recover=False):
     root=Path(binding["root"]).resolve(strict=True)
     writer=registered_program(binding, "newIssue")
     with tempfile.TemporaryDirectory() as tmp:
         body=Path(tmp)/"body.md"
-        body.write_text(row["body"])
+        body.write_text(with_ticking(row["body"]) if kind=="Task" else row["body"])
         args=[writer,row["title"],body,"Asked" if kind=="Question" else "Todo","--kind",kind,
               "--milestone",spec["milestone"],"--parent",str(parent)]
         if check_only:

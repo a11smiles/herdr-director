@@ -19,7 +19,7 @@ import subprocess
 import sys
 import time
 
-from .admission import FilesHeld, LaunchHeld
+from .admission import FilesHeld, LaunchHeld, awaits_start
 from .dispatch import Refused
 from .journal import Conflict
 
@@ -281,9 +281,15 @@ def changes(channel, state, now):
             # A turn of its work was reserved after the hold was seen: a dispatch was admitted since.
             found.append((issue, "lift", "a dispatch was admitted since"))
             continue
+        if wait and task and starts(wait) and not awaits_start(task):
+            # The start this wait names was made (or no longer applies): the words of the wait are stale, and the Task
+            # takes its place in the slot queue, where what it waits for is named by the seat's own refusal.
+            found.append((issue, "lift", "the project's start of the approved plan was made"))
+            continue
         if (wait and task and not lead and starts(wait) and now - int(wait.get("since") or now) >= OVERDUE
-                and not moving(state, wait)):
-            # Nobody seated waits for this start and the process has not made it for an hour: it is no silent wait.
+                and not moving(state, wait) and not task.get("publicationError")):
+            # Nobody seated waits for this start and the process has not even been refused it for an hour: it is no
+            # silent wait. A start that is refused is named by its refusal (task_publication) and tried every pass.
             found.append((issue, "escalate", wait["reason"]))
             continue
         if not wait:

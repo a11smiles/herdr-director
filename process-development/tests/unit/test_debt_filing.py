@@ -111,6 +111,16 @@ class DebtFilingTests(unittest.TestCase):
             with self.assertRaises(Refused):
                 verify_filing(packet,action,bad,"approved")
 
+    def test_a_filing_reported_on_a_question_cites_its_task_and_an_unknown_source_needs_no_citation(self):
+        packet=dict(finding=self.identity,context=dict(source=dict(number=8,reportedOn=7),features=[dict(number=2)],
+                    labels=["debt"],milestones=["Later"]))
+        spec=dict(self.spec,requirement=dict(self.spec["requirement"],body=self.spec["requirement"]["body"].replace("#7","#8")))
+        verify_filing(packet,dict(issue=7,cause=self.identity),spec,"approved")
+        with self.assertRaises(Refused):
+            verify_filing(packet,dict(issue=9,cause=self.identity),spec,"approved")
+        packet["context"]["source"]=dict(number=7,unknown=True)
+        verify_filing(packet,dict(issue=7,cause=self.identity),dict(spec,requirement=dict(spec["requirement"],body=spec["requirement"]["body"].replace("#8","none"))),"approved")
+
     def test_delayed_failed_backlog_filing_leaves_development_available_across_director_recovery(self):
         begin_task(self.store.state,7,["Display the result."])
         task=self.store.state["tasks"]["7"]

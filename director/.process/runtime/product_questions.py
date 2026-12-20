@@ -22,7 +22,9 @@ from .pull_review import review_checkout
 
 # The sections the project's Question template requires, in its order (templates/question-issue.md), each with what
 # the process writes when the report that raised the Question has none: a body without one is refused by the writer.
-SECTIONS=(("Question",None),("Why it matters",None),("Options",None),
+SECTIONS=(("Question","{title}"),
+          ("Why it matters","None was given: the report did not say what depends on the answer."),
+          ("Options","None were given: the product owner answers in their own words."),
           ("Synthetic example","None was given: this Question was raised from the Task's stop, and no made-up case came with it."),
           ("What it blocks","{blocks}"),("Earlier product-owner words","none"),
           ("Context","- Parent: #{parent}\n- Status: Asked"))
@@ -49,20 +51,23 @@ def ruled_question(statement):
     return question.strip(),"\n".join(f"{index}. {option}" for index,option in enumerate(options,1))+NO_DEFAULT
 
 
-def complete_body(body,parent,issue=None):
+def complete_body(body,parent,issue=None,title=""):
     """The Question body with every section its template requires, in the template's order. A report that carries
-    only the question, why it matters and the options (the Governor's, from a stop or a review that did not
-    converge) is completed here; a complete body is returned as it is."""
+    fewer (the Governor's, from a stop or a review that did not converge, or a team member's prose with no heading at
+    all) is completed here, each missing part with a plain line saying what was not given; a complete body is
+    returned as it is."""
     parts=re.split(r"(?m)^### +(.+?)[ \t]*\n",body or "")
     found=dict(zip((name.strip() for name in parts[1::2]),(text.strip() for text in parts[2::2])))
     if found.get("Options") in FIXED_OPTIONS:
         # A Question queued by an earlier release: its fixed options were never the Governor's.
         found["Options"]=AS_ASKED+NO_DEFAULT
     names=[name for name,_ in SECTIONS]
-    if all(found.get(name) for name in names) or not all(found.get(name) for name in names[:3]):
-        # Complete already, or not a body this can complete: the writer judges it as written.
+    if all(found.get(name) for name in names):
         return body
-    fill=dict(parent=parent,blocks=f"#{issue}" if issue else "nothing")
+    if not found.get("Question") and parts[0].strip():
+        # Prose that stands before any heading, or with none, is the question as the report worded it.
+        found["Question"]=parts[0].strip()
+    fill=dict(parent=parent,blocks=f"#{issue}" if issue else "nothing",title=" ".join(str(title).split()) or "No question was given.")
     rows=[(name,found.get(name) or default.format(**fill)) for name,default in SECTIONS]
     rows+=[(name,text) for name,text in found.items() if name not in names]
     return "\n\n".join(f"### {name}\n\n{text}" for name,text in rows)+"\n"
@@ -70,7 +75,7 @@ def complete_body(body,parent,issue=None):
 
 def question_spec(binding,report,read=query,*,issue=None):
     parent=report["parent"]
-    report=dict(report,body=complete_body(report["body"],parent,issue))
+    report=dict(report,body=complete_body(report["body"],parent,issue,report.get("title","")))
     source=read(["api",f'repos/{binding["slug"]}/issues/{parent}'])
     kind=(source.get("type") or {}).get("name")
     if source.get("number")!=parent or source.get("state")!="open" or kind not in {"Requirement","Feature","Bug"}:
