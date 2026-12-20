@@ -204,6 +204,15 @@ def reexamine(state,issue,record,now,*,entry=False,declares=None):
         return None
     before=own.get("examined") or {}
     what="the kit release changed" if before.get("kit")!=seen["kit"] else "the Task's state changed"
+    if not entry and idle_stop(record):
+        # A lead's undone step is no case for the Governor again: the release may admit the step it could not take, and
+        # one that is not admitted is named by the same rule as the dispatch gate's. A fresh lead is given what the Task
+        # is owed now; leads that leave it undone are replaced and then ruled on within their own allowance.
+        from .owner_stop import resume
+        resume(state,issue,record,grant=0)
+        record.pop("slotResumed",None)
+        record.update(slotWait=now)
+        return what+": its lead's undone step is given to a fresh lead as the Task owes it now, and no Governor turn is spent on it"
     named=None if entry else named_refused(own)
     if named and admitted_again(state,issue,record,named):
         # The stop is a step the process named and then refused. By the rule as it reads now the step is admitted:
@@ -659,6 +668,8 @@ def apply_task(cfg,store,epoch,issue,packet,result,now,*,parent=None):
             # These files had their scope decision: the same ones asked again get no second case.
             row.update(scopeCase=own.get("asked") or "task",scopeFiles=sorted(own["scope"]))
         task.setdefault("governorRulings",[]).append(row)
+        if row.get("choice") and gate_name(packet):
+            task["allowanceRuled"]=[*task.get("allowanceRuled",[]),gate_name(packet)]
         if row.get("choice")==GRANT_SCOPE:
             from .scope_amendment import grant_handoff,widen_successor
             task.update(stage=own.get("resume","plan"))
@@ -904,6 +915,9 @@ def gate_allowed(store,epoch,issue,name):
     _,state=store.read()
     check_epoch(state,epoch)
     record=state.get("tasks",{}).get(str(issue)) or state.get("migrationInventory",{}).get(str(issue)) or {}
+    if name in record.get("allowanceRuled",[]):
+        # Its ruling was made: a stop that comes back to the same kind of case is not ruled on a second time.
+        return False
     return name in record.get("kindTurns",[]) or grant_kind(store,epoch,issue,name)
 
 

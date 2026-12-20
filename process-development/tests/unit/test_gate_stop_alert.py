@@ -294,6 +294,36 @@ class RefusedStepTests(unittest.TestCase):
             self.assertIsNone(refused_handoff.owed_and_refused(None, state, lead, packet, error))
 
 
+class IdleHoldTests(unittest.TestCase):
+    def held(self):
+        store = idle_store(replaced=0)
+        task = store.state["tasks"]["123"]
+        task["ownerDecision"] = dict(task["ownerDecision"], ask=False, governor=stop_rulings.STOP, defect=True,
+                                     examined=dict(kit="old", mark="m"), reason=IDLE_STOP + ", and the Governor held it for process repair")
+        return store, task
+
+    def test_a_hold_on_a_lead_that_left_its_step_undone_is_lifted_by_a_new_release_with_no_ruling(self):
+        store, _ = self.held()
+        with patch.object(stop_rulings, "examined", return_value=dict(kit="old", mark="m")), patch("builtins.print"):
+            self.assertFalse(stop_rulings.reopen(store, 1, "123", 9, False), "the same release changes nothing")
+        with patch.object(stop_rulings, "examined", return_value=dict(kit="new", mark="m")), patch("builtins.print") as said:
+            self.assertTrue(stop_rulings.reopen(store, 1, "123", 9, False))
+        self.assertIn("no Governor turn is spent", said.call_args.args[0])
+        task = store.state["tasks"]["123"]
+        self.assertEqual((task["stage"], "ownerDecision" in task, task["slotWait"]), ("plan", False, 9))
+
+    def test_a_stop_ruled_on_once_is_not_ruled_on_again_and_goes_to_the_owner(self):
+        store = idle_store(replaced=2)
+        task = store.state["tasks"]["123"]
+        packet = dict(issue=123, evidence=json.dumps(dict(stop=dict(stage="plan", reason=IDLE_STOP))))
+        self.assertTrue(stop_rulings.gate_allowed(store, 1, 123, "idle:plan"))
+        store.state["tasks"]["123"]["allowanceRuled"] = ["idle:plan"]
+        self.assertFalse(stop_rulings.gate_allowed(store, 1, 123, "idle:plan"))
+        with patch("builtins.print"):
+            again = stop_rulings.decide(dict(machine="m", governorEvidence="/e"), store, store.state, None, None, None, packet)
+        self.assertEqual((again["route"], again.get("allowance")), ("owner", True))
+
+
 class HeldForRepairTests(unittest.TestCase):
     def test_a_gate_the_governor_held_for_repair_is_ruled_on_again_under_another_kit_release(self):
         row = dict(spent_row(), reason=None, choice=stop_rulings.HOLD, kit="old")
