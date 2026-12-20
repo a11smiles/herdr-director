@@ -428,6 +428,8 @@ def admit_sibling(ctx,row,task,criteria,sibling):
     try:
         startable=(ctx.coverage(number)["ready"] if ctx.coverage and number>adopted_until(ctx.cutoff,ctx.binding)
                    else ctx.ready(ctx.binding["root"],number))
+    except Conflict:
+        startable=False
     except Refused as error:
         from .broker import CapacityFull
         if isinstance(error,CapacityFull):
@@ -612,7 +614,13 @@ def consider_row(ctx,row):
             ctx.passes(issue,ctx.unreadable.get(issue) or unready_words(ctx.binding.get("root"),issue))
             return None
     if ctx.coverage and not adopted:
-        review=ctx.coverage(issue)
+        try:
+            review=ctx.coverage(issue)
+        except Conflict as busy:
+            # The journal was busy while this Task's Requirement review was sent: the Task is passed over in this
+            # pass, and the queue and the next candidates are still offered the seat. The review is sent again.
+            ctx.passes(issue,f"its Requirement review could not be sent: {' '.join(str(busy).split())[:120]}")
+            return None
         if not review["ready"]:
             ctx.pending.append(review)
             gaps="; ".join(str(gap.get("reason")) for gap in review.get("gaps",[])[:2])
