@@ -161,6 +161,11 @@ def waits_on_question(store,binding,enabled,state,issue,*,read=query,link=None,c
             continue
         if row["status"]!="filed":
             waits=True
+        elif (((state or {}).get("questionPublications",{}).get(str(row.get("number"))) or {}).get("destination")=="Resolved"
+              and not question_hold.held(((state or {}).get("tasks") or {}).get(str(issue)) or {})):
+            # The owner's ruling on it is published: nothing waits on it, whether its issue was closed yet or not.
+            (change or question_hold.change)(store,state,enabled,
+                                             lambda live,key=identity:not live["productQuestions"][key].update(applied=True))
         elif read(["api",f"repos/{binding['slug']}/issues/{row['number']}"]).get("state")=="closed":
             (change or question_hold.change)(store,state,enabled,
                                              lambda live,key=identity:not live["productQuestions"][key].update(applied=True))
