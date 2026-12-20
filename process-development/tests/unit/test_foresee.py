@@ -61,5 +61,36 @@ class ForesightTests(unittest.TestCase):
         self.assertIn("a named wait", row["owner"])
 
 
+class UnderWorkTests(unittest.TestCase):
+    def test_each_task_under_work_names_who_it_waits_on_and_since_when(self):
+        state = idle_team()
+        task = state["tasks"]["432"]
+        for key, stage in (("123", "owner-decision"), ("456", "owner-decision"), ("789", "publish-task-pr")):
+            state["tasks"][key] = dict(stage=stage)
+        state["tasks"]["123"]["ownerDecision"] = dict(waitsOn=[31, 32], at=900, reason="asks the owner")
+        state["tasks"]["456"]["ownerDecision"] = dict(waitsOnTasks=[789], at=910, reason="blocked")
+        state["tasks"]["432"].update(stage="owner-decision", ownerDecision=dict(governor="stop", at=920, reason="a defect"))
+        rows = {row["issue"]: row for row in foresee.waiting(state, 1000)}
+        self.assertEqual([(rows[n]["who"], rows[n]["since"]) for n in (123, 456, 432)],
+                         [("Question #31, #32", 900), ("Task #789", 910), ("process", 920)])
+        self.assertEqual((rows[789]["who"], rows[789]["reason"]), ("process", "the process takes its publish-task-pr step itself"))
+        state["tasks"]["123"].pop("ownerDecision")
+        self.assertEqual(foresee.waiting(state, 1000)[0]["who"], "owner")
+        self.assertEqual(task["stage"], "owner-decision")
+
+    def test_a_finished_task_is_left_out_and_nothing_is_written(self):
+        state = idle_team()
+        state["tasks"]["456"] = dict(stage="complete")
+        state.setdefault("landedTasks", {})["123"] = {}
+        state["tasks"]["123"] = dict(stage="plan")
+        before = copy.deepcopy(state)
+        self.assertEqual([row["issue"] for row in foresee.waiting(state, 1000)], [432])
+        self.assertEqual(state, before)
+        with self.assertRaisesRegex(Refused, "no state"):
+            foresee.under_work(foresee.Copy({}))
+        found = foresee.under_work(foresee.Copy(state), now=1000)
+        self.assertEqual((found["project"], [row["issue"] for row in found["rows"]]), (state.get("project"), [432]))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -4,8 +4,8 @@
 import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { theme, machines } from "herdr";
-import { glyph, rollUp, heading, chip, STATUS_LABEL } from "../lib/ui.js";
-import { workSessions, ctxOf, sessionLabel, sessionMeta } from "../lib/store.js";
+import { glyph, rollUp, heading, chip, ago, STATUS_LABEL } from "../lib/ui.js";
+import { workSessions, waitingTasks, ctxOf, sessionLabel, sessionMeta } from "../lib/store.js";
 import { openSession } from "../lib/nav.js";
 import { lines } from "./nav.js";
 import { machineCard, usageRows } from "./dashboard.js";
@@ -53,24 +53,38 @@ function stat(s) {
         .child(div().pb(7).text_size(12).text_color(t.muted).child(all.length === 1 ? "agent" : "agents"))));
 }
 
+/** A Task the process has under work that has no session now: who it waits on and since when. It is no agent, so it has
+ *  no context bars and a hollow ring where a session has its status glyph; it never counts as a running session. */
+function waitingStat(w) {
+  const t = theme();
+  return div().id(`cp-wait-${w.repo}-${w.issue}`).relative().w(STAT_W).h(STAT_H).flex_none().rounded(12).overflow_hidden()
+    .border(1).border_color(t.border).tooltip(w.reason || w.text)
+    .child(v_flex().size_full().p(12).gap(6)
+      .child(h_flex().gap(10).items_start()
+        .child(div().mt(4).size(8).flex_none().rounded_full().border(1).border_color(t.dim))
+        .child(lines(`#${w.issue}${w.title ? ` ${w.title}` : ""}`, w.since ? `${w.text} · ${ago(w.since)}` : w.text, w.who === "lead" ? "Starting" : "No session right now")))
+      .child(div().pl(20).mt(4).text_size(11.5).text_color(t.dim).overflow_hidden().max_h(72).child(w.reason)));
+}
+
 export const control = {
   render() {
     const t = theme();
     const ss = workSessions();
-    const groups = [...new Set(ss.map((s) => s.group))];
+    const ws = waitingTasks();
+    const groups = [...new Set([...ss.map((s) => s.group), ...ws.map((w) => w.group)])];
     // Each project is a box just wide enough for its stats (wrapping at the pane's width), and the
     // boxes flow side by side, so a project with one session doesn't take a whole row.
     const inner = Math.max(STAT_W, (this.cpW ?? 1000) - 48 - GROUP_PAD * 2 - 2);
     const cols = Math.max(1, Math.floor((inner + GAP) / (STAT_W + GAP)));
     const box = (g) => {
-      const items = ss.filter((s) => s.group === g), n = Math.min(items.length, cols);
+      const items = ss.filter((s) => s.group === g), waits = ws.filter((w) => w.group === g), n = Math.min(items.length + waits.length, cols);
       return v_flex().id(`cp-grp-${g}`).flex_none().w(n * STAT_W + (n - 1) * GAP + GROUP_PAD * 2 + 2).gap(10).p(GROUP_PAD).rounded(14).border(1).border_color(t.border)
         .child(h_flex().gap(6).items_center()
           .child(div().font_family("JetBrains Mono").text_size(12).font_semibold().text_color(t.foreground).child(g))
           .child(glyph(rollUp(items.map((s) => s.status)), 8))
           .child(div().flex_1())
-          .child(div().text_size(11).text_color(t.dim).child(`${items.length} session${items.length === 1 ? "" : "s"}`)))
-        .child(h_flex().flex_wrap().gap(GAP).children(items.map(stat)));
+          .child(div().text_size(11).text_color(t.dim).child(`${items.length} session${items.length === 1 ? "" : "s"}${waits.length ? ` · ${waits.length} waiting` : ""}`)))
+        .child(h_flex().flex_wrap().gap(GAP).children([...items.map(stat), ...waits.map(waitingStat)]));
     };
     return v_flex().id("control").size_full().overflow_y_scrollbar().px(24).py(20).gap(14)
       .on_size_change((size, cx) => { if (Math.abs((this.cpW ?? 0) - size.width) > 4) { this.cpW = size.width; cx.notify(); } })
@@ -81,7 +95,7 @@ export const control = {
         .child(h_flex().gap(12).text_size(11.5).text_color(t.muted)
           .children([["Under 45%", CTX.green], ["45–60%", CTX.yellow], ["60%+", CTX.red]].map(([l, c]) =>
             h_flex().gap(5).items_center().child(div().w(8).h(10).rounded(2).bg(`${c}55`).border_t(2).border_color(c)).child(l)))))
-      .child(ss.length
+      .child(ss.length || ws.length
         ? h_flex().flex_wrap().gap(16).items_start().children(groups.map(box))
         : div().text_size(12.5).text_color(t.muted).child("No sessions. Start one from New session."));
   },
