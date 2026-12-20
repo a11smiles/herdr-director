@@ -22,6 +22,11 @@ test("only a Task with no session is a waiting row, saying who it waits on", () 
   assert.deepEqual(rows.map((r) => [r.issue, r.text, r.title, r.group, r.since]),
     [[456, "Waiting on Question #789", "title 456", "App", 1000000], [789, "Waiting on the process", "title 789", "App", 1000000]]);
 });
+test("a project with no session open has no waiting rows", () => {
+  const under = { "o/app": [row(456, "process")], "o/other": [row(789, "owner")] };
+  assert.deepEqual(waitingRows(under, [session(123)]).map((r) => [r.group, r.issue]), [["App", 456]]);
+  assert.deepEqual(waitingRows(under, []), []);
+});
 test("each wait reads in plain words", () => {
   assert.deepEqual(["owner", "process", "lead", "Task #5, #6"].map(waitText),
     ["Waiting on you", "Waiting on the process", "Waiting for its lead to start", "Waiting on Task #5, #6"]);

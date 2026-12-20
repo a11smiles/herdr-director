@@ -47,9 +47,11 @@ export function waitingRows(underWork, sessions, title = () => "") {
   const live = liveTasks(sessions), repos = new Map(sessions.filter((s) => s.repo).map((s) => [s.repo.toLowerCase(), s.repo]));
   const rows = [];
   for (const [slug, found] of Object.entries(underWork ?? {})) {
+    // A project with no session open (its Director is not running) is not on the panel at all.
+    const repo = repos.get(slug);
+    if (!repo) continue;
     for (const r of found) {
       if (live.has(`${slug}#${r.issue}`)) continue;
-      const repo = repos.get(slug) ?? slug;
       rows.push({ repo, group: repo.split("/")[1] ?? repo, issue: r.issue, title: title(repo, r.issue) || "", text: waitText(r.who),
         since: r.since ? r.since * 1000 : null, reason: r.reason ?? "", who: r.who, place: r.place });
     }
