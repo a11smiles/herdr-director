@@ -377,7 +377,7 @@ class ExhaustedPlanTests(unittest.TestCase):
         state = dict(project="r", epoch=1, actions={}, stages={"123/plan": ["r5"]}, issueTeams={})
         state["actions"]["r5"] = dict(id="r5", issue=123, stage="plan", disposition="exhausted", status="settled",
                                       plan="p1", finding="f" * 64, ordinal=5)
-        state["tasks"] = {"123": dict(stage="plan", active=None, candidatePlan="p1", approvedPlan=None,
+        state["tasks"] = {"123": dict(stage="plan", active=None, candidatePlan="p1", approvedPlan=None, ownerReopened=["r5"],
                                       reviewStop=dict(stage="plan", receipt="r5", finding="f" * 64))}
         stage = director_channel.bound_stage(state, 123, state["tasks"]["123"])
         self.assertEqual(stage, "refinement")
