@@ -4,6 +4,7 @@ from contextlib import contextmanager
 import json
 from pathlib import Path
 import subprocess
+import io
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
@@ -320,6 +321,77 @@ class AdvanceTests(unittest.TestCase):
         self.job(admission=admission, check_start=Mock()).advance(materialize=source)
         task = self.store.state["tasks"]["7"]
         self.assertEqual((task["launchAdmission"]["at"], task["recheckClaims"], held), (["in"], False, ["in", "out"]))
+
+    def test_a_task_whose_record_moves_during_the_pass_is_taken_from_the_record_as_it_is_and_never_counted_as_refused(self):
+        self.task()
+        self.store.state["tasks"]["8"] = dict(stage="publish-task-pr", active=None)
+        job = self.job()
+        source = Mock()
+
+        def first(*args, **kwargs):
+            # Another writer settles a stage of Task #8 while Task #7 is published.
+            self.store.state["tasks"]["8"]["ownerTurns"] = dict(qa=1)
+            return dict(pr=44, head=HEAD, merged=False)
+        published = Mock(side_effect=lambda binding, state, issue, *a, **k: first() if issue == 7 else dict(pr=45, head=HEAD, merged=False))
+        with patch.object(tp, "FRESH_AFTER", -1):
+            job.advance(publish=published, materialize=source)
+        self.assertEqual([self.store.state["tasks"][key]["publication"]["pr"] for key in ("7", "8")], [44, 45])
+        # A step that finds its record moved is neither said nor recorded as an error: the next pass reads it again.
+        del self.store.state["tasks"]["8"]
+        moved = Mock(side_effect=tp.RecordMoved("PR publication's Task record moved while the step ran"))
+        self.task(stage="publish-task-pr")
+        with patch("sys.stderr", io.StringIO()) as log:
+            job.advance(publish=moved, materialize=source)
+        self.assertEqual((log.getvalue(), self.store.state["tasks"]["7"].get("publicationError")), ("", None))
+
+    def reopening(self, **fields):
+        return self.task(stage="verify-task-completion", publication=dict(pr=456, head=HEAD, merged=False), **fields)
+
+    def test_the_marker_is_in_the_journal_before_the_pull_request_is_closed_so_a_concurrent_reader_can_see_it(self):
+        self.reopening()
+        job = self.job()
+        seen = []
+
+        def route(binding, state, issue, storage, result, *, rerun, reran, ready, reopen, member):
+            reopen("o/r", 456)
+            return dict(checksReopened=dict(head=HEAD, at=5), checksReopening=None)
+        def close(slug, pr, value, **kwargs):
+            # What another reader of the journal sees at the moment the pull request is closed or opened.
+            seen.append((value, dict(self.store.read()[1]["tasks"]["7"]).get("checksReopening")))
+            return Mock(returncode=0)
+        turn = self.turn(job)
+        with patch.object(tp.gate_findings, "route", route), patch.object(tp.gate_findings, "set_pull_state", close):
+            job._gate_findings(turn, dict(failed=["checks"], head=HEAD))
+        self.assertEqual(seen, [("closed", dict(head=HEAD, at=seen[0][1]["at"])), ("open", dict(head=HEAD, at=seen[0][1]["at"]))])
+
+    def test_a_pull_request_left_closed_between_the_two_calls_is_opened_by_the_next_pass_and_every_pass_after(self):
+        self.reopening(checksReopening=dict(head=HEAD, at=5))
+        job = self.job()
+        opened = Mock(side_effect=[Refused("GitHub unavailable"), None])
+        closed = dict(state="closed", merged_at=None)
+        with patch.object(tp, "query", return_value=closed), patch.object(tp.gate_findings, "open_pull", opened), \
+                patch("sys.stderr", io.StringIO()) as log:
+            job.advance(materialize=Mock())
+            self.assertEqual(self.store.state["tasks"]["7"]["checksReopening"], dict(head=HEAD, at=5))
+            self.assertIn("still closed, opened again every pass", log.getvalue())
+            job.advance(materialize=Mock())
+        self.assertEqual((opened.call_count, self.store.state["tasks"]["7"]["checksReopening"]), (2, None))
+        # A marker whose pull request is open again, or merged, is only cleared.
+        self.reopening(checksReopening=dict(head=HEAD, at=5))
+        with patch.object(tp, "query", return_value=dict(state="open", merged_at=None)), patch.object(tp.gate_findings, "open_pull", opened):
+            job.advance(materialize=Mock())
+        self.assertEqual((opened.call_count, self.store.state["tasks"]["7"]["checksReopening"]), (2, None))
+
+    def test_a_task_whose_pull_request_a_train_record_includes_is_a_train_member_and_an_unreadable_record_counts_as_one(self):
+        job = self.job()
+        task = dict(publication=dict(pr=456, head=HEAD))
+        record = dict(included=[dict(pr=456, head=HEAD)])
+        with patch("kit.runtime.review_repair.train_records", return_value=[(".build-evidence", {})]), \
+                patch("kit.runtime.review_repair.repair_record", return_value=("d", record)):
+            self.assertTrue(job._on_train({}, task))
+            self.assertFalse(job._on_train({}, dict(publication=dict(pr=457, head=HEAD))))
+        with patch("kit.runtime.review_repair.train_records", side_effect=OSError("gone")):
+            self.assertTrue(job._on_train({}, task))
 
     def turn(self, job, key="7", funcs=None):
         state = self.store.read()[1]

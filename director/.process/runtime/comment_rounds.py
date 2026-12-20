@@ -137,6 +137,29 @@ def evidence(text,decision,count):
     return json.dumps(facts,sort_keys=True,ensure_ascii=False)
 
 
+def gate_owed(cfg,action,*,load=read_plan):
+    """What a development turn that hands off its unchanged head still owes, from the correction it was sent: None when
+    the correction cannot be read, dict(nothing=True) when it names nothing a developer can change (hosted checks that
+    failed with no text anywhere: the process starts them again itself), else dict(said=the one thing missing)."""
+    from .gate_findings import told
+    packet=_packet(_storage(cfg),action.get("gateEvidence"),load)
+    checks,threads=packet.get("checks") or [],packet.get("threads") or []
+    head=str(action.get("inputHead"))[:12]
+    if not checks and not threads:
+        return None
+    if checks and not threads and not any(told(row) for row in checks):
+        return dict(nothing=True)
+    if checks:
+        return dict(said=f"the head {head} is unchanged, and the failing hosted checks "
+                         f"({', '.join(row['name'] for row in checks if told(row))}) are not fixed: commit the fix for the "
+                         f"failures named under checks in correction.json as a new commit on top of {head} and hand off "
+                         "that head; a head that is not new cannot be verified, and answers.json answers review comments only")
+    return dict(said=f"the head {head} is unchanged and no answers.json is in your outbox with a reason for each of the "
+                     f"{len(threads)} review comments: write {FILE} as "+'{"1": "not an issue - <why>", ...}'+f" with one entry "
+                     f"for each of the numbers 1 to {len(threads)}, or commit the fix for the comments that are right as a new "
+                     f"commit on top of {head} and hand off that head")
+
+
 def written(cfg,action_id,*,area=None):
     """The answers a developer left in its outbox, by comment number, or None."""
     if area is None:
