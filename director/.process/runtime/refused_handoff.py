@@ -184,7 +184,10 @@ def owed_and_refused(channel, state, lead, packet, error):
         return None
     step = status.get("nextAction") or {}
     # A step given as a next action names its role: the dispatch of that role is the step the process asked for.
-    named = not step or step.get("role") == packet.get("role")
+    # A step that is one dispatch whose role is its stage's (the review of an admitted candidate or of a delivered head) names
+    # no role of its own: it is the step the process sent, so its refusal is the process's, never the lead's idleness.
+    named = (not step or step.get("role") == packet.get("role")
+             or (step.get("next") in ("dispatch-approved-candidate", "dispatch-review-of-delivered-head") and not step.get("role")))
     if isinstance(error, BudgetExhausted):
         # With no turn left the stage has no step for anyone, whatever the lead was following.
         named = True

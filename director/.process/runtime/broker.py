@@ -771,6 +771,9 @@ class Broker:
         prior=next((row for _,row in reversed(review_receipts(state,issue,"plan"))),{})
         if prior.get("disposition")!="revision-required" or not prior.get("finding"):
             return
+        if task.get("reviewPermit")=={"receipt":prior["id"],"candidate":task["candidatePlan"]}:
+            # The adjudication admitted this very candidate for review: refusing it as unchanged would undo that ruling.
+            return
         finding=self.load_finding(prior)
         entry=dict(reviewedPlan=self.read_plan_text(prior["plan"]),plan=prior["plan"],finding=finding,
                    references=finding_references(prior["id"],finding))

@@ -11,7 +11,11 @@ from .plans import read_plan
 CLAIMS=20
 QUESTION=(" This stop is a delivery gate the process holds, in heldGate: the gates that stayed failed, each failed "
           "claim with its sentence and the check's reason, and what the check ended with. It is about what the gate "
-          "measured on the published pull request, not about what a criterion says: criterion may be null.")
+          "measured on the published pull request, not about what a criterion says: criterion may be null. When "
+          "heldGate names openThreads or checks, those are the findings that hold the gate and earlier lists how "
+          "each earlier finding was closed. resume-with-turns sends exactly those findings back for one more "
+          "correction (one turn in each stage it needs), so closure says what the developer must change or answer "
+          "for each; hold-for-process-repair is for a gate with no finding to correct.")
 
 
 def words(value,limit):
@@ -38,6 +42,33 @@ def facts(cfg,record,*,load=read_plan):
         storage=Path(cfg["witness"]).with_suffix(".pr-evidence")
         packet=json.loads(load(storage,gate["digest"]))
         found["failed"]=list(packet.get("failed") or [packet.get("gate")])
+        if packet.get("threads"):
+            # The comments that hold the gate, as the reviewer wrote them: none has a correction or a reason on this head.
+            found["openThreads"]=[dict(thread=row.get("thread"),path=row.get("path"),line=row.get("line"),author=row.get("author"),
+                                       **({"at":row["at"]} if row.get("at") else {}),comment=words(row.get("body"),2000),
+                                       status="open: no correction or reason is recorded for it on this head")
+                                  for row in packet["threads"]][:CLAIMS]
+        if packet.get("checks"):
+            found["checks"]=[words(json.dumps(row,sort_keys=True),600) for row in packet["checks"]][:10]
+        if packet.get("answeredBefore"):
+            found["answeredBefore"]=[dict(path=row.get("path"),line=row.get("line"),head=row.get("head"),comment=words(row.get("comment"),300),
+                                          answer=words(row.get("answer"),300)) for row in packet["answeredBefore"]][:30]
+        if gate.get("cause"):
+            found["cause"]="found again what a correction had answered" if gate["cause"]=="again" else "a fourth distinct finding after three corrections"
+        earlier=[]
+        for digest in (record.get("gateFindings") or []):
+            try:
+                old=json.loads(load(storage,digest))
+            except (OSError,ValueError,TypeError):
+                continue
+            earlier.append(dict(head=str(old.get("head"))[:12],gate=old.get("gate"),
+                                threads=[dict(path=row.get("path"),line=row.get("line"),comment=words(row.get("body"),300)) for row in old.get("threads") or []],
+                                checks=[words(json.dumps(row,sort_keys=True),200) for row in old.get("checks") or []]))
+        if earlier:
+            found["earlier"]=earlier
+        if record.get("commentCases"):
+            found["commentCases"]=[dict(round=row.get("round"),head=str(row.get("head"))[:12],choice=row.get("choice"),
+                                        statement=words(row.get("statement"),400)) for row in record["commentCases"]]
         if packet.get("owners"):
             found["owners"]={name:words(text,200) for name,text in packet["owners"].items()}
         if packet.get("problems"):

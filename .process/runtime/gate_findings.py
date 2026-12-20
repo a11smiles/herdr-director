@@ -13,6 +13,7 @@ import sys
 from .authority import canonical
 from .dispatch import Refused
 from .plans import read_plan,save_bytes
+from .seat_yield import fault
 
 
 STAGES=("development","conformance","qa","completion")
@@ -59,7 +60,7 @@ WRAPPER=re.compile(r"##\[error\]Process completed with exit code|ELIFECYCLE|##\[
 NAMED=re.compile(r"(?:^|\s)(?:FAIL|FAILED|ERROR)[: ]|●|✕|✗|\bnot ok\b")
 THREADS="""
 query($id:ID!) { node(id:$id) { ... on PullRequestReviewThread { id isResolved isOutdated path line
-  comments(first:1) { nodes { author { login } body } } } } }
+  comments(first:1) { nodes { author { login } body createdAt } } } } }
 """
 RESOLVE="mutation($id:ID!) { resolveReviewThread(input:{threadId:$id}) { thread { id isResolved } } }"
 
@@ -262,10 +263,52 @@ def thread_comments(binding,unresolved,*,read=None):
             node=(read(["api","graphql","-f","query="+THREADS,"-f","id="+row["thread"]]).get("data") or {}).get("node") or {}
             first=((node.get("comments") or {}).get("nodes") or [{}])[0]
             entry.update(author=(first.get("author") or {}).get("login"),body=(first.get("body") or "")[:2000])
+            if first.get("createdAt"):
+                entry["at"]=first["createdAt"]
         except (Refused,KeyError,TypeError,AttributeError):
             pass
         rows.append(entry)
     return rows
+
+
+def carried_elsewhere(state,issue,task):
+    """{check: backlog Requirement} for each check this Task carries as not run whose run is filed in the backlog."""
+    names={row.get("check") for row in [*task.get("unavailableProbes",[]),*task.get("unverifiedChecks",[])]}|set(task.get("unverifiedNoted",[]))
+    found={}
+    for item in state.get("incidentalFindings",{}).values():
+        check=str(item.get("source") or "").removeprefix("carried-check/")
+        if (item.get("issue")==issue and item.get("source")==f"carried-check/{check}" and check in names
+                and item.get("status")=="filed" and type(item.get("requirement")) is int):
+            found[check]=item["requirement"]
+    return found
+
+
+def handled_elsewhere(binding,state,issue,published,head,threads,*,close=None):
+    """(the threads that stay, the threads answered) of a gate's open comments. A comment that names a check the Task's
+    own record carries as not run, with its run filed as a backlog item, cannot be satisfied before merge: it is
+    answered 'handled elsewhere' naming that item, resolved, and neither counted nor sent to a developer."""
+    task=state["tasks"][str(issue)]
+    carried=carried_elsewhere(state,issue,task)
+    if not carried or not threads:
+        return threads,[]
+    if close is None:
+        from .stop_rulings import close_comment as close
+    kept,done=[],[]
+    for row in threads:
+        text=str(row.get("body") or "").lower()
+        check=next((name for name in sorted(carried) if name.lower() in text or name.lower().replace("-"," ") in text),None)
+        reply=(f"Handled elsewhere - the check {check} is carried as not run for this pull request and its run is "
+               f"filed as backlog item #{carried[check]}; this comment cannot be satisfied before merge.") if check else None
+        try:
+            if reply and close(binding,published.get("pr"),head,row["thread"],reply,body=reply):
+                done.append(row)
+                print(f"Task #{issue} review comment on PR #{published.get('pr')} is handled elsewhere: {check} is filed as "
+                      f"backlog item #{carried[check]}",file=sys.stderr,flush=True)
+                continue
+        except (Refused,OSError,ValueError,KeyError,RuntimeError,subprocess.SubprocessError) as error:
+            print(f"Task #{issue} review comment handled elsewhere pending: {fault(error)}",file=sys.stderr,flush=True)
+        kept.append(row)
+    return kept,done
 
 
 def instruction(checks,threads,branch):
@@ -374,7 +417,12 @@ def route(binding,state,issue,storage,result,*,measure=failed_checks,rerun=rerun
             unresolved=json.loads(read_plan(storage,result["evidence"]))["pull"]["unresolved"]
         except (OSError,ValueError,KeyError,TypeError):
             unresolved=[]
-        threads=[dict(row,number=index) for index,row in enumerate(comments(binding,unresolved),1)]
+        threads=comments(binding,unresolved)
+        threads,elsewhere=handled_elsewhere(binding,state,issue,published,head,threads)
+        threads=[dict(row,number=index) for index,row in enumerate(threads,1)]
+        if elsewhere and not threads and not checks:
+            # Every open comment asks for what this Task carries as not run and has filed: nothing is left to correct.
+            return {}
     if not checks and not threads:
         return None
     from . import comment_rounds
@@ -390,8 +438,10 @@ def route(binding,state,issue,storage,result,*,measure=failed_checks,rerun=rerun
         # From the third round the comments still open are one Governor case, before any developer is sent again.
         return asked
     if digest in task.get("resolved",[]) or len(earlier)>=MAX_FINDINGS:
+        # Which of the two it is stays with the decision: the Governor and the owner are told the one that fired.
         return dict(stage="adjudicate-delivery-gate",gateDecision=dict(
-            gate=packet["gate"],head=head,digest=digest,receipt=task.get("prReceipt"),exhausted=[],reason="stage limit"))
+            gate=packet["gate"],head=head,digest=digest,receipt=task.get("prReceipt"),exhausted=[],reason="stage limit",
+            cause="again" if digest in task.get("resolved",[]) else "fourth"))
     turns=dict(task.get("ownerTurns",{}))
     for stage in STAGES:
         # The correction and its re-review are extra turns the gate asks for, beyond the Task's own.

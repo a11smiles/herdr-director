@@ -89,6 +89,16 @@ GATE_HELD=("A required stage has spent its turns", "Independent remeasurement co
 
 
 GATE_FOUND_AGAIN="The delivery gate found again what a correction had answered, or a fourth finding after three corrections"
+GATE_AGAIN="The delivery gate found again what a correction had answered"
+GATE_FOURTH="The delivery gate found a fourth distinct finding after three corrections"
+
+
+def gate_cause(task,decision):
+    """The words for a delivery gate held at its stage limit: the case that fired, never both. A decision an earlier release
+    wrote names none, and is read from the Task."""
+    cause=decision.get("cause") or ("again" if decision.get("digest") in task.get("resolved",[]) else
+                                    "fourth" if len(task.get("gateFindings",[]))>=3 else None)
+    return GATE_AGAIN if cause=="again" else GATE_FOURTH if cause=="fourth" else GATE_FOUND_AGAIN
 
 
 def process_remeasures(decision):
@@ -177,7 +187,7 @@ def adjudicate_gate(cfg,store,state,issue,authority,evaluate,*,repair=repair_pub
             return
         raise Conflict("delivery gate adjudication needs reconciliation")
     if exhausted:
-        result=dict(route="hold",reason=GATE_HELD[0] if decision["exhausted"] else GATE_FOUND_AGAIN)
+        result=dict(route="hold",reason=GATE_HELD[0] if decision["exhausted"] else gate_cause(task,decision))
     elif process_remeasures(decision):
         # A published-metadata finding the architect's fields cannot correct is the process's own to measure again.
         repaired=repair(cfg,task)

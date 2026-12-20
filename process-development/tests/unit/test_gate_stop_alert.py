@@ -154,5 +154,192 @@ class VanishedAlertTests(unittest.TestCase):
         self.assertEqual(applied.call_args[0][4], "a")
 
 
+class GateFindingFactsTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.cfg = dict(witness=str(Path(folder.name) / "head"))
+        self.storage = Path(self.cfg["witness"]).with_suffix(".pr-evidence")
+
+    def packet(self, **more):
+        return save_bytes(self.storage, canonical(dict(dict(gate="threads", head=HEAD, issue=123, pr=456, checks=[]), **more)))
+
+    def test_the_case_of_a_gate_held_at_its_stage_limit_names_the_open_comment_the_earlier_findings_and_the_case_that_fired(self):
+        from kit.runtime import held_gate
+        early = self.packet(head="1" * 40, threads=[dict(thread="T0", path="a.sh", line=1, author="bot", body="Old point.")])
+        now = self.packet(threads=[dict(thread="T9", path="b.sh", line=43, author="bot", at="2026-12-19T21:36:34Z", body="A partial body is kept.")],
+                          answeredBefore=[dict(path="a.sh", line=1, head="111111111111", comment="Old point.", answer="corrected - x")])
+        record = dict(gateFindings=[early], commentCases=[dict(round=3, head="1" * 40, choice="answer-with-reason", statement="not an issue")],
+                      gateDecision=dict(gate="threads", head=HEAD, digest=now, held="held", reason="stage limit", cause="fourth"))
+        found = held_gate.facts(self.cfg, record)
+        self.assertEqual(found["openThreads"][0]["thread"], "T9")
+        self.assertEqual((found["openThreads"][0]["comment"], found["openThreads"][0]["at"]), ("A partial body is kept.", "2026-12-19T21:36:34Z"))
+        self.assertEqual((found["cause"], found["earlier"][0]["threads"][0]["path"], found["answeredBefore"][0]["answer"]),
+                         ("a fourth distinct finding after three corrections", "a.sh", "corrected - x"))
+        self.assertEqual(found["commentCases"][0]["choice"], "answer-with-reason")
+        self.assertNotIn("unread", found)
+
+    def test_the_stop_words_name_the_case_that_fired_and_never_both(self):
+        from kit.runtime.adjudication import GATE_AGAIN, GATE_FOUND_AGAIN, GATE_FOURTH, gate_cause
+        self.assertEqual(gate_cause({}, dict(cause="again")), GATE_AGAIN)
+        self.assertEqual(gate_cause({}, dict(cause="fourth")), GATE_FOURTH)
+        self.assertEqual(gate_cause(dict(resolved=["d"]), dict(digest="d")), GATE_AGAIN)
+        self.assertEqual(gate_cause(dict(gateFindings=["a", "b", "c"]), dict(digest="d")), GATE_FOURTH)
+        self.assertEqual(gate_cause({}, dict(digest="d")), GATE_FOUND_AGAIN)
+        for words in (GATE_AGAIN, GATE_FOURTH):
+            self.assertNotIn(" or ", words)
+
+
+class StageLimitCauseTests(unittest.TestCase):
+    def test_a_fourth_finding_and_a_finding_seen_again_are_recorded_as_such(self):
+        from test_gate_findings import check, routed, state_of
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        storage = Path(folder.name) / "head.pr-evidence"
+        fourth = routed(state_of(gateFindings=["a", "b", "c"]), storage, rows=[check()])[0]["gateDecision"]
+        self.assertEqual((fourth["reason"], fourth["cause"]), ("stage limit", "fourth"))
+        first = routed(state_of(), storage, rows=[check()])[0]
+        again = routed(state_of(resolved=[first["correction"]]), storage, rows=[check()])[0]["gateDecision"]
+        self.assertEqual(again["cause"], "again")
+
+    def test_every_open_comment_answered_elsewhere_leaves_nothing_to_correct(self):
+        from kit.runtime.plans import save_bytes
+        from test_gate_findings import routed, state_of
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        storage = Path(folder.name) / "head.pr-evidence"
+        evidence = save_bytes(storage, json.dumps(dict(pull=dict(unresolved=[dict(thread="T1")]))).encode())
+        state = state_of()
+        state["incidentalFindings"] = dict(f=dict(issue=159, source="carried-check/deploy-dispatch", status="filed", requirement=789))
+        state["tasks"]["159"]["unverifiedNoted"] = ["deploy-dispatch"]
+        thread = dict(thread="T1", path="a.sh", line=3, author="bot", body="deploy-dispatch has only stand-ins.")
+        with patch("kit.runtime.stop_rulings.close_comment", return_value=True) as closed, patch("builtins.print"):
+            self.assertEqual(routed(state, storage, failed=("threads",), threads=[thread], evidence=evidence)[0], {})
+        self.assertIn("#789", closed.call_args.kwargs["body"])
+
+
+IDLE_STOP = ("its lead was told this step and left it undone for 15 idle minutes, and it is not a step the process can "
+             "take for it: dispatch-approved-candidate")
+
+
+def idle_store(replaced=0, rows=()):
+    """Task #123 parked for its owner on a lead that left its step undone."""
+    store = parked_store(rows)
+    task = store.state["tasks"]["123"]
+    task.pop("gateDecision")
+    task["ownerDecision"] = stop_rulings.owner_end(
+        store.state, 123, task, dict(stage="plan", resume="plan"), "r" * 64, "g" * 64, IDLE_STOP, 5)
+    if replaced:
+        task["idleReplacements"] = dict(plan=replaced)
+    return store
+
+
+class IdleLeadTests(unittest.TestCase):
+    def test_a_park_on_an_idle_lead_gets_a_fresh_lead_twice_and_asks_nobody(self):
+        store = idle_store()
+        task = store.state["tasks"]["123"]
+        store.state["actions"]["lead"] = dict(id="lead", epoch=1, status="settled", disposition="owner-decision")
+        store.state["issueTeams"] = {"123": "lead"}
+        self.assertTrue(stop_rulings.replaceable(task))
+        self.assertFalse(stop_rulings.gate_ruling_owed(task), "replacement comes before any ruling")
+        with patch("builtins.print"):
+            self.assertTrue(stop_rulings.replace_lead(store.state, 123, task, 9))
+        self.assertEqual((task["stage"], task["idleReplacements"], "ownerDecision" in task), ("plan", dict(plan=1), False))
+        self.assertEqual(store.state["actions"]["lead"]["disposition"], "interrupted")
+
+    def test_after_two_fresh_leads_the_governor_rules_on_its_own_turn_and_only_then_the_owner_is_asked(self):
+        store = idle_store(replaced=2, rows=[spent_row()])
+        task = store.state["tasks"]["123"]
+        self.assertFalse(stop_rulings.replaceable(task))
+        self.assertTrue(stop_rulings.gate_ruling_owed(task), "a ruling an earlier release closed is owed")
+        stop_rulings.owe_gate_ruling(store.state, 123, task, 9)
+        self.assertEqual((task["ownerDecision"]["governor"], task["ownerDecision"]["ask"]), (stop_rulings.STOP, False))
+        packet = dict(issue=123, evidence=json.dumps(dict(stop=dict(stage="plan", reason=IDLE_STOP))))
+        self.assertEqual(stop_rulings.gate_name(packet), "idle:plan")
+        spent = idle_store(replaced=2, rows=[spent_row(allowance=True)]).state["tasks"]["123"]
+        self.assertFalse(stop_rulings.gate_ruling_owed(spent))
+        for number in range(3):
+            self.assertTrue(stop_rulings.grant_kind(store, 1, 123, f"idle:s{number}") or number)
+        self.assertFalse(stop_rulings.grant_kind(store, 1, 123, "idle:s9"), "three stages at most")
+
+
+class IdleAdvanceTests(unittest.TestCase):
+    def test_the_pass_replaces_the_lead_and_the_owners_alert_of_that_park_goes_stale(self):
+        store = idle_store()
+        task = store.state["tasks"]["123"]
+        task["ownerDecision"].update(noticed=True, question="live")
+        action = "owner-stop/" + task["ownerDecision"]["receipt"]
+        store.state["questions"] = dict(live=dict(issue=123, action=action, state="open"))
+        asked = Mock()
+        with patch("builtins.print"):
+            self.assertTrue(owner_stop.advance(dict(), store, None, store.read()[1], lambda: True, post=Mock(), ask=asked, clock=lambda: 9))
+        asked.assert_not_called()
+        now = store.state["tasks"]["123"]
+        self.assertEqual((now["stage"], "ownerDecision" in now), ("plan", False))
+        self.assertTrue(owner_stop.stale(store.state, dict(issue=123), dict(action=action)))
+
+
+class RefusedStepTests(unittest.TestCase):
+    def test_a_refused_dispatch_of_the_candidate_review_stops_the_task_in_the_pass_that_refused_it(self):
+        from kit.runtime import refused_handoff
+        from kit.runtime.dispatch import Refused
+        state = dict(tasks={"123": dict(stage="plan")}, migrationInventory={}, issueTeams={"123": "lead"}, actions={})
+        lead = dict(id="lead", issue=123)
+        packet = dict(operation="dispatch-role", role="plan-reviewer")
+        status = dict(stage="plan", role="plan-reviewer", nextAction=dict(next="dispatch-approved-candidate", stage="plan"))
+        error = Refused("No substantive correction to the rejected work. Director recovery is required.")
+        with patch("kit.runtime.issue_team.team_status", return_value=status):
+            self.assertEqual(refused_handoff.owed_and_refused(None, state, lead, packet, error), "plan")
+            status["nextAction"] = dict(next="dispatch-role", role="developer")
+            self.assertIsNone(refused_handoff.owed_and_refused(None, state, lead, packet, error))
+
+
+class HeldForRepairTests(unittest.TestCase):
+    def test_a_gate_the_governor_held_for_repair_is_ruled_on_again_under_another_kit_release(self):
+        row = dict(spent_row(), reason=None, choice=stop_rulings.HOLD, kit="old")
+        store = parked_store([row])
+        task = store.state["tasks"]["123"]
+        stop = "stop/task/" + "g" * 64 + "/"
+        with patch.object(stop_rulings, "kit_release", return_value="old"):
+            self.assertEqual(stop_rulings.closed_case(task, stop), row)
+        named = dict(evidence=json.dumps(dict(heldGate=dict(head=HEAD))))
+        with patch.object(stop_rulings, "kit_release", return_value="new"):
+            self.assertIsNone(stop_rulings.closed_case(task, stop))
+            second = stop_rulings.gate_name(named)
+        with patch.object(stop_rulings, "kit_release", return_value="old"):
+            self.assertNotEqual(stop_rulings.gate_name(named), second)
+
+
+class HandledElsewhereTests(unittest.TestCase):
+    def state(self, **item):
+        found = dict(issue=123, source="carried-check/deploy-dispatch", status="filed", requirement=789)
+        found.update(item)
+        return dict(tasks={"123": dict(unverifiedNoted=["deploy-dispatch"])}, incidentalFindings=dict(f=found))
+
+    def test_a_comment_that_names_a_check_the_task_carries_as_not_run_and_has_filed_is_answered_naming_that_item(self):
+        from kit.runtime import gate_findings
+        close = Mock(return_value=True)
+        threads = [dict(thread="T1", body="The deploy-dispatch run was only tested with stand-ins."),
+                   dict(thread="T2", body="A partial body is kept.")]
+        with patch("builtins.print"):
+            kept, done = gate_findings.handled_elsewhere(dict(), self.state(), 123, dict(pr=456), HEAD, threads, close=close)
+        self.assertEqual(([row["thread"] for row in kept], [row["thread"] for row in done]), (["T2"], ["T1"]))
+        reply = close.call_args.kwargs["body"]
+        self.assertIn("Handled elsewhere", reply)
+        self.assertIn("#789", reply)
+        self.assertEqual(close.call_args.args[:4], (dict(), 456, HEAD, "T1"))
+
+    def test_nothing_is_answered_without_a_filed_item_or_when_the_comment_cannot_be_closed(self):
+        from kit.runtime import gate_findings
+        close = Mock(return_value=True)
+        threads = [dict(thread="T1", body="the deploy dispatch check is stand-in only")]
+        for state in (self.state(status="awaiting-architect"), self.state(requirement=None), self.state(issue=7)):
+            self.assertEqual(gate_findings.handled_elsewhere(dict(), state, 123, dict(pr=456), HEAD, threads, close=close), (threads, []))
+        close.assert_not_called()
+        with patch("builtins.print"):
+            self.assertEqual(gate_findings.handled_elsewhere(dict(), self.state(), 123, dict(pr=456), HEAD, threads,
+                                                             close=Mock(return_value=False)), (threads, []))
+
+
 if __name__ == "__main__":
     unittest.main()

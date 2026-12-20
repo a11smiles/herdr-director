@@ -174,6 +174,14 @@ class SeatYieldTests(unittest.TestCase):
         reseat(self.store.state, "lead2")
         later = NOW + 500 + seat_yield.IDLE_AFTER
         still = dict(IDLE, status_ms=(later - 100) * 1000)
+        with self.subTest("a fresh lead replaces an idle one before anyone rules"):
+            self.assertTrue(self.check(now=later, info=still))
+            replaced = self.store.state["tasks"]["7"]
+            self.assertEqual((replaced["idleReplacements"], "ownerDecision" in replaced, replaced["stage"]), (dict(plan=1), False, "plan"))
+            self.store.state = seated()
+            self.assertTrue(self.check())
+            reseat(self.store.state, "lead2")
+        self.store.state["tasks"]["7"]["idleReplacements"] = dict(plan=seat_yield.IDLE_REPLACEMENTS)
         self.assertTrue(self.check(now=later, info=still))
         task = self.store.state["tasks"]["7"]
         own = task["ownerDecision"]
@@ -197,6 +205,7 @@ class SeatYieldTests(unittest.TestCase):
                                               cause="after/x", acknowledgedAt=NOW - 1000, architectRequest=dict(lead=lead, selfStage="refinement"))
                 state["tasks"]["7"]["active"] = name
             self.store.state = seated()
+            self.store.state["tasks"]["7"]["idleReplacements"] = dict(plan=seat_yield.IDLE_REPLACEMENTS)
             own(self.store.state, "a" * 64, "lead")
             state = self.store.read()[1]
             self.assertFalse(seat_yield.held_elsewhere(state, state["actions"]["lead"]))
@@ -447,6 +456,7 @@ class ProcessWaitTests(unittest.TestCase):
         cfg = dict(project="r", checkoutRoot=root.name)
         state, lead = self.state, self.lead
         task = state["tasks"]["7"]
+        task["idleReplacements"] = dict(plan=2, refinement=2)
         task.update(scopeDecision="d1", scopeDecisions=dict(d1=dict(resources=dict(files=["infra/main.tf"]))))
         turn = lambda name, lead: dict(id=name, issue=7, stage="refinement", status="launched", epoch=1, terminal="t2",
                                        cause="after/x", architectRequest=dict(lead=lead, selfStage="refinement"))

@@ -419,7 +419,7 @@ class OwnerStops:
 def advance(cfg,store,binding,snapshot,enabled,*,post=post_notice,ask=question,clock=time.time):
     """Move every Task at owner-decision one step: forward or park it, post its notice, then queue its Alert."""
     from .convergence import owed_ruling,reroute,stop_unchanged,unchanged_loop
-    from .stop_rulings import gate_ruling_owed as owed_gate,owe_gate_ruling as owe_gate,park_review_loop,review_loop,review_words
+    from .stop_rulings import gate_ruling_owed as owed_gate,replace_lead,replaceable,owe_gate_ruling as owe_gate,park_review_loop,review_loop,review_words
     changed=False
     for key,task in snapshot.get("tasks",{}).items():
         issue=int(key)
@@ -464,6 +464,9 @@ def advance(cfg,store,binding,snapshot,enabled,*,post=post_notice,ask=question,c
                 # Parked by a release that asked the owner about a turn budget: the question is withdrawn and the
                 # Governor rules on the open finding.
                 changed|=_write(store,snapshot,enabled,key,task,lambda state,live:reroute(state,issue,live,int(clock())))
+            elif replaceable(task):
+                # A lead that left its step undone is replaced: no ruling and no owner are asked for an idle session.
+                changed|=_write(store,snapshot,enabled,key,task,lambda state,live:replace_lead(state,issue,live,int(clock())))
             elif owed_gate(task):
                 # The owner was sent a held delivery gate the Governor had no turn for: the ruling has its own turn now.
                 changed|=_write(store,snapshot,enabled,key,task,lambda state,live:owe_gate(state,issue,live,int(clock())))

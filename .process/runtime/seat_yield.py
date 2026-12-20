@@ -399,6 +399,9 @@ def due(state, lead, step, since, now, changed=0, *, bound=IDLE_AFTER, ends=None
     return now - max(last_change(state, lead["issue"]), changed) >= bound
 
 
+IDLE_REPLACEMENTS = 2   # fresh leads seated for a step the lead left undone, for each stage, before the Governor rules
+
+
 def step_key(step):
     """The step without the receipts it names: the same step given again as a new turn is the same step."""
     return hashlib.sha256(re.sub(r"[0-9a-f]{12,}", "#", " ".join(str(step).split())).encode()).hexdigest()[:16]
@@ -433,13 +436,21 @@ def give_up(state, lead, step, now, *, kind="owed", bound=IDLE_AFTER, ends=(), c
     if kind == "files":
         row["blockers"] = sorted({int(number) for number in re.findall(r"task #(\d+)", str(step))})
     record["seatYields"] = [*before[-4:], row]
-    if kind == "defect" or told or (again and kind not in ("process", "files")):
-        # A step its lead was told and left undone past the bound is the Governor's at once: the seat is never given
-        # to the queue with that step still owed and nobody sent for it.
+    stage = str(record.get("stage") or "")
+    replaced = (record.get("idleReplacements") or {}).get(stage, 0)
+    idle = (told or again) and kind not in ("process", "files", "defect")
+    if kind == "defect" or (idle and replaced >= IDLE_REPLACEMENTS):
+        # A step its leads were told and left undone is the Governor's only after the leads that replace them are spent:
+        # a lead that sits idle is no decision for anyone but the process, which seats another.
         stop(state, issue, record, step, now, scope=scope, defect=kind == "defect",
              told=bound if told and not again else None)
         lead.update(status="settled", disposition="owner-decision", settledAt=now)
         return "stopped"
+    if idle:
+        record["idleReplacements"] = {**(record.get("idleReplacements") or {}), stage: replaced + 1}
+        print(f"Task #{issue}: its lead left the step undone ({' '.join(str(step).split())[:200]}); a fresh lead replaces it "
+              f"({replaced + 1} of {IDLE_REPLACEMENTS} at {stage}) and no Governor turn or owner Alert is spent",
+              file=sys.stderr, flush=True)
     record.update(slotWait=now, slotYielded=now)
     record.pop("slotResumed", None)
     # An interrupted lead is the one the team service replaces through the normal admission.
