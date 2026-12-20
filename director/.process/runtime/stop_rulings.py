@@ -143,6 +143,20 @@ def named_refused(own):
     return found[1] if found else None
 
 
+def held_forward(state,issue,stage):
+    """Whether, once this held Task is resumed (on a copy), `stage` is a review whose approving verdict its delivered head
+    and plan already hold, so that the process passes it (workflow.advance_held). Nothing is written."""
+    import copy
+    from .owner_stop import resume
+    from .workflow import advance_held,RECHECKED
+    scratch=copy.deepcopy(state)
+    held=scratch["tasks"].get(str(issue))
+    if stage not in (*RECHECKED,"development") or not held or not held.get("ownerDecision"):
+        return False
+    resume(scratch,issue,held,grant=0)
+    return stage in advance_held(scratch,issue,held)
+
+
 def admitted_again(state,issue,task,stage):
     """Whether the dispatch of `stage` this held Task was refused is owed and admitted once the Task is resumed, by
     the one rule (workflow.draft_turn, workflow.stage_refusal) the step and its refusal both read. The Task is
@@ -225,6 +239,19 @@ def reexamine(state,issue,record,now,*,entry=False,declares=None):
         record.update(slotWait=now)
         return what+": its lead's undone step is given to a fresh lead as the Task owes it now, and no Governor turn is spent on it"
     named=None if entry else named_refused(own)
+    if named and held_forward(state,issue,named):
+        # The stop is a review the process named and then refused because this head and plan already hold its approving
+        # verdict (workflow.held_receipt, the rule the refusal read). The Task is resumed and the process moves it through
+        # every verdict the head holds, to the first stage without one. No lead step, no Governor turn.
+        from .owner_stop import resume
+        from .workflow import advance_held
+        resume(state,issue,record,grant=0)
+        passed=advance_held(state,issue,record)
+        record.pop("slotResumed",None)
+        record.update(slotWait=now)
+        return what+(f": the {named} dispatch the process named is closed because this head and plan already hold the approving "
+                     f"{' and '.join(passed)} verdict{'s' if len(passed)>1 else ''}; the Task stands at {record['stage']} and no "
+                     "Governor turn is spent on it")
     if named and admitted_again(state,issue,record,named):
         # The stop is a step the process named and then refused. By the rule as it reads now the step is admitted:
         # whatever refused it (an ended turn, a count, a cause) no longer holds. The Task goes on from where it stood;
