@@ -40,6 +40,8 @@ PUBLICATION_BOUND=1800
 # How old this pass's reading of the journal may be before a Task's step starts: the passes are long, and the record of a
 # Task that moves while an earlier Task is measured is read again, not refused against.
 FRESH_AFTER=5
+# Hosted re-triggers (re-runs and reopens) made in one pass: GitHub is asked gently after an outage.
+RETRIGGERS=2
 
 
 class RecordMoved(Refused):
@@ -419,6 +421,7 @@ class TaskPublication:
         self.future,self.next_at = None,0
         self.held,self.merges,self.drops,self.paced = {},{},{},{}
         self.reruns,self.stalled = set(),{}
+        self.retriggers = RETRIGGERS
         self.threads_at = {}
         from .train_threads import DraftThreads
         self.draft_threads = DraftThreads()
@@ -448,6 +451,7 @@ class TaskPublication:
             funcs = dict(publish=publish,materialize=materialize,complete=complete,start=start)
             base = {}
             read_at=time.monotonic()
+            self.retriggers=RETRIGGERS
             for key,task in state.get("tasks",{}).items():
                 if time.monotonic()-read_at>FRESH_AFTER:
                     # An earlier Task's step took long: this Task is taken from the journal as it is now, so the fence
@@ -553,7 +557,47 @@ class TaskPublication:
                                         and self._stop_start(turn,said,stage=task["stage"])):
                                     continue
                     self._record(turn,changes)
+            self._host_refusal(binding,state)
             self._follow_up(binding,state)
+
+    def _reopen_marked(self,turn,slug,pr):
+        """Close the pull request and open it again, a hosted write only the owning broker makes. The marker is in the
+        journal before the pull request is closed, so a crash or a refusal between the two calls leaves a pass that opens it."""
+        mark=dict(head=turn.task["publication"]["head"],at=int(time.time()))
+        for _ in range(8):
+            tip,live=turn.fence()
+            live["tasks"][turn.key]["checksReopening"]=mark
+            try:
+                self.store.append(tip,live)
+            except Conflict:
+                continue
+            turn.task["checksReopening"]=mark
+            break
+        else:
+            raise Conflict("PR publication marker needs journal reconciliation")
+        gate_findings.reopen_pull(slug,pr)
+
+    def _host_refusal(self,binding,state):
+        """GitHub that does not start hosted jobs: its one Alert, its probe, and the Tasks it stranded."""
+        from . import host_refusal
+        storage=Path(self.cfg["witness"]).with_suffix(".pr-evidence")
+        def rerun(slug,run_id):
+            gate_findings.rerun_failed(slug,run_id)
+        def reopen(key,task):
+            _,live=self.store.read()
+            turn=_Turn(binding=binding,state=live,key=key,task=live["tasks"][key],issue=int(key),witness=Path(self.cfg["witness"]),
+                       funcs={},fence=self._fence(live,key,live["tasks"][key]),measured_tip=None)
+            self._reopen_marked(turn,binding["slug"],turn.task["publication"]["pr"])
+        try:
+            host_refusal.return_stranded(self.cfg,self.store,binding,storage)
+            host_refusal.sweep(self.cfg,self.store,binding,rerun=rerun,reopen=reopen,
+                               member=lambda live,task:self._on_train(live,task))
+        except (Refused,OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError,Conflict) as error:
+            said=self.held.get("host-refusal")
+            text=fault(error)+" "+" ".join(str(error).split())[:300]
+            if not said or said[0]!=text or time.monotonic()-said[1]>=300:
+                self.held["host-refusal"]=(text,time.monotonic())
+                print("Host refusal pending",text,file=sys.stderr,flush=True)
 
     def _on_train(self,state,task):
         """Whether a train's record includes this Task's published head. A record that cannot be read counts as yes."""
@@ -967,24 +1011,16 @@ class TaskPublication:
         reason, a return to development with the finding, or the delivery-gate decision."""
         storage = turn.witness.with_suffix(".pr-evidence")
         def rerun(slug,run_id):
+            if self.retriggers<=0:
+                raise Refused("hosted re-triggers are paced: the next pass takes the next one")
+            self.retriggers-=1
             turn.fence()
             gate_findings.rerun_failed(slug,run_id)
         def reopen(slug,pr):
-            # A hosted write: only the broker that still owns the Task's publication makes it. The marker is in the journal
-            # before the pull request is closed, so a crash or a refusal between the two calls leaves a pass that opens it.
-            mark=dict(head=turn.task["publication"]["head"],at=int(time.time()))
-            for _ in range(8):
-                tip,live=turn.fence()
-                live["tasks"][turn.key]["checksReopening"]=mark
-                try:
-                    self.store.append(tip,live)
-                except Conflict:
-                    continue
-                turn.task["checksReopening"]=mark
-                break
-            else:
-                raise Conflict("PR publication marker needs journal reconciliation")
-            gate_findings.reopen_pull(slug,pr)
+            if self.retriggers<=0:
+                raise Refused("hosted re-triggers are paced: the next pass takes the next one")
+            self.retriggers-=1
+            self._reopen_marked(turn,slug,pr)
         def ready(slug,pr):
             # A hosted write: only the broker that still owns the Task's publication makes it.
             turn.fence()
