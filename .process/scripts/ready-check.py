@@ -145,6 +145,16 @@ def is_open(question):
     return not answered_comment(comments[-1].get("body"))
 
 
+def question_targets(question):
+    """The issue numbers a Question's "What it blocks" section names, or an empty set when it names none ("nothing", no
+    section, or words that are not a list of issue references): a Question that names no Task concerns its whole parent."""
+    found = re.search(r"(?m)^### +What it blocks[ \t]*\n(.*?)(?=^### |\Z)", question.get("body") or "", re.S)
+    refs = [ref for ref in (found.group(1) if found else "").replace(",", " ").split() if ref not in ("-", "*")]
+    if not refs or not all(re.fullmatch(r"#[1-9][0-9]*", ref) for ref in refs):
+        return set()
+    return {int(ref[1:]) for ref in refs}
+
+
 def answered_comment(body):
     match = ANSWERED.fullmatch(PROCESS_MARK.sub("", body or "").strip())
     if match is None:
@@ -249,7 +259,9 @@ def check(task_number, branch, base, slug, labels):
     results.append((1, others and "#%d has sub-issues that aren't Questions: %s" % (task_number, numbers(others))))
     questions = [sub for sub in subs if is_question(sub, labels)]
     if parent is not None:
-        questions += [sub for sub in listing(parent[0] + "/sub_issues") if is_question(sub, labels)]
+        # A Question filed under the parent that names other Tasks as what it blocks is theirs, not this Task's.
+        questions += [sub for sub in listing(parent[0] + "/sub_issues") if is_question(sub, labels)
+                      and (not question_targets(sub) or task_number in question_targets(sub))]
     waiting = [question for question in questions if is_open(question)]
     results.append((2, waiting and "open Questions: %s" % numbers(waiting)))
     blocked = labels.get("blocked")

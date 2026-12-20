@@ -227,6 +227,30 @@ class ReadyCheckGitTests(ReadyCheckBase):
                 with self.assertRaisesRegex(rc["BadInput"], message):
                     rc["delivered"](blocker, None)
 
+    def test_a_parent_question_blocks_only_the_tasks_it_names(self):
+        def asked(number, blocks):
+            body = "<!-- process-question:" + "a" * 64 + " -->\n\n### Question\n\nWhich?\n\n### What it blocks\n\n" + blocks + "\n\n### Context\n\n- Parent: #2\n"
+            return issue(number, type={"name": "Question"}, body=body)
+        for number in (123, 456, 789):
+            self.rest(str(number), {"number": number, "type": {"name": "Task"}, "parent_issue_url": API + "2", **lane(), "labels": []})
+            self.rest("%d/sub_issues" % number, [])
+            self.rest("%d/dependencies/blocked_by" % number, [])
+        self.rest("2/sub_issues", [asked(700, "#123"), asked(701, "nothing"), asked(702, "#456, #789")])
+        for number in (700, 701, 702):
+            self.rest("%d/comments" % number, [])
+        for task, waiting in ((123, "#700, #701"), (456, "#701, #702"), (789, "#701, #702")):
+            _, out, _ = self.run_main(str(task))
+            self.assertIn("Condition 2 failed: open Questions: %s." % waiting, out)
+        # a Question that names no Task still blocks them all; once answered it blocks none
+        self.rest("2/sub_issues", [asked(701, "nothing")])
+        self.assertIn("Condition 2 failed: open Questions: #701.", self.run_main("456")[1])
+        self.rest("701/comments", [{"body": "Closed 2026-01-02."}])
+        self.assertIn("Condition 2 holds.", self.run_main("456")[1])
+        # a Question the Task raised under its own sub-issues blocks it whatever it names
+        self.rest("456/sub_issues", [asked(703, "#123")])
+        self.rest("703/comments", [])
+        self.assertIn("Condition 2 failed: open Questions: #703.", self.run_main("456")[1])
+
     def test_main_reports_each_condition_and_exit_codes(self):
         self.rest("5", {"number": 5, "type": {"name": "Task"}, "parent_issue_url": API + "2", **lane(), "labels": []})
         self.rest("5/sub_issues", [issue(6, type={"name": "Question"})])
