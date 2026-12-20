@@ -265,7 +265,7 @@ def authorize_stage(state,issue,stage,epoch):
     gate=bound_gate(state,task) if stage=="development" else None
     cause=stage_cause(state,task,stage,history,recheck,gate)
     failed,cause=failed_turn(state,task,stage,history,cause)
-    action=reserve(state,issue,stage,cause,epoch,approved_correction=bool(recheck or gate))
+    action=reserve(state,issue,stage,cause,epoch,approved_correction=bool(recheck or gate),owed_again=True)
     if failed is not None:
         carry_failed_turn(task,failed,action)
     if gate:

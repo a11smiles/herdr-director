@@ -478,7 +478,7 @@ def same_written(first,second):
 
 def reserve(state, issue, stage, cause, epoch, *, approved_correction=False, new_governor_measurement=False,
             verified_delivery_head=False,iteration_key=None,existing_qa=False,train_repair=False,repair_worker=None,qa_repair=False,
-            existing_security=False,process_case=False,base_move=None):
+            existing_security=False,process_case=False,base_move=None,owed_again=False):
     check_epoch(state, epoch)
     finding=state.get("incidentalFindings",{}).get(cause) if stage=="backlog-filing" and isinstance(cause,str) else None
     backlog=bool(finding and finding["issue"]==issue and finding["status"]=="awaiting-architect")
@@ -500,7 +500,12 @@ def reserve(state, issue, stage, cause, epoch, *, approved_correction=False, new
         # the same cause. A turn that was followed once stays followed, whatever the Task records later.
         follower=hashlib.sha256(json.dumps([*identity_fields,action_id],separators=(",",":")).encode()).hexdigest()
         held=state["actions"].get(action_id)
-        if not (idle_closed(held) or resumed_past(state,issue,held) or (held and follower in state["actions"])):
+        # A stage the Task owes now (`owed_again`: its dispatch is the step the process named) is not answered with a turn
+        # of the same cause that already settled: that turn did its work and the Task still owes the stage, so the step
+        # is a new turn, whatever the turn ended with (a ruling that asks for the correction in code, an interruption
+        # nothing recorded). The count of the stage's turns bounds it.
+        settled_again=bool(owed_again and held and held.get("status")=="settled" and not unstarted(held))
+        if not (idle_closed(held) or resumed_past(state,issue,held) or settled_again or (held and follower in state["actions"])):
             break
         identity_fields.append(action_id)
         action_id=follower
