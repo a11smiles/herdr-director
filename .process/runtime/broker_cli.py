@@ -576,6 +576,7 @@ def _parse(argv):
     parser.add_argument("--terminal")
     parser.add_argument("--chain",action="append",default=[],help="rebalance-iterations: the iterations to pour into, first to last, comma-separated")
     parser.add_argument("--apply",action="store_true",help="rebalance-iterations: perform the printed plan (the default changes nothing)")
+    parser.add_argument("--repair",action="store_true",help="rebalance-iterations: check the Iteration of every Task, Feature and Question against its parent across the board (dry run unless --apply)")
     parser.add_argument("--requirement-cap",type=int,help="rebalance-iterations: use this limit of open Requirements instead of the project's")
     parser.add_argument("--task-cap",type=int,help="rebalance-iterations: use this limit of open Tasks instead of the project's")
     parser.add_argument("--config",type=Path,required=True)
@@ -616,10 +617,12 @@ def _check_arguments(parser,args):
     if args.operation == "create-task" and not args.parent:
         parser.error("create-task requires a parent Requirement")
     rebalance=args.operation=="rebalance-iterations"
-    if rebalance and not args.chain:
-        parser.error("rebalance-iterations requires --chain")
-    if not rebalance and (args.chain or args.apply or args.requirement_cap is not None or args.task_cap is not None):
-        parser.error("--chain, --apply and the caps belong to rebalance-iterations")
+    if rebalance and bool(args.chain)==args.repair:
+        parser.error("rebalance-iterations requires --chain, or --repair alone")
+    if args.repair and (args.requirement_cap is not None or args.task_cap is not None):
+        parser.error("--repair takes no cap")
+    if not rebalance and (args.chain or args.apply or args.repair or args.requirement_cap is not None or args.task_cap is not None):
+        parser.error("--chain, --apply, --repair and the caps belong to rebalance-iterations")
     if any(cap is not None and cap<1 for cap in (args.requirement_cap,args.task_cap)):
         parser.error("a cap is a whole number of at least 1")
     if (args.job is not None or args.since_ms is not None) and args.operation != "inventory-due":
@@ -1143,6 +1146,10 @@ def _rebalance_iterations(rt, args):
     from .iteration_limits import REQUIREMENTS,TASKS,LimitError,for_project
     from .iteration_rebalance import claimed_issues,rebalance
     binding=project_binding(rt.cfg["worktree"])
+    if args.repair:
+        from .iteration_rebalance import repair
+        from .tracker import query
+        return repair(binding,query,apply=args.apply)
     try:
         caps=for_project(binding)
     except LimitError as error:

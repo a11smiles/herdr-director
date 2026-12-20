@@ -929,8 +929,7 @@ def open_counts():
 def furthest_iteration(requirements, ordered):
     """The latest, by position in `ordered`, of the Requirements' iteration titles (None among them is ignored); None
     when no Requirement has one. Titles decide nothing: a title the project doesn't have is a Failure (position)."""
-    titles = [title for title in requirements if title is not None]
-    return max(titles, key=lambda title: position(ordered, title), default=None)
+    return limits.furthest(requirements, lambda title: position(ordered, title))
 
 
 def iteration_for(kind, labels, parent, ordered, day, counts, cap, tasks):

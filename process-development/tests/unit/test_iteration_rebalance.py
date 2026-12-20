@@ -56,10 +56,11 @@ class FakeBoard:
         values = dict(word.split("=", 1) for word in args if "=" in word and not word.startswith("query="))
         if self.fail_after is not None and len(self.writes) >= self.fail_after:
             raise Refused("interrupted")
+        values.setdefault("iteration", None)
         self.writes.append((values["item"], values["iteration"]))
         if not self.ignore:
             number = int(values["item"].split("-")[1])
-            self.items[number]["iteration"] = values["iteration"][3:]
+            self.items[number]["iteration"] = values["iteration"][3:] if values["iteration"] else None
 
     def run(self, chains=("A,B,C",), apply=False, caps=None, claimed=()):
         with contextlib.redirect_stderr(io.StringIO()) as log:
@@ -112,8 +113,9 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(sorted(moved), [3, 4])
         self.assertEqual(moved[3]["tasks"], [30, 31, 32])
         self.assertEqual(moved[4]["tasks"], [40, 96])
-        self.assertEqual(moved[4]["writes"], [40, 96, 4])
-        for number in (95, 94, 97, 5, 98, 99):
+        self.assertEqual(moved[4]["writes"], [40, 96, 98, 99, 4])
+        self.assertEqual(moved[4]["tasks"], [40, 96])
+        for number in (95, 94, 97, 5):
             self.assertNotIn(number, [n for move in moved.values() for n in (move["requirement"], *move["tasks"])])
 
     def test_a_unit_never_lands_before_the_requirement_it_is_blocked_by(self):
@@ -161,6 +163,100 @@ class PlanTests(unittest.TestCase):
                 plan(items, chains=bad if isinstance(bad, tuple) else (bad,))
 
 
+def tree():
+    """Features 1 (none; Requirements 11 in B and 12 in D), 2 (in A; 21 in C with a closed Task in D and Questions in B, E and under
+    its Task), 4 (in B; 51 in A) and 5 (no Requirement); Requirement 31 has no iteration but its Task is in A."""
+    items = board((11, "B", 1, dict(parent=1)), (12, "D", 0, dict(parent=1)), (21, "C", 1, dict(parent=2)), (31, None, 1, {}),
+                  (51, "A", 0, dict(parent=4)), extra=[
+        issue(1, "Feature", None), issue(2, "Feature", "A"), issue(4, "Feature", "B"), issue(5, "Feature", None),
+        issue(22, "Task", "D", parent=21, state="CLOSED", status="Done"), issue(23, "Question", "B", parent=21, status="Asked"),
+        issue(24, "Question", "E", parent=2, status="Asked"), issue(25, "Question", "A", parent=210), issue(26, "Task", "E", parent=99)])
+    items[310]["iteration"] = "A"
+    return items
+
+
+class RepairTests(unittest.TestCase):
+    def test_every_task_feature_and_question_is_checked_against_its_parent_across_the_board(self):
+        result = rebalance.repair_plan(tree(), FIELD)
+        got = {(w["kind"], w["number"]): (w["source"], w["target"]) for w in result["parents"]}
+        self.assertEqual(got, {("task", 22): ("D", "C"), ("task", 310): ("A", None), ("feature", 1): (None, "D"),
+                               ("feature", 2): ("A", "C"), ("feature", 4): ("B", "A"), ("question", 23): ("B", "C"),
+                               ("question", 24): ("E", "C"), ("question", 25): ("A", "C")})
+        self.assertEqual((result["idle"], result["wrong"]), ([], dict(task=2, feature=3, question=3)))
+        self.assertEqual(result["checked"], dict(task=4, feature=3, question=3))
+
+    def test_a_feature_whose_requirements_have_no_iteration_is_left_and_reported(self):
+        items = board((51, None, 0, dict(parent=4)), extra=[issue(4, "Feature", "B")])
+        result = rebalance.repair_plan(items, FIELD)
+        self.assertEqual((result["idle"], result["parents"]), ([4], []))
+        self.assertIn("  Features left as they are, their Requirements have no iteration: #4", rebalance.repair_lines(result))
+
+    def test_a_dry_run_changes_nothing_and_apply_is_idempotent_and_resumable(self):
+        fake = FakeBoard(tree())
+        original = fake.where()
+        with contextlib.redirect_stderr(io.StringIO()) as log:
+            result = rebalance.repair(BINDING, fake.read, reader=fake.reader)
+        self.assertEqual((fake.writes, fake.where(), result["applied"]), ([], original, False))
+        self.assertIn("  Feature #1: no iteration -> D", log.getvalue())
+        self.assertIn("  Feature #2: A -> C", log.getvalue())
+        self.assertIn("Features in their furthest Requirement's iteration: checked 3, wrong 3", log.getvalue())
+        broken = FakeBoard(tree(), fail_after=2)
+        with self.assertRaises(Refused), contextlib.redirect_stderr(io.StringIO()):
+            rebalance.repair(BINDING, broken.read, apply=True, reader=broken.reader)
+        broken.fail_after = None
+        with contextlib.redirect_stderr(io.StringIO()):
+            rebalance.repair(BINDING, broken.read, apply=True, reader=broken.reader)
+            whole = FakeBoard(tree())
+            rebalance.repair(BINDING, whole.read, apply=True, reader=whole.reader)
+            again = rebalance.repair(BINDING, whole.read, apply=True, reader=whole.reader)
+        self.assertEqual(broken.where(), whole.where())
+        self.assertEqual(again["written"], 0)
+        self.assertEqual((whole.where()[22], whole.where()[310], whole.where()[1], whole.where()[24]), ("C", None, "D", "C"))
+
+
+class ParentTests(unittest.TestCase):
+    CAPS = {"iterationRequirementCap": 2, "iterationTaskCap": 100}
+
+    def moving(self):
+        items = board(*[(n, "A", 1, dict(parent=101 if n < 4 else 102)) for n in range(1, 6)],
+                      extra=[issue(101, "Feature", "A"), issue(102, "Feature", "A"), issue(103, "Feature", "C"),
+                             issue(60, "Task", "D", parent=5, state="CLOSED", status="Done"), issue(61, "Question", "A", parent=102),
+                             issue(62, "Question", "A", parent=50), issue(63, "Question", "E", parent=103)])
+        items[6] = issue(6, "Requirement", "C", parent=103)
+        return items
+
+    def test_the_features_questions_and_closed_tasks_of_a_moved_unit_follow_it(self):
+        result = plan(self.moving(), caps=self.CAPS)
+        self.assertEqual(moves(result), {3: "B", 4: "B", 5: "C"})
+        moved = {move["requirement"]: move for move in result["chains"][0]["moves"]}
+        self.assertEqual((moved[5]["writes"], moved[5]["tasks"]), ([50, 60, 5], [50]))
+        got = {(w["kind"], w["number"]): (w["source"], w["target"]) for w in result["parents"]}
+        self.assertEqual(got, {("feature", 101): ("A", "B"), ("feature", 102): ("A", "C"), ("question", 61): ("A", "C"), ("question", 62): ("A", "C")})
+        self.assertEqual(result["outside"], {"question": 1})
+
+    def test_a_unit_placed_before_a_requirement_of_a_blocking_feature_is_only_reported(self):
+        items = self.moving()
+        self.assertEqual(plan(items, caps=self.CAPS)["blocked_earlier"], dict(count=0, examples=[]))
+        items[101]["blockers"] = [103]
+        result = plan(items, caps=self.CAPS)
+        self.assertEqual(moves(result), {3: "B", 4: "B", 5: "C"})
+        self.assertEqual(result["blocked_earlier"], dict(count=1, examples=["#3 (Feature #101, B) is earlier than #6 (Feature #103, C)"]))
+        self.assertIn("(reported only): 1", "\n".join(rebalance.lines_of(result)))
+
+    def test_apply_writes_the_moves_then_the_parents_and_a_second_apply_writes_nothing(self):
+        fake = FakeBoard(self.moving())
+        result, log = fake.run(apply=True, caps=self.CAPS)
+        where = fake.where()
+        self.assertEqual((where[5], where[50], where[60], where[102], where[61], where[62]), ("C",) * 6)
+        self.assertEqual((where[101], where[63]), ("B", "E"))
+        written = [int(item.split("-")[1]) for item, _ in fake.writes]
+        self.assertLess(written.index(5), written.index(102))
+        self.assertLess(written.index(102), written.index(61))
+        again, _ = fake.run(apply=True, caps=self.CAPS)
+        self.assertEqual(again["written"], 0)
+        self.assertIn("Feature #102: A -> C", log)
+
+
 class ApplyTests(unittest.TestCase):
     def crowded(self):
         units = [(n, "A", 2, dict(labels=["debt"] if n % 3 == 0 else [])) for n in range(1, 11)]
@@ -174,7 +270,7 @@ class ApplyTests(unittest.TestCase):
         self.assertEqual((fake.writes, fake.where(), result["written"], result["applied"]), ([], before, 0, False))
         self.assertIn("dry run: nothing was changed", log)
         self.assertIn("Units moved: A -> B 2, A -> C 5", log)
-        self.assertIn("move #5 (Requirement, 2 Tasks): A -> B", log)
+        self.assertIn("move #5 (Requirement, 2 open Tasks, 2 in all): A -> B", log)
 
     def test_apply_moves_each_unit_whole_writes_tasks_before_the_requirement_and_verifies_by_reading_back(self):
         fake = FakeBoard(self.crowded())
@@ -218,7 +314,11 @@ class ApplyTests(unittest.TestCase):
         self.assertEqual((args.chain, args.apply), (["A,B", "C,D"], True))
         _, args = _parse(["rebalance-iterations", "--chain", "A,B", "--config", "x.json"])
         self.assertFalse(args.apply)
-        for argv in (["rebalance-iterations", "--config", "x"], ["state", "--chain", "A,B", "--config", "x"],
+        _, args = _parse(["rebalance-iterations", "--repair", "--apply", "--config", "x.json"])
+        self.assertEqual((args.repair, args.apply, args.chain), (True, True, []))
+        for argv in (["rebalance-iterations", "--repair", "--chain", "A,B", "--config", "x"],
+                     ["rebalance-iterations", "--repair", "--task-cap", "3", "--config", "x"], ["state", "--repair", "--config", "x"],
+                     ["rebalance-iterations", "--config", "x"], ["state", "--chain", "A,B", "--config", "x"],
                      ["state", "--apply", "--config", "x"], ["rebalance-iterations", "--chain", "A,B", "--task-cap", "0", "--config", "x"]):
             with self.subTest(argv=argv), self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
                 _parse(argv)
