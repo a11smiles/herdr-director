@@ -104,6 +104,29 @@ def unseated(state, issue):
     return bool(standing(state, issue)) and not seated_lead(state, issue)
 
 
+START_GATE = "awaiting the project's task-start gate"
+
+
+def starts(wait):
+    """Whether this wait is the project's start of the approved plan: a step the process takes itself
+    (task_publication), which no lead performs and no seat is needed for."""
+    return str((wait or {}).get("reason") or "").startswith(START_GATE)
+
+
+def release(state, issue, now=None):
+    """Drop the wait of this issue. A Task that held no seat while it stood (no lead was seated) takes its place in
+    the slot queue instead of a seat it was never given, so a hold that lifts never puts the project over its cap."""
+    record = record_of(state, issue)
+    was = unseated(state, issue)
+    record.pop("dispatchWait", None)
+    task = state.get("tasks", {}).get(str(issue))
+    if (was and task and task.get("slotEpoch") == state.get("epoch") and not task.get("slotWait")
+            and task.get("stage") not in ("complete", "done", "owner-decision", "recover-development", "await-split-delivery")
+            and str(issue) not in state.get("landedTasks", {})):
+        task["slotWait"] = int(time.time() if now is None else now)
+        task.pop("slotResumed", None)
+
+
 def note(state, issue, held, reason, now, *, at="dispatch", stage=None):
     """Write the wait on the Task. The same hold seen again keeps the time it was first seen."""
     record = record_of(state, issue)
@@ -211,7 +234,7 @@ def seat_refusal(channel, state, issue):
         error = verdict(channel, state, issue, wait)
         if error is not None and not (isinstance(error, Refused) and not kind(error)):
             return CapacityFull("the Task takes no seat while the process holds its dispatch: " + " ".join(str(error).split())[:300])
-    record.pop("dispatchWait", None)
+    release(state, issue)
     return None
 
 
@@ -257,6 +280,11 @@ def changes(channel, state, now):
                         and int(row.get("reservedAt") or 0) > int(wait.get("since") or 0) for row in state["actions"].values()):
             # A turn of its work was reserved after the hold was seen: a dispatch was admitted since.
             found.append((issue, "lift", "a dispatch was admitted since"))
+            continue
+        if (wait and task and not lead and starts(wait) and now - int(wait.get("since") or now) >= OVERDUE
+                and not moving(state, wait)):
+            # Nobody seated waits for this start and the process has not made it for an hour: it is no silent wait.
+            found.append((issue, "escalate", wait["reason"]))
             continue
         if not wait:
             if lead and task and not task.get("active") and idle(channel, state, lead):
@@ -312,8 +340,13 @@ def sweep(channel, *, clock=time.time, out=None, close=None):
             park_dispatch(state, seated_lead(state, issue), text[0], text[1], now, spent=True)
             done.append((issue, what, f"Task #{issue} stopped for a Governor ruling: its {text[0]} stage has no turn left "
                          f"({text[1][:200]}) and its lead has no other step; its seat is free"))
+        elif what == "escalate":
+            from .refused_handoff import park_dispatch
+            park_dispatch(state, dict(issue=issue), "development", text, now, held=int(now - record["dispatchWait"]["since"]))
+            done.append((issue, what, f"Task #{issue} stopped for a Governor ruling: the project's start of its approved plan "
+                         f"has not been made for {OVERDUE // 3600} hour and no lead is seated for it; it holds no seat"))
         elif what == "lift":
-            record.pop("dispatchWait", None)
+            release(state, issue, now)
             done.append((issue, what, f"Task #{issue} no longer waits on a held dispatch: {text}"))
         else:
             lead = seated_lead(state, issue)
