@@ -173,7 +173,16 @@ def rejudged(state,issue,task,stage):
 
 
 def rejoin(state,issue,task,stage,now):
-    """Return a held Task to delivery. It waits for the next free team slot, ahead of any newly selected Task."""
+    """Return a held Task to delivery. It waits for the next free team slot, ahead of any newly selected Task. The
+    turn that stopped the stage (a worker that referred the Question, a budget the Question ended) no longer closes
+    it: the answer is the owner's, so the stage takes its next turn as it does for a Task its owner resumed
+    (owner_stop.resume), and the dispatch the process names is the one it admits."""
+    from .owner_stop import STOPPED
+    history=state.get("stages",{}).get(f"{issue}/{stage}",[])
+    last=state["actions"].get(history[-1]) if history else None
+    if (last and last.get("status")=="settled" and last.get("disposition") in STOPPED
+            and last["id"] not in task.get("ownerReopened",[])):
+        task["ownerReopened"]=[*task.get("ownerReopened",[]),last["id"]]
     task.update(stage=stage,active=None,slotWait=now)
     recall_team(state,issue)
 
