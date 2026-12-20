@@ -44,6 +44,22 @@ class SplitCoverageTests(unittest.TestCase):
         self.tasks[2808]["dependencies"]=[dict(edge,number=99)]
         self.assertIn("#99",self.gaps([self.assignment])[0]["reason"])
 
+    def test_an_open_compound_task_that_kept_its_shape_needs_no_split_assignment(self):
+        source=dict(receipt="a"*64,issue=123,criteria=["First result.","Second result."],outcomes=["one","two"],dependencies=[])
+        tasks={123:dict(number=123,state="open",criteria=source["criteria"],dependencies=[])}
+        outcomes={123:dict(results=["one","two"])}
+        self.assertEqual(split_gaps([source],[],tasks,outcomes,"o/r"),[])
+        # A Task whose written scope was narrowed is being split: its outcomes need the analyst's assignment.
+        tasks[123]["criteria"]=["First result."]
+        self.assertEqual(split_gaps([source],[],tasks,outcomes,"o/r")[0]["issue"],123)
+        tasks[123]["criteria"]=source["criteria"]
+        # A Task that is gone from the Requirement was split, and the analyst's report assigns its outcomes.
+        tasks[123]["state"]="closed"
+        self.assertEqual(split_gaps([source],[],tasks,outcomes,"o/r"),
+                         [dict(issue=123,reason="missing split assignment for the original assessment")])
+        del tasks[123]
+        self.assertEqual(split_gaps([source],[],tasks,outcomes,"o/r")[0]["issue"],123)
+
     def test_open_original_can_transfer_all_work_but_cannot_supply_any_parent_coverage(self):
         self.tasks[2814]=dict(self.tasks[2808],number=2814)
         self.tasks[2808]=dict(self.tasks[2808],criteria=self.original["criteria"])

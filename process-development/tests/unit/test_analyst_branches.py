@@ -55,6 +55,16 @@ class TaskReviewHoldTests(unittest.TestCase):
         self.store.state["requirementSplits"] = {"2": dict(status="running", tasks=[7], receipt="r")}
         self.held("reconcile-sibling-hierarchy")
 
+    def test_a_task_with_an_open_pull_request_is_never_held_by_its_requirement_review(self):
+        self.store.state["tasks"] = {"7": dict(publication=dict(pr=456, head="h", merged=False))}
+        result = analyst.require_task_review(self.cfg, self.store, self.binding, 7, lambda: True, None,
+                                             ready=Mock(return_value=dict(ready=True, size=dict(requirement=2), gaps=[])),
+                                             review=self.fail)
+        self.assertEqual(result, dict(issue=7, ready=True, next="existing-pr-ready"))
+        self.store.state["tasks"]["7"]["publication"]["merged"] = True
+        self.held("under Requirement #2 requires resolve-requirement-review",
+                  review=Mock(return_value=dict(requirement=2, ready=False, next="resolve-requirement-review")))
+
     def test_ready_assessment_must_cover_the_task_and_match_its_registered_scope(self):
         digest = hashlib.sha256(canonical(["Do it."])).hexdigest()
         review = Mock(return_value=dict(ready=True, taskCriteria={"7": digest}))
