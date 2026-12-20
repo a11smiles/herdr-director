@@ -428,6 +428,11 @@ def team_status(channel,state,issue):
                          reason="The developer answered the last finding without a code change. Dispatch "
                                 f"{disputed['stage']} on this head now; do not dispatch development. The reviewer "
                                 "receives the finding and the developer's response.")
+    from .workflow import dispute_pending
+    if not next_action and task and not task.get("active") and dispute_pending(task) and task.get("stage")==stage:
+        next_action=dict(next="await-dispute-ruling",issue=issue,stage=stage,head=task["disputeCase"].get("head"),
+                         reason="The finding was rejected twice on this head and the developer disputes it: the Governor "
+                                "rules on it. Nothing is owed by you; do not dispatch development or "+stage+".")
     if not next_action and task and stage=="conformance":
         next_action=risk_step(state,task,issue,role)
     from .base_merge import lead_step

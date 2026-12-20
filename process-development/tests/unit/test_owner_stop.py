@@ -118,6 +118,12 @@ class ReferralTests(unittest.TestCase):
             self.task["rechecks"] = {}
             with self.assertRaises(Refused):
                 review_again(self.state, "c2")
+        with self.subTest("a disputed finding awaiting the Governor's ruling owes the lead no dispatch"):
+            self.task.update(scope_evidence="s", disputeCase=dict(state="pending", receipt=again["id"], first="r0", head=HEAD,
+                                                                  development=self.task["artifact"], stage="conformance"))
+            status = lead_view(Mock(cfg=dict(targets=dict(conformance=dict(role="reviewer")))), self.state)
+            self.assertEqual(status["nextAction"]["next"], "await-dispute-ruling")
+            del self.task["scope_evidence"], self.task["disputeCase"]
         with self.subTest("a later head is reviewed with the check still named"):
             self.state["actions"][self.task["artifact"]]["head"] = "f" * 40
             self.assertEqual(review_again(self.state, "c3")["unverifiedChecks"][0]["check"], "android-mapping-upload")

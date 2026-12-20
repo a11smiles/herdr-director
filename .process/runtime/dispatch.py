@@ -157,7 +157,11 @@ def process_fault_turns(state,issue,stage):
     record=state.get("tasks",{}).get(str(issue)) or state.get("migrationInventory",{}).get(str(issue)) or {}
     held=[str(row.get("case","")) for row in record.get("governorRulings",[]) if row.get("stage")=="stop" and row.get("choice")==PROCESS_REPAIR]
     if stage=="governor":
-        return len(held)
+        # Also each ruling on a round the process itself spoiled (a review that judged without its issue text).
+        noted_rounds=record.get("processFaultTurns",[])
+        spoiled=[row for row in record.get("governorRulings",[]) if row.get("choice")!=PROCESS_REPAIR
+                 and any(key in str(row.get("case","")) for key in noted_rounds)]
+        return len(held)+len(spoiled)
     actions=state.get("actions",{})
     # A rejection of a no-change plan by a review that was not told what such a plan is judged on is recorded on the
     # Task (operational.note_unruled).

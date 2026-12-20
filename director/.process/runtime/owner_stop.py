@@ -145,6 +145,91 @@ def restore_refunded(state,issue,task,last):
     moved_on(state,issue,task)
 
 
+def unsupplied_rounds(cfg,state,issue,task):
+    """The review turns of this Task that judged it without the issue text its criteria name: the process attached no
+    issues/ folder to their grant (a worker runs offline and could not read the tracker), so what they rejected or
+    referred was the missing text, not the work. Turns whose grant is not on disk are not judged."""
+    from .issue_text import numbers
+    from .worker_receipts import action_area
+    if not numbers(*(task.get("criteria") or [])):
+        return []
+    found=[]
+    for stage in ("conformance","qa"):
+        for key in state.get("stages",{}).get(f"{issue}/{stage}",[]):
+            row=state["actions"][key]
+            if key in task.get("processFaultTurns",[]) or row.get("disposition") not in ("revision-required","referred-to-owner"):
+                continue
+            try:
+                grant=action_area(cfg,key)/"grant"
+                if grant.is_dir() and not (grant/"issues").exists():
+                    found.append(key)
+            except (OSError,Refused):
+                continue
+    return found
+
+
+def credit_unsupplied(cfg,store,snapshot,enabled):
+    """Count those turns as lost to a fault of the process (dispatch.process_fault_turns), before any park is decided
+    on the turns a Task has used. Returns whether anything was written."""
+    changed=False
+    for key,task in snapshot.get("tasks",{}).items():
+        if task.get("stage") not in ("conformance","qa","owner-decision") or key in snapshot.get("landedTasks",{}):
+            continue
+        found=unsupplied_rounds(cfg,snapshot,int(key),task)
+        if found:
+            changed|=_write(store,snapshot,enabled,key,task,
+                            lambda state,live:live.update(processFaultTurns=[*live.get("processFaultTurns",[]),*found]))
+    return changed
+
+
+def faulted_park(state,issue,task):
+    """The review turn that parked this Task for its owner although the process had not supplied the issue text it
+    needed (it is credited as a process-fault turn), or None."""
+    own=task.get("ownerDecision") or {}
+    last=stopping_action(state,issue,task)
+    if (not own.get("ask") or own.get("held") or own.get("waitsOn") or own.get("waitsOnTasks") or own.get("waitsOnFiling")
+            or not last or last["stage"] not in ("conformance","qa") or last.get("disposition")!="referred-to-owner"
+            or last["id"] not in task.get("processFaultTurns",[])
+            or state.get("stages",{}).get(f"{issue}/{last['stage']}",[])[-1:]!=[last["id"]]):
+        return None
+    return last
+
+
+def restore_faulted(state,issue,task,last):
+    """Undo that park: the review that was referred without the text is not a review of the head, so the stage is
+    owed again with what its turn took (its recheck, the Governor's dismissal it carried), and the Alert is withdrawn."""
+    from .workflow import restore_recheck
+    last["missingVerdict"]=True
+    restore_recheck(state,last)
+    if last.get("dispute"):
+        task["disputedReview"]=dict(last["dispute"])
+    task.update(stage=last["stage"],active=None,slotWait=int(time.time()))
+    state.get("reviewAssignments",{}).pop(last["id"],None)
+    moved_on(state,issue,task)
+
+
+def governor_credited(state,issue,task):
+    """Whether this park asks the owner because the Governor's turns were spent, although counted without the turns
+    the process lost the Governor has one left: the ruling is the Governor's, not the owner's."""
+    own=task.get("ownerDecision") or {}
+    return bool(own.get("ask") and own.get("governorSpent") and not own.get("governor") and not own.get("held")
+                and task.get("processFaultTurns") and not task.get("active") and own.get("asked")
+                and not exhausted_stages(state,task,issue,["governor"]))
+
+
+def restore_governor(state,issue,task,now):
+    """Withdraw that question: its Alert goes stale, no owner is asked, and the Governor rules on the stop."""
+    from .stop_rulings import task_stop
+    from .stop_rulings import NO_TURNS,rows
+    own=task["ownerDecision"]
+    state.get("reviewAssignments",{}).pop(own.get("receipt"),None)
+    for row in rows(task):
+        if str(row.get("case","")).startswith(f"stop/task/{own['asked']}/") and row.get("reason")==NO_TURNS:
+            row["credited"]=True
+    task["ownerDecision"]={key:value for key,value in task_stop(state,issue,task,own,now).items() if key!="noticed"}
+    task["ownerDecision"]["receipt"]=hashlib.sha256(canonical([own["receipt"],"governor-credited"])).hexdigest()
+
+
 def forward_or_park(state,issue,task,now):
     """Carry the Task forward when its stop is a development referral with delivered work, else park it."""
     from .workflow import forward_referral
@@ -423,6 +508,12 @@ def advance(cfg,store,binding,snapshot,enabled,*,post=post_notice,ask=question,c
     from .convergence import owed_ruling,reroute,stop_unchanged,unchanged_loop
     from .stop_rulings import gate_ruling_owed as owed_gate,replace_lead,replaceable,owe_gate_ruling as owe_gate,park_review_loop,review_loop,review_words
     changed=False
+    try:
+        if credit_unsupplied(cfg,store,snapshot,enabled):
+            snapshot=store.read()[1]
+            changed=True
+    except (OSError,KeyError,TypeError,ValueError,RuntimeError,subprocess.SubprocessError) as error:
+        print(f"Process-fault credit pending: {fault(error)}: {error}",file=sys.stderr,flush=True)
     for key,task in snapshot.get("tasks",{}).items():
         issue=int(key)
         try:
@@ -456,7 +547,16 @@ def advance(cfg,store,binding,snapshot,enabled,*,post=post_notice,ask=question,c
             if task.get("active") or key in snapshot.get("landedTasks",{}):
                 continue
             own=task.get("ownerDecision")
-            if own and refundable(snapshot,issue,task):
+            if own and (faulted:=faulted_park(snapshot,issue,task)):
+                # Parked on a review the process left without the issue text it needed: the park is undone, the Alert
+                # is withdrawn, and the review runs again with the text attached.
+                changed|=_write(store,snapshot,enabled,key,task,
+                                lambda state,live:restore_faulted(state,issue,live,state["actions"][faulted["id"]]))
+            elif own and governor_credited(snapshot,issue,task):
+                # The Governor's turns were counted without those the process lost: the park that asked the owner is
+                # withdrawn and the Governor rules.
+                changed|=_write(store,snapshot,enabled,key,task,lambda state,live:restore_governor(state,issue,live,int(clock())))
+            elif own and refundable(snapshot,issue,task):
                 # Parked by a release that counted overturned turns: the park is undone and nothing more is posted.
                 changed|=_write(store,snapshot,enabled,key,task,
                                 lambda state,live:restore_refunded(state,issue,live,refundable(state,issue,live)))

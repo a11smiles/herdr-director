@@ -318,6 +318,13 @@ def risk_recheck_owed(task,head,recorded=None):
                 and (recorded or task.get("rechecks",{}).get("conformance"))==asked["digest"])
 
 
+def dispute_pending(task):
+    """Whether the finding the developer disputed awaits the Governor's ruling: its head was judged twice, the review
+    that disputed it is spent, and nothing is owed by anyone until the ruling. The lead's next step and the stage's
+    admission both read this."""
+    return (task.get("disputeCase") or {}).get("state")=="pending" and not task.get("disputedReview")
+
+
 def reviewed_head(state,issue,stage,task):
     """The reason a conformance or QA dispatch is refused because this delivered head and plan already have that
     stage's verdict, or None. A head is judged once more when its developer disputed the finding, when a check it
@@ -325,6 +332,8 @@ def reviewed_head(state,issue,stage,task):
     again."""
     if stage not in ("conformance","qa") or not task.get("artifact") or (stage=="qa" and kept_recheck(state,issue,task,"qa")):
         return None
+    if dispute_pending(task):
+        return "this finding was disputed and awaits the Governor's ruling"
     artifact=state["actions"][task["artifact"]]
     head=artifact["head"]
     if stage=="conformance" and risk_recheck_owed(task,head,kept_recheck(state,issue,task,"conformance")):
