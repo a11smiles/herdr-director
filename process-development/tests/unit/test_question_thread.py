@@ -218,3 +218,36 @@ class DefectMarkerTests(Fixture, unittest.TestCase):
         packet = self.built(rows, repair=6)
         self.assertEqual(packet["defectMarkers"], ["f2", "f3"])
         self.assertNotIn("defectMarkers", self.built(rows))
+
+
+class CandidateReadTests(Fixture, unittest.TestCase):
+    setUp = base.setUp
+
+    def read(self, rows):
+        def read(args):
+            return [rows] if "--slurp" in args else dict(number=456, state="open", type=dict(name="Question"))
+        return read
+
+    def consider(self, rows, state):
+        said = []
+        found = repair_candidates(self.binding, dict(state), read=self.read(rows), say=said.append,
+                                  queue=lambda b, status, read=None: dict(items=[dict(issue=456)]))
+        return found, said
+
+    def test_stale_complete_slots_do_not_hold_a_void_trailing_follow_up_and_the_read_is_said(self):
+        rows = self.rows() + [self.row(6, MARK % "f3" + DEFECT)]
+        stale = {f"p/question-sweep/{i}": dict(job="question-sweep", state="complete", issues=[456], decisions={"456": "Asked"})
+                 for i in range(4)}
+        found, said = self.consider(rows, dict(jobs=stale))
+        self.assertEqual([c["repair"] for c in found], [6])
+        self.assertEqual(said, ["Question reassessment read 1 Asked: #456 (follow-up 6) taken"])
+
+    def test_a_question_left_is_said_with_its_reason_and_a_plain_asked_question_says_nothing(self):
+        rows = self.rows() + [self.row(6, MARK % "f3" + DEFECT)]
+        held = dict(jobs={"p/question-sweep/s": dict(job="question-sweep", state="reserved", issues=[456], decisions={})})
+        found, said = self.consider(rows, held)
+        self.assertEqual((found, said), ([], ["Question reassessment read 1 Asked: none taken; left: "
+                                              "#456 is held by the open sweep slot p/question-sweep/s"]))
+        found, said = self.consider(rows, dict(questionRepairs={"456": [6]}))
+        self.assertIn("#456 follow-up 6 was already reassessed", said[0])
+        self.assertEqual(self.consider(self.rows() + [self.row(6, MARK % "f3" + "Which source?")], {}), ([], []))
