@@ -294,7 +294,7 @@ class FinishedExistingTests(unittest.TestCase):
                        dict(ownerDecision=dict(reason="stopped"))):
             self.state["migrationInventory"]["7"] = dict(entry, **change)
             self.assertIsNone(seat_yield.finished(self.state, 7), change)
-            self.assertEqual(self.wait()["bound"], seat_yield.HELD_AFTER, change)
+            self.assertEqual(self.wait()["bound"], seat_yield.PROCESS_AFTER, change)
         self.state["migrationInventory"]["7"] = entry
         self.state["tasks"]["7"] = dict(stage="complete")
         self.assertIsNone(seat_yield.finished(self.state, 7), "a registered Task is carried by its own stages")
@@ -370,7 +370,7 @@ class ProcessWaitTests(unittest.TestCase):
         self.assertIsNone(self.wait({}), "the lead owes the dispatch: that is the reminder's and the idle rule's case")
         self.assertEqual(kinds(self.wait({}, refused="this head and plan already have a review receipt")), ("owed", seat_yield.IDLE_AFTER, []))
         held = self.wait(dict(nextAction=dict(next="await-task-start", reason="the start gate")))
-        self.assertEqual(kinds(held), ("held", seat_yield.HELD_AFTER, []))
+        self.assertEqual(kinds(held), ("held", seat_yield.PROCESS_AFTER, []))
         self.assertIn("await-task-start: the start gate; the process holds this step", held["step"])
         self.assertEqual(self.wait(dict(nextAction=dict(next="route-owner-decision")))["kind"], "held")
         self.assertIsNone(self.wait(dict(nextAction=dict(next="dispatch-development"))), "a delayed launch has its own bound")
