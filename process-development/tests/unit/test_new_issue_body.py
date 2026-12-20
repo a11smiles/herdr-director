@@ -104,6 +104,10 @@ class NewIssueBodyTests(unittest.TestCase):
     def test_other_kinds_check_only_their_own_required_sections(self):
         check = self.n["check_body"]
         check("Feature", "### Outcome\n\nThe result.\n\n### Acceptance criteria\n\n- the thing\n")
+        check("Feature", "### Outcome\n\nThe result.\n")
+        check("Feature", "### Outcome\n\nThe result.\n\n### Scope\n\n- In: a\n- Out: b\n\n### Area\n\ncore\n")
+        with self.assertRaisesRegex(self.Refusal, 'missing section "### Outcome"'):
+            check("Feature", "### Scope\n\n- In: a\n")
         check("Bug", "### What happened\n\na\n\n### Steps to reproduce\n\nb\n\n### Expected behavior\n\nc\n\n### Actual behavior\n\nd\n")
         with self.assertRaisesRegex(self.Refusal, 'missing section "### Acceptance criteria"'):
             check("Requirement", "### Outcome\n\nThe result.\n")
