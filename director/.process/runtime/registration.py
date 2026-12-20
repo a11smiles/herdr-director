@@ -128,7 +128,8 @@ def previous_validator(root, path):
                                              "aaf303d70bce46f4e7b2a40ca93b18c9c940a3a1b579f36c4fdbd3f6b9213130",
                                              "9b0f2d8e8dbe0d71f9767bcafba69ba85c8d55018db550a894c7e217ff71b7db",
                                              "84705faeb2fdc07acdf1cf6ef2b6f0e4ef439ea1b5ff5e70dc2b816d6d14a418"},
-        ".github/process-validator/agent_logs.py": {"41e1a7ff009b97eae0da151d028a952c7d3e393e5b86128bbf499e60b00901dd"},
+        ".github/process-validator/agent_logs.py": {"41e1a7ff009b97eae0da151d028a952c7d3e393e5b86128bbf499e60b00901dd",
+                                                   "03bd15577afb27b13a340b977335c907b765deff252d6ea84f303ef2ecfd7948"},
         ".github/process-validator/train_project.py": {"445b21b1b0570f415cf8f806fc16602b983e2d60dc2738136c6bfb0ae4af8959",
                                                     "40b8c21c5cbf2b8c8eab746b452ecf87fe90c48e539baefe71a222108408e855",
                                                     "cdb290f884d8db7f52bd446936fbc284d30650b1ba2a76a268c60579bcf41c86",
@@ -162,7 +163,10 @@ def previous_validator(root, path):
     return False
 
 
-def project_validator_files(root):
+def project_validator_files(root, *, strict=True):
+    """The files init-project writes. With `strict` (init-project, which writes in place) a file that differs from the
+    kit's and from every earlier kit version is refused; the update pull request passes strict=False and delivers it
+    as a reviewable change instead. Path safety is checked either way."""
     kit = Path(__file__).resolve().parents[1]
     assets = {root/".github/process-validator"/name: (kit/"scripts"/name).read_bytes()
               for name in ("agent_logs.py", "train_project.py", "pr-metadata.py")}
@@ -197,7 +201,7 @@ def project_validator_files(root):
     for path, content in assets.items():
         if path.resolve() != path or any(p.exists() and not p.is_dir() for p in (path.parent, root/".github")):
             raise Refused("invalid project validator path: "+str(path.relative_to(root)))
-        if path.exists() and (not path.is_file() or (path.read_bytes() != content and not previous_validator(root, path))):
+        if path.exists() and (not path.is_file() or (strict and path.read_bytes() != content and not previous_validator(root, path))):
             raise Refused("project validator differs from the bundled file: "+str(path.relative_to(root)))
     return assets
 

@@ -88,6 +88,7 @@ class OrdinaryMetadataWorkflowTests(unittest.TestCase):
                 out.write(b"\n")
             with self.assertRaisesRegex(Refused, "project validator differs"):
                 project_validator_files(root)
+            self.assertEqual(project_validator_files(root, strict=False)[path], project_validator_files(root.resolve(), strict=False)[path])
 
     def test_rendered_diagnostic_fits_the_hosted_comment_budget(self):
         kit = Path(project_validator_files.__code__.co_filename).resolve().parents[1]

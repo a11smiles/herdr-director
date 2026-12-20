@@ -60,7 +60,7 @@ def changed(root, *, files=None):
         from .registration import project_validator_files as files
     root = Path(root).resolve()
     out, stat = {}, {}
-    for path, content in files(root).items():
+    for path, content in files(root, strict=False).items():
         before = path.read_bytes() if path.is_file() else b""
         if before == content and path.is_file():
             continue
@@ -70,6 +70,13 @@ def changed(root, *, files=None):
                                           content.decode(errors="replace").splitlines(), lineterm="", n=0))[2:]
         stat[name] = (sum(1 for line in lines if line.startswith("+")), sum(1 for line in lines if line.startswith("-")))
     return out, stat
+
+
+def local(root, names):
+    """The changed files that exist in the tree and match no earlier kit release the kit knows: a possible local edit."""
+    from .registration import previous_validator
+    root = Path(root).resolve()
+    return [name for name in names if (root / name).is_file() and not previous_validator(root, root / name)]
 
 
 def risk(project, names):
@@ -94,16 +101,19 @@ def plan(binding, root, base, release):
     short = release[:12]
     level = f"{floor} ({', '.join(domains)})" if floor and domains else floor or "not measured: the project has no risk rules"
     rows = "\n".join(f"- `{name}` (+{stat[name][0]} -{stat[name][1]})" for name in names)
+    edited = local(root, names)
+    review = (("\n\nDiffers from every kit release the kit knows, so review this change as a possible local edit:\n"
+               + "\n".join(f"- `{name}`" for name in edited)) if edited else "")
     body = (f"Lane: {lane}\n\n"
             f"Process validator update. The hosted train validation and the hosted pull request metadata check run the "
             f"copies under `.github` on `{binding['branch']}`. Those copies differ from kit release `{short}`, which the "
             f"process runs for this project. This pull request carries exactly the files `process-broker init-project` "
-            f"writes for that release, and nothing else:\n\n{rows}\n\n"
+            f"writes for that release, and nothing else:\n\n{rows}{review}\n\n"
             f"Risk floor by the project's risk rules: {level}.\n\n"
             "Both workflows run from the default branch, so this pull request is checked by the copies it replaces, and "
             "trains are validated by them until it is merged. The process opened this pull request and does not merge "
             "it. It keeps one such pull request open and replaces it when a newer kit release is installed.\n")
-    return dict(branch=PREFIX + short, base=base, release=release, lane=lane, risk=floor, domains=domains, files=files,
+    return dict(branch=PREFIX + short, base=base, local=edited, release=release, lane=lane, risk=floor, domains=domains, files=files,
                 stat=stat, title=f"[process] Update the hosted validator to kit release {short}", body=body)
 
 
@@ -116,7 +126,8 @@ def lines(binding, made):
     return [f"Update pull request for {binding['slug']}: branch {made['branch']} on {binding['branch']} at {made['base'][:12]}",
             f"Title: {made['title']}", f"Lane {made['lane']}, risk floor {made['risk'] or 'not measured'}"
             + (f" ({', '.join(made['domains'])})" if made["domains"] else ""),
-            *(f"  {name} | +{made['stat'][name][0]} -{made['stat'][name][1]}" for name in sorted(made["files"])),
+            *(f"  {name} | +{made['stat'][name][0]} -{made['stat'][name][1]}"
+              + (" (differs from every kit release)" if name in made["local"] else "") for name in sorted(made["files"])),
             f"{len(made['files'])} files changed, {added} insertions(+), {removed} deletions(-)"]
 
 

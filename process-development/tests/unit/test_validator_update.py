@@ -17,7 +17,7 @@ def git(root, *args):
     return subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True, text=True).stdout.strip()
 
 
-def kit_files(root):
+def kit_files(root, strict=True):
     return {root / ".github/process-validator/pr-metadata.py": b"new rules\nline two\n",
             root / ".github/workflows/trusted-train.yml": b"workflow\n", root / ".github/process-validator/agent_logs.py": b"same\n"}
 
@@ -219,6 +219,16 @@ class UpdatePullRequest(unittest.TestCase):
                                tip=lambda binding: "h2", out=said.append)
         self.assertEqual(len(said), 0, "the same words are not said again")
         self.assertIn("pull request #50", json.loads(record.read_text())["text"])
+
+    def test_a_file_that_differs_from_every_kit_release_is_planned_and_marked_for_review_not_refused(self):
+        hosted = self.hosted
+        (hosted.root / ".github/process-validator/pr-metadata.py").write_text("hand edited\n")
+        made = validator_update.plan(hosted.binding, hosted.root, hosted.base, RELEASE)
+        self.assertEqual(made["local"], [".github/process-validator/pr-metadata.py"])
+        self.assertIn("- `.github/process-validator/pr-metadata.py` (+2 -1)", made["body"])
+        self.assertIn("review this change as a possible local edit:\n- `.github/process-validator/pr-metadata.py`", made["body"])
+        self.assertEqual(validator_update.local(hosted.root, [".github/workflows/trusted-train.yml"]), [], "a new file is not a local edit")
+        self.assertIn("(differs from every kit release)", "\n".join(validator_update.lines(hosted.binding, made)))
 
 
 if __name__ == "__main__":
