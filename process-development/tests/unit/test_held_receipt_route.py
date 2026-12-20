@@ -201,3 +201,32 @@ class StoppedHeldTests(unittest.TestCase):
         task["correction"] = None
         state["stages"]["123/completion"].clear()
         self.assertEqual(held_stage(state, 123, task), "completion")
+
+
+class DefectParkLiftTests(unittest.TestCase):
+    def parked(self, held, ask, said=None):
+        """Task #123 parked on its owner (Governor spent) for a step the process named and then refused."""
+        from kit.runtime.stop_rulings import reexamine
+        channel, state = synthetic("conformance", held, False, True)
+        task = state["tasks"]["123"]
+        said = said or ("the process named dispatching conformance as the lead's step and refused that dispatch (stage is closed); "
+                        "no step is left to the team, which is a defect in the process")
+        task.update(stage="owner-decision", ownerDecision=dict(ask=ask, asked="a" * 64, asks=1, governorSpent=True, noticed=True,
+                                                               question="q1", receipt="r" * 64, resume="conformance",
+                                                               stage="conformance", stopped=said, reason=said))
+        state.setdefault("questions", {})["q1"] = dict(action="owner-stop/" + "r" * 64, issue=123, state="open")
+        return state, task, reexamine
+
+    def test_an_owner_asked_defect_park_whose_head_holds_the_verdicts_is_lifted_and_its_alert_withdrawn(self):
+        state, task, reexamine = self.parked(dict(conformance="approved", qa="approved", completion="approved"), True)
+        trail = [reexamine(state, 123, task, 5)]
+        self.assertEqual((task["stage"], "ownerDecision" in task, state["questions"]["q1"].get("withdrawn")), ("publish-task-pr", False, True))
+
+    def test_a_park_that_is_a_decision_of_the_owner_or_whose_head_lacks_a_verdict_is_not_lifted(self):
+        state, task, reexamine = self.parked(dict(conformance="approved", qa="approved", completion="approved"), True,
+                                             said="the written criteria need a product decision about the empty state")
+        trail = [reexamine(state, 123, task, 5)]
+        self.assertEqual((task["stage"], "ownerDecision" in task, state["questions"]["q1"].get("withdrawn")), ("owner-decision", True, None))
+        state, task, reexamine = self.parked(dict(conformance="rejected", qa="none", completion="none"), True)
+        trail.append(reexamine(state, 123, task, 5))
+        self.assertEqual((task["stage"], "ownerDecision" in task), ("owner-decision", True))
