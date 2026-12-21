@@ -696,6 +696,10 @@ class BrokerRuntime:
             self.store = MachineJournal(self.store, self.machine_home, cfg["project"], cfg["machine"], self.project_capacity)
         from .worker_identity import bind
         bind(cfg,self.store)
+        # Every process that reads the train inventory holds out the same pull requests: the hourly build is collected by
+        # `inventory-due`, a separate broker process, and the promotion by the serving broker. Both read the journal.
+        from . import hosted_validator
+        hosted_validator.JOURNAL = self.store
         self.challenges = Path(cfg["witness"]).with_suffix(".challenges")
         self.measurements = Path(cfg["witness"]).with_suffix(".measurements")
         self.evidence = dict(project_admission=self.admission,targets=cfg.get("targets",{}),premise_config=cfg,

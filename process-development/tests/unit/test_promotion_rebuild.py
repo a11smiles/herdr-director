@@ -95,6 +95,24 @@ class RebuildStepTests(unittest.TestCase):
         with self.assertRaisesRegex(Refused, "Ready inventory changed during capture"):
             self.step(candidate, screen=screen, capture=Mock(return_value=dict(prs=[])))
 
+    def test_the_promotion_records_each_pull_request_it_leaves_out_of_its_train_with_the_reason(self):
+        rows = [dict(pr=n, head=str(n) * 40) for n in (1, 2, 3)]
+        out = dict(issue=432, pr=621, head="6" * 40, reason="hosted-validator-cannot-verify", detail="older validator")
+        checked = dict(screen=dict(joined=rows[:2]), ready=dict(candidates=rows, excluded=[out, dict(issue=5, reason="not-task")]))
+        screen = Mock(return_value=dict(evidence=save_bytes(self.storage, json.dumps(checked).encode())))
+        capture = Mock(side_effect=lambda binding, slot, wanted, promotion: dict(prs=[dict(pr=r["pr"], head=r["head"]) for r in wanted]))
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            _, refreshed = self.step(dict(next="refresh-train-assembly"), screen=screen, capture=capture,
+                                     riders=Mock(return_value={2: 9}))
+        self.assertEqual(refreshed["excluded"], [dict(pr=2, head="2" * 40, issues=[], reason="riding"),
+                                                 dict(pr=3, head="3" * 40, issues=[], reason="screening"),
+                                                 dict(pr=621, head="6" * 40, issue=432, reason="hosted-validator-cannot-verify")])
+        self.assertIn("leaves PR #621 out of its train: hosted-validator-cannot-verify", stderr.getvalue())
+        _, kept = self.step(dict(next="read-promotion-metadata", publication={}, excluded=refreshed["excluded"]),
+                            observe=Mock(return_value=self.observation), metadata=Mock(return_value="digest"))
+        self.assertEqual((kept["next"], kept["excluded"]), ("reload-rebuilt-record", refreshed["excluded"]))
+
     def test_the_refresh_step_leaves_out_a_ready_pull_request_that_rides_a_later_open_train(self):
         rows = [dict(pr=n, head=str(n) * 40) for n in (1, 2, 3)]
         checked = dict(screen=dict(joined=rows), ready=dict(candidates=rows))
