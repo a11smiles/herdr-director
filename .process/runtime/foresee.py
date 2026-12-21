@@ -105,7 +105,9 @@ def standing(state, issue, now, seated):
         return "held", " ".join(str(record["dispatchWait"].get("reason")).split())[:240]
     queue = slot_queue(state, now)
     if issue in queue:
-        return "queued", "position %d of %d in the slot queue" % (queue.index(issue) + 1, len(queue))
+        from .seat_chain import count, said
+        chain = count(state, issue)
+        return "queued", "position %d of %d in the slot queue%s" % (queue.index(issue) + 1, len(queue), ": " + said(chain) if chain else "")
     owned = task and task.get("stage") == "verify-task-completion" and no_team_reason(state, issue, now)
     if owned:
         return "process", owned
@@ -308,7 +310,7 @@ def seats_taken(state):
     return len(taken)
 
 
-def queue_reason(state, record, detail, cap):
+def queue_reason(state, record, detail, cap, issue=None, now=None):
     """Why a queued Task waits, in words: behind current-iteration work, or for a free seat."""
     from .director import NO_ITERATION, WORKING
     start = str(record.get("iterationStart") or NO_ITERATION)
@@ -318,7 +320,12 @@ def queue_reason(state, record, detail, cap):
     if type(cap) is int and cap >= 1:
         taken = seats_taken(state)
         if taken >= cap:
-            return "waits for a free seat (%d of %d taken)" % (taken, cap)
+            from .director import slot_queue
+            from .seat_chain import count, said
+            chain = count(state, issue) if issue is not None else 0
+            queue = slot_queue(state, now) if chain else []
+            where = ", position %d: %s" % (queue.index(int(issue)) + 1, said(chain)) if chain and int(issue) in queue else ""
+            return "waits for a free seat (%d of %d taken)%s" % (taken, cap, where)
     return detail
 
 
@@ -372,7 +379,7 @@ def waiting_row(state, key, now, cap):
     else:
         who, since = "process", wait.get("since") or record.get("slotWait")
         if place == "queued":
-            detail = queue_reason(state, record, detail, cap)
+            detail = queue_reason(state, record, detail, cap, int(key), now)
         if place == "unseated" and stage in PROCESS_STAGES:
             detail = "the process takes its %s step itself" % stage
     if task and place != "parked" and stage == "development" and not task.get("active"):
