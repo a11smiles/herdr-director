@@ -78,6 +78,15 @@ class OwnerReferralTests(unittest.TestCase):
         details = json.loads(read_plan(self.witness.with_suffix(".alerts"), row["details"]))
         self.assertEqual(details["evidence"], self.packet["evidence"])
         self.assertNotIn(self.packet["evidence"], json.dumps(self.store.state))
-        with self.assertRaisesRegex(Refused, "changed after referral"):
-            queue_question(self.cfg, self.store, 1, dict(self.packet, options=["different"]), ruling)
-        self.assertEqual(self.store.tip, 1)
+        # A still-pending question whose packet changed says what the process knows now: written once, refused never.
+        changed = dict(self.packet, options=["different"])
+        self.assertEqual(queue_question(self.cfg, self.store, 1, changed, ruling), key)
+        self.assertEqual(self.store.tip, 2)
+        self.assertEqual(json.loads(read_plan(self.witness.with_suffix(".alerts"), self.store.state["questions"][key]["details"]))["options"],
+                         ["different"])
+        self.assertEqual(queue_question(self.cfg, self.store, 1, changed, ruling), key)
+        self.assertEqual(self.store.tip, 2, "an idle pass writes nothing")
+        # One already put to its owner stands as asked.
+        self.store.state["questions"][key]["state"] = "open"
+        self.assertEqual(queue_question(self.cfg, self.store, 1, self.packet, ruling), key)
+        self.assertEqual(self.store.tip, 2)
