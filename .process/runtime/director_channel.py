@@ -391,6 +391,20 @@ class DirectorChannel:
             self.boot_check_at=0
 
     def scheduled_bootstrap(self,now):
+        """The minute's selection. A read of the host that fails (Herdr unreachable, an answer that cannot be used) ends
+        this pass of it only: it is said once and the selection runs again on the next pass."""
+        from .dispatch import transient
+        try:
+            self.run_scheduled_bootstrap(now)
+        except Exception as error:
+            if not transient(error):
+                raise
+            from .read_faults import note
+            self.boot_check_at=0
+            note(self,"Selection",error)
+            self.say_no_selection("the host could not be read ("+fault(error)+"); it is read again on the next pass")
+
+    def run_scheduled_bootstrap(self,now):
         if not self.cfg.get("automaticSources"):
             return
         if self.boot_future and not self.boot_future.done():

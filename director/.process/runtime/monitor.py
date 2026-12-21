@@ -414,6 +414,9 @@ def release_lost_send(cfg,store,receipt,*,find=find_launch,clock=time.time,grace
     raise Conflict("lost launch readback changed")
 
 
+STEP_SAID={}
+
+
 class DeliveryWatch:
     def __init__(self,cfg,store,enabled,send,*,director=None,session_timers=None):
         self.cfg,self.store,self.enabled,self.send=cfg,store,enabled,send
@@ -431,10 +434,18 @@ class DeliveryWatch:
         fails says so by name and place, and the steps after it run."""
         from .director_channel import past_conflicts,where
         say=out or (lambda text:print(text,file=sys.stderr,flush=True))
+        said=self.__dict__.setdefault("stepSaid",{}) if self is not None else STEP_SAID
         try:
-            return past_conflicts(run,said=say,what=name)
+            result=past_conflicts(run,said=say,what=name)
         except (ValueError,RuntimeError,OSError,subprocess.SubprocessError) as error:
-            say(f"{name} pending {fault(error)} {where(error)}")
+            # One line per state: again only when its words change or every 30 minutes, never once per pass.
+            text=f"{name} pending {fault(error)} {where(error)}"
+            if said.get(name,(None,0))[0]!=text or time.monotonic()-said[name][1]>=1800:
+                said[name]=(text,time.monotonic())
+                say(text)
+        else:
+            said.pop(name,None)
+            return result
 
     def advance(self):
         _,state=self.store.read()
@@ -449,7 +460,8 @@ class DeliveryWatch:
             if binding["slug"] != self.cfg["project"]:
                 raise Refused("stall chain project binding changed")
             if "stall-watchdog" in schedules(binding)["jobs"]:
-                tick(self.cfg,self.store,state["epoch"],int(time.time()),*policy(binding))
+                # A read or a write that fails here ends the stall check of this pass only: the steps after it run.
+                self.step("Stall check",lambda:tick(self.cfg,self.store,state["epoch"],int(time.time()),*policy(binding)))
         # A worker container that no longer exists ends its turn here, before anything else looks at the turn.
         from .container_watch import sweep as dead_containers
         docker=None
@@ -539,10 +551,13 @@ class DeliveryWatch:
                     print("Dependency readback pending",key,fault(error),file=sys.stderr,flush=True)
             pending=[key for key,row in state.get("workerRefills",{}).items() if row["next"]=="select-replacement"]
             launch=state.get("directorLaunch") or {}
-            if (pending and owner.get("machine")==self.cfg["machine"] and launch.get("state")=="launched"
-                    and find_director(launch["id"],self.cfg["worktree"])==owner["terminal"]):
-                for key in pending:
-                    self.step("Worker refill",lambda key=key:refill(self.director,mailbox(self.cfg,launch["id"]),key,owner,state["epoch"]))
+            def refill_pending():
+                # A terminal host that does not answer ends only this step: it is read again on the next pass.
+                if find_director(launch["id"],self.cfg["worktree"])==owner["terminal"]:
+                    for key in pending:
+                        self.step("Worker refill",lambda key=key:refill(self.director,mailbox(self.cfg,launch["id"]),key,owner,state["epoch"]))
+            if pending and owner.get("machine")==self.cfg["machine"] and launch.get("state")=="launched":
+                self.step("Worker refill",refill_pending)
             from .task_recovery import reconcile_task_actions
             from .dispatch_wait import sweep as dispatch_waits
             self.step("Dispatch holds",lambda:dispatch_waits(self.director))

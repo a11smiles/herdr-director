@@ -674,6 +674,10 @@ def yield_idle_seat(channel, area, state, lead, *, clock=time.time, observe=None
         try:
             step = idle_step(channel, state, lead)
         except Exception as error:  # the step could not be computed: that is judged, not skipped
+            from .dispatch import transient
+            if transient(error):
+                # A read that failed says nothing of the seat: it is not judged this minute and is read again.
+                raise
             failure = fault(error)
     if step and not failure:
         try:

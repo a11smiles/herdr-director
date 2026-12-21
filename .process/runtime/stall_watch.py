@@ -31,6 +31,11 @@ def terminal_signal(cfg,state,owner,receipt,run=subprocess.run):
     return signal
 
 
+# What the last observation of each project's epoch found unchanged, kept here so an idle minute writes nothing: the
+# journal holds the observations that differ; the clock of an unchanged one (when it ran, when it is next due) is memory.
+_UNCHANGED={}
+
+
 def tick(cfg,store,epoch,now,interval,threshold,*,watchdog_slot=None,observe=terminal_signal):
     """Observe without sending input. Watchdog repairs a missed deadline once per slot."""
     for _ in turns(store, 8):
@@ -48,13 +53,14 @@ def tick(cfg,store,epoch,now,interval,threshold,*,watchdog_slot=None,observe=ter
                                                lastRun=None, workers={}, stalls=[])
             outcome = "started"
         elif watchdog_slot:
-            last = watch["lastRun"] if watch["lastRun"] is not None else watch["startedAt"]
-            if now-last > 2*interval and watch["dueAt"] <= now:
+            quiet = _UNCHANGED.get((cfg["project"],epoch,watch["startedAt"]),{})
+            last = quiet.get("lastRun") or (watch["lastRun"] if watch["lastRun"] is not None else watch["startedAt"])
+            if now-last > 2*interval and quiet.get("dueAt",watch["dueAt"]) <= now:
                 watch["dueAt"] = next_minute(now)
                 outcome = "restored"
             else:
                 outcome = "scheduled"
-        elif now < watch["dueAt"]:
+        elif now < _UNCHANGED.get((cfg["project"],epoch,watch["startedAt"]),{}).get("dueAt",watch["dueAt"]):
             return watch
         else:
             workers, stalls = {}, []
@@ -78,6 +84,11 @@ def tick(cfg,store,epoch,now,interval,threshold,*,watchdog_slot=None,observe=ter
                 workers[receipt] = dict(signal=signal,since=since,status=status)
                 if status == "stalled":
                     stalls.append(dict(issue=action["issue"],stage=action["stage"],receipt=receipt,since=since))
+            due=((now+interval+59)//60)*60
+            if workers == watch["workers"] and stalls == watch["stalls"]:
+                _UNCHANGED[(cfg["project"],epoch,watch["startedAt"])]=dict(lastRun=now,dueAt=due)
+                return watch
+            _UNCHANGED.pop((cfg["project"],epoch,watch["startedAt"]),None)
             # The interval begins after this observation, rounded up to a scheduler minute.
             watch.update(workers=workers,stalls=stalls,lastRun=now,dueAt=((now+interval+59)//60)*60)
             outcome = "observed"

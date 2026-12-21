@@ -1,5 +1,6 @@
 """Pure dispatch bookkeeping. The trusted caller persists each transition by CAS before delivery."""
 
+import subprocess
 import hashlib
 import json
 import re
@@ -327,10 +328,11 @@ class Refused(ValueError):
     pass
 
 
-class Unreadable(Refused):
+class Unreadable(Refused, OSError, subprocess.SubprocessError):
     """A read of the outside world (a terminal listing, a hosted answer, a file) came back unusable. It is the
     transport's fault, never evidence about a Task: whatever caught it retries on a later pass and counts nothing
-    against the Task it was reading for."""
+    against the Task it was reading for. It is also an OSError and a SubprocessError, so every handler written for a
+    read that failed in those words still catches it."""
 
 
 def transient(error):
