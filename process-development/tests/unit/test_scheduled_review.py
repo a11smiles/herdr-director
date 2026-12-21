@@ -59,6 +59,16 @@ class ScheduledReviewTests(unittest.TestCase):
         self.db.state["owner"] = dict(machine="elsewhere")
         self.assertIsNone(self.job.advance(measure))
 
+    def test_a_prepared_step_this_kit_does_not_know_is_prepared_again_and_stops_no_other_candidate(self):
+        measure = Mock(return_value={"criteria":["fixture criterion"]})
+        self.job.advance(measure)
+        record = self.db.state["jobs"][self.slot]
+        record["preparations"]["19"] = dict(next="a-step-of-another-release",pr=31,head="a"*40)
+        self.job.advance(measure)                      # raised Refused on base and served nobody after it
+        self.assertNotIn("19",self.db.state["jobs"][self.slot]["preparations"])
+        self.job.advance(measure)
+        self.assertEqual(self.db.state["jobs"][self.slot]["preparations"]["19"]["next"],"review-evidence")
+
     def test_missing_link_finishes_slot_and_resumes_from_fresh_closing_link(self):
         def collect(suffix,rows,left=0):
             slot = self.slot+suffix
