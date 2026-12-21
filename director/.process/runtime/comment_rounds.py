@@ -204,6 +204,16 @@ def gate_owed(cfg,action,*,load=read_plan,settled=False):
                          f"({', '.join(row['name'] for row in checks if told(row))}) are not fixed: commit the fix for the "
                          f"failures named under checks in correction.json as a new commit on top of {head} and hand off "
                          "that head; a head that is not new cannot be verified, and answers.json answers review comments only")
+    said=written(cfg,action.get("id")) if action.get("id") else None
+    if said:
+        from .review_threads import answer_case
+        bad=[str(number) for number in range(1,len(threads)+1) if answer_case(said.get(number))!="reasoned"]
+        if bad:
+            return dict(said=f"the head {head} is unchanged and your {FILE} does not answer review comment(s) {', '.join(bad)} with a "
+                             "reason: each entry must begin 'not an issue - <why>', 'not applicable - <why>', 'false positive - <why>', "
+                             "'handled elsewhere - <where>' or 'already addressed - <where>' (an entry that says 'corrected' needs a "
+                             f"new commit), and the numbers 1 to {len(threads)} must each have one. Fix those entries, or commit the "
+                             f"fix as a new commit on top of {head} and hand off that head")
     return dict(said=f"the head {head} is unchanged and no answers.json is in your outbox with a reason for each of the "
                      f"{len(threads)} review comments: write {FILE} as "+'{"1": "not an issue - <why>", ...}'+f" with one entry "
                      f"for each of the numbers 1 to {len(threads)}, or commit the fix for the comments that are right as a new "

@@ -111,6 +111,18 @@ class UnchangedHeadTests(CommentRoundFixture):
         self.assertIn("no answers.json is in your outbox with a reason for each of the 2 review comments", owed["said"])
         self.assertIsNone(cr.gate_owed(self.cfg, self.action("f" * 64)))
 
+    def test_an_answers_file_that_does_not_reason_names_the_entries_to_fix(self):
+        from kit.runtime.worker_receipts import action_area
+        self.cfg["checkoutRoot"] = str(self.root / "co")
+        action = self.action(self.packet("Guard it.", "Rename it."))
+        action["id"] = "a" * 64
+        outbox = action_area(self.cfg, action["id"]) / "outbox"
+        outbox.mkdir(parents=True)
+        (outbox / "answers.json").write_text(json.dumps({"1": "The comment is wrong", "2": "not an issue - cannot occur"}))
+        said = cr.gate_owed(self.cfg, action)["said"]
+        self.assertIn("does not answer review comment(s) 1 with a reason", said)
+        self.assertNotIn("no answers.json is in your outbox", said)
+
     def test_the_broker_refuses_an_unchanged_head_with_what_is_missing_and_takes_one_that_owes_nothing(self):
         from kit.runtime.broker import Broker
         from kit.runtime.governor import Refused
