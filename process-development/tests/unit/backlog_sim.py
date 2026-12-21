@@ -145,7 +145,7 @@ class Sim:
             if self.rng.random() < th["miss"] * 0.1:
                 continue
             step = issue_team.owed_step(world.channel, state, lead)
-            found = issue_team.OWED_DISPATCH.match(step or "")
+            found = issue_team.OWED_DISPATCH.match((step or "").split(" (", 1)[0])
             if not found:
                 continue
             packet = dict(operation="dispatch-role", issue=lead["issue"], role=found.group(4),

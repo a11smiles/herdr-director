@@ -169,6 +169,21 @@ class GH:
             run = int(argv[1].split("/runs/")[1].split("/")[0])
             pr = next((p for p in self.prs.values() if p["run"] == run), None)
             return dict(jobs=[dict(id=run * 10, conclusion="failure", status="completed", steps=[] if pr and pr["zero"] else [dict(name="t")])])
+        import re as _re
+        found = _re.fullmatch(r"repos/o/r/issues/(\d+)(/sub_issues|/dependencies/blocked_by|/comments)?(\?.*)?", argv[1] if len(argv) > 1 and argv[0] == "api" else "") \
+            or next((m for m in (_re.fullmatch(r"repos/o/r/issues/(\d+)(/sub_issues|/dependencies/blocked_by|/comments)?(\?.*)?", a) for a in argv) if m), None)
+        if found:
+            number, tail = int(found.group(1)), found.group(2)
+            if tail:
+                return []
+            row = self.tasks.get(number, dict(title="t", parent=None))
+            out = dict(number=number, state="closed" if number in self.closed else "open", title=row.get("title", "t"),
+                       body="## Acceptance criteria\n1. It works.\n" + ("" if row.get("nolane") else "- Lane: Standard\n"),
+                       type=dict(name="Task"), labels=[], url="https://api.github.com/repos/o/r/issues/%d" % number,
+                       repository_url="https://api.github.com/repos/o/r")
+            if row.get("parent"):
+                out["parent_issue_url"] = "https://api.github.com/repos/o/r/issues/%d" % row["parent"]
+            return out
         self.unfaked[shape] = self.unfaked.get(shape, 0) + 1
         return None
 
@@ -182,11 +197,19 @@ class BacklogWorld(lw.World):
         self.start = self.now = 1797600000
         if model.remote is None:
             model.remote = Remote(root)
-        self.cfg['remote'] = str(model.remote.bare)
+        import pathlib as _p
+        for name in ("governorScratch", "governorEvidence"):
+            _p.Path(self.cfg[name]).mkdir(mode=0o700, parents=True, exist_ok=True)
+        self.cfg["remote"] = str(model.remote.bare)
+        self.cfg["governorSigningKey"] = "none"
+        self.cfg["targets"]["governor"] = dict(harness="codex", model="gpt-6.2-astra")
         import os
         wt = os.path.join(str(root), "wt")
         if not os.path.exists(os.path.join(wt, ".git")):
             REAL_RUN(["git", "clone", "-q", str(model.remote.bare), wt], capture_output=True, env=model.remote.env)
+        os.makedirs(os.path.join(wt, ".process"), exist_ok=True)
+        with open(os.path.join(wt, ".process", "project.json"), "w") as handle:
+            handle.write("{}")
         self.model, self.seed, self.passno = model, seed, 0
         self.ready, self.seats = True, 3
         self.down = dict(gh=False, host=False)
@@ -249,14 +272,21 @@ class BacklogWorld(lw.World):
             if argv[1:3] in (["issue", "comment"], ["issue", "edit"]):
                 return done(0, "")
             if argv[1:3] == ["pr", "view"]:
-                return done(0, json.dumps(dict(files=[], state="OPEN", number=int(argv[3]))))
+                pr = self.model.prs.get(int(argv[3]))
+                if pr is None:
+                    return done(1, "", "no pull request found")
+                body = dict(files=[], state="MERGED" if pr["merged"] else "OPEN", number=pr["number"], headRefOid=pr["head"], baseRefName="main",
+                            isDraft=False, mergeable="MERGEABLE" if pr["base"] == self.model.main else "CONFLICTING", title="Task #%d" % pr["issue"],
+                            body="Refs #%d" % pr["issue"], headRefName="issue-%d" % pr["issue"], url="https://x/pull/%d" % pr["number"],
+                            reviewDecision="", statusCheckRollup=[], labels=[], commits=[], author=dict(login="process-bot"))
+                return done(0, json.dumps(body))
             if argv[1:3] == ["issue", "view"]:
-                return done(0, json.dumps(dict(title="t", body="b", comments=[])))
+                return done(0, json.dumps(dict(title="t", body="## Acceptance criteria\n1. It works.\n- Lane: Standard\n", state="OPEN", comments=[], labels=[], number=int(argv[3]))))
             answer = self.model.gh(argv[1:], self.now)
             if answer is None:
                 return done(1, "", "fake gh: unsupported")
             return done(0, json.dumps(answer))
-        if argv[0] == "codex":
+        if argv[0] in ("codex", "copilot") or argv[0].endswith("/claude") or argv[0] == "claude":
             return self.governor(argv, kwargs, done)
         if argv[0] == "git":
             if self.down["gh"]:
@@ -273,7 +303,7 @@ class BacklogWorld(lw.World):
             return done(1, "", "provider did not answer")
         prompt = kwargs.get("input") or ""
         try:
-            packet = json.loads(prompt.split("Do not use tools.\n", 1)[1].split("\nYour answer", 1)[0])
+            packet, _ = json.JSONDecoder().raw_decode(prompt.split("Do not use tools.\n", 1)[1])
         except (IndexError, ValueError):
             return done(1, "", "unreadable case")
         if packet.get("risk") == "unknown":
@@ -284,6 +314,11 @@ class BacklogWorld(lw.World):
         answer = dict(choice=pick, criterion=(packet["criteria"] or [None])[0], nextActor=packet["nextActors"][0],
                       closure="The scripted ruling stands until the next measurement.", indeterminate=False,
                       decidingEvidence=packet["evidence"].splitlines()[0][:300])
+        if argv[0] != "codex":
+            model = argv[argv.index("--model") + 1]
+            events = [dict(type="system"), dict(type="assistant", message=dict(model=model, content=[dict(type="text", text=json.dumps(answer))])),
+                      dict(type="result", is_error=False, num_turns=1, usage=dict(output_tokens=40))]
+            return done(0, "\n".join(json.dumps(e) for e in events) + "\n")
         events = [dict(type="thread.started"), dict(type="turn.started"),
                   dict(type="item.completed", item=dict(type="agent_message", text=json.dumps(answer))),
                   dict(type="turn.completed", usage=dict(output_tokens=40))]
@@ -404,7 +439,12 @@ class BacklogWorld(lw.World):
             self.publisher.advance(publish=publish, materialize=materialize, complete=complete, start=start)
 
     def sweeps(self):
-        return (*super().sweeps(), ("publication", self.publication))
+        def adjudication():
+            from kit.runtime.adjudication import ReviewService
+            service = getattr(self, "reviews", None) or ReviewService(self.cfg, self.store, self.channel.authority, lambda: True)
+            self.reviews = service
+            service.run()
+        return (*super().sweeps(), ("publication", self.publication), ("adjudication", adjudication))
 
 
 class Remote:
