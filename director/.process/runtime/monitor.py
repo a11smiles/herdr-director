@@ -572,7 +572,7 @@ class DeliveryWatch:
         if self.future:
             try:
                 self.future.result()
-            except (ValueError,RuntimeError,OSError,subprocess.SubprocessError) as error:
+            except Exception as error:
                 from .director_channel import where
                 print("Worker acknowledgment inventory pending",fault(error),where(error),file=sys.stderr,flush=True)
         self.next=time.monotonic()+min(15,self.cfg.get("acknowledgmentDeadlineSeconds") or 15)

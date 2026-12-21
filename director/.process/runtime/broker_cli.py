@@ -943,37 +943,38 @@ class ServeServices:
         is in flight: then the restart waits for that step while every other service is served as usual."""
         self.release.defer = lambda: uncut_now(self, lambda: train_steps(store))
 
+    def guarded(self, name, run):
+        """One service's poll. A fault in it is said once per kind and the services after it are still served: no
+        single Task, receipt or remote answer stops the broker or the steps behind it."""
+        try:
+            run()
+        except Exception as error:
+            from .seat_yield import fault
+            words = fault(error)
+            if self.__dict__.setdefault("poll_faults", {}).get(name) != words:
+                self.poll_faults[name] = words
+                print(f"{name} poll failed:", words, " ".join(str(error).split())[:300], file=sys.stderr, flush=True)
+        else:
+            self.__dict__.setdefault("poll_faults", {}).pop(name, None)
+
     def poll(self):
         self.snapshot.poll()
         self.release.poll()
-        self.worker_image.poll()
-        self.collector.poll()
-        self.delivery_watch.poll()
-        self.director_channel.poll()
         # A restart that waits for a publication or a train step starts no new one: it leaves when that one ends.
         waiting = self.release.deferred is True
+        steps = [("worker image", self.worker_image), ("receipts", self.collector), ("delivery watch", self.delivery_watch),
+                 ("director channel", self.director_channel)]
         if not waiting:
-            self.publications.poll()
-        self.owner_stops.poll()
-        self.question_holds.poll()
-        self.question_alerts.poll()
-        self.debts.poll()
-        self.adjudicator.poll()
+            steps.append(("task publication", self.publications))
+        steps += [("owner stops", self.owner_stops), ("question holds", self.question_holds),
+                  ("question alerts", self.question_alerts), ("backlog", self.debts), ("adjudication", self.adjudicator)]
         if not waiting:
-            self.promotions.poll()
-            self.assemblies.poll()
-        self.scheduled_reviews.poll()
-        self.context.poll()
-        self.tab_names.poll()
-        self.places.poll()
-        try:
-            self.wait_faults.poll()
-        except Exception as error:
-            if not getattr(self,"wait_failed",False):
-                self.wait_failed=True
-                from .seat_yield import fault
-                print("Wait fault check failed:",fault(error)," ".join(str(error).split())[:300],file=sys.stderr,flush=True)
-        self.cleanup.poll()
+            steps += [("train promotion", self.promotions), ("train build", self.assemblies)]
+        steps += [("scheduled reviews", self.scheduled_reviews), ("context meter", self.context),
+                  ("tab names", self.tab_names), ("places", self.places), ("wait faults", self.wait_faults),
+                  ("temp cleanup", self.cleanup)]
+        for name, service in steps:
+            self.guarded(name, service.poll)
 
     def close(self):
         self.delivery_watch.close()

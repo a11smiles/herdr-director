@@ -1,0 +1,78 @@
+import io
+import unittest
+from contextlib import redirect_stderr
+from unittest.mock import Mock, patch
+
+from kit.runtime import broker_cli
+from kit.runtime.monitor import DeliveryWatch
+
+
+class Boom:
+    def __init__(self, error):
+        self.error, self.calls = error, 0
+
+    def poll(self):
+        self.calls += 1
+        raise self.error
+
+
+class Fine:
+    calls = 0
+
+    def poll(self):
+        self.calls += 1
+
+
+NAMES = ("worker_image", "collector", "delivery_watch", "director_channel", "publications", "owner_stops",
+         "question_holds", "question_alerts", "debts", "adjudicator", "promotions", "assemblies",
+         "scheduled_reviews", "context", "tab_names", "places", "wait_faults", "cleanup", "snapshot", "release")
+
+
+class ServePollIsolationTests(unittest.TestCase):
+    def services(self, **broken):
+        fake = object.__new__(broker_cli.ServeServices)
+        for name in NAMES:
+            setattr(fake, name, broken.get(name) or Fine())
+        fake.release.deferred = False
+        return fake
+
+    def test_a_service_that_raises_stops_neither_the_broker_nor_the_services_after_it(self):
+        for error in (KeyError("epoch"), AttributeError("get"), IndexError(0), TypeError("x")):
+            broken = Boom(error)
+            fake = self.services(collector=broken)
+            with redirect_stderr(io.StringIO()):
+                fake.poll()
+                fake.poll()
+            self.assertEqual(broken.calls, 2)
+            self.assertEqual((fake.promotions.calls, fake.cleanup.calls, fake.wait_faults.calls), (2, 2, 2))
+
+    def test_the_fault_is_said_once_while_it_repeats(self):
+        fake = self.services(delivery_watch=Boom(KeyError("epoch")))
+        out = io.StringIO()
+        with redirect_stderr(out):
+            for _ in range(5):
+                fake.poll()
+        self.assertEqual(out.getvalue().count("delivery watch poll failed"), 1)
+
+    def test_a_release_restart_still_leaves(self):
+        fake = self.services(release=Boom(SystemExit(75)))
+        with self.assertRaises(SystemExit):
+            fake.poll()
+
+    def test_delivery_watch_survives_an_inspection_that_raises_a_key_error(self):
+        with patch("kit.runtime.monitor.time.monotonic", return_value=100):
+            watch = DeliveryWatch({"acknowledgmentDeadlineSeconds": 5}, Mock(), Mock(return_value=True), Mock())
+            def bad():
+                raise KeyError("epoch")
+            watch.advance = bad
+            watch.poll()
+            watch.future.exception(timeout=5)
+            watch.next = 0
+            with redirect_stderr(io.StringIO()):
+                watch.poll()
+            self.assertIsNotNone(watch.future)
+            watch.close()
+
+
+if __name__ == "__main__":
+    unittest.main()
