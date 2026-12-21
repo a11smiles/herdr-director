@@ -236,6 +236,15 @@ def recover_task(channel,area,owner,epoch,key,row,now,deadline,attempted,send=No
     return True
 
 
+def launch_rank(queue,item):
+    """Where a Task stands in a recovery pass: work that already holds a seat first, then the slot queue in its own order
+    (earliest iteration, longest wait), then the rest by due time. The head of the queue is never launched after a Task
+    that waits behind it."""
+    key,row=item
+    place=queue.index(row["issue"]) if row["issue"] in queue else -1
+    return (place>=0,place,row["due"],int(key))
+
+
 def reconcile_task_actions(channel,*,clock=None,locate=None,send=None):
     tip,state=channel.store.read()
     if not owned(channel,state):
@@ -263,7 +272,9 @@ def reconcile_task_actions(channel,*,clock=None,locate=None,send=None):
             if not owned(channel,state) or state["owner"]!=owner or state["epoch"]!=epoch:
                 return
     launched=launch_admitted(channel,area,state,pending)
-    for key,row in sorted(pending.items(),key=lambda item:(item[1]["due"],int(item[0]))):
+    from .director import slot_queue
+    queue=slot_queue(state,now)
+    for key,row in sorted(pending.items(),key=lambda item:launch_rank(queue,item)):
         if launched.get(key):
             continue
         if not recover_task(channel,area,owner,epoch,key,row,now,deadline,key in launched,send):
