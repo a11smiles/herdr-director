@@ -6,7 +6,7 @@ import subprocess
 from datetime import date,timedelta
 from pathlib import Path
 
-from .dispatch import Refused
+from .dispatch import Refused, Unreadable
 
 
 ITEMS = """
@@ -48,10 +48,21 @@ query($project:ID!, $field:String!, $iteration:String!, $cursor:String) {
 
 
 def query(argv):
-    result = subprocess.run(["gh",*argv],capture_output=True,text=True,timeout=60)
+    """One read of GitHub. An answer that does not come, or does not parse into JSON data, is Unreadable: the
+    transport failed, which says nothing about the Task read for."""
+    try:
+        result = subprocess.run(["gh",*argv],capture_output=True,text=True,timeout=60)
+    except Exception:
+        raise Unreadable("GitHub could not be read") from None
     if result.returncode:
-        raise Refused("GitHub Project inventory unavailable")
-    return json.loads(result.stdout)
+        raise Unreadable("GitHub Project inventory unavailable")
+    try:
+        data = json.loads(result.stdout)
+    except (TypeError,ValueError):
+        raise Unreadable("GitHub returned an unreadable answer") from None
+    if not isinstance(data,(dict,list)):
+        raise Unreadable("GitHub returned an empty answer")
+    return data
 
 
 def status_names():
@@ -77,6 +88,8 @@ def project_items(binding,query_text,read,extra=(),*,status=None,tries=4):
     for attempt in range(tries):
         try:
             return board_pages(binding,query_text,read,extra,status=status)
+        except (KeyError,TypeError,AttributeError):
+            raise Unreadable("GitHub Project inventory is not in the expected shape") from None
         except BoardMoved:
             if attempt==tries-1:
                 raise
