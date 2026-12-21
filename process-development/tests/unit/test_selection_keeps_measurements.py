@@ -79,7 +79,7 @@ class KeptVerdictTests(unittest.TestCase):
 
 class OutOfTimeTests(unittest.TestCase):
     def test_a_pass_that_ran_out_of_time_says_how_many_candidates_wait_for_the_next_pass(self):
-        from kit.runtime.scope_intake import register_selected
+        from kit.runtime.scope_intake import select_next
         store = MemoryStore()
         store.state.update(owner=dict(machine="m"), scopeIntake=dict(issue=15, since="2026-12-01T00:00:00+00:00"))
         rows = [dict(issue=n, status="Todo", parent=9, iteration="week") for n in (30, 31, 32)]
@@ -90,7 +90,7 @@ class OutOfTimeTests(unittest.TestCase):
         self.addCleanup(scope_intake.SWEPT.clear)
         err = io.StringIO()
         with tempfile.TemporaryDirectory() as root, patch("sys.stderr", err):
-            result = register_selected(dict(witness=root + "/head", machine="m"), store, dict(slug="r", root=root),
+            result = select_next(dict(witness=root + "/head", machine="m"), store, dict(slug="r", root=root),
                                        dict(issues=rows, iteration="week", starts={"week": "2026-12-01"}), [], 1, lambda: True,
                                        observe=lambda *_: (TASK, ["AC1"]), ready=slow, clock=lambda: clock[0],
                                        blockers=lambda *_: [])

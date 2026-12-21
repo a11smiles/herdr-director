@@ -60,7 +60,7 @@ def finish_handoff(store, owner, epoch, key, claim, delivered):
 def continue_queue(channel,area,owner,epoch):
     from .director_channel import past_conflicts
     # An unfinished cycle is taken up where it stood, so a pass that lost a journal race is simply run again.
-    cycle=past_conflicts(lambda:first_action(channel,area,owner,epoch,wake=True))
+    cycle=past_conflicts(lambda:first_action(channel,area,owner,epoch,wake=True),what="Director cycle")
     action=cycle.get("action",{})
     route=action.get("next")
     if route in {"reconcile-existing-task-history","resolve-inconsistent-plan-history"}:
@@ -373,6 +373,7 @@ def first_action(channel,area,owner,epoch,*,wake=False,clock=None):
                 raise
             _,current=store.read()
             action=stop_guidance(current,selected) or dict(next="route-owner-decision",issue=selected)
+    woken=[]
     def finish(prior):
         if prior["cycle"]!=cycle["cycle"] or "action" in prior:
             return prior
@@ -383,7 +384,10 @@ def first_action(channel,area,owner,epoch,*,wake=False,clock=None):
             prior["wakeAt"]=finished_at
             prior.pop("fast",None)
         else:
-            prior["wakeAt"],early=next_wake(channel,store.read()[1],prior,finished_at)
+            # Asked once: the question reads the seats, and a slow answer inside the journal's retry loop is what lost the race.
+            if not woken:
+                woken.append(next_wake(channel,store.read()[1],prior,finished_at))
+            prior["wakeAt"],early=woken[0]
             if early:
                 prior["fast"]=prior.get("fast",0)+1
             else:
