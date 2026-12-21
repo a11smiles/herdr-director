@@ -72,6 +72,41 @@ def read_field(project, field_name):
     return field["id"], {option["name"]: option["id"] for option in field["options"]}
 
 
+def correct(n, row, binding, memory, say, write=write_merged, fields=read_field, *, also=()):
+    """Write Merged on one project item of a closed Task whose pull request merged, when its status is Done and the
+    project's own workflow wrote it (or is one of `also`, which the process itself put there: Ready). A Done anyone else
+    wrote is the owner's and is left. True when written; a refusal or failure is said and left for a later pass."""
+    tracker, train = binding["project"]["tracker"], binding["project"]["train"]
+    item, project, _, status, writer = row
+    merged = train["mergedStatus"]
+    if not ((status == tracker["doneStatus"] and writer == PROJECT_AUTOMATION) or (status in also and status != merged)):
+        return False
+    try:
+        if project not in memory.setdefault("fields", {}):
+            memory["fields"][project] = fields(project, tracker["statusField"])
+        field, options = memory["fields"][project]
+        if merged not in options:
+            raise Refused("the project has no %s status" % merged)
+        if write(project, item, field, options[merged], tracker["statusField"]) != merged:
+            raise Refused("read back another status after writing %s" % merged)
+    except (Refused, KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError) as error:
+        say(f"Status of #{n} could not be corrected to {merged}: {str(error)[:200]}")
+        return False
+    say(SAID % (n, merged, tracker["doneStatus"]) if status == tracker["doneStatus"]
+        else f"Status of #{n} set to {merged}: its change merged")
+    return True
+
+
+def settle_closed(binding, state, n, pr, memory, say, *, read=read_rows, write=write_merged, fields=read_field):
+    """After the process closed a merged Task's issue (the project no longer writes a status when an issue closes): the
+    status is written Merged when it still reads Ready, with the same rules as the train's own write."""
+    tracker = binding["project"]["tracker"]
+    landed, items = read(state, {n: pr}, tracker["statusField"])[n]
+    mine = [item for item in items if item[2] == tracker["number"]]
+    if landed and len(mine) == 1:
+        correct(n, mine[0], binding, memory, say, write, fields, also=(binding["project"]["train"]["readyStatus"],))
+
+
 def sweep(channel, memory, *, clock=time.time, out=None, read=read_rows, write=write_merged, fields=read_field, binding=None):
     """One pass. Returns the issues written Merged. Idle passes print and write nothing."""
     if not channel.enabled():
@@ -108,20 +143,6 @@ def sweep(channel, memory, *, clock=time.time, out=None, read=read_rows, write=w
         mine = [item for item in items if item[2] == tracker["number"]]
         if not landed or len(mine) != 1:
             continue
-        item, project, _, status, writer = mine[0]
-        if status != done or writer != PROJECT_AUTOMATION:
-            continue
-        try:
-            if project not in memory.setdefault("fields", {}):
-                memory["fields"][project] = fields(project, tracker["statusField"])
-            field, options = memory["fields"][project]
-            if merged not in options:
-                raise Refused("the project has no %s status" % merged)
-            if write(project, item, field, options[merged], tracker["statusField"]) != merged:
-                raise Refused("read back another status after writing %s" % merged)
-        except (Refused, KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError) as error:
-            say(f"Status of #{n} could not be corrected to {merged}: {str(error)[:200]}")
-            continue
-        written.append(n)
-        say(SAID % (n, merged, done))
+        if correct(n, mine[0], binding, memory, say, write, fields):
+            written.append(n)
     return written
