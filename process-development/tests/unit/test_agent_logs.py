@@ -571,6 +571,26 @@ class HostedSessionTests(AgentLogsCase):
         with contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual((self.row(session="good-1")["repo"], self.row(session="good-1")["task"]), ("o/one", 124))
 
+    def test_conversation_stores_that_name_one_session_under_different_projects_leave_it_unplaced(self):
+        for config, project in (("x", "o/one"), ("z", "o/two")):
+            witness = self.root / "state" / "projects" / config / "head"
+            meta = witness.parent / "head.conversations" / "123-development-0123456789abcdef" / "meta.json"
+            meta.parent.mkdir(parents=True)
+            meta.write_text(json.dumps({"harness": "claude", "session": "shared-1"}))
+            write_lines(self.root / "brokers" / (config + ".json"), [{"project": project, "witness": str(witness), "targets": {}}])
+        row = self.row(session="shared-1")
+        self.assertEqual((row["repo"], row["task"]), (None, None))
+
+    def test_conversation_stores_that_name_one_session_in_one_project_keep_the_project_and_drop_the_disagreement(self):
+        witness = self.root / "state" / "projects" / "abc" / "head"
+        for folder in ("123-development-0123456789abcdef", "124-qa-0123456789abcdef"):
+            meta = witness.parent / "head.conversations" / folder / "meta.json"
+            meta.parent.mkdir(parents=True, exist_ok=True)
+            meta.write_text(json.dumps({"harness": "claude", "session": "shared-2"}))
+        write_lines(self.root / "brokers" / "x.json", [{"project": "o/one", "witness": str(witness), "targets": {}}])
+        row = self.row(session="shared-2")
+        self.assertEqual((row["repo"], row["task"]), ("o/one", None))
+
     def test_turns_that_name_one_session_but_disagree_give_only_what_they_agree_on(self):
         named = lambda turn, at, project, **extra: [self.start(turn, at, project, **extra),  # noqa: E731
                                                     {"event": "session", "turn": turn, "at": at + 1, "session": "shared", "schema": 1}]

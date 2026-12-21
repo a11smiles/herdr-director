@@ -585,13 +585,14 @@ def conversation_hints():
     config in <state>/../brokers names its project and its witness, whose `.conversations` folder holds, for each
     Task and stage, the last session of that conversation (`<Task>-<stage>-<key>/meta.json`). This is how sessions
     from before turns were recorded are joined to their project; a store keeps only its latest session, so earlier
-    sessions of a conversation that started afresh stay unattributed."""
-    found = {}
+    sessions of a conversation that started afresh stay unattributed. Records naming one session are settled like
+    recorded turns: different projects name none (None), one project with different Tasks gives the project alone."""
+    named = {}
     brokers = os.path.join(os.path.dirname(os.path.abspath(state_dir())), "brokers")
     try:
         names = sorted(name for name in os.listdir(brokers) if name.endswith(".json"))
     except OSError:
-        return found
+        return {}
     for name in names:
         try:
             with open(os.path.join(brokers, name), encoding="utf-8") as f:
@@ -610,14 +611,15 @@ def conversation_hints():
                     if parts and harness and isinstance(meta.get("session"), str) and SESSION_ID.fullmatch(meta["session"]):
                         target = targets.get(parts.group(2))
                         role = target.get("role") if isinstance(target, dict) else None
-                        found[(harness, meta["session"])] = {"project": project, "issue": int(parts.group(1)),
-                                                             "role": role if isinstance(role, str) else None, "stage": parts.group(2)}
+                        named.setdefault((harness, meta["session"]), []).append(
+                            {"project": project, "issue": int(parts.group(1)), "automation": None,
+                             "role": role if isinstance(role, str) else None, "stage": parts.group(2)})
                 except (OSError, ValueError, AttributeError, TypeError) as error:
                     print("agent-ledger: conversation %s not read (%s)" % (folder, fault(error)), file=sys.stderr)
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
             if not isinstance(error, (FileNotFoundError, NotADirectoryError)):
                 print("agent-ledger: broker config %s not read (%s)" % (name, fault(error)), file=sys.stderr)
-    return found
+    return {key: settled(records) for key, records in named.items()}
 
 
 def settled(turns):
