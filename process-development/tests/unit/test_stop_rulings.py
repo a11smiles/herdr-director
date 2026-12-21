@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from kit.runtime import convergence, owner_park, owner_stop, stop_rulings
+from kit.runtime import convergence, dispatch, owner_park, owner_stop, stop_rulings
 from kit.runtime.plans import read_plan, save_bytes
 from kit.runtime.stop_rulings import DISMISS, HOLD, PRODUCT, RESUME_TURNS
 from test_effects import MemoryStore
@@ -47,6 +47,13 @@ def ruled(cfg, store, choice, *, closure="Answer the comment with its reason.", 
     return seen
 
 
+def held_ruling(cfg, store, **options):
+    """A Governor ruling of hold-for-process-repair recorded as an earlier release recorded it (a row that closes the stop):
+    the shape of the holds already in a journal. A hold ruled now takes the forward route (hold_forward)."""
+    with patch.object(stop_rulings, "hold_forward", lambda cfg, state, issue, row, packet, now: row):
+        return ruled(cfg, store, HOLD, **options)
+
+
 def stopped_task():
     state = spent()
     state["actions"]["c1"].pop("finding")
@@ -73,6 +80,21 @@ def referred_pr(test):
 def park(cfg, store, clock=10):
     return owner_park.park_exhausted(cfg, store, dict(slug="o/r", root="."), store.read()[1], lambda: True, post=Mock(),
                                      head=Mock(return_value=HEAD), clock=lambda: clock, ask=Mock(side_effect=AssertionError))
+
+
+class HoldForwardTests(unittest.TestCase):
+    def test_a_hold_ruling_is_filed_as_debt_and_the_task_goes_on_with_turns_never_parked(self):
+        cfg, store = harness(self, stopped_task())
+        ruled(cfg, store, HOLD, closure="The handoff for gate corrections cannot take an unchanged head.")
+        task = store.state["tasks"]["7"]
+        row = task["governorRulings"][-1]
+        self.assertEqual((row["choice"], "defect" in task.get("ownerDecision", {}), task["stage"] != "owner-decision"),
+                         (RESUME_TURNS, False, True))
+        self.assertIn("filed as backlog debt", row["statement"])
+        found = store.state["incidentalFindings"][row["debt"]]
+        self.assertEqual((found["issue"], found["status"]), (7, "awaiting-architect"))
+        self.assertEqual(dispatch.process_fault_turns(store.state, 7, "governor"), 0, "no free Governor turn for a hold")
+        self.assertEqual(ruled(cfg, store, RESUME_TURNS), [], "the stop is over: nothing is asked again")
 
 
 class TaskStopTests(unittest.TestCase):
@@ -119,19 +141,20 @@ class TaskStopTests(unittest.TestCase):
             for closing in (dict(choice=HOLD), dict(reason=stop_rulings.NO_TURNS)):
                 held_cfg, held = harness(self, stopped_task())
                 if "choice" in closing:
-                    self.assertEqual(len(ruled(held_cfg, held, HOLD)), 1)
+                    self.assertEqual(len(held_ruling(held_cfg, held)), 1)
                 else:
                     state = held.state
                     state["tasks"]["7"]["governorRulings"] = [dict(stage="stop", case="stop/task/c1/0", at=20, **closing)]
                     state["tasks"]["7"]["ownerDecision"] = stop_rulings.task_stop(state, 7, state["tasks"]["7"], state["tasks"]["7"]["ownerDecision"], 20)
                     held.state = state
                 own = held.state["tasks"]["7"]["ownerDecision"]
-                # A hold is the process's defect. A Governor with no turn left is nobody's: the owner is asked.
+                # A hold is the process's defect. A Governor with no turn left is a case it rules on again: nobody is asked.
                 self.assertEqual((own.get("defect"), own.get("ask"), own.get("governorSpent"), own.get("governor"),
                                   len(held.state["tasks"]["7"]["governorRulings"])),
-                                 (True, False, None, "stop", 1) if "choice" in closing else (None, True, True, None, 1))
-                self.assertIn("held it for process repair" if "choice" in closing else stop_rulings.NO_TURNS, own["reason"])
-                self.assertEqual(ruled(held_cfg, held, RESUME_TURNS, now=20 + 10 * stop_rulings.RETRY), [])
+                                 (True, False, None, "stop", 1) if "choice" in closing else (None, False, None, "stop", 1))
+                self.assertIn("held it for process repair" if "choice" in closing else "the Governor decides how it goes on", own["reason"])
+                if "choice" in closing:
+                    self.assertEqual(ruled(held_cfg, held, RESUME_TURNS, now=20 + 10 * stop_rulings.RETRY), [])
         with self.subTest("a park an earlier release asked the owner about is withdrawn for the Governor"):
             state = stopped_task()
             task = state["tasks"]["7"]
@@ -387,7 +410,7 @@ class DefectHoldTests(unittest.TestCase):
         from kit.runtime import kit_refresh
         cfg, store = harness(self, stopped_task())
         with patch.object(kit_refresh, "manifest", return_value=("kit1", {})):
-            ruled(cfg, store, HOLD)
+            held_ruling(cfg, store)
         state = store.state
         task = state["tasks"]["7"]
         said = stop_rulings.START_REFUSED + " for 10 minutes (project start command refused Task 7 (exit 3, log aaaa)); no step is left"
@@ -401,7 +424,7 @@ class DefectHoldTests(unittest.TestCase):
         with patch.object(kit_refresh, "manifest", return_value=("kit2", {})):
             probe = json.loads(json.dumps(store.state))
             what = stop_rulings.reexamine(probe, 7, probe["tasks"]["7"], 9100)
-            seen = ruled(cfg, store, HOLD, now=9100)
+            seen = held_ruling(cfg, store, now=9100)
         task = store.state["tasks"]["7"]
         self.assertEqual(seen, [], "the Governor is not asked")
         self.assertEqual((task["stage"], task.get("ownerDecision"), task["publicationError"], task["slotWait"], task.get("active"),
@@ -414,7 +437,7 @@ class DefectHoldTests(unittest.TestCase):
             with self.subTest(step):
                 cfg, store = harness(self, stopped_task())
                 with patch.object(kit_refresh, "manifest", return_value=("kit1", {})):
-                    ruled(cfg, store, HOLD)
+                    held_ruling(cfg, store)
                 state = store.state
                 task = state["tasks"]["7"]
                 said = step + " has been refused for 30 minutes for the same reason (words that may change)"
@@ -428,7 +451,7 @@ class DefectHoldTests(unittest.TestCase):
                 with patch.object(kit_refresh, "manifest", return_value=("kit2", {})):
                     probe = json.loads(json.dumps(store.state))
                     what = stop_rulings.reexamine(probe, 7, probe["tasks"]["7"], 9100)
-                    seen = ruled(cfg, store, HOLD, now=9100)
+                    seen = held_ruling(cfg, store, now=9100)
                 task = store.state["tasks"]["7"]
                 self.assertEqual(seen, [], "the Governor is not asked")
                 self.assertEqual((task["stage"], task.get("ownerDecision"), task.get("publicationError"), task["slotWait"],
@@ -459,7 +482,7 @@ class DefectHoldTests(unittest.TestCase):
         from kit.runtime import kit_refresh, places
         cfg, store = harness(self, stopped_task())
         with patch.object(kit_refresh, "manifest", return_value=("kit1", {})):
-            self.assertEqual(len(ruled(cfg, store, HOLD)), 1)
+            self.assertEqual(len(held_ruling(cfg, store)), 1)
             own = store.state["tasks"]["7"]["ownerDecision"]
             self.assertEqual((own["defect"], own["examined"]["kit"]), (True, "kit1"))
             self.assertEqual(places.held_note(own), "; held as a process defect with no team seat, examined again when the kit "
@@ -467,7 +490,7 @@ class DefectHoldTests(unittest.TestCase):
             self.assertEqual(places.held_note(dict(governor="stop")), "")
             self.assertEqual(ruled(cfg, store, RESUME_TURNS, now=9000), [], "nothing changed: the hold stands")
         with patch.object(kit_refresh, "manifest", return_value=("kit2", {})):
-            seen = ruled(cfg, store, HOLD, now=9100)
+            seen = held_ruling(cfg, store, now=9100)
             own = store.state["tasks"]["7"]["ownerDecision"]
             self.assertEqual((len(seen), own["defect"], own["examined"]["kit"]), (1, True, "kit2"))
             self.assertNotEqual(seen[0]["action"].rsplit("/", 1)[0], "stop/task/c1", "the stop is asked under a new name, within fresh bounds")
@@ -480,7 +503,7 @@ class DefectHoldTests(unittest.TestCase):
         with self.subTest("an existing pull request held as a defect is examined again the same way"):
             cfg, store = referred_pr(self)
             with patch.object(kit_refresh, "manifest", return_value=("kit1", {})):
-                ruled(cfg, store, HOLD)
+                held_ruling(cfg, store)
                 own = store.state["migrationInventory"]["7"]["ownerDecision"]
                 self.assertEqual((own["defect"], own["examined"]["kit"]), (True, "kit1"))
                 self.assertEqual(ruled(cfg, store, RESUME_TURNS, now=9000), [])

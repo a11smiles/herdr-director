@@ -55,7 +55,8 @@ class GateRulingAllowanceTests(unittest.TestCase):
             self.assertEqual(self.decide(store, self.packet(head))["route"], "implement")
             self.assertEqual(len(store.state["tasks"]["123"]["kindTurns"]), number)
         again = self.decide(store, self.packet("4" * 40))
-        self.assertEqual((again["route"], again["reason"], again.get("allowance")), ("owner", stop_rulings.NO_TURNS, True))
+        self.assertEqual((again["route"], again["choice"], again.get("ruledBy")), ("implement", stop_rulings.RESUME_TURNS, "process-default"),
+                         "a fourth head takes the forward default: the owner is not asked")
         self.assertEqual(self.decide(store, self.packet(heads[0]))["route"], "implement", "its own head keeps its turn")
 
     def test_a_ruling_on_a_gate_leaves_the_budget_of_other_stops_whole_and_a_plain_stop_keeps_its_bound(self):
@@ -65,8 +66,8 @@ class GateRulingAllowanceTests(unittest.TestCase):
         plain = dict(issue=123, evidence=json.dumps(dict(question="q")))
         self.assertIsNone(stop_rulings.gate_name(plain))
         with patch("kit.runtime.governor.decide_case", side_effect=BudgetExhausted("stage limit reached")):
-            self.assertEqual(stop_rulings.decide(dict(machine="m", governorEvidence="/e"), store, store.state, None, None, None, plain),
-                             dict(route="owner", reason=stop_rulings.NO_TURNS))
+            ruled = stop_rulings.decide(dict(machine="m", governorEvidence="/e"), store, store.state, None, None, None, plain)
+        self.assertEqual((ruled["route"], ruled["choice"], ruled.get("ruledBy")), ("implement", stop_rulings.RESUME_TURNS, "process-default"))
 
 
 class OwedGateRulingTests(unittest.TestCase):
@@ -79,9 +80,8 @@ class OwedGateRulingTests(unittest.TestCase):
         self.assertEqual((own["governor"], own["ask"], own.get("noticed")), (stop_rulings.STOP, False, None))
         self.assertFalse(stop_rulings.gate_ruling_owed(task))
         final = parked_store([spent_row(allowance=True)])
-        self.assertFalse(stop_rulings.gate_ruling_owed(final.state["tasks"]["123"]))
-        owner = final.state["tasks"]["123"]["ownerDecision"]
-        self.assertTrue(owner["ask"] and not owner.get("governor"))
+        # No ruling is ever "closed" by a spent Governor any more: such a park is owed its ruling, never put to the owner.
+        self.assertTrue(stop_rulings.gate_ruling_owed(final.state["tasks"]["123"]))
 
     def test_the_alert_that_asked_the_owner_about_a_gate_is_stale_once_the_governor_rules_on_it(self):
         store = parked_store([spent_row()])
@@ -107,8 +107,7 @@ class ReaskTests(unittest.TestCase):
         self.assertTrue(self.advance(store, asked))
         own = store.state["tasks"]["123"]["ownerDecision"]
         self.assertNotEqual(own["receipt"], first)
-        self.assertEqual((own["question"], own["asks"], asked.call_count), ("new", 1, 1))
-        self.assertEqual(asked.call_args[0][5]["receipt"], own["receipt"])
+        self.assertEqual((own["governor"], own["ask"], asked.call_count), (stop_rulings.STOP, False, 0), "the owner is not asked again")
 
     def test_an_open_or_unasked_alert_is_not_duplicated_and_a_kept_hold_is_not_asked_again(self):
         store = parked_store([spent_row(allowance=True)])
@@ -117,12 +116,11 @@ class ReaskTests(unittest.TestCase):
         receipt = task["ownerDecision"]["receipt"]
         store.state["questions"] = dict(live=dict(issue=123, action="owner-stop/" + receipt, state="open"))
         asked = Mock()
-        self.assertFalse(self.advance(store, asked))
+        # The park that asked the owner is withdrawn for the Governor: its open Alert goes stale and nobody is asked.
+        self.assertTrue(self.advance(store, asked))
         asked.assert_not_called()
-        store.state["questions"]["live"]["state"] = "answered"
-        task["ownerDecision"]["held"] = True
-        self.assertFalse(self.advance(store, asked))
-        asked.assert_not_called()
+        self.assertEqual(store.state["tasks"]["123"]["ownerDecision"]["governor"], stop_rulings.STOP)
+        self.assertTrue(owner_stop.stale(store.state, dict(issue=123), dict(action="owner-stop/" + receipt)))
 
 
 class VanishedAlertTests(unittest.TestCase):
@@ -257,7 +255,7 @@ class IdleLeadTests(unittest.TestCase):
         packet = dict(issue=123, evidence=json.dumps(dict(stop=dict(stage="plan", reason=IDLE_STOP))))
         self.assertEqual(stop_rulings.gate_name(packet), "idle:plan")
         spent = idle_store(replaced=2, rows=[spent_row(allowance=True)]).state["tasks"]["123"]
-        self.assertFalse(stop_rulings.gate_ruling_owed(spent))
+        self.assertTrue(stop_rulings.gate_ruling_owed(spent), "a spent Governor is given its allowance, never the owner")
         for number in range(3):
             self.assertTrue(stop_rulings.grant_kind(store, 1, 123, f"idle:s{number}") or number)
         self.assertFalse(stop_rulings.grant_kind(store, 1, 123, "idle:s9"), "three stages at most")
@@ -321,7 +319,7 @@ class IdleHoldTests(unittest.TestCase):
         self.assertFalse(stop_rulings.gate_allowed(store, 1, 123, "idle:plan"))
         with patch("builtins.print"):
             again = stop_rulings.decide(dict(machine="m", governorEvidence="/e"), store, store.state, None, None, None, packet)
-        self.assertEqual((again["route"], again.get("allowance")), ("owner", True))
+        self.assertEqual((again["route"], again["choice"]), ("implement", stop_rulings.RESUME_TURNS))
 
 
 class HeldForRepairTests(unittest.TestCase):

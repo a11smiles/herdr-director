@@ -40,7 +40,16 @@ def queue_question(cfg, store, epoch, packet, ruling,*,eligible=None):
             key=hashlib.sha256(canonical([key,questions[key]["placementReadback"]])).hexdigest()
         if key in questions:
             if questions[key]["details"] != digest:
-                raise Refused("question changed after referral")
+                if questions[key].get("state") != "pending":
+                    # Already put to its owner (or answered): the question stands as asked. Nothing is refused or rewritten.
+                    return key
+                # Not yet delivered: its details are what the process knows now, so the question says that.
+                questions[key]["details"] = digest
+                try:
+                    store.append(tip,state)
+                    return key
+                except Conflict:
+                    continue
             return key
         questions[key] = dict(issue=issue,details=digest,state="pending",action=packet["action"])
         try:

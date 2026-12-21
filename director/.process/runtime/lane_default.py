@@ -10,14 +10,16 @@ PARENT=re.compile(r"(?m)^([ \t]*(?:[-*][ \t]+)?Parent:[^\n]*)\n")
 
 def with_lane(body):
     """The body with exactly one valid Lane line: one valid line is kept as it is; none, several or an invalid one
-    become `- Lane: Standard` placed after the Parent line (or under the Context heading)."""
+    become one line (the first valid one, else `- Lane: Standard`) placed after the Parent line (or under the Context heading)."""
     if not isinstance(body,str):
         return body
     found=LINE.findall(body)
     if len(found)==1 and found[0] in LANES:
         return body
+    # Written data is not discarded for a default: of several lines the first valid one stays, Standard only when none is valid.
+    keep=next((name for name in found if name in LANES),DEFAULT)
     cleaned=LINE.sub("",body)
-    line=f"- Lane: {DEFAULT}\n"
+    line=f"- Lane: {keep}\n"
     placed=PARENT.sub(lambda m:m.group(1)+"\n"+line,cleaned,count=1)
     if placed!=cleaned:
         return placed

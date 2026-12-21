@@ -23,6 +23,7 @@ from .seat_yield import fault
 STOP="stop"
 RESUME_TURNS,DISMISS,PRODUCT,HOLD="resume-with-turns","dismiss-as-debt","ask-product-question","hold-for-process-repair"
 GRANT_SCOPE="grant-plan-scope"
+APPROVE_PLAN,APPROVE_CHANGES="approve-plan-as-written","approve-plan-with-named-changes"
 STAGES=("refinement","plan","development","conformance","qa","security","completion","delivery-review")
 WORDS=("referral.json","dispute.md")
 QUESTION=("Work on this %s stopped: %s. Nobody is asked to resume it; choose how it goes on. "
@@ -205,7 +206,8 @@ def spent_stage(own):
 
 
 def owner_end(state,issue,task,kept,receipt,asked,stopped,now):
-    """The park of a stop the Governor has no turn left to rule on: its owner is asked, once, with the counts. The
+    """LEGACY: only the shape of the park that earlier releases wrote (task_stop and entry_stop no longer produce it; the
+    sweep migrates every one found to the Governor, owner_stop.restore_governor). The park of a stop the Governor has no turn left to rule on: its owner is asked, once, with the counts. The
     stage's turns and the Governor's are both spent, counted without the turns lost to a fault of the process, so
     nobody in the process can move it and nothing is a defect: more turns, or none, is the owner's to give."""
     from .dispatch import refunded_turns,turns_used
@@ -456,8 +458,6 @@ def task_stop(state,issue,task,own,now):
         # The scope a refused developer handoff asked for stays with its stop until it is decided.
         kept["scope"]=list(own.get("scope") or [])
     ruled=unmoved(state,issue,task,f"stop/task/{asked}/") or closed_case(task,f"stop/task/{asked}/")
-    if ruled and not ruled.get("choice") and ruled.get("reason")==NO_TURNS:
-        return owner_end(state,issue,task,kept,receipt,asked,own.get("stopped") or own["reason"],now)
     over=spent(task,f"stop/task/{asked}/") or bool(ruled)
     told={} if over or not own.get("noticed") else dict(noticed=True)
     return held(dict(kept,receipt=receipt,asked=asked,stopped=own.get("stopped") or own["reason"],at=now,ask=False,governor=STOP,
@@ -498,7 +498,7 @@ def closed_case(record,stop):
     if done and done[-1].get("choice")==HOLD and (record.get("gateDecision") or {}).get("held") and done[-1].get("kit")!=kit_release():
         # A held delivery gate the Governor held for process repair is ruled on again under another kit release.
         return None
-    return done[-1] if done and (done[-1].get("choice")==HOLD or done[-1].get("reason")==NO_TURNS or done[-1].get("closed")) else None
+    return done[-1] if done and (done[-1].get("choice")==HOLD or done[-1].get("closed")) else None
 
 
 def held(found,state,issue):
@@ -523,10 +523,6 @@ def entry_stop(state,issue,entry,own,now):
     kept={key:own[key] for key in ("pr","head","stage","rejection","asked") if key in own}
     stopped=own.get("stopped") or own["reason"]
     ruled=unmoved(state,issue,entry,entry_prefix(own)) or closed_case(entry,entry_prefix(own))
-    if ruled and not ruled.get("choice") and ruled.get("reason")==NO_TURNS:
-        # Nobody in the process can move it: its owner is asked once (owner_park), as for a registered Task.
-        end=owner_end(state,issue,entry,kept,None,own.get("asked"),stopped,now)
-        return {key:value for key,value in end.items() if key not in ("receipt","ask") and value is not None}
     over=spent(entry,entry_prefix(own)) or bool(ruled)
     told={} if over else {key:own[key] for key in ("noticed","quiet") if key in own}
     return held(dict(kept,stopped=stopped,at=now,governor=STOP,**told,**stop_reason(stopped,over,len(rows(entry)),ruled)),state,issue)
@@ -657,6 +653,27 @@ def last_referral(state,issue,entry):
     return last if last.get("disposition")=="referred-to-owner" and last.get("inputHead")==entry.get("head") else None
 
 
+def plan_stop(record,own):
+    """Whether this stop is a plan the review did not approve within its turns: a candidate plan stands and none is approved."""
+    return bool(record.get("candidatePlan") and not record.get("approvedPlan")
+                and (own.get("resume") or own.get("stage"))=="plan")
+
+
+def approve_plan(state,issue,task,own,row,now):
+    """Carry out the Governor's approval of a stopped plan: the candidate becomes the approved plan, named changes are
+    recorded as an amendment of it, and the Task goes on to development in the slot queue."""
+    from .owner_stop import resume
+    resume(state,issue,task,grant=0)
+    candidate=task["candidatePlan"]
+    task.update(approvedPlan=candidate,stage="development",active=None)
+    task.pop("slotResumed",None)
+    if row["choice"]==APPROVE_CHANGES:
+        task.setdefault("planAmendments",[]).append(dict(case=row["case"],criterion=row["criterion"],choice=row["choice"],
+                                                         statement=row["statement"],plan=candidate,at=now))
+    task.update(slotWait=now,governorBinding=dict(issue=issue,stage="plan",receipt=own["asked"],case=row["case"],
+                criterion=row["criterion"],statement=row["statement"],at=now,kind=STOP))
+
+
 def case(cfg,state,issue,record,own,*,entry=False,words=worker_words,load=None,thread=referred_thread):
     """The Governor case for one stop, assembled from the journal."""
     told=history(cfg,state,issue,words=words,load=load)
@@ -668,6 +685,14 @@ def case(cfg,state,issue,record,own,*,entry=False,words=worker_words,load=None,t
                turns=told,priorRulings=[{key:row[key] for key in ("case","choice","statement","reason") if key in row}
                                         for row in rows(record)])
     options=[RESUME_TURNS,PRODUCT,HOLD]
+    if plan_stop(record,own) and not entry:
+        # A plan the review rejected until its turns ran out: the Governor can approve it, as written or with the changes
+        # it names (they amend the approved plan and every later turn is told them). Holding it is no choice here.
+        options=[APPROVE_PLAN,APPROVE_CHANGES,RESUME_TURNS,PRODUCT]
+        facts["question"]+=(" "+APPROVE_PLAN+": the candidate plan meets the written criteria as it stands; it is approved and the "
+                            "Task goes on to development; closure states why. "+APPROVE_CHANGES+": the plan meets them once "
+                            "the changes in closure are made; it is approved with those changes, which amend it and which the "
+                            "developer is told. Name each change precisely.")
     from . import held_gate
     gate=None if entry else held_gate.facts(cfg,record)
     if gate:
@@ -763,6 +788,26 @@ def question_row(cfg,state,issue,parent,row,stopped):
     return identity
 
 
+def hold_forward(cfg,state,issue,row,packet,now):
+    """A Governor's "this is a process defect" is no end for the Task. What it says needs repair is filed once as backlog
+    debt (the kit's incidental filing), and the stop takes the forward route: the ordinary more-turns ruling, which for a
+    held delivery gate measures the gates again from the start. The hold is never recorded as a ruling, so it neither
+    parks the Task nor gives the Governor a free turn again."""
+    said=" ".join(str(row.get("reason") or "the Governor held it").split())
+    observed=(f"The Governor ruled on the stop of Task #{issue} ({short(' '.join(str(packet.get('evidence') or '').split()),400)}) "
+              f"that something in the process must be repaired: {said}")[:8000]
+    report=dict(title=short(f"Process defect the Governor named on Task #{issue}: {said}",200),observed=observed,
+                outcome="Repair the process so that this stop no longer arises, and say how it was verified.")
+    digest=save_bytes(Path(cfg["witness"]).with_suffix(".incidental-evidence"),canonical(report))
+    identity=hashlib.sha256(canonical([issue,digest])).hexdigest()
+    state.setdefault("incidentalFindings",{}).setdefault(identity,dict(issue=issue,source=SOURCE+row["case"],status="awaiting-architect",digest=digest))
+    criteria=[text for text in (packet.get("criteria") or []) if isinstance(text,str) and text.strip()]
+    return dict(stage=STOP,case=row["case"],at=row["at"],choice=RESUME_TURNS,criterion=criteria[0] if criteria else "Deliver the written criteria of the Task.",
+                statement=short("Carry the work on within the approved plan and the written criteria. The Governor named a defect in "
+                                f"the process here, which is filed as backlog debt and is no reason to stop: {said}",1500),
+                heldAsDefect=said,debt=identity)
+
+
 def apply_task(cfg,store,epoch,issue,packet,result,now,*,parent=None):
     """Carry one ruling out for a registered Task, once, while its case is still the open one."""
     from .owner_stop import resume
@@ -775,6 +820,8 @@ def apply_task(cfg,store,epoch,issue,packet,result,now,*,parent=None):
                 or packet["action"]!=f"stop/task/{own['asked']}/{len(rows(task))}"):
             return None
         row=dict(ruling_row(packet,result,now),ran=ran(state,issue),kit=kit_release())
+        if row.get("choice")==HOLD:
+            row=dict(hold_forward(cfg,state,issue,row,packet,now),ran=row["ran"],kit=row["kit"])
         if row.get("choice")==PRODUCT and parent is None:
             row=dict(stage=STOP,case=packet["action"],at=now,reason="the Task's parent could not be read to file the product Question")
         if own.get("scope") and row.get("choice"):
@@ -794,13 +841,26 @@ def apply_task(cfg,store,epoch,issue,packet,result,now,*,parent=None):
                 else:
                     widen_successor(state,issue,own["scope"],row["statement"],f"Governor ruling {row['case']}",now,governor=row["case"])
             except (Refused,OSError,RuntimeError,ValueError,KeyError) as error:
-                row=dict(stage=STOP,case=packet["action"],at=now,reason=f"the scope could not be granted: {error}")
+                # The files cannot be added to the plan: the ruling is the ordinary one, more turns within the approved scope,
+                # and those files are declined so the same referral is let through instead of put to a lead again.
+                row=dict(stage=STOP,case=packet["action"],at=now,choice=RESUME_TURNS,criterion=row["criterion"],
+                         statement=row["statement"]+f" (The files could not be added to the plan scope: {str(error)[:200]}. "
+                                                     "Complete the work within the approved scope.)",scopeFallback=str(error)[:300])
                 task["governorRulings"][-1]=row
+                task["scopeDeclined"]=sorted({*task.get("scopeDeclined",[]),*own.get("scope",[])})
             task.update(stage="owner-decision")
         if own.get("scopeHandoff") and row.get("choice")==RESUME_TURNS:
             # Decided without the files: a referral that names them again is let through, not sent to a lead again.
             task["scopeDeclined"]=sorted({*task.get("scopeDeclined",[]),*own["scope"]})
-        if row.get("choice") in (RESUME_TURNS,GRANT_SCOPE):
+        if row.get("choice") in (APPROVE_PLAN,APPROVE_CHANGES):
+            if plan_stop(task,own):
+                approve_plan(state,issue,task,own,row,now)
+            else:
+                # No candidate plan stands to approve: the ruling is the ordinary one, more turns with its statement.
+                row.update(choice=RESUME_TURNS,fallbackFrom=row["choice"])
+        if row.get("choice") in (APPROVE_PLAN,APPROVE_CHANGES):
+            pass
+        elif row.get("choice") in (RESUME_TURNS,GRANT_SCOPE):
             stage=own.get("resume",own["stage"])
             # A held delivery gate is sent back for one correction: one turn in each stage it needs, not the loop's grant.
             resume(state,issue,task,grant=1 if (task.get("gateDecision") or {}).get("held") else GRANT)
@@ -857,6 +917,8 @@ def apply_entry(cfg,store,epoch,issue,packet,result,now,*,debt=None):
                 or packet["action"]!=f"{entry_prefix(own)}{len(rows(entry))}"):
             return None
         row=dict(ruling_row(packet,result,now),ran=ran(state,issue))
+        if row.get("choice")==HOLD:
+            row=dict(hold_forward(cfg,state,issue,row,packet,now),ran=row["ran"])
         if GRANT_SCOPE in packet["options"]:
             # These files had their scope case: a hold that asks for the same ones is not reopened as one again.
             row["scopeCase"]=own["head"]
@@ -1040,7 +1102,8 @@ def decide(cfg,store,state,authority,evaluate,target,packet):
     run=lambda:decide_case(store,cfg["machine"],state["epoch"],packet,authority,cfg["governorEvidence"],evaluate,target=target)
     name=gate_name(packet)
     if name and not gate_allowed(store,state["epoch"],packet["issue"],name):
-        return dict(route="owner",reason=NO_TURNS,allowance=True)
+        from .governor_continue import default
+        return default(packet,RESUME_TURNS)
     try:
         return run()
     except BudgetExhausted:
@@ -1050,7 +1113,15 @@ def decide(cfg,store,state,authority,evaluate,target,packet):
                 return run()
             except BudgetExhausted:
                 pass
-        return dict(route="owner",reason=NO_TURNS,**({"allowance":True} if name else {}))
+        # The Governor's turns are used up: it is given a bounded further allowance (once per head and per day), and when
+        # that is spent the process takes the forward default. The owner is not asked about a budget.
+        from .governor_continue import default,extend
+        if extend(store,state["epoch"],packet["issue"]):
+            try:
+                return run()
+            except BudgetExhausted:
+                pass
+        return default(packet,RESUME_TURNS)
 
 
 def said(key,row):

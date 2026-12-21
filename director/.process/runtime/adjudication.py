@@ -742,7 +742,7 @@ class ReviewService:
             step("stop rulings",stops)
             if self.cfg.get("worktree"):
                 from .config import project_binding
-                from .plan_limit import stopped,publish_limit
+                from .plan_limit import owed,publish_limit
                 _,state=self.store.read()
                 if state and (state.get("owner") or {}).get("machine")==self.cfg["machine"]:
                     items=state.get("tasks",{}).keys() | state.get("planHistory",{}).keys()
@@ -760,8 +760,12 @@ class ReviewService:
                             except (ValueError,OSError,RuntimeError,subprocess.SubprocessError) as error:
                                 print("Plan hand-off lift pending",key,fault(error),file=sys.stderr,flush=True)
                             continue
-                        if (state.get("planLimitHandoffs",{}).get(key,{}).get("status")=="complete" or
-                                not stopped(state,int(key))):
+                        try:
+                            if (state.get("planLimitHandoffs",{}).get(key,{}).get("status")=="complete" or
+                                    not owed(state,int(key))):
+                                continue
+                        except (KeyError,TypeError,ValueError,AttributeError) as error:
+                            print("Plan review handoff check pending",key,fault(error),file=sys.stderr,flush=True)
                             continue
                         try:
                             binding=project_binding(self.cfg["worktree"])

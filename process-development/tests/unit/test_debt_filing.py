@@ -156,7 +156,7 @@ class LaneDefaultTests(unittest.TestCase):
         from kit.runtime.debt_filing import with_lane
         good = self.BODY % "- Lane: High\n"
         self.assertEqual(with_lane(good), good)
-        for lanes, want in (("", "Standard"), ("- Lane: Medium\n", "Standard"), ("- Lane: High\n- Lane: Trivial\n", "Standard")):
+        for lanes, want in (("", "Standard"), ("- Lane: Medium\n", "Standard"), ("- Lane: High\n- Lane: Trivial\n", "High")):
             with self.subTest(lanes=lanes):
                 out = with_lane(self.BODY % lanes)
                 self.assertEqual([l for l in out.split("\n") if "Lane:" in l], ["- Lane: " + want])

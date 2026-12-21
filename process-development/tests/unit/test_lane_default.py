@@ -9,10 +9,12 @@ BODY = "### Context\n\n- Parent: #12\n- Budget: 10 minutes\n- Blocked by: none\n
 
 class LaneDefaultTests(unittest.TestCase):
     def test_a_missing_or_invalid_or_repeated_lane_becomes_one_standard_lane_after_the_parent(self):
-        for body in (BODY, BODY.replace("- Budget", "- Lane: Huge\n- Budget"), BODY.replace("- Budget", "- Lane: High\n- Lane: Trivial\n- Budget")):
+        for body, lane in ((BODY, "Standard"), (BODY.replace("- Budget", "- Lane: Huge\n- Budget"), "Standard"),
+                           (BODY.replace("- Budget", "- Lane: High\n- Lane: Trivial\n- Budget"), "High"),
+                           (BODY.replace("- Budget", "- Lane: Huge\n- Lane: Trivial\n- Budget"), "Trivial")):
             fixed = with_lane(body)
             self.assertEqual(fixed.count("Lane:"), 1)
-            self.assertIn("- Parent: #12\n- Lane: Standard\n", fixed)
+            self.assertIn(f"- Parent: #12\n- Lane: {lane}\n", fixed)
         self.assertEqual(with_lane(BODY.replace("- Budget", "- Lane: High\n- Budget")), BODY.replace("- Budget", "- Lane: High\n- Budget"))
 
     def test_the_writer_accepts_the_defaulted_lane(self):

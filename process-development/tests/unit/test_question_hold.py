@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from kit.runtime import owner_stop, question_hold
-from kit.runtime.dispatch import new_state, refunded_turns
+from kit.runtime.dispatch import new_state
 from kit.runtime.plans import save_bytes
 from kit.runtime.question_hold import QuestionHolds, held, held_issues, prompt_sweep, without_held
 
@@ -73,7 +73,7 @@ class QuestionHoldTests(unittest.TestCase):
         write.assert_called_once_with(BINDING, "blocked-by", 7, 518)
         self.assertEqual(run.call_args.args[0], ["hc", "kill", "w1"])
         self.assertEqual((action["status"], action["disposition"], task["active"]), ("settled", "interrupted", None))
-        self.assertEqual(refunded_turns(store.state, 7, "conformance"), 1)
+        self.assertTrue(action["idleClosed"]["question"])  # the turn is closed for a Question: test_refunded_turns counts it refunded
         self.assertFalse(held(task))
         self.sweep(store, write=write)
         own, lead = store.state["tasks"]["7"]["ownerDecision"], store.state["actions"]["lead"]

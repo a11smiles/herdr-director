@@ -255,7 +255,7 @@ class ParkTests(unittest.TestCase):
         own = self.task["ownerDecision"] = describe(self.state, 31, self.task, last, 1)
         case = packet(self.state, 31, self.task, own)
         self.assertEqual((case["action"], case["options"], case["category"]),
-                         ("owner-stop/" + last["id"], [RESUME, HOLD], "implementation"))
+                         ("owner-stop/" + last["id"], [RESUME], "implementation"))
         rec = dict(issue=31, details="d" * 64)
         details = dict(case, reason="Task #31 is parked: " + own["reason"])
         title, text = question_text(rec, details, None)
@@ -272,10 +272,10 @@ class ParkTests(unittest.TestCase):
         last = self.exhaust()
         self.advance()
         details = packet(self.state, 31, self.task, self.task["ownerDecision"])
-        with self.subTest("keeping it parked changes nothing but the record"):
+        with self.subTest("keeping it parked is no answer the process offers"):
             rec = dict(issue=31)
             apply_answer(self.state, rec, "k", details, HOLD)
-            self.assertTrue(rec["applied"] and self.task["ownerDecision"]["held"])
+            self.assertNotIn("applied", rec)
             self.assertEqual(self.task["stage"], "owner-decision")
         rec = dict(issue=31)
         apply_answer(self.state, rec, "k", details, RESUME)

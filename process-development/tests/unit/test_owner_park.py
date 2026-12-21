@@ -44,7 +44,7 @@ class ParkTests(unittest.TestCase):
         own = dict(pr=81, head=HEAD, stage="qa", reason=owner_park.LIMIT, at=100, noticed=True, alert="question")
         state["migrationInventory"]["7"]["ownerDecision"] = own
         packet = owner_park.alert_packet(state, 7, own)
-        self.assertEqual((packet["action"], packet["options"]), (f"owner-park/81/{HEAD}/100", [owner_park.RESUME, owner_park.HOLD]))
+        self.assertEqual((packet["action"], packet["options"]), (f"owner-park/81/{HEAD}/100", [owner_park.RESUME]))
         details, rec = dict(action=packet["action"], options=packet["options"]), dict(issue=7)
         self.assertFalse(owner_park.stale(state, rec, details))
         self.assertTrue(owner_park.stale(state, rec, dict(details, action=f"owner-park/81/{NEXT}/100")))
@@ -63,12 +63,13 @@ class ParkTests(unittest.TestCase):
             entry = state["migrationInventory"]["7"]
             entry["ownerDecision"] = dict(pr=81, head=HEAD, stage="qa", reason=owner_park.LIMIT, at=100, noticed=True, alert="q")
             owner_park.apply(state, rec, details, "something else")
-            owner_park.apply(state, rec, details, owner_park.HOLD)
+            legacy = dict(details, options=[owner_park.RESUME, owner_park.HOLD])  # an Alert an earlier release raised
+            owner_park.apply(state, rec, legacy, owner_park.HOLD)
             self.assertEqual((rec, entry["ownerDecision"]["held"]), (dict(issue=7, applied=True), True))
             self.assertFalse(self.advance(clock=260))
             owner_park.apply(state, rec, details, owner_park.RESUME)
             self.assertEqual((entry.get("ownerDecision"), entry["ownerTurns"], entry["row"]["resumedHead"]), (None, dict(qa=5), HEAD))
-        with self.subTest("a park the Governor had no turn left for stays with its owner: one notice, then one Alert"):
+        with self.subTest("a park an earlier release left with its owner for a spent Governor is withdrawn for the Governor"):
             state = spent(MemoryStore())
             self.store.state = state
             state["migrationInventory"]["7"]["ownerDecision"] = dict(pr=81, head=HEAD, stage="development", governorSpent=True, at=300,
@@ -77,11 +78,8 @@ class ParkTests(unittest.TestCase):
             self.post.reset_mock()
             self.ask.return_value = "question"
             self.assertTrue(self.advance(clock=310))
-            self.assertTrue(self.advance(clock=320))
             own = self.store.state["migrationInventory"]["7"]["ownerDecision"]
-            self.assertEqual((own.get("governor"), own["noticed"], own["alert"], self.post.call_count, self.ask.call_count),
-                             (None, True, "question", 1, 1))
-            self.assertFalse(self.advance(clock=330))
+            self.assertEqual((own.get("governor"), "governorSpent" in own, self.ask.call_count), ("stop", False, 0))
 
     def test_a_pr_with_no_turns_left_is_parked_for_the_governor_its_team_released_and_nobody_asked(self):
         spent(self.store)

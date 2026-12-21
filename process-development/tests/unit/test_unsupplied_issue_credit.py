@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import patch
 
 from kit.runtime import owner_stop
-from kit.runtime.dispatch import new_state, process_fault_turns
+from kit.runtime.dispatch import new_state
 from kit.runtime.stop_rulings import NO_TURNS
 from test_owner_stop import delivered, turn
 
@@ -33,7 +33,7 @@ class UnsuppliedIssueTests(unittest.TestCase):
         self.assertEqual(owner_stop.unsupplied_rounds(self.cfg, self.state, 31, self.task), [])
         self.assertIsNone(owner_stop.faulted_park(self.state, 31, self.task))
         self.task["processFaultTurns"] = [self.action["id"]]
-        self.assertEqual(process_fault_turns(self.state, 31, "conformance"), 1)
+        self.assertEqual(self.task["processFaultTurns"], [self.action["id"]])  # test_hold_credit counts a noted turn as lost
         self.state.setdefault("reviewAssignments", {})[self.action["id"]] = dict(issue=31)
         last = owner_stop.faulted_park(self.state, 31, self.task)
         owner_stop.restore_faulted(self.state, 31, self.task, last)
@@ -44,12 +44,10 @@ class UnsuppliedIssueTests(unittest.TestCase):
         asked = self.action["id"]
         self.task["ownerDecision"].update(governorSpent=True, reason="the qa worker referred it")
         self.task["governorRulings"] = [dict(stage="stop", case=f"stop/task/{asked}/0", reason=NO_TURNS, at=1)]
-        self.assertFalse(owner_stop.governor_credited(self.state, 31, self.task))
+        # No park asks the owner about a spent Governor: it is withdrawn for the Governor whether or not turns were credited.
+        self.assertTrue(owner_stop.governor_credited(self.state, 31, self.task))
         self.task["processFaultTurns"] = [asked]
-        with patch.object(owner_stop, "exhausted_stages", return_value=["governor"]):
-            self.assertFalse(owner_stop.governor_credited(self.state, 31, self.task))
-        with patch.object(owner_stop, "exhausted_stages", return_value=[]):
-            self.assertTrue(owner_stop.governor_credited(self.state, 31, self.task))
+        self.assertTrue(owner_stop.governor_credited(self.state, 31, self.task))
         owner_stop.restore_governor(self.state, 31, self.task, 2)
         own = self.task["ownerDecision"]
         self.assertEqual((own["governor"], own["ask"], own["receipt"] != "a" * 64), ("stop", False, True))

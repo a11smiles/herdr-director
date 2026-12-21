@@ -53,6 +53,10 @@ class RefundTests(unittest.TestCase):
         dismissed["tasks"]["7"]["disputeCase"] = dict(state="dismissed", receipt="c3", first="c2")
         self.assertEqual(overturned_reviews(dismissed, 7), ({"c2", "c3"}, set()))
         self.assertEqual((refunded_turns(dismissed, 7, "conformance"), refunded_turns(dismissed, 7, "development")), (2, 1))
+        # a turn the process ended because the Task had to wait on a Question is refunded to its stage
+        asked = history()
+        asked["actions"]["c1"]["idleClosed"] = dict(question=518)
+        self.assertEqual(refunded_turns(asked, 7, "conformance"), refunded_turns(history(), 7, "conformance") + 1)
 
     def test_a_task_stopped_while_overturned_turns_were_owed_returns_to_its_review_stage(self):
         state = history()

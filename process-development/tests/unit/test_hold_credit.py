@@ -65,6 +65,10 @@ class CreditTests(unittest.TestCase):
         state["tasks"]["123"]["governorRulings"][1]["at"] = 120
         state["actions"]["f5"].update(status="acknowledged")
         self.assertEqual(dispatch.process_fault_turns(state, 123, "refinement"), 1)
+        # a turn the process noted on the Task as spoiled by its own fault (a review that judged without its issue text) is lost too
+        noted = held()
+        noted["tasks"]["123"]["processFaultTurns"] = ["f1"]
+        self.assertEqual(dispatch.process_fault_turns(noted, 123, "refinement"), dispatch.process_fault_turns(held(), 123, "refinement") + 1)
 
     def test_the_re_examination_lifts_the_hold_with_no_ruling_and_the_corrected_draft_is_owed(self):
         store = Store(held())
