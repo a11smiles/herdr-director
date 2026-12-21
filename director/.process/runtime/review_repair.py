@@ -204,7 +204,7 @@ def delegate_criterion_repair(channel,issue,verdict):
     from .admission import check_files,resource_scope
     from .broker import require_capacity
     from .config import project_binding
-    from .dispatch import reserve
+    from .dispatch import Unreadable,reserve
     from .effects import deliver
     from .harness import launch_argv
     from .issue_team import rejected_criterion
@@ -221,6 +221,8 @@ def delegate_criterion_repair(channel,issue,verdict):
                 "native-review":".native-reviews","qa":".qa-evidence"}[verdict["stage"]])
     try:
         report=json.loads(read_plan(storage,verdict["assessment"]))
+    except Unreadable:
+        raise
     except (OSError,ValueError) as error:
         # A report the process stored and cannot read is named: a crash here would repeat on every pass.
         raise Refused(f"the stored {verdict['stage']} report {str(verdict.get('assessment'))[:12]} of pull request "
