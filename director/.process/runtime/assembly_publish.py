@@ -194,7 +194,7 @@ def publish_build(binding,packet,storage,saved,slot,lock,*,read=query):
         if old and old!=record["head"]:
             # An ordinary fast-forward needs no force. A rebuild may replace only the captured ref.
             git(root,"fetch","--no-tags","origin",old)
-            anc = subprocess.run(["git","-C",root,"merge-base","--is-ancestor",old,record["head"]],capture_output=True)
+            anc = subprocess.run(["git","-C",root,"merge-base","--is-ancestor",old,record["head"]],capture_output=True,timeout=60)
             if anc.returncode==1:
                 args.extend(["--rebuilt-from",old])
             elif anc.returncode:

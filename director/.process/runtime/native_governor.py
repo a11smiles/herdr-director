@@ -365,7 +365,7 @@ def decide_native(cfg,store,authority,request,enabled,*,evaluate=consult):
 def local_decision(binding,args,request):
     if args.issue<1 or not ID.fullmatch(args.case):
         raise Refused("invalid issue or case ID")
-    common=subprocess.check_output(["git","-C",binding["root"],"rev-parse","--path-format=absolute","--git-common-dir"],text=True).strip()
+    common=subprocess.check_output(["git","-C",binding["root"],"rev-parse","--path-format=absolute","--git-common-dir"],text=True,timeout=60).strip()
     parent=Path(common)/"governor"
     directory=parent/str(args.issue)
     if parent.is_symlink() or directory.is_symlink():
