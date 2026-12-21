@@ -63,12 +63,14 @@ if __name__ == "__main__":  # an importer (open_pr.py, delivery_check.py ...) ke
     install_interrupt()
 
 import importlib.util
+import contextlib
 import json
 import os
 import re
 import runpy
 import subprocess
 import tempfile
+import time
 
 sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.realpath(__file__))
@@ -1287,6 +1289,23 @@ def reported(name, call, unexpected=(KeyError, TypeError)):
     return 3
 
 
+@contextlib.contextmanager
+def timed(step):
+    """Add the seconds this step of the start took to the file the process names (PROCESS_START_TIMINGS), so that a
+    start that is slow or times out says which step it was. Nothing is written when the process names no file."""
+    began = time.monotonic()
+    try:
+        yield
+    finally:
+        path = os.environ.get("PROCESS_START_TIMINGS")
+        if path:
+            try:
+                with open(path, "a") as stream:
+                    stream.write("%s\t%.1f\n" % (step, time.monotonic()-began))
+            except OSError:
+                pass
+
+
 def start_registered_task(number):
     """Advance a planned Task and eligible ancestors after its native plan gate passes."""
     targets = []
@@ -1305,7 +1324,8 @@ def start_registered_task(number):
             if kind != TASK_TYPE or record["state"] != "open" or current not in ("Todo", "Planned", "Not Ready", IN_PROGRESS):
                 raise Failure("#%d has no startable Task status" % number)
             if current != IN_PROGRESS:
-                refusal = cap_refusal(number)
+                with timed("cap read"):
+                    refusal = cap_refusal(number)
                 if refusal:
                     raise Failure(refusal)
         if target == number or (record["state"] == "open" and item and kind != "Question" and current in STARTABLE):
@@ -1318,11 +1338,13 @@ def start_registered_task(number):
         if not match:
             raise Failure("invalid parent of #%d for the registered project" % target)
         target = int(match[1])
-    refusal = coverage_refusal(number, IN_PROGRESS)
+    with timed("task-ready --for-start"):
+        refusal = coverage_refusal(number, IN_PROGRESS)
     if refusal:
         raise Failure(refusal)
-    checked = subprocess.run([os.path.join(HERE, "plan-review"), "gate", str(number), "--for-start"],
-                             capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=240)
+    with timed("plan-review gate"):
+        checked = subprocess.run([os.path.join(HERE, "plan-review"), "gate", str(number), "--for-start"],
+                                 capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=240)
     if checked.returncode:
         raise Failure("plan-review gate refused Task #%d: %s" % (number, checked.stderr.strip()))
     receipt = json.loads(checked.stdout)
@@ -1352,14 +1374,17 @@ def start_registered_task(number):
             if current not in ("Todo", "Planned", "Not Ready", IN_PROGRESS):
                 raise Failure("Task #%d changed status before starting" % number)
             if current != IN_PROGRESS:
-                refusal = cap_refusal(number)
+                with timed("cap read (second)"):
+                    refusal = cap_refusal(number)
                 if refusal:
                     raise Failure(refusal)
         if record["state"] == "open" and (current in STARTABLE or (target == number and current == "Not Ready")):
-            code = set_status(target, IN_PROGRESS)
+            with timed("status write"):
+                code = set_status(target, IN_PROGRESS)
             if code:
                 return code
-    read_back(number, IN_PROGRESS)
+    with timed("status readback"):
+        read_back(number, IN_PROGRESS)
     return 0
 
 

@@ -39,6 +39,21 @@ START_BOUND=600
 # The stages whose step the process takes itself with no team: its own lane, so a start that waits on the host (a
 # project command can take minutes) never delays them, and they are served nearest to the merge first.
 PROCESS_LANE=("verify-task-completion","publish-task-pr")
+
+
+def owed_start(task):
+    """Whether this Task is owed the project's start of its approved plan (a project command that can take minutes)."""
+    return bool(task.get("stage")=="development" and not task.get("active")
+                and (task.get("launchAdmission") or {}).get("requiresStart")
+                and (task.get("started") or {}).get("plan")!=task.get("approvedPlan"))
+
+
+def lane_of(task):
+    """The lane that serves this Task: "steps" for a step the process takes with no team, "starts" for the start of an
+    approved plan, "main" for everything else. Each Task is in one lane at a time, so its writes stay serial."""
+    return "steps" if task.get("stage") in PROCESS_LANE else "starts" if owed_start(task) else "main"
+
+
 # One writer at a time on a pull request: the completion check and the metadata sweep both write its description.
 PR_WRITES=threading.Lock()
 SEAT=("seatYields","slotWait","slotYielded","slotResumed","dispatchWait")
@@ -448,7 +463,7 @@ class TaskPublication:
         if not self.enabled():
             return
         witness = Path(self.cfg["witness"])
-        suffix = ".publication-steps-lock" if self.lane=="steps" else ".publication-lock"
+        suffix = ".publication-lock" if self.lane in ("all","main") else f".publication-{self.lane}-lock"
         with witness.with_suffix(suffix).open("a+b") as lock:
             try:
                 fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
@@ -473,7 +488,7 @@ class TaskPublication:
             STOP=object()
             def serve(key,task):
                 nonlocal state,read_at
-                if self.lane!="all" and (task.get("stage") in PROCESS_LANE)!=(self.lane=="steps"):
+                if self.lane!="all" and lane_of(task)!=self.lane:
                     return None
                 if time.monotonic()-read_at>FRESH_AFTER:
                     # An earlier Task's step took long: this Task is taken from the journal as it is now, so the fence
@@ -488,9 +503,7 @@ class TaskPublication:
                         return None
                 if self._finish_reopen(binding,state,key,task):
                     return None
-                starting = (task["stage"]=="development" and not task.get("active")
-                            and (task.get("launchAdmission") or {}).get("requiresStart")
-                            and (task.get("started") or {}).get("plan")!=task.get("approvedPlan"))
+                starting = owed_start(task)
                 if not starting and self._refresh_base(binding,state,key,task,witness):
                     # The Task's base was brought up to the default branch: its other steps are taken from the record as it is now.
                     return None
@@ -605,7 +618,7 @@ class TaskPublication:
                     # One Task whose step fails (a read, a write of the journal, a host answer) is tried again next pass
                     # and the Tasks after it are served as usual.
                     self._task_fault(key,error)
-            if self.lane=="steps":
+            if self.lane in ("steps","starts"):
                 return
             self._host_refusal(binding,state)
             self._follow_up(binding,state)

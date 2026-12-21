@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 
 from .dispatch import Refused
 from .config import registered_program
@@ -20,6 +21,39 @@ class CriteriaChanged(Refused):
     def __init__(self,criteria):
         super().__init__("the Task criteria changed after plan approval")
         self.criteria=criteria
+
+
+SLOW_START=60
+
+
+def timings_of(path):
+    """(step, seconds) for each line the start command wrote to its timing file."""
+    rows=[]
+    try:
+        for line in Path(path).read_text().splitlines():
+            name,_,seconds=line.rpartition("\t")
+            rows.append((name,float(seconds)))
+    except (OSError,ValueError):
+        pass
+    return rows
+
+
+def command_steps(marks,took):
+    """The measured steps of the start command and the time it spent elsewhere (its ancestry and status reads)."""
+    rows=timings_of(marks)
+    return rows+[("reads outside the timed steps",max(0.0,took-sum(seconds for _,seconds in rows)))]
+
+
+def say_slow(issue,began,steps,*,timed_out=False,now=time.monotonic):
+    """One line naming the slowest step of a start that took longer than SLOW_START seconds or timed out."""
+    total=now()-began
+    if total<=SLOW_START and not timed_out:
+        return None
+    name,seconds=max(steps,key=lambda row:row[1],default=("an unmeasured step",0.0))
+    line=(f"Task #{issue} start {'timed out after' if timed_out else 'took'} {total:.0f} s: slowest {name} {seconds:.0f} s"
+          +(" (tried again on the next pass)" if timed_out else ""))
+    print(line,file=sys.stderr,flush=True)
+    return line
 
 
 def parked(state):
@@ -51,6 +85,7 @@ def start_task(binding,state,issue,source,plans,storage,fence,*,current_status=t
         raise Refused("task start requires the current authenticated plan approval")
     receipt=recovery["history"] if adopted else review["id"]
     text = read_plan(plans,digest).decode()
+    opened=time.monotonic()
     with review_checkout(binding) as trusted,tempfile.TemporaryDirectory() as scratch:
         root = Path(trusted["root"])
         scripts = trusted["project"]["scripts"]
@@ -77,8 +112,11 @@ def start_task(binding,state,issue,source,plans,storage,fence,*,current_status=t
             # Work delivered under the plan this one succeeded is on the branch. What lies outside the new scope is
             # the correction its developer owes: the start does not refuse it, the head handed back is judged in full.
             request["resumed"]=True
+        began=time.monotonic()
+        steps=[("checkout and fetch",began-opened)]
         prepared = subprocess.run([sys.executable,"-I","-B",Path(__file__).with_name("native_plan_record.py")],
                                   input=json.dumps(request),text=True,capture_output=True,timeout=300)
+        steps.append(("plan record preparation",time.monotonic()-began))
         if prepared.returncode:
             if prepared.returncode==2:
                 try:
@@ -95,8 +133,17 @@ def start_task(binding,state,issue,source,plans,storage,fence,*,current_status=t
         branch=json.loads(prepared.stdout)["branch"]
         owed=json.loads(prepared.stdout).get("remove") or []
         fence()
-        result = subprocess.run([*command,str(issue)],cwd=tree,capture_output=True,stdin=subprocess.DEVNULL,
-                                env=dict(os.environ,PROCESS_PROJECT_ROOT=str(root),**parked_env(state)),timeout=300)
+        marks=str(Path(scratch)/"start-timings")
+        ran=time.monotonic()
+        try:
+            result = subprocess.run([*command,str(issue)],cwd=tree,capture_output=True,stdin=subprocess.DEVNULL,
+                                    env=dict(os.environ,PROCESS_PROJECT_ROOT=str(root),PROCESS_START_TIMINGS=marks,
+                                             **parked_env(state)),timeout=300)
+        except subprocess.TimeoutExpired:
+            say_slow(issue,opened,steps+command_steps(marks,time.monotonic()-ran),timed_out=True)
+            raise
+        steps+=command_steps(marks,time.monotonic()-ran)
+        say_slow(issue,opened,steps)
         log = save_bytes(storage,result.stdout+b"\n"+result.stderr)
         if result.returncode:
             raise Refused(f"project start command refused Task {issue} (exit {result.returncode}, log {log})")

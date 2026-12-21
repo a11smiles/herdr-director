@@ -917,11 +917,15 @@ class ServeServices:
         from .metadata_assessment import MetadataSweep
         self.publications = TaskPublication(cfg,store,rt.dispatch_enabled,security=assess_task,admission=rt.admission,check_start=rt.ensure_current,
                                             metadata=MetadataSweep(cfg,store,rt.dispatch_enabled),lane="main")
-        # The steps the process takes itself with no team run in their own lane (task_publication.PROCESS_LANE).
+        # The steps the process takes itself with no team, and the start of an approved plan, run in their own lanes
+        # (task_publication.lane_of): a start that waits on the host never delays a step nearer the merge.
         self.process_steps = TaskPublication(cfg,store,rt.dispatch_enabled,security=assess_task,admission=rt.admission,
                                              check_start=rt.ensure_current,lane="steps")
-        self.process_steps.threads_at = self.publications.threads_at
-        self.process_steps.draft_threads = self.publications.draft_threads
+        self.process_starts = TaskPublication(cfg,store,rt.dispatch_enabled,security=assess_task,admission=rt.admission,
+                                              check_start=rt.ensure_current,lane="starts")
+        for lane in (self.process_steps,self.process_starts):
+            lane.threads_at = self.publications.threads_at
+            lane.draft_threads = self.publications.draft_threads
         def session_enabled():
             current=configuration(config)
             return current.get("dispatchEnabled") is True and session_timers()
@@ -985,6 +989,7 @@ class ServeServices:
         if not waiting:
             steps.append(("task publication", self.publications))
             steps.append(("process steps", self.process_steps))
+            steps.append(("task starts", self.process_starts))
         steps += [("owner stops", self.owner_stops), ("question holds", self.question_holds),
                   ("question alerts", self.question_alerts), ("backlog", self.debts), ("adjudication", self.adjudicator)]
         if not waiting:
@@ -999,6 +1004,7 @@ class ServeServices:
         self.delivery_watch.close()
         self.publications.close()
         self.process_steps.close()
+        self.process_starts.close()
         self.debts.close()
         self.assemblies.close()
         self.director_channel.close()
@@ -1022,7 +1028,7 @@ HEAVY_STEPS = {"screen-train", "assemble-train", "verify-build", "identify-build
                "check-promotion-build", "isolate-promotion-build", "verify-train-matrix", "compare-matrix-baseline",
                "resolve-matrix-failures"}
 # A Task publication step has no rehearsal of its own: it is never left in the middle either.
-UNCUT_SERVICES = ("publications","process_steps")
+UNCUT_SERVICES = ("publications","process_steps","process_starts")
 UNCUT_WAIT = 7200
 
 
