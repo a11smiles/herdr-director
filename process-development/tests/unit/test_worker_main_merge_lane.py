@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-WORKER = Path(__file__).resolve().parents[3] / ".process" / "bin" / "process-worker"
+WORKER = Path(__file__).resolve().parents[2] / "kit/bin/process-worker"
 
 
 @unittest.skipUnless(shutil.which("node") and shutil.which("git"), "node and git are needed")

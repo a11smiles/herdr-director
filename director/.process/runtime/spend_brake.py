@@ -1,6 +1,6 @@
 """A spend brake: a Task whose work keeps repeating stops taking new turns and says why, once.
 
-Task #345 of project glory ran 76 worker turns, 20 Governor rulings and 20 lead restarts on one page (the live Tasks'
+One live Task ran 76 worker turns, 20 Governor rulings and 20 lead restarts on one page (the live Tasks'
 median is 20 / 1 / 4, the 90th percentile of a whole life 76 / 12 / 20). Counted since the Task's last approved turn (a
 turn that delivered a head the review approved: the Task converges, so its count starts again) a Task is braked past
 TURNS worker turns, RULINGS Governor rulings or LEADS lead restarts. It is then parked as a defect of the process with the
