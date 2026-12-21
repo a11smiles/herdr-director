@@ -790,9 +790,13 @@ def yield_idle_seat(channel, area, state, lead, *, clock=time.time, observe=None
         found = found or (dict(kind="owed", bound=IDLE_AFTER, ends=None, step=step) if step else process_wait(channel, state, lead))
     if found and found["kind"] == "owed" and step:
         # A lead whose call for this step the process refused or answered with no turn did not leave it undone: the step is
-        # the process's to answer. The seat is held for that answer and no lead is replaced for it.
+        # the process's to answer. The seat is held for that answer and no lead is replaced for it. Only for a correction
+        # development already answered on its head: any other refusal (a launch that failed before the worker started) stays
+        # the lead's step, replaced and at its bound the Governor's.
+        from .answered_correction import answered
         from .lead_calls import unanswered
-        call = unanswered(area, delivered(lead, step) or 0)
+        task = state.get("tasks", {}).get(str(lead.get("issue"))) or {}
+        call = unanswered(area, delivered(lead, step) or 0) if answered(state, task, task.get("reviewStop")) else None
         if call:
             found = dict(kind="refused", bound=PROCESS_AFTER, ends=[], step=f"{call['answer']}; the process refused this "
                          f"dispatch when the lead called it ({call.get('role') or 'role'}), so the step is the process's and "
