@@ -119,3 +119,18 @@ class DisputedEdgeTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ReviewReadsEdgesFresh(unittest.TestCase):
+    def test_removing_an_open_edge_is_new_writing_so_the_requirement_is_reviewed_again(self):
+        from kit.runtime.requirement_context import same_writing, written
+        edge = dict(number=760, repository="o/r", state="open", type="Task", rule="same-parent-peer")
+        def context(edges):
+            task = dict(number=342, ownerComments=[], dependencies=edges, state="open")
+            return dict(repository="o/r", delivered=[], requirement=dict(number=132, ownerComments=[]),
+                        feature=dict(number=1, ownerComments=[]), tasks=[task], questions=[])
+        before, after = context([edge]), context([])
+        self.assertFalse(same_writing(before, after))
+        self.assertNotEqual(written(before), written(after))
+        # an edge to a Task delivered since is no new writing: that is the only edge change the review ignores
+        self.assertTrue(same_writing(before, dict(after, delivered=[760])))
