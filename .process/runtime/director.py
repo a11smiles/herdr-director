@@ -358,8 +358,13 @@ def slot_queue(state,now=None):
     from .seat_chain import held_up
     held=held_up(state)
     rows=sorted(slot_rows(state),key=lambda row:seat_order(state,row,held))
-    return [issue for _,issue in rows if not resting(state,issue,now) and not unseated(state,issue)
-            and not no_team_reason(state,issue,now)]
+    queue=[issue for _,issue in rows if not resting(state,issue,now) and not unseated(state,issue)
+           and not no_team_reason(state,issue,now)]
+    # Of two Tasks that write the same files the earlier claimant takes the seat: the later one is not launched into a wait
+    # for it while the earlier one stands in this queue.
+    from .seat_chain import claim_edges
+    later=claim_edges(state)
+    return [issue for issue in queue if not later.get(issue,set()).intersection(queue)]
 
 
 HEADS_REFUSED={}   # (project, issue) -> when the launch of this queued Task was last refused

@@ -2,7 +2,7 @@
 
 A Task is held up by another when it waits for it: a parked Task whose ownerDecision or answerBlockers name the other
 (question_hold, dependency_wait), a native blocked-by the selection recorded for it (slotLent), or a development that
-waits for the files the other writes (admission.overlap_holder, or the files its last seat yield named). The count of a
+waits for the files the other writes (the earlier claimant of overlapping files: claim_edges). The count of a
 Task is the number of distinct open Tasks that wait on it, directly or through others; a cycle is walked once."""
 import re
 
@@ -19,10 +19,45 @@ def numbers(found):
     return [n for n in found or [] if type(n) is int]
 
 
+def started_at(state):
+    """{Task: (when its first turn was reserved, number)}: the order in which Tasks claimed their files. A Task with no
+    turn yet claims last."""
+    first = {}
+    for row in (state.get("actions") or {}).values():
+        if type(row.get("issue")) is int and row.get("reservedAt"):
+            first[row["issue"]] = min(first.get(row["issue"], row["reservedAt"]), row["reservedAt"])
+    return {int(key): (first.get(int(key), float("inf")), int(key)) for key in (state.get("tasks") or {}) if str(key).isdigit()}
+
+
+def claim_edges(state):
+    """{waiter: the earlier claimants of its files}: a development that has no turn out waits for every unfinished started
+    Task whose recorded claim (launchAdmission) overlaps its own and was taken before it, whether that Task is seated,
+    queued, resting or parked. What a Task holds now or releases for a moment is no part of it."""
+    from .admission import claimed_files
+    claims = {}
+    for key, task in (state.get("tasks") or {}).items():
+        if isinstance(task, dict) and str(key).isdigit() and open_task(state, key):
+            try:
+                names = set(claimed_files(task))
+            except (TypeError, AttributeError):
+                names = set()
+            if names:
+                claims[int(key)] = names
+    order = started_at(state)
+    out = {}
+    for waiter, names in claims.items():
+        task = state["tasks"][str(waiter)]
+        if task.get("stage") != "development" or task.get("active") or task.get("ownerDecision"):
+            continue
+        earlier = {other for other, theirs in claims.items() if other != waiter and names & theirs
+                   and order.get(other, (float("inf"), other)) < order.get(waiter, (float("inf"), waiter))}
+        if earlier:
+            out[waiter] = earlier
+    return out
+
+
 def edges(state):
     """{waiter: the open Tasks it waits on}, from the journal alone."""
-    from .admission import overlap_holder
-    from .seat_yield import holds_files
     out = {}
     def add(waiter, blockers):
         waiter = int(waiter)
@@ -38,16 +73,20 @@ def edges(state):
         own = task.get("ownerDecision") if isinstance(task.get("ownerDecision"), dict) else {}
         if own.get("waitsOnTasks") or (own and task.get("stage") == "owner-decision"):
             add(key, numbers(own.get("waitsOnTasks")) + numbers(task.get("answerBlockers")))
-        if task.get("stage") == "development" and not task.get("active") and not own:
-            try:
-                holder = overlap_holder(state, int(key))
-            except Exception:
-                holder = None
-            if holder:
-                add(key, [holder])
-            last = (task.get("seatYields") or [{}])[-1]
-            if isinstance(last, dict) and last.get("kind") == "files":
-                add(key, [n for n in numbers(last.get("blockers")) if holds_files(state, n)])
+    parks = {waiter: set(found) for waiter, found in out.items()}
+    def reaches(start, target):
+        seen, todo = set(), [start]
+        while todo:
+            for number in parks.get(todo.pop(), ()):
+                if number == target:
+                    return True
+                if number not in seen:
+                    seen.add(number)
+                    todo.append(number)
+        return False
+    for waiter, blockers in claim_edges(state).items():
+        # An earlier claimant that itself waits (parked) for this Task cannot be waited for: no wait can end by waiting.
+        add(waiter, [number for number in blockers if not reaches(number, waiter)])
     for key, lent in (state.get("slotLent") or {}).items():
         found = NATIVE.search(str((lent or {}).get("reason") if isinstance(lent, dict) else ""))
         if found and str(key).isdigit():
@@ -96,3 +135,26 @@ def leadless(state, key):
         return False
     from .admission import overlap_holder
     return bool(overlap_holder(state, int(key)))
+
+
+def queue_leadless(channel, clock=None):
+    """Give every leadless Task that waits for another's files its place in the slot queue (slotWait), in the pass that
+    sees it, so that the seat is never counted for it and it never silently takes one when the claim is released: it is
+    queued, ranked by what waits on it, and launched when the files are free. Returns the Tasks stamped."""
+    import time
+    from .journal import Conflict
+    for _ in range(4):
+        tip, live = channel.store.read()
+        now = int((clock or time.time)())
+        found = [key for key in (live.get("tasks") or {}) if leadless(live, key)]
+        if not found:
+            return []
+        for key in found:
+            live["tasks"][key]["slotWait"] = now
+            live["tasks"][key].pop("slotResumed", None)
+        try:
+            channel.store.append(tip, live)
+            return found
+        except Conflict:
+            continue
+    return []

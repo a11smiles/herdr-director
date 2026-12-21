@@ -109,5 +109,72 @@ class LeadlessTests(unittest.TestCase):
         self.assertEqual(rows[433]["who"], "Task #366")
 
 
+def claimed(state, key, files, first, **more):
+    """A started Task with its recorded claim and the time its first turn was reserved."""
+    state["tasks"][str(key)] = dict(dict(stage="development", active=None, iterationStart=SOON, launchAdmission=dict(writeFiles=files)), **more)
+    state["actions"]["t%s" % key] = dict(id="t%s" % key, issue=key, stage="development", status="settled", reservedAt=first)
+
+
+class ClaimOrderTests(unittest.TestCase):
+    def live(self):
+        """Task #345 (started first) is queued; #794 and #826, started later, write files it writes and are queued too; the
+        rest of the chain is parked; three older Tasks nothing waits on are queued. Nobody holds #345's files now."""
+        state = glory()
+        state["actions"] = {}
+        claimed(state, 345, ["site.js", "features.html", "_base.scss"], 10, slotWait=900)
+        claimed(state, 794, ["_base.scss", "athletes.html"], 20, slotWait=500)
+        claimed(state, 826, ["features.html", "main.scss"], 30, slotWait=400)
+        for key in (792, 346, 347):
+            state["tasks"][str(key)] = dict(state["tasks"].pop(str(key)))
+        state["tasks"]["794"]["slotWait"], state["tasks"]["826"]["slotWait"] = 500, 400
+        for key in ("794", "826"):
+            state["tasks"][key].pop("ownerDecision", None)
+        state["tasks"]["818"] = dict(parked(345), stage="owner-decision")
+        return state
+
+    def test_a_task_that_started_first_is_waited_on_by_the_later_claimants_of_its_files_even_when_it_is_queued(self):
+        state = self.live()
+        counts = seat_chain.held_up(state)
+        self.assertEqual(counts[345], 6)
+        self.assertEqual(line(state)[0], 345)
+
+    def test_the_later_claimant_is_not_launched_into_a_wait_while_the_earlier_claimant_is_queued(self):
+        state = self.live()
+        with patch.object(foresee, "seats_taken", return_value=3):
+            rows = {row["issue"]: row for row in foresee.waiting(state, 5000, 3)}
+        self.assertEqual(rows[345]["place"], "queued")
+        self.assertNotEqual((rows[794]["place"], rows[826]["place"]), ("queued", "queued"))
+        self.assertNotIn(794, line(state))
+        self.assertNotIn(826, line(state))
+        del state["tasks"]["345"]
+        self.assertIn(794, line(state))
+
+
+class FakeStore:
+    def __init__(self, state):
+        self.state = state
+
+    def read(self):
+        return 1, self.state
+
+    def append(self, tip, state):
+        self.state = state
+
+
+class ReleaseTests(LeadlessTests):
+    def test_a_leadless_task_is_queued_in_the_pass_that_sees_it_and_stays_queued_when_the_files_are_released(self):
+        from types import SimpleNamespace
+        state = self.shape()
+        channel = SimpleNamespace(store=FakeStore(state))
+        self.assertEqual(seat_chain.queue_leadless(channel, lambda: 777), ["433"])
+        self.assertEqual(state["tasks"]["433"]["slotWait"], 777)
+        self.assertEqual(seat_chain.queue_leadless(channel, lambda: 888), [])
+        del state["tasks"]["366"]["launchAdmission"]
+        with patch.object(foresee, "seats_taken", return_value=2):
+            rows = {row["issue"]: row for row in foresee.waiting(state, 5000, 3)}
+        self.assertEqual(rows[433]["place"], "queued")
+        self.assertEqual(foresee.seats_taken(state), 2)
+
+
 if __name__ == "__main__":
     unittest.main()

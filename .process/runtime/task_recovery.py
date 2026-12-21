@@ -342,6 +342,9 @@ def reconcile_task_actions(channel,*,clock=None,locate=None,send=None):
     if not owned(channel,state):
         return
     now=int((clock or time.time)())
+    from .seat_chain import queue_leadless
+    if queue_leadless(channel,clock):
+        tip,state=channel.store.read()
     owner=state["owner"]
     epoch=state["epoch"]
     area=director_area(channel,state,locate)
