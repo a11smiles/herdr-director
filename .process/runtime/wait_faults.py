@@ -72,6 +72,8 @@ def classify(row,record,state,seated,cap):
         return None if own.get("question") else ("owner-no-alert",BOUNDS["owner-no-alert"])
     if place=="queued":
         return ("queued",BOUNDS["queued"]) if cap else None
+    if place=="unseated" and low.startswith("waits for a free seat"):
+        return None   # every seat is taken: a wait on the seats, which selection serves when one is free
     if "being applied by the process" in low:
         return "answer-unapplied",BOUNDS["answer-unapplied"]
     if "hosted check" in low or "hosted validation" in low or "train" in low:
