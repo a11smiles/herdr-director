@@ -75,6 +75,17 @@ class ReadingTests(unittest.TestCase):
         self.assertEqual(list(store.read()[1]["reviewThreads"]), ["440"])
         self.assertIn("PR #440 has 1 unresolved review comment (copilot-pull-request-reviewer 1)", out.getvalue())
 
+    def test_a_read_that_keeps_failing_says_so_once_and_the_reviewer_login_may_carry_bot(self):
+        store = store_of(tasks={"160": dict(stage="development", publication=dict(pr=586, head=HEAD))})
+        read, out, at, now = Mock(side_effect=review_threads.Refused("GitHub returned incomplete review threads")), io.StringIO(), {}, [1000]
+        for _ in range(4):
+            review_threads.observe(store, dict(slug="o/r"), store.read()[1], lambda: True, at, read=read, clock=lambda: now[0], out=out)
+            now[0] += review_threads.EVERY
+        self.assertEqual((read.call_count, out.getvalue().count("not read")), (4, 1))
+        from kit.runtime import comment_rounds
+        self.assertTrue(all(comment_rounds.automated(dict(author=name, body="x"))
+                            for name in ("copilot-pull-request-reviewer", "copilot-pull-request-reviewer[bot]")))
+
     def test_the_reader_pages_through_every_thread_and_marks_a_delivery_finding(self):
         def page(nodes, more, head=HEAD):
             return dict(data=dict(repository=dict(pullRequest=dict(headRefOid=head, state="OPEN", reviewThreads=dict(
@@ -302,25 +313,55 @@ class RegisteredTaskTests(unittest.TestCase):
         self.assertTrue(all(review_threads.answer_case(text) == "corrected" for text in resolve.call_args.args[4].values()))
 
 
+    def test_a_comment_the_resolve_passed_over_is_tried_again_and_not_marked_done(self):
+        state, digest = self.answered()
+        task = state["tasks"]["160"]
+        answers = {1: "corrected - redacted", 2: "not an issue - the value is public"}
+        resolve = Mock(return_value=["T1"])                      # T2 left the head the resolve expected
+        def close():
+            return review_threads.close_registered(dict(slug="o/r"), state, 160, task, self.storage, Mock(), "c" * 40,
+                                                   answers=Mock(return_value=answers), resolve=resolve,
+                                                   read=Mock(return_value=dict(status="ahead")))
+        for tries in (1, 2, 3):
+            change = close()
+            self.assertEqual((digest in change["threadsResolved"], change["threadsTried"]), (False, {digest: tries}))
+            task["threadsTried"] = change["threadsTried"]
+        change = close()                                         # the bound: the next read owes it as a new round
+        self.assertEqual((change["threadsResolved"], change["threadsTried"]), ([digest], None))
+
+
 class ReviewRequestTests(unittest.TestCase):
-    def test_the_review_is_requested_then_once_more_then_named_a_defect_while_ready_stays_held(self):
+    def test_the_review_is_requested_only_after_the_ruleset_had_its_time_then_asked_again_with_backoff_for_as_long_as_it_takes(self):
         said, request = [], Mock(return_value="copilot")
+        W, M = review_threads.REVIEW_WAIT, review_threads.REVIEW_MAX
         def ask(record, now, head=HEAD):
             return review_threads.ask_review(record, head, now, request, said.append, "Task #160: PR #586")
         first = ask(None, 1000)
-        self.assertEqual((first["count"], request.call_count), (1, 1))
-        self.assertEqual(ask(first, 1000 + review_threads.REVIEW_WAIT - 1), first)
-        second = ask(first, 1000 + review_threads.REVIEW_WAIT)
-        self.assertEqual((second["count"], request.call_count, said[-1]),
-                         (2, 2, f"Task #160: PR #586 head {HEAD[:12]} has no review by copilot; the process requested it again"))
-        self.assertEqual(ask(second, 1000 + 2 * review_threads.REVIEW_WAIT - 1), second)
-        last = ask(second, 1000 + 2 * review_threads.REVIEW_WAIT)
-        self.assertEqual((last["defect"], request.call_count), (True, 2))
-        self.assertEqual(said[-1], f"Process defect: Task #160: PR #586 head {HEAD[:12]} has no code review 40 minutes after two "
-                                   "requests. Ready stays held until the reviewer answers")
-        self.assertEqual((ask(last, 99999), len(said)), (last, 3))
-        # a new head starts over, and a head only its code reviewer holds back never goes to a decision
-        self.assertEqual(ask(last, 99999, head=NEXT)["count"], 1)
+        # the repository reviews every push by itself: nothing is requested at the first sight of a head
+        self.assertEqual((first["count"], request.call_count, said), (0, 0, []))
+        self.assertEqual(ask(first, 1000 + W - 1), first)
+        record = ask(first, 1000 + W)
+        self.assertEqual((record["count"], request.call_count, len(said)), (1, 1, 1))
+        at = 1000 + W
+        record = ask(record, at + W - 1)
+        self.assertEqual(request.call_count, 1)
+        at += W
+        record = ask(record, at)
+        self.assertEqual(request.call_count, 2)
+        # then every REVIEW_MAX, forever: never a defect, never waived, one line only
+        for _ in range(50):
+            self.assertEqual(ask(record, at + M - 1), record)
+            at += M
+            record = ask(record, at)
+        self.assertEqual((request.call_count, len(said), "defect" in record, "waived" in record), (52, 1, False, False))
+        # a failing request is asked again and said once per distinct failure
+        failing = Mock(side_effect=review_threads.Refused("no"))
+        record = None
+        for n in range(8):
+            record = review_threads.ask_review(record, HEAD, 1000 + M * n, failing, said.append, "x")
+        self.assertEqual((failing.call_count, sum(1 for line in said if line.startswith("x"))), (7, 1))
+        # a new head starts over
+        self.assertEqual((ask(record, 99999, head=NEXT)["count"], ask(record, 99999, head=NEXT)["head"]), (0, NEXT))
         state = registered("verify-task-completion")
         seen = {}
         result = dict(next="resolve-task-gates", head=HEAD, failed=["reviewed"])

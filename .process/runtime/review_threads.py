@@ -21,6 +21,7 @@ from .seat_yield import fault
 
 
 EVERY=120
+TRIES=3
 REVIEW_WAIT=1200
 FAILURES=(Refused,OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError)
 # A delivery review's finding, posted under the repository owner's login.
@@ -111,8 +112,13 @@ def observe(store,binding,snapshot,enabled,read_at,*,read=read_threads,clock=tim
         try:
             found=read(binding,pr)
         except FAILURES as error:
-            print(f"PR #{pr} review comments not read: {fault(error)}: {error}",file=out or sys.stderr,flush=True)
+            words=f"{fault(error)}: {error}"
+            if read_at.get(("said",pr))!=words:
+                # Said once for each distinct fault: the read is tried again every EVERY seconds without saying so.
+                read_at[("said",pr)]=words
+                print(f"PR #{pr} review comments not read: {words}",file=out or sys.stderr,flush=True)
             continue
+        read_at.pop(("said",pr),None)
         seen=(snapshot.get("reviewThreads") or {}).get(str(pr)) or {}
         threads=found["threads"] if found["state"]=="OPEN" else []
         if threads or found["state"]=="OPEN":
@@ -287,6 +293,7 @@ def close_registered(binding,state,issue,task,storage,fence,live_head,*,answers=
     from .security_threads import developer_answers,resolve_answered
     published=task.get("publication") or {}
     done=list(task.get("threadsResolved",[]))
+    tried=dict(task.get("threadsTried") or {})
     closed=[]
     for digest,packet,action in answering_actions(state,issue,task,storage):
         if not contains(binding,action["head"],live_head,read=read) or not on_train(binding,action["head"],packet["threads"],read=read):
@@ -296,30 +303,50 @@ def close_registered(binding,state,issue,task,storage,fence,live_head,*,answers=
             # A correction sent before answer lines were asked for answered every comment with its one commit.
             said={number:"corrected - the developer's correction "+action["head"][:12]
                   for number in range(1,len(packet["threads"])+1)}
-        closed+=(resolve or resolve_answered)(binding,published["pr"],live_head,packet["threads"],said,fence,
-                                             confirmed=confirmed_head(state,issue,action["head"]))
+        confirmed=confirmed_head(state,issue,action["head"])
+        now=(resolve or resolve_answered)(binding,published["pr"],live_head,packet["threads"],said,fence,confirmed=confirmed)
+        closed+=now
+        # A comment with an answer that the resolve passed over (the pull request moved under it, or its thread could
+        # not be read) is tried again on the next passes, TRIES times; then the next read owes it as a new round.
+        missed=[row["thread"] for number,row in enumerate(packet["threads"],1)
+                if row["thread"] not in now and answer_case(said.get(number)) in (("corrected","reasoned") if confirmed else ("corrected",))]
+        if missed and tried.get(digest,0)<TRIES:
+            tried[digest]=tried.get(digest,0)+1
+            continue
+        tried.pop(digest,None)
         done.append(digest)
-    if done==list(task.get("threadsResolved",[])):
+    if done==list(task.get("threadsResolved",[])) and tried==dict(task.get("threadsTried") or {}):
         return None
-    return dict(threadsResolved=done,closedThreads=closed)
+    result=dict(threadsResolved=done,closedThreads=closed)
+    if tried or task.get("threadsTried"):
+        result["threadsTried"]=tried or None
+    return result
+
+
+REVIEW_MAX=1800
 
 
 def ask_review(asked,head,now,request,say,what):
-    """Ask the code reviewer for its review of this head: once, once more after REVIEW_WAIT, and after another
-    REVIEW_WAIT say that the reviewer never answered. Ready stays held throughout. Returns the record to keep."""
-    asked=asked if (asked or {}).get("head")==head else dict(head=head,count=0,at=0)
-    if asked["count"]>=2:
-        if not asked.get("defect") and now-asked["at"]>=REVIEW_WAIT:
-            say(f"Process defect: {what} head {head[:12]} has no code review {int((now-asked['first'])//60)} minutes "
-                "after two requests. Ready stays held until the reviewer answers")
-            return dict(asked,defect=True)
+    """Ask the code reviewer for its review of this head. The repository reviews every push by itself, so the first
+    request is made only once REVIEW_WAIT has passed with no review. It is repeated for as long as the review does not
+    come, every REVIEW_WAIT after the first and then every REVIEW_MAX at most: a reviewer that does not answer is a
+    service that is down, and the head is never passed as reviewed without its review. No Governor case, developer or
+    owner is involved; the Task waits and continues when the review is there. One line is said for each state: the
+    first request, and a request that fails. Returns the record to keep."""
+    asked=asked if (asked or {}).get("head")==head else dict(head=head,count=0,at=int(now),first=int(now))
+    asked.setdefault("first",asked.get("at") or int(now))
+    if now-asked["at"]<(REVIEW_WAIT if asked["count"]<=1 else REVIEW_MAX):
         return asked
-    if asked["count"] and now-asked["at"]<REVIEW_WAIT:
-        return asked
+    minutes=int((now-asked["first"])//60)
     try:
         name=request()
-        say(f"{what} head {head[:12]} has no review by {name}; the process requested it"
-            +(" again" if asked["count"] else ""))
+        failed=None
+        if not asked["count"]:
+            say(f"{what} head {head[:12]} has no review by {name} after {minutes} minutes; the process requested it and "
+                f"waits for it, asking again every {REVIEW_MAX//60} minutes at most")
     except FAILURES as error:
-        say(f"{what} head {head[:12]} has no review by its code reviewer and the request failed: {error}")
-    return dict(asked,count=asked["count"]+1,at=int(now),first=asked.get("first") or int(now))
+        failed=f"{type(error).__name__}: {error}"[:300]
+        if failed!=asked.get("failed"):
+            say(f"{what} head {head[:12]} has no review by its code reviewer after {minutes} minutes and the request "
+                f"failed: {error}; the process waits and asks again")
+    return dict(asked,count=asked["count"]+1,at=int(now),failed=failed)

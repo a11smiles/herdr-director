@@ -340,5 +340,63 @@ class RoundLimitTests(GovernorCaseTests):
             self.assertTrue(cr.owed(self.state, 1, self.task, dict(head=HEAD, threads=[1]), "e", self.storage))
 
 
+class UnrulableRoundTests(RoundLimitTests):
+    def test_automated_threads_seen_before_on_the_same_head_are_still_opened_for_the_round_limit_to_end_them(self):
+        # Live shape: Task #793, two Copilot threads, the same digest and head in every round, the developer's handoff
+        # refused until the Task was stopped: past the limit the round must still reach the process's bound.
+        digest = self.authored((self.BOT, "Harden.", {}), (self.BOT, "Rename.", {}))
+        for n in (1, 2, 3):
+            self.turn(f"t{n}", gateEvidence=digest, head=HEAD)
+        self.turn("t4", gateEvidence=digest, head=HEAD)
+        self.turn("t5", gateEvidence=digest, head=HEAD)
+        self.task["commentCases"] = [dict(digest=digest, head=HEAD, unruled=True, round=n) for n in (1, 2, 3)]
+        packet = dict(head=HEAD, threads=[dict(author=self.BOT, body="x")] * 2)
+        self.assertIsNone(cr.owed(self.state, 1, self.task, dict(packet, threads=[dict(author="someone", body="x")]), digest, self.storage))
+        change = cr.owed(self.state, 1, self.task, packet, digest, self.storage)
+        self.assertEqual((change["stage"], change["gateDecision"]["round"]), ("adjudicate-delivery-gate", cr.LIMIT + 1))
+        self.task.update(change)
+        decide, closing, _ = self.decide(digest, round=cr.LIMIT + 1)
+        self.assertEqual((decide.called, len(closing.call_args_list), self.task["stage"]), (False, 2, "verify-task-completion"))
+
+    def test_a_governor_ruling_to_correct_after_the_limit_is_final_and_before_it_is_not(self):
+        digest = self.authored(("someone", "Harden.", {}))
+        for count, final in ((cr.LIMIT, False), (cr.LIMIT + 1, True)):
+            row = cr.record(self.task, dict(digest=digest, head=HEAD), dict(route="implement", choice=cr.CORRECT, closure="Do x."), count, 1)
+            self.assertEqual(bool(row.get("final")), final)
+        self.assertIn("The process settled these comments", cr.ruling(self.task, digest))
+
+    def test_thirty_pushes_that_each_draw_new_copilot_comments_end_with_every_thread_resolved_and_nobody_parked(self):
+        resolved, stages = [], set()
+        closing = Mock(return_value=True)
+        refuse = dict(route="owner", reason="governor invocation failed")
+        for push in range(30):
+            digest = self.authored((self.BOT, f"Comment of push {push}.", {}))
+            _, state = self.store.read()
+            count = cr.rounds(state, 1, self.task, self.storage)
+            if cr.owed(state, 1, self.task, dict(head=HEAD, threads=[dict(author=self.BOT, body="x")], checks=[]), digest, self.storage) is None:
+                self.turn(f"t{push}", gateEvidence=digest, head=HEAD)  # a developer turn answers it
+                continue
+            self.task.update(stage="adjudicate-delivery-gate", gateDecision=dict(
+                gate="threads", head=HEAD, digest=digest, receipt="pr1", exhausted=[], reason=cr.REASON, round=count + 1))
+            now = [1000]
+            with patch.object(adj, "decide_case", return_value=refuse), patch("kit.runtime.stop_rulings.close_comment", closing), \
+                    patch("builtins.print"):
+                for _ in range(adj.GATE_CASES + 1):
+                    _, state = self.store.read()
+                    if "gateDecision" not in self.task:
+                        break
+                    adj.adjudicate_gate(self.cfg, self.store, state, 1, Mock(), Mock(), clock=lambda: now[0], binding=lambda cfg: BINDING)
+                    now[0] += 1000
+            stages.add(self.task["stage"])
+            if self.task["stage"] == "development":  # the developer is sent it once; its turn settles
+                self.turn(f"d{push}", gateEvidence=digest, head=HEAD)
+                self.task.update(stage="verify-task-completion", correction=None)
+                self.task.pop("gateCorrection", None)
+            if closing.call_count > len(resolved):
+                resolved.append(push)
+        self.assertNotIn("owner-decision", stages)
+        self.assertTrue(all(p in resolved for p in range(cr.LIMIT + 1, 30)), resolved)
+
+
 if __name__ == "__main__":
     unittest.main()

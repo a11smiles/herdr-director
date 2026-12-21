@@ -547,10 +547,17 @@ class DeliveryWatch:
             if self.session_timers():
                 for slot,job in state.get("jobs",{}).items():
                     if job["job"]=="coaching":
+                        said=self.__dict__.setdefault("coachingSaid",{})
                         try:
                             self.advance_coaching(slot,job)
-                        except (ValueError,RuntimeError,OSError,subprocess.SubprocessError) as error:
-                            print("Coaching window pending",slot,fault(error),file=sys.stderr,flush=True)
+                            said.pop(slot,None)
+                        except Exception as error:
+                            # Whatever one coaching window raises, the windows after it and the steps after them run, and
+                            # a window that keeps failing the same way says so once.
+                            words=f"{fault(error)} {str(error)[:200]}"
+                            if said.get(slot)!=words:
+                                said[slot]=words
+                                print("Coaching window pending",slot,fault(error),file=sys.stderr,flush=True)
 
     def advance_coaching(self,slot,job):
         from .coaching import launch_coaching_qa,launch_window

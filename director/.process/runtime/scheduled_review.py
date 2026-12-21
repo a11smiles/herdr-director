@@ -109,7 +109,12 @@ class ScheduledReview:
                     continue
                 prepared = job.get("preparations",{}).get(str(row["issue"]))
                 if prepared and prepared["next"] not in PREPARED:
-                    raise Refused(f"delivery review step {prepared['next']} of Task #{row['issue']} has no handler")
+                    # A step this kit does not know (a receipt of another release) is prepared again from the start: it
+                    # must not stop the candidates after it from being served, hour after hour.
+                    print(f"Delivery review step {prepared['next']} of Task #{row['issue']} has no handler: its evidence is "
+                          "prepared again",file=sys.stderr,flush=True)
+                    self.record(state,slot,job,row["issue"],None,prepared)
+                    return True
                 if prepared and prepared["next"]!="await-ci":
                     if self.continue_prepared(state,slot,job,row,prepared,key):
                         return True
@@ -212,7 +217,9 @@ class ScheduledReview:
                      if isinstance(error,ReviewTargetChanged) else None)
             self.record(state,slot,job,issue,fresh,prepared)
             return True
-        except (OSError,ValueError,RuntimeError,subprocess.SubprocessError):
+        except Exception:
+            # Whatever it was (a missing key in a stored packet as much as a refusal), this candidate waits and the
+            # ones after it are served on the next pass.
             self.retry[key] = time.monotonic()+300
             raise
 
@@ -231,7 +238,9 @@ class ScheduledReview:
         except ReviewTargetChanged:
             self.record(state,slot,job,issue,dict(next="superseded",pr=row["pr"],head=row["head"]),prepared)
             return True
-        except (OSError,ValueError,RuntimeError,subprocess.SubprocessError):
+        except Exception:
+            # Whatever it was (a missing key in a stored packet as much as a refusal), this candidate waits and the
+            # ones after it are served on the next pass.
             self.retry[key] = time.monotonic()+300
             raise
         self.retry[key] = time.monotonic()+300

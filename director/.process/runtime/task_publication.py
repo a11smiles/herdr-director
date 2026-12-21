@@ -698,6 +698,8 @@ class TaskPublication:
                 if changes:
                     closed=changes.pop("closedThreads")
                     self.threads_at.pop(published["pr"],None)
+                    if not closed:
+                        return self._record(turn,changes)
                     print(f"Task #{key}: {len(closed)} review comment{'' if len(closed)==1 else 's'} on PR "
                           f"#{published['pr']} closed by the answering head {pushed[:12]}",file=sys.stderr,flush=True)
                     return self._record(turn,changes)

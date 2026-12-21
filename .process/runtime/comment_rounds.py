@@ -66,7 +66,7 @@ def _storage(cfg):
 def automated(row):
     """Whether a comment is the repository's automated reviewer's, which a round limit may close. A delivery review's
     finding, a person's comment, and one whose author is unknown are never closed that way."""
-    return row.get("author") in AUTOMATED and not FINDING.search(row.get("body") or "")
+    return isinstance(row,dict) and str(row.get("author") or "").removesuffix("[bot]") in AUTOMATED and not FINDING.search(row.get("body") or "")
 
 
 def ending(task,decision,threads,number,*,forced=False,cases=3):
@@ -162,6 +162,12 @@ def owed(state,issue,task,packet,digest,storage,*,load=read_plan):
         return None
     count=rounds(state,issue,task,storage,load=load)
     cases=task.get("commentCases",[])
+    if count+1>LIMIT and all(automated(row) for row in packet["threads"]):
+        # The round limit ends them (ending): a round of the same comments on the same head that was seen before is
+        # opened again for that, or the developer's refused handoffs would stop the Task before the limit closes them.
+        return dict(stage="adjudicate-delivery-gate",gateDecision=dict(
+            gate="threads",head=packet["head"],digest=digest,receipt=task.get("prReceipt"),exhausted=[],reason=REASON,
+            round=count+1))
     if (count<ROUNDS or (cases and cases[-1].get("unruled") and cases[-1].get("round")==count)
             or any(row.get("digest")==digest and row.get("head")==packet["head"] for row in cases)):
         return None
@@ -322,6 +328,10 @@ def record(task,decision,result,count,now,*,closed=None):
     if ruled:
         row.update(choice=result["choice"],statement=" ".join(str(result["closure"]).split()),
                    **{name:True for name in ("bound","final") if result.get(name)})
+        if result["choice"]==CORRECT and count>LIMIT:
+            # The Governor's ruling after the round limit is the last one: its named change is dispatched as final, so
+            # the developer commits it and an answers-only result is refused for it.
+            row["final"]=True
     else:
         row["unruled"]=True
     if closed is not None:
