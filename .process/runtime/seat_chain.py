@@ -44,31 +44,48 @@ def unlanded(state, number):
 
 
 def progress(task):
-    """How near a Task is to merging, for the order of seats and of files (0 first): its pull request is published (it was
-    returned by its review or by a base conflict, or waits on its checks), then an interrupted development, then a
-    development, then anything before it. Published work is finished before new work begins."""
+    """How near a Task is to merging, for the order of seats and of files (smaller first): published work first (its pull
+    request is open: complete, ready or on a train, then waiting on its checks or review, then returned to development),
+    then an interrupted development, then a development, then anything before it. Published work is finished before new
+    work begins."""
     if (task.get("publication") or {}).get("pr"):
-        return 0
-    return {"recover-development": 1, "development": 2}.get(task.get("stage"), 3)
+        from .director import NEARNESS
+        stage = task.get("stage")
+        # An interrupted development is nearer than a development that was not: its work was begun.
+        return (0, -1 if stage in DONE else len(NEARNESS) - 1.5 if stage == "recover-development" else next((place for place, names in enumerate(NEARNESS) if stage in names), len(NEARNESS)))
+    return ({"recover-development": 1, "development": 2}.get(task.get("stage"), 3), 0)
 
 
-def precedence(state, number, held=None):
-    """The one order of Tasks that overlap or wait on each other, for the seat (director.seat_order), the claim of files
-    (claim_order) and the dispatch line (admission.line_key): inside an iteration the Task that other Tasks wait on
-    (dependency_counts) goes first, then the one nearest to merge (progress)."""
+def precedence(state, number):
+    """(iteration, progress): the part of the order of two Tasks that overlap that needs no pair (admission.line_key)."""
     from .director import NO_ITERATION
     task = (state.get("tasks") or {}).get(str(number))
     entry = (state.get("migrationInventory") or {}).get(str(number)) or {}
-    held = dependency_counts(state) if held is None else held
     # An existing pull request that holds no registered Task is published work.
-    return (str((task or entry).get("iterationStart") or NO_ITERATION), -held.get(int(number), 0), progress(task) if task else 0)
+    return (str((task or entry).get("iterationStart") or NO_ITERATION), progress(task) if task else (0, 0))
 
 
-def claim_order(state):
-    """{Task: its place in the claim of overlapping files}: its precedence, and between equals the Task that started first
-    claims first. A total order, so two Tasks never both stand before each other."""
-    held = dependency_counts(state)
-    return {number: precedence(state, number, held) + place for number, place in started_at(state).items()}
+def blocks(state, first, second, graph=None):
+    """Whether Task `first` blocks Task `second`, directly or through others: a tracker blocker, a park on Tasks, a native
+    blocked-by. Having dependents is no rank of its own; only the pair counts."""
+    return reaches(edges(state, False) if graph is None else graph, int(second), int(first))
+
+
+def goes_first(state, first, second, graph=None, order=None):
+    """(whether `first` claims overlapping files before `second`, whether that was decided before who started first): the
+    earliest iteration; then the blocker of the other; then nearness to merge (progress); then who started first."""
+    graph = edges(state, False) if graph is None else graph
+    one, two = precedence(state, first), precedence(state, second)
+    if one[0] != two[0]:
+        return one[0] < two[0], True
+    if blocks(state, first, second, graph):
+        return True, True
+    if blocks(state, second, first, graph):
+        return False, True
+    if one[1] != two[1]:
+        return one[1] < two[1], True
+    order = started_at(state) if order is None else order
+    return order.get(int(first), (float("inf"), int(first))) < order.get(int(second), (float("inf"), int(second))), False
 
 
 def owner_held(task):
@@ -78,11 +95,25 @@ def owner_held(task):
         own.get("waitsOn") or own.get("productQuestion") or own.get("ownerChoice") or own.get("ask"))
 
 
-def claim_edges(state):
-    """{waiter: the earlier claimants of its files}: a development that has no turn out waits for every Task that has not
-    merged whose recorded claim (launchAdmission) overlaps its own and goes before it (claim_order), whether that Task is
-    seated, queued, resting, parked, or complete with its pull request open: a Task never develops on a main that lacks
-    the work of the Task whose files it shares. A Task parked for its owner's answer holds nothing."""
+def can_hold(state, number, graph=None):
+    """Whether this Task holds files against another: it has a head (a published pull request) and does not wait for its
+    owner, or it is in work now (a development, not parked, not waiting on an open Task). A Task that cannot itself start
+    (parked for its blockers, for its owner, still at its plan) holds nothing until it can."""
+    task = (state.get("tasks") or {}).get(str(number)) or {}
+    if owner_held(task):
+        return False
+    if (task.get("publication") or {}).get("pr"):
+        return True
+    graph = edges(state, False) if graph is None else graph
+    return task.get("stage") in ("development", "recover-development") and not task.get("ownerDecision") and not graph.get(int(number))
+
+
+def claim_edges(state, strict=False):
+    """{waiter: the Tasks that claim its files before it}: a development that has no turn out waits for every Task that has
+    not merged, that can hold files (can_hold), whose recorded claim (launchAdmission) overlaps its own and goes first
+    (goes_first), whether that Task is seated, queued, resting, parked for the Governor, or complete with its pull request
+    open: a Task never develops on a main that lacks the work of the Task whose files it shares. With `strict` only the
+    pairs decided before who started first. Rings the pairwise order can make are broken (resolved)."""
     from .admission import claimed_files
     claims = {}
     for key, task in (state.get("tasks") or {}).items():
@@ -93,18 +124,38 @@ def claim_edges(state):
                 names = set()
             if names:
                 claims[int(key)] = names
-    order = claim_order(state)
+    graph, order = edges(state, False), started_at(state)
+    holders = {number for number in claims if can_hold(state, number, graph)}
     out = {}
     for waiter, names in claims.items():
         task = state["tasks"][str(waiter)]
         if task.get("stage") not in ("development", "recover-development") or task.get("active") or task.get("ownerDecision"):
             continue
-        earlier = {other for other, theirs in claims.items() if other != waiter and names & theirs
-                   and not owner_held(state["tasks"][str(other)])
-                   and order.get(other, (float("inf"), other)) < order.get(waiter, (float("inf"), waiter))}
+        earlier = set()
+        for other in holders:
+            if other != waiter and names & claims[other]:
+                first, decided = goes_first(state, other, waiter, graph, order)
+                if first and (decided or not strict):
+                    earlier.add(other)
         if earlier:
             out[waiter] = earlier
-    return out
+    return resolved(out)[0]
+
+
+def stalled_claims(state, now, after=1800):
+    """[(waiter, claimant, minutes)]: a Task that waits for the files of a claimant that has not moved (no turn reserved, sent or
+    settled) for `after` seconds, is not carried by a draft train and does not stand in the slot queue (which owns its wait)."""
+    from .seat_yield import last_change
+    from .director import queue_rank, slot_queue
+    queued = set(slot_queue(state, now))
+    found = []
+    for waiter, claimants in sorted(claim_edges(state).items()):
+        for claimant in sorted(claimants):
+            changed = last_change(state, claimant)
+            if changed and now - changed >= after and claimant not in queued and queue_rank(state, claimant) != 0 and not (
+                    state["tasks"].get(str(claimant)) or {}).get("active"):
+                found.append((waiter, claimant, int((now - changed) // 60)))
+    return found
 
 
 def edges(state, claims=True):

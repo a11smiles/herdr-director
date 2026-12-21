@@ -21,8 +21,8 @@ def live():
     with its lead; #488 is interrupted at recover-development; #483 waits for its seat."""
     state = dict(project="o/r", epoch=1, tasks={}, migrationInventory={}, landedTasks={}, actions={}, issueTeams={}, slotLent={},
                  fileWaits={}, stages={})
-    state["tasks"]["433"] = task(files=FILES)
-    state["tasks"]["488"] = task("recover-development", files=FILES + ["infra/modules/data/sql.tf"])
+    state["tasks"]["433"] = task(files=FILES, publication=dict(pr=700, head="h433"))
+    state["tasks"]["488"] = task("recover-development", files=FILES + ["infra/modules/data/sql.tf"], publication=dict(pr=888, head="h488"))
     state["tasks"]["483"] = task(files=["infra/outputs.tf"], slotWait=100)
     state["tasks"]["480"] = dict(stage="owner-decision", iterationStart=SOON, ownerDecision=dict(waitsOnTasks=[488], stage="development", resume="development"),
                                  answerBlockers=[488])
@@ -75,8 +75,7 @@ class OrderTests(unittest.TestCase):
         state = live()
         del state["tasks"]["488"], state["tasks"]["483"]
         state["tasks"]["433"]["slotWait"] = 50
-        state["tasks"]["433"]["ownerDecision"] = None
-        state["tasks"]["433"]["answerBlockers"] = [488]
+        state["tasks"]["433"]["ownerDecision"] = dict(waitsOnTasks=[488], stage="development", resume="development")
         state["tasks"]["488"] = task("development", files=FILES, active="turn")
         self.assertEqual(queued_line(state, 1000), [])
 
@@ -277,7 +276,7 @@ class ChainTests(unittest.TestCase):
         state = chain()
         state["landedTasks"]["793"] = {}
         self.assertLess(seat_chain.precedence(state, 345), seat_chain.precedence(state, 794))
-        self.assertLess(seat_chain.claim_order(state)[345], seat_chain.claim_order(state)[794])
+        self.assertEqual(seat_chain.goes_first(state, 345, 794), (True, True))
         self.assertLess(admission.line_key(state, 345), admission.line_key(state, 794))
         rows = sorted(((director.wait_order(state["tasks"][str(n)], state["tasks"][str(n)]["slotWait"], n), n) for n in (345, 794)),
                       key=lambda row: director.seat_order(state, row))
@@ -345,3 +344,50 @@ class BrakeTests(unittest.TestCase):
         self.assertIsNone(spend_brake.cause(state, "345"))
         worked(state, 345, turns=45 + 20)
         self.assertIn("worker turns", spend_brake.cause(state, "345") or "")
+
+
+class NearestToMergeTests(unittest.TestCase):
+    def live(self):
+        """20:53Z: #345 (PR #836 published, owes a base-conflict resolution) and #794 (no head) develop the header files; #792, which has
+        not developed anything, is parked on #826 and #346 waits on it; #793 is complete with its pull request open."""
+        state = chain()
+        state["tasks"]["792"] = dict(stage="owner-decision", iterationStart=SOON, launchAdmission=dict(writeFiles=HEADER),
+                                     ownerDecision=dict(waitsOnTasks=[826], stage="development", resume="development"), answerBlockers=[826])
+        state["tasks"]["826"] = task("complete", files=["x"], publication=dict(pr=826, head="h826"))
+        state["tasks"]["346"] = dict(stage="owner-decision", iterationStart=SOON, ownerDecision=dict(waitsOnTasks=[792], stage="development", resume="development"),
+                                     launchAdmission=dict(writeFiles=HEADER))
+        state["actions"]["a792"] = dict(id="a792", issue=792, stage="development", status="settled", reservedAt=2)
+        state["tasks"]["345"].update(slotResumed=True)
+        state["landedTasks"]["793"] = {}
+        return state
+
+    def test_a_task_that_cannot_start_holds_no_files_and_having_dependents_is_no_rank(self):
+        state = self.live()
+        self.assertEqual(seat_chain.waiting(state)[794], {345})
+        self.assertNotIn(345, seat_chain.waiting(state))
+        self.assertFalse(seat_chain.can_hold(state, 792))
+        self.assertTrue(seat_chain.can_hold(state, 345))
+        row = next(row for row in foresee.waiting(state, 1000, 3) if row["issue"] == 345)
+        self.assertNotEqual(row["place"], "claimant-wait")
+
+    def test_a_blocker_goes_first_only_of_the_two_tasks_it_blocks_and_published_work_goes_before_the_rest(self):
+        state = self.live()
+        state["tasks"]["792"].update(stage="development", ownerDecision=None, slotWait=5)
+        state["tasks"]["826"]["stage"] = "development"
+        state["tasks"]["792"]["ownerDecision"] = dict(waitsOnTasks=[826], stage="development", resume="development")
+        self.assertEqual(seat_chain.goes_first(state, 826, 792), (True, True))
+        self.assertEqual(seat_chain.goes_first(state, 345, 794), (True, True))
+        state["tasks"]["361"] = task("complete", files=FILES, publication=dict(pr=1, head="h"))
+        self.assertEqual(seat_chain.goes_first(state, 361, 433), (True, True))
+
+    def test_a_claimant_that_has_not_moved_for_half_an_hour_is_said_with_its_own_wait_and_the_files_pass_when_it_cannot_start(self):
+        state = self.live()
+        state["actions"]["a345"]["settledAt"] = 100
+        state["tasks"]["345"].update(stage="owner-decision", slotWait=None, ownerDecision=dict(governor="stop", stage="development", resume="development"))
+        self.assertEqual(seat_chain.stalled_claims(state, 100 + 1900), [(794, 345, 31)])
+        self.assertEqual(seat_chain.stalled_claims(state, 100 + 600), [])
+        found = wait_faults.claim_faults(state, foresee.waiting(state, 2000, 3), 100 + 1900)
+        self.assertEqual(len(found), 1)
+        self.assertIn("Task #794 waits for the files of Task #345, which has not moved for 31 min", found[0]["text"])
+        state["tasks"]["345"]["ownerDecision"] = dict(waitsOn=[9], stage="development", resume="development")
+        self.assertNotIn(794, seat_chain.waiting(state))
