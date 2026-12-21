@@ -44,6 +44,15 @@ FRESH_AFTER=5
 RETRIGGERS=2
 
 
+
+def refusal_since(before,now_error,*,clock=None):
+    """When the same refusal began: the earlier record's start when it is the same kind of refusal at the same stage. The
+    text of a refusal varies with what it counted (journal commits, ids, timestamps), so it is no part of the key: a
+    refusal that changes its words each pass is still the one that has stood, and its bound is reached."""
+    before=before or {}
+    same=before.get("since") and (before.get("error"),before.get("stage"))==(now_error.get("error"),now_error.get("stage"))
+    return before["since"] if same else int((clock or time.time)())
+
 class RecordMoved(Refused):
     """The Task's record changed in the journal while its step ran. Nothing was lost: the next pass reads the record as it
     is now and takes the step from there, so this is no refusal to say and no failure to count."""
@@ -534,8 +543,7 @@ class TaskPublication:
                         changes = dict(publicationError=dict(stage=task["stage"],error=fault(error),detail=detail))
                         if starting:
                             # A start is tried again every pass. Its refusal is said, and one that stands is stopped.
-                            before = task.get("publicationError") or {}
-                            since = before.get("since") if before.get("detail")==detail and before.get("since") else int(time.time())
+                            since = refusal_since(task.get("publicationError"),changes["publicationError"])
                             changes["publicationError"]["since"] = since
                             said = self._say_held(key,task["stage"],error,witness,what="start refused")
                             if isinstance(error,CriteriaChanged) and self._replan_criteria(turn,error.criteria):
@@ -554,8 +562,7 @@ class TaskPublication:
                             else:
                                 # The step is tried again every pass. The same refusal standing past its bound has
                                 # no step left for the team: the Governor rules on it and the seat is free.
-                                before = task.get("publicationError") or {}
-                                since = before.get("since") if before.get("detail")==detail and before.get("since") else int(time.time())
+                                since = refusal_since(task.get("publicationError"),changes["publicationError"])
                                 changes["publicationError"]["since"] = since
                                 from .admission import LaunchHeld
                                 if (not isinstance(error,LaunchHeld) and int(time.time())-since>=PUBLICATION_BOUND
