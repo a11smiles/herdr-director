@@ -62,7 +62,7 @@ class Pass:
     def select(self):
         observe = lambda binding, row: (dict(id="n"), ["One result"])
         with tempfile.TemporaryDirectory() as root, patch("sys.stderr", io.StringIO()), \
-                patch.object(scope_intake, "consider_row", self.candidate), \
+                patch.object(scope_intake, "measure_row", lambda ctx, row: scope_intake.Measure(True, self.candidate(ctx, row))), \
                 patch.object(scope_intake, "reconcile_scope", lambda ctx, row, *_: self.candidate(ctx, row)):
             return register_selected(dict(machine="host", witness=root + "/head"), self.store, dict(slug="r", root=root),
                                      self.queue, self.claimed, 1, lambda: True, observe=observe, ready=lambda *_: True,

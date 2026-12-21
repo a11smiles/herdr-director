@@ -152,7 +152,7 @@ class OneLine(unittest.TestCase):
                 if found["issue"] in startable:
                     return dict(next="dispatch", issue=found["issue"])
                 ctx.unready.append(found["issue"])
-            with self.subTest(startable=startable), patch.object(scope_intake, "consider_row", consider), \
+            with self.subTest(startable=startable), patch.object(scope_intake, "measure_row", lambda ctx, found: scope_intake.Measure(True, consider(ctx, found))), \
                     patch.object(scope_intake, "intake_start", return_value=None), patch("sys.stderr"):
                 result = scope_intake.register_selected(dict(machine="m"), store, dict(slug="o/r"), queue, set(), 1, lambda: True,
                                                         blockers=lambda binding, issue: [9] if issue == 1 else [])

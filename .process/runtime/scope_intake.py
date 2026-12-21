@@ -227,6 +227,18 @@ def delivery_fields(cutoff,receipt,pull,task,issue):
 NO_ITERATION="9999-12-31"
 
 
+def note_board(project,queue):
+    """What this process knows of the board's iteration order (director.WORKING, director.BOARD), read by the seat
+    admission. Memory only: the journal is written by stamp_iterations, after the pick."""
+    starts=queue.get("starts")
+    if not starts or not project:
+        return
+    from . import director
+    placed={row["issue"]:row.get("iteration") for field in ("others","existing","issues") for row in queue.get(field,[])}
+    director.WORKING[project]=starts.get(queue.get("iteration"))
+    director.BOARD[project]={issue:starts.get(found) or NO_ITERATION for issue,found in placed.items()}
+
+
 def stamp_iterations(store,epoch,enabled,queue):
     """Give every record of the journal that names no iteration the start of the one its Task is in on the board, so
     the Tasks that wait for a seat stand in iteration order from the first board read after a release that knows
@@ -574,13 +586,26 @@ def unready_gaps(ctx,issue):
         return [dict(issue=issue,reason=str(error) or fault(error))]
 
 
+class Measure:
+    """What measuring one queued Task found: done with a result (or None, passed over) or ready to be registered."""
+    def __init__(self,done,result=None,task=None,criteria=None):
+        self.done,self.result,self.task,self.criteria=done,result,task,criteria
+
+
 def consider_row(ctx,row):
-    """Decide one queued Task: a result to return, or None to move on to the next row."""
+    """Measure one queued Task and, when it can start, register it: a result to return, or None to move on."""
+    found=measure_row(ctx,row)
+    return found.result if found.done else hand_out_row(ctx,row,found.task,found.criteria)
+
+
+def measure_row(ctx,row):
+    """Measure one queued Task up to its registration: its readiness and Requirement review, or the delivery it
+    already has. Changes nothing that selection decides with."""
     issue=row["issue"]
     if issue in ctx.seated:
         # Its lead is at work in this epoch: selecting it again starts nothing and hides the next startable Task.
         ctx.passes(issue,"its team is already at work")
-        return None
+        return Measure(True)
     try:
         try:
             task,criteria=ctx.observe(ctx.binding,row)
@@ -596,7 +621,7 @@ def consider_row(ctx,row):
         ctx.unreadable[issue]=str(error)
         ctx.unready.append(issue)
         ctx.passes(issue,str(error))
-        return None
+        return Measure(True)
     # Only a Task that already has a pull request carries earlier delivery to reconcile. Backlog that existed
     # before the project joined the process starts like any other Task.
     # A Task returned as Not Ready that has no pull request has nothing to resume: its team starts it like new work
@@ -611,16 +636,16 @@ def consider_row(ctx,row):
             # An existing PR that waits for its owner is passed over until its head or its row moves.
             waited="the process" if previous["ownerDecision"].get("governor") else "its owner"
             ctx.passes(issue,f"PR #{previous.get('pr')} waits for {waited} ({previous['ownerDecision'].get('reason')})")
-            return None
+            return Measure(True)
         if ctx.origin and row["status"]=="Not Ready" and needs_qa_dispatch(ctx.initial,issue,previous):
-            return reconcile_scope(ctx,row,task,criteria)
+            return Measure(True,reconcile_scope(ctx,row,task,criteria))
         if task["closedByPullRequestsReferences"]["totalCount"] and (
                 ctx.refresh_pr or previous.get("row")!=row or (issue==ctx.repair_issue and row["status"]=="Not Ready")):
-            return reconcile_scope(ctx,row,task,criteria)
+            return Measure(True,reconcile_scope(ctx,row,task,criteria))
         ctx.legacy.append(issue)
         ctx.passes(issue,"its earlier delivery was already measured and nothing about it changed" if previous
                    else "it has earlier delivery history to reconcile")
-        return None
+        return Measure(True)
     # Tasks that existed when the project first started are adopted on their written readiness alone; later Tasks
     # also need the Requirement review that the board policy asks for.
     adopted=issue<=adopted_until(ctx.cutoff,ctx.binding)
@@ -637,7 +662,7 @@ def consider_row(ctx,row):
                 ctx.unready.append(issue)
             # A Task that only waits on a blocked Requirement or Feature is not defective: it is passed over.
             ctx.passes(issue,ctx.unreadable.get(issue) or unready_words(ctx.binding.get("root"),issue))
-            return None
+            return Measure(True)
     if ctx.coverage and not adopted:
         try:
             review=ctx.coverage(issue)
@@ -645,12 +670,18 @@ def consider_row(ctx,row):
             # The journal was busy while this Task's Requirement review was sent: the Task is passed over in this
             # pass, and the queue and the next candidates are still offered the seat. The review is sent again.
             ctx.passes(issue,f"its Requirement review could not be sent: {' '.join(str(busy).split())[:120]}")
-            return None
+            return Measure(True)
         if not review["ready"]:
             ctx.pending.append(review)
             gaps="; ".join(str(gap.get("reason")) for gap in review.get("gaps",[])[:2])
             ctx.passes(issue,f"{review.get('next')}"+(f" ({gaps or review.get('waits')})" if gaps or review.get("waits") else ""))
-            return None
+            return Measure(True)
+    return Measure(False,None,task,criteria)
+
+
+def hand_out_row(ctx,row,task,criteria):
+    """Register a measured Task that can start: its team group, or None when a file it declares is claimed."""
+    issue=row["issue"]
     latest=ctx.observe(ctx.binding,row)
     if latest!=(task,criteria):
         # Readiness writes the default lane onto a Task that has none. That is the process's own edit: the Task is
@@ -797,9 +828,373 @@ def register_selected(cfg,store,binding,queue,claimed,epoch,enabled,**options):
                   file=sys.stderr,flush=True)
 
 
+FACT_TTL=30            # seconds a recorded fact is read by decide before the candidate is measured again
+SHARE_FACTS=False      # whether a pass is also given the facts earlier passes recorded in the journal; off: it reads only what
+                       # it measured itself, so every pass measures what it visits as selection always has
+HANDOUTS=20            # how many times one pass decides again after a pick that is no longer startable
+LOAN_FAULTS=set()
+
+
+def _dict(value):
+    return value if isinstance(value,dict) else {}
+
+
+def _rows(queue,field):
+    return [row for row in (queue.get(field) if isinstance(queue.get(field),list) else [])
+            if isinstance(row,dict) and type(row.get("issue")) is int]
+
+
+def digest(value):
+    try:
+        return hashlib.sha1(json.dumps(value,sort_keys=True,default=str).encode()).hexdigest()[:16]
+    except (TypeError,ValueError):
+        return "?"
+
+
+def fact_inputs(row,receipts,issue):
+    """What a recorded fact was measured from: the row as the board gave it and the receipt the journal keeps for it.
+    The fact is stale when either moved."""
+    entry=_dict(_dict(receipts).get(str(issue)))
+    return dict(row=digest(row),receipt=digest([entry.get("row"),entry.get("pr"),entry.get("head"),entry.get("ownerDecision")]))
+
+
+def waiting(result):
+    """A reconciled existing PR that still waits for its owner is never handed a team: the scan goes on."""
+    from .owner_park import parked
+    return bool(result) and result.get("next")=="resume-existing-pr" and parked(result)
+
+
+class Decision(tuple):
+    """(pick or None, [(issue, reason)] passed over, [measurements] wanted, {issue: reason or None} loans). The lists
+    selection reports from are attributes: unready, pending, legacy, unreadable, offered."""
+    pick=property(lambda self:self[0])
+    passed=property(lambda self:self[1])
+    wanted=property(lambda self:self[2])
+    loans=property(lambda self:self[3])
+
+    def __new__(cls,pick,passed,wanted,loans,**extra):
+        found=super().__new__(cls,(pick,passed,wanted,loans))
+        found.unready,found.pending,found.legacy,found.unreadable,found.offered=[],[],[],{},False
+        found.__dict__.update(extra)
+        return found
+
+
+def decide(state,queue,claimed,capacity,now,*,own=False,blockers=False,refresh_pr=None,seated=(),tried=None,measured_now=()):
+    """Which Task selection hands out next, decided from the recorded facts alone. It reads the journal state, the
+    queue and the clock it is given and nothing else: it reads no file and no tracker, starts nothing and writes
+    nothing (the `capacity` of the caller is never called). A candidate with no fact, or a stale one, is not startable
+    ("not measured yet") and is returned in `wanted` for the act phase to measure. A record that cannot be read is a
+    reason for the candidate, never an error."""
+    try:
+        return _decide(state,queue,claimed,capacity,now,own,blockers,refresh_pr,seated,tried,measured_now)
+    except Exception as error:
+        return Decision(None,[(None,f"the record could not be read ({fault(error)})")],[],{})
+
+
+def _decide(state,queue,claimed,capacity,now,own,blockers,refresh_pr,seated,tried,measured_now):
+    from .owner_park import parked
+    from .question_hold import task_blockers
+    from .director import slot_queue,teamed_issues,WORKING
+    state,queue=_dict(state),_dict(queue)
+    claimed,seated,tried=set(claimed or ()),set(seated or ()),_dict(tried)
+    facts,receipts,tasks,lent=(_dict(state.get(key)) for key in ("candidateFacts","migrationInventory","tasks","slotLent"))
+    others,issues,existing=_rows(queue,"others"),_rows(queue,"issues"),_rows(queue,"existing")
+    listed={row["issue"]:row for row in [*others,*issues]}
+    starts=_dict(queue.get("starts"))
+    working=starts.get(queue.get("iteration"))
+    passed,wanted,loans,seen,put_rows=[],[],{},set(),[]
+    out=Decision(None,passed,wanted,loans)
+    hold=[own]
+    def later(start):
+        return working is not None and (start or NO_ITERATION)>working
+    def behind(row):
+        return later(starts.get(row.get("iteration")))
+    def fresh(issue,row,kind):
+        fact=facts.get(str(issue))
+        if not isinstance(fact,dict) or fact.get("kind")!=kind or fact.get("inputs")!=fact_inputs(row,receipts,issue):
+            return None
+        at=fact.get("measuredAt")
+        if not isinstance(at,(int,float)) or isinstance(at,bool) or abs(now-at)>FACT_TTL:
+            return None
+        return fact
+    def judge(row,kind):
+        """(pick or None, the fact it was judged by or None)."""
+        issue=row["issue"]
+        if issue in seated:
+            # Its lead is at work in this epoch: selecting it again starts nothing and hides the next startable Task.
+            passed.append((issue,"its team is already at work"))
+            return None,None
+        if issue in tried:
+            passed.append((issue,str(tried[issue])))
+            return None,None
+        fact=fresh(issue,row,kind)
+        if fact is None:
+            wanted.append(dict(issue=issue,kind=kind,row=row))
+            passed.append((issue,"not measured yet"))
+            return None,None
+        if fact.get("startable") is True:
+            return dict(kind=kind,issue=issue,row=row),fact
+        reason=fact.get("reason")
+        if reason:
+            passed.append((issue,str(reason)))
+        if fact.get("unready") is True:
+            out.unready.append(issue)
+        if fact.get("legacy") is True:
+            out.legacy.append(issue)
+        if fact.get("unreadable"):
+            out.unreadable[issue]=str(fact["unreadable"])
+        if isinstance(fact.get("review"),dict):
+            out.pending.append(fact["review"])
+        return None,fact
+    def work_blockers(row,fact):
+        # A Task that fails readiness while another Task blocks it puts that blocker first, wherever the blocker sits.
+        if not blockers or not fact or fact.get("held") is not True or not isinstance(fact.get("blockedBy"),list):
+            return None
+        for number in fact["blockedBy"]:
+            if type(number) is not int or number in seen or number in claimed or number not in listed:
+                continue
+            if hold[0] and behind(listed[number]):
+                put_rows.append(listed[number])
+                continue
+            seen.add(number)
+            found=visit(listed[number])
+            if found:
+                return found
+        return None
+    def visit(row,kind="row"):
+        found,fact=judge(row,kind)
+        return found or (work_blockers(row,fact) if kind=="row" else None)
+    def blocker(number):
+        # A Task that a held Task waits on starts before the other work of its iteration, a queued existing PR included.
+        seen.add(number)
+        start=len(passed)
+        found,fact=judge(listed[number],"row")
+        found=found or work_blockers(listed[number],fact)
+        if found:
+            loans[number]=None
+            return found
+        if fact is not None:
+            # It cannot be seated in this pass: its slot is lent to the next Task in the queue instead of sitting empty.
+            review=fact.get("review") if isinstance(fact.get("review"),dict) else {}
+            loans[number]=next((why for issue,why in passed[start:] if issue==number),None) or review.get("next") or "not ready"
+        return None
+    def of_later(number):
+        record=_dict(tasks.get(str(number)))
+        day=working if working is not None else (WORKING.get(state.get("project")) or _dict(state.get("boardOrder")).get("working"))
+        return bool(record) and day is not None and str(record.get("iterationStart") or NO_ITERATION)>day
+    def queued(after):
+        # An existing pull request that waits for a free team slot is next in its turn: no measurement is owed to it.
+        for number in slot_queue(state,now) if own else ():
+            entry=_dict(receipts.get(str(number)))
+            if (number not in claimed and str(number) not in tasks and later(entry.get("iterationStart"))==after
+                    and entry.get("next")=="resume-existing-pr" and not parked(entry)):
+                result={key:value for key,value in entry.items() if key!="row"}
+                result["issue"]=number
+                return dict(kind="queued",issue=number,result=result)
+    def rows(after):
+        for row in issues:
+            if row["issue"] in claimed or row["issue"] in seen or later(starts.get(row.get("iteration")))!=after:
+                continue
+            seen.add(row["issue"])
+            found=visit(row)
+            if found:
+                return found
+    def finish(pick):
+        done=Decision(pick,passed,wanted,loans)
+        done.__dict__.update(unready=out.unready,pending=out.pending,legacy=out.legacy,unreadable=out.unreadable,offered=out.offered)
+        return done
+    if own:
+        for number in spent_loans(state,task_blockers(state)):
+            # Nothing waits on it any more, or it is delivered: the record of its lent slot goes with its reason.
+            loans[number]=None
+    put_off,registered=[],[]
+    teamed=teamed_issues(state) if own else set()
+    for number in task_blockers(state):
+        if number in listed and number not in claimed and number not in seen:
+            if own and behind(listed[number]):
+                put_off.append(number)
+                continue
+            found=blocker(number)
+            if found:
+                return finish(found)
+        elif number not in listed and number not in claimed and own:
+            # A blocker the project's own queue does not list cannot be selected at all: it keeps no slot empty.
+            loans[number]="it is not in the selection queue"
+        elif str(number) in tasks and own:
+            held=_dict(_dict(state.get("taskRecovery")).get(str(number))).get("admissionHold")
+            if held and number not in teamed:
+                loans[number]="its launch is held: "+str(held)[:160]
+            elif of_later(number) and number not in teamed:
+                registered.append(number)
+            elif not held and str(number) in lent:
+                loans[number]=None
+    if put_off or registered:
+        name=_dict(queue.get("titles")).get(queue.get("iteration")) or "the earliest open iteration"
+        for number in [*put_off,*registered]:
+            if str(number) not in lent:
+                loans[number]=f"#{number} belongs to a later iteration and {name} is offered the seat first"
+    found=queued(False)
+    if found:
+        return finish(found)
+    for row in existing:
+        issue=row["issue"]
+        if issue not in claimed and (_dict(receipts.get(str(issue))).get("row")!=row or issue in measured_now):
+            found,_=judge(row,"existing")
+            if found:
+                return finish(found)
+    found=rows(False)
+    if found:
+        return finish(found)
+    # Nothing of the earliest open iteration can start now: the later blockers come first among the later work.
+    hold[0]=False
+    out.offered=True
+    for number in put_off:
+        if number not in seen:
+            found=blocker(number)
+            if found:
+                return finish(found)
+    for row in list(put_rows):
+        if row["issue"] not in seen and row["issue"] not in claimed:
+            seen.add(row["issue"])
+            found=visit(row)
+            if found:
+                return finish(found)
+    found=queued(True) or rows(True)
+    return finish(found)
+
+
+def _json_safe(value):
+    return json.loads(json.dumps(value,default=str))
+
+
+def measure_candidate(ctx,want):
+    """Measure one wanted candidate and record what was found as its fact: the act phase's only way to learn."""
+    issue,row,kind=want["issue"],want["row"],want["kind"]
+    marks=(len(ctx.passed),len(ctx.pending),len(ctx.unready),len(ctx.legacy))
+    if kind=="existing":
+        found=Measure(True,reconcile_scope(ctx,row,*ctx.observe(ctx.binding,row)))
+    else:
+        found=measure_row(ctx,row)
+    review=ctx.pending[marks[1]] if len(ctx.pending)>marks[1] else None
+    unready=len(ctx.unready)>marks[2]
+    legacy=len(ctx.legacy)>marks[3]
+    reason=next((why for number,why in reversed(ctx.passed[marks[0]:]) if number==issue),"")
+    startable=(not found.done) or (found.result is not None and not waiting(found.result))
+    if found.done and found.result is not None and not startable:
+        reason=reason or "its existing PR waits for its owner"
+    held=unready or bool(review and review.get("next")=="correct-task-readiness")
+    blocked=[]
+    if kind=="row" and held and ctx.blockers:
+        blocked=[number for number in ctx.blockers(ctx.binding,issue) if type(number) is int]
+    if startable:
+        following=(found.result or {}).get("next") or "ready"
+    else:
+        following=(review or {}).get("next") or ("correct-task-readiness" if unready else "legacy" if legacy else "passed-over")
+    fact=dict(kind=kind,startable=startable,next=following,reason="" if startable else reason,blockedBy=blocked,
+              measuredAt=int(ctx.clock()),held=held,unready=unready,legacy=legacy,unreadable=ctx.unreadable.get(issue),
+              review=_json_safe(review) if review else None)
+    ctx.results[issue]=found
+    ctx.measured_now.add(issue)
+    record_fact(ctx,issue,row,fact)
+    return found
+
+
+def record_fact(ctx,issue,row,fact):
+    """Keep a measurement: for the rest of this pass, and in the journal when it differs from the recorded one apart
+    from when it was taken. Nothing here can end the pass: a fact that could not be written is measured again."""
+    try:
+        for _ in range(8):
+            tip,state=ctx.store.read()
+            fact["inputs"]=fact_inputs(row,state.get("migrationInventory"),issue)
+            ctx.facts[str(issue)]=fact
+            kept=_dict(state.get("candidateFacts"))
+            old=kept.get(str(issue))
+            same=lambda one,two:isinstance(one,dict) and {k:v for k,v in one.items() if k!="measuredAt"}=={k:v for k,v in two.items() if k!="measuredAt"}
+            if same(old,fact):
+                return
+            if state.get("epoch")!=ctx.epoch or not ctx.enabled():
+                return
+            gone=[key for key in kept if key in state.get("tasks",{}) or key in state.get("landedTasks",{})]
+            state["candidateFacts"]={**{key:value for key,value in kept.items() if key not in gone},str(issue):fact}
+            try:
+                ctx.store.append(tip,state)
+                return
+            except Conflict:
+                continue
+    except Exception as error:
+        say_once(ctx,issue,f"a measurement could not be recorded ({fault(error)})")
+
+
+def say_once(ctx,issue,text):
+    key=(ctx.binding.get("slug"),issue,text)
+    if key not in LOAN_FAULTS:
+        LOAN_FAULTS.add(key)
+        print(f"Selection: #{issue}: {text}",file=sys.stderr,flush=True)
+
+
+def record_loans(ctx,loans):
+    """Lend (or give back) the slots the decision named. A loan that cannot be recorded is said once and recorded on
+    the next pass: it never stops the pick from being handed out."""
+    for number,reason in loans.items():
+        try:
+            lend_slot(ctx,number,reason)
+        except Exception as error:
+            say_once(ctx,number,f"its slot loan could not be recorded ({fault(error)}: {' '.join(str(error).split())[:120]})")
+
+
+class _Retry:
+    pass
+
+
+RETRY=_Retry()
+
+
+def hand_out(ctx,pick):
+    """Give out the decided pick. One measured in an earlier pass is measured again first: its fact may be stale. RETRY
+    when it can no longer start: its new fact is recorded and the decision is made again."""
+    issue,kind,row=pick["issue"],pick["kind"],pick.get("row")
+    if kind=="queued":
+        return pick["result"]
+    found=ctx.results.pop(issue,None)
+    if found is None:
+        before=len(ctx.passed)
+        found=measured(ctx,issue,lambda:measure_candidate(ctx,pick))
+        if found is None:
+            ctx.tried[issue]=next((why for number,why in ctx.passed[before:] if number==issue),"could not be measured in this pass")
+            return RETRY
+        if not ctx.facts[str(issue)]["startable"]:
+            return RETRY
+        ctx.results.pop(issue,None)
+    before=len(ctx.passed)
+    result=measured(ctx,issue,lambda:found.result if found.done else hand_out_row(ctx,row,found.task,found.criteria))
+    if result is None:
+        why=next((why for number,why in ctx.passed[before:] if number==issue),"could not be measured in this pass")
+        ctx.tried[issue]=why
+        record_fact(ctx,issue,row,dict(ctx.facts[str(issue)],startable=False,reason=why,measuredAt=int(ctx.clock())))
+        return RETRY
+    return result
+
+
+def register_selected(cfg,store,binding,queue,claimed,epoch,enabled,**options):
+    """Select the project's next Task. A kept slot that this pass lent is said once the pass ended, with the Task
+    that was selected for it."""
+    lent,result=[],None
+    try:
+        result=select_next(cfg,store,binding,queue,claimed,epoch,enabled,lent=lent,**options)
+        return result
+    finally:
+        taken=(result or {}).get("issue") if (result or {}).get("next") not in {None,"refresh-selection"} else None
+        for number,reason in lent:
+            print(f"Slot kept for #{number} lent to "+(f"#{taken}" if taken is not None else "the next Task selected")
+                  +(f": {reason}" if reason.startswith("#") else f": #{number} is not startable ({reason})"),
+                  file=sys.stderr,flush=True)
+
+
 def select_next(cfg,store,binding,queue,claimed,epoch,enabled,*,observe=observe_scope,ready=ready_in_checkout,
                       inspect=inspect_existing_task,import_merge=import_landed_task,clock=time.time,origin=None,coverage=None,
                       repair_issue=None,capacity=None,refresh_pr=None,blockers=None,repair=None,lent=None):
+    """The project's next Task. The decision (decide) is made from recorded facts alone; this is the act phase around
+    it: it hands the pick out, then measures what the decision wanted, then keeps the books."""
     from .ancestor_blockers import begin_pass
     begin_pass(binding,{row["issue"]:row.get("parent") for field in ("others","existing","issues") for row in queue.get(field,[])
                         if row.get("parent") is not None})
@@ -809,137 +1204,57 @@ def select_next(cfg,store,binding,queue,claimed,epoch,enabled,*,observe=observe_
     ctx=_Intake(cfg=cfg,store=store,binding=binding,queue=queue,claimed=claimed,epoch=epoch,enabled=enabled,observe=observe,
                 ready=ready,inspect=inspect,import_merge=import_merge,clock=clock,origin=origin,coverage=coverage,
                 repair_issue=repair_issue,capacity=capacity,refresh_pr=refresh_pr,blockers=blockers,repair=repair,cutoff=cutoff,legacy=[],pending=[],unready=[],lent=lent,
-                initial=initial,receipts=initial.get("migrationInventory",{}))
+                initial=initial,receipts=initial.get("migrationInventory",{}),facts={},results={},tried={},measured_now=set())
     imported=import_finished_merge(ctx)
     if imported:
         return imported
-    if blockers is not None and not queue.get("filtered") and refresh_pr is None and repair_issue is None:
+    own=blockers is not None and not queue.get("filtered") and refresh_pr is None and repair_issue is None
+    if own:
         # The project's own next choice is never a Task whose team is already seated.
         from .director import teamed_issues
         ctx.seated=frozenset(teamed_issues(initial))
-    from .owner_park import parked
-    def waiting(result):
-        # A reconciled existing PR that still waits for its owner is never handed a team: the scan goes on.
-        return bool(result) and result.get("next")=="resume-existing-pr" and parked(result)
-    seen=set()
-    from .question_hold import task_blockers
-    if blockers is not None and not queue.get("filtered") and refresh_pr is None and repair_issue is None:
-        for number in spent_loans(initial,task_blockers(initial)):
-            # Nothing waits on it any more, or it is delivered: the record of its lent slot goes with its reason.
-            lend_slot(ctx,number,None)
-    listed={found["issue"]:found for found in [*queue.get("others",[]),*queue["issues"]]}
-    own=blockers is not None and not queue.get("filtered") and refresh_pr is None and repair_issue is None
-    working=(queue.get("starts") or {}).get(queue.get("iteration"))
-    def later(start):
-        # Whether work that starts on this day belongs to an iteration after the earliest one that is still open.
-        return working is not None and (start or NO_ITERATION)>working
-    def behind(row):
-        return later((queue.get("starts") or {}).get(row.get("iteration")))
-    def blocker(number):
-        # A Task that a held Task waits on starts before the other work of its iteration, a queued existing PR
-        # included.
-        seen.add(number)
-        asked,passed=len(ctx.pending),len(ctx.passed)
-        result=measured(ctx,number,lambda:consider_row(ctx,listed[number]) or work_blockers(ctx,listed[number],seen))
-        if result and not waiting(result):
-            lend_slot(ctx,number,None)
-            return result
-        # It cannot be seated in this pass: its slot is lent to the next Task in the queue instead of sitting
-        # empty, and it is considered first again on every later pass.
-        review=ctx.pending[asked] if len(ctx.pending)>asked else {}
-        reason=next((why for issue,why in ctx.passed[passed:] if issue==number),None) or review.get("next") or "not ready"
-        lend_slot(ctx,number,reason)
-        return None
-    # A blocker of a later iteration never outranks work of the earliest open one that can start now: it is put off
-    # until that work was offered the seat, and its kept slot is lent meanwhile.
-    put_off,registered=[],[]
-    ctx.hold_later,ctx.put_off=(behind if own else None),[]
-    for number in task_blockers(initial):
-        if number in listed and number not in claimed and number not in seen:
-            if own and behind(listed[number]):
-                put_off.append(number)
-                continue
-            result=blocker(number)
-            if result:
-                return selection_log(ctx,result)
-        elif (number not in listed and number not in claimed and blockers is not None and not queue.get("filtered")
-              and refresh_pr is None and repair_issue is None):
-            # A blocker the project's own queue does not list cannot be selected at all: it keeps no slot empty.
-            lend_slot(ctx,number,"it is not in the selection queue")
-        elif (str(number) in initial.get("tasks",{}) and blockers is not None and not queue.get("filtered")
-              and refresh_pr is None and repair_issue is None):
-            # A registered blocker whose launch is held cannot be seated either: its slot is lent the same way, and
-            # is its own again once nothing holds the launch.
-            from .director import teamed_issues
-            from .director import of_later
-            held=(initial.get("taskRecovery",{}).get(str(number)) or {}).get("admissionHold")
-            if held and number not in teamed_issues(initial):
-                lend_slot(ctx,number,"its launch is held: "+held[:160])
-            elif of_later(initial,number) and number not in teamed_issues(initial):
-                # It takes a seat by itself, after the earliest open iteration was offered it.
-                registered.append(number)
-            elif not held and str(number) in initial.get("slotLent",{}):
-                lend_slot(ctx,number,None)
-    if put_off or registered:
-        # The seat is free for the earlier work while it is offered: a later blocker's kept slot is lent from the
-        # start of the pass, and is its own again the moment the blocker itself is seated below.
-        name=(queue.get("titles") or {}).get(queue.get("iteration")) or "the earliest open iteration"
-        for number in [*put_off,*registered]:
-            if str(number) not in initial.get("slotLent",{}):
-                lend_slot(ctx,number,f"#{number} belongs to a later iteration and {name} is offered the seat first")
-    def queued(after):
-        # An existing pull request that waits for a free team slot is next in its turn. Its measurement has not
-        # changed, so nothing below would hand it out: it is taken from the slot queue itself.
-        from .director import slot_queue
-        for number in slot_queue(initial) if own else ():
-            entry=ctx.receipts.get(str(number),{})
-            if (number not in claimed and str(number) not in initial.get("tasks",{}) and later(entry.get("iterationStart"))==after
-                    and entry.get("next")=="resume-existing-pr" and not parked(entry)):
-                return dict(issue=number,**{k:v for k,v in entry.items() if k!="row"})
-    def rows(after):
-        for row in queue["issues"]:
-            if row["issue"] in claimed or row["issue"] in seen or later((queue.get("starts") or {}).get(row.get("iteration")))!=after:
-                continue
-            seen.add(row["issue"])
-            result=measured(ctx,row["issue"],lambda:consider_row(ctx,row) or work_blockers(ctx,row,seen))
-            if result and not waiting(result):
-                return result
-    if own and stamp_iterations(store,epoch,enabled,queue):
-        _,initial=store.read()
-        ctx.initial,ctx.receipts=initial,initial.get("migrationInventory",{})
-    # The earliest open iteration has the free seat first, whether its Task is queued or was never started. A pull
-    # request of a later iteration that is under work is taken only when nothing of the earlier one can start now,
-    # and then before the unstarted Tasks of its own iteration.
-    result=queued(False)
-    if result:
-        return selection_log(ctx,result)
-    for row in queue.get("existing",[]):
-        issue=row["issue"]
-        if issue not in claimed and ctx.receipts.get(str(issue),{}).get("row")!=row:
-            result=measured(ctx,issue,lambda:reconcile_scope(ctx,row,*observe(binding,row)))
-            if result is not None and not waiting(result):
-                return selection_log(ctx,result)
-    result=rows(False)
-    if result:
-        return selection_log(ctx,result)
-    # Nothing of the earliest open iteration can start now: the later blockers come first among the later work, and
-    # one that asks for a seat by itself is no longer put off.
-    ctx.hold_later=None
     from . import director
-    director.OFFERED[binding.get("slug")]=time.time()
-    for number in put_off:
-        if number not in seen:
-            result=blocker(number)
-            if result:
-                return selection_log(ctx,result)
-    for row in ctx.put_off:
-        if row["issue"] not in seen and row["issue"] not in claimed:
-            seen.add(row["issue"])
-            result=measured(ctx,row["issue"],lambda:consider_row(ctx,row) or work_blockers(ctx,row,seen))
-            if result and not waiting(result):
-                return selection_log(ctx,result)
-    result=queued(True) or rows(True)
-    if result:
+    if own:
+        note_board(initial.get("project"),queue)
+    result,decision,handouts=None,None,0
+    while True:
+        _,state=store.read()
+        ctx.initial,ctx.receipts=state,state.get("migrationInventory",{})
+        snapshot=dict(state,candidateFacts={**(_dict(state.get("candidateFacts")) if SHARE_FACTS else {}),**ctx.facts})
+        decision=decide(snapshot,queue,claimed,capacity,clock(),own=own,blockers=blockers is not None,refresh_pr=refresh_pr,
+                        seated=ctx.seated,tried=ctx.tried,measured_now=ctx.measured_now)
+        ctx.passed,ctx.unready,ctx.pending,ctx.legacy,ctx.unreadable=list(decision.passed),decision.unready,decision.pending,decision.legacy,decision.unreadable
+        if decision.wanted:
+            # What stands before the pick in the documented order and has no fresh fact is measured first, so the order
+            # holds: the first candidate that can start (or that is held on a blocker) ends the round and the decision is
+            # made again. A candidate that cannot be measured is passed over and never changes the pick.
+            for want in decision.wanted:
+                found=measured(ctx,want["issue"],lambda:measure_candidate(ctx,want))
+                if found is None:
+                    ctx.tried[want["issue"]]=next((why for number,why in reversed(ctx.passed) if number==want["issue"]),"could not be measured in this pass")
+                elif ctx.facts[str(want["issue"])]["startable"] or ctx.facts[str(want["issue"])]["held"]:
+                    break
+            continue
+        if not decision.pick:
+            break
+        record_loans(ctx,decision.loans)
+        result=hand_out(ctx,decision.pick)
+        if result is not RETRY:
+            break
+        result=None
+        handouts+=1
+        if handouts>=HANDOUTS:
+            break
+    if result is None:
+        record_loans(ctx,decision.loans)
+    try:
+        if own:
+            stamp_iterations(store,epoch,enabled,queue)
+    except Exception as error:
+        say_once(ctx,0,f"iterations could not be stamped ({fault(error)})")
+    if decision.offered:
+        director.OFFERED[binding.get("slug")]=time.time()
+    if result is not None:
         return selection_log(ctx,result)
     result=settle_scan(ctx)
     return selection_log(ctx,dict(next="no-eligible-task",iteration=queue["iteration"]) if waiting(result) else result)
