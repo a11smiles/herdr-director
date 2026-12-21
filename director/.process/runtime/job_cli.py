@@ -243,6 +243,13 @@ def collect_job(cfg,store,state,binding,job,slot,now,*,read_queue,read_reviews,r
             if read_reviews is not None:
                 return read_reviews(binding)
             return review_inventory(binding,Path(cfg["witness"]).with_suffix(".review-evidence"))
+        if job == "train-build":
+            from .train_slots import build_deferral
+            why = build_deferral(binding,state,slot)
+            if why:
+                print(f"Train build {slot.rsplit('/',1)[-1]} deferred: {why}; its Ready pull requests are for the next train",
+                      file=sys.stderr,flush=True)
+                return dict(items=[],scanned=0,deferred=why)
         return train_queue(state,binding,read_queue,read_riders if job == "train-build" else None,cfg)
     record = collect_delivery_queue(store,cfg["machine"],state["epoch"],job,slot,load)
     if (job == "train-build" and isinstance(record,dict) and record.get("state") == "complete"
