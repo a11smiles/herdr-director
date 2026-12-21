@@ -696,6 +696,11 @@ def verify(run, record):
     for index, item in enumerate(record["included"]):
         if not ancestors[item["pr"]]:
             reasons[item["pr"]] = "branch"
+        elif not repository["p%d" % index]["merged"] and repository["p%d" % index]["headRefOid"] != item["head"]:
+            # Its head is on the default branch (ancestor above) but its pull request moved on after the train was built:
+            # the Task owns the new head and rides a later train. Nothing is written for it, and this is not a failure
+            # of the merge that no rerun could clear.
+            reasons[item["pr"]] = "moved"
         elif not repository["p%d" % index]["merged"] or repository["p%d" % index]["headRefOid"] != item["head"]:
             reasons[item["pr"]] = "github"
         else:
@@ -703,7 +708,7 @@ def verify(run, record):
     run.step("verified")
     run.verified_merge = train["mergeCommit"]["oid"]
     for pr, reason in reasons.items():
-        if reason is None:
+        if reason in (None, "moved"):
             run.finished("verify #%d on %s" % (pr, config.branch))
     return reasons, train["mergeCommit"]["oid"]
 
@@ -770,6 +775,10 @@ def settle_issues(run, facts, issues, reasons):
             run.outcomes[number] = "already"
         elif status != config.ready:
             run.outcomes[number] = left_at(issue)
+        elif any(reasons[pr] == "moved" for pr in issue["prs"]) and not any(
+                reasons[pr] not in (None, "moved") for pr in issue["prs"]):
+            run.outcomes[number] = "left: its pull request moved after the train was built"
+            run.finished("set %s on #%d" % (config.merged, number))
         elif failure is not None or any(reasons[pr] for pr in issue["prs"]):
             run.outcomes[number] = "not set"
         else:
@@ -817,6 +826,9 @@ def pr_line(run, item, issues):
     reason = run.reasons.get(pr)
     if reason == "branch":
         return "#%d: not on %s" % (pr, config.branch)
+    if reason == "moved":
+        return "#%d: on %s at the head the train carried; its pull request has a newer head and rides a later train" % (
+            pr, config.branch)
     if reason == "github":
         return "#%d: not merged on GitHub" % pr
     mine = [issue_text(config, issue["issue"], run.outcomes[issue["issue"]]) for issue in issues if pr in issue["prs"]]
@@ -863,7 +875,7 @@ def execute(run, report, reconcile_only=False, verified_body=None):
     if not pr["merged"]:
         report.merge_line = "merged PR #%d as %s" % (run.number, merge[:12])
     settle_issues(run, facts, issues, run.reasons)
-    return 3 if any(run.reasons.values()) else 0
+    return 3 if any(reason not in (None, "moved") for reason in run.reasons.values()) else 0
 
 
 def detail(run, report, code, messages):
