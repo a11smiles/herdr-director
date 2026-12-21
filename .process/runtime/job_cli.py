@@ -194,7 +194,8 @@ def collect_job(cfg,store,state,binding,job,slot,now,*,read_queue,read_reviews,r
         if job=="question-sweep":
             if read_questions:
                 return read_questions(binding)
-            board=status_queue(binding,"Answered")
+            from .question_sweep import answered_board
+            board=answered_board(binding,"Answered",queue=status_queue)
             try:
                 from .question_sweep import repair_candidates
                 held={row["issue"] for row in board["items"]}
