@@ -144,6 +144,25 @@ def faults(state,rows,now,cap=None,seen=None,free=None):
                 TOLD.add(text)
                 say(text)
     found+=seat_faults(state,now,seen)
+    found+=claim_faults(state,rows,now)
+    return found
+
+
+def claim_faults(state,rows,now):
+    """A Task that waits for the files of a claimant that has not moved for 30 minutes (seat_chain.stalled_claims): said once, naming both
+    and the claimant's own wait. A claimant that cannot start holds no files (seat_chain.can_hold), so the files have passed by then."""
+    from .seat_chain import stalled_claims
+    found=[]
+    try:
+        stalled=stalled_claims(state,int(now))
+    except (AttributeError,KeyError,TypeError,ValueError):
+        return found
+    for waiter,claimant,minutes in stalled:
+        own=next((one_line(row.get("reason")) for row in rows if row.get("issue")==claimant),"") or "no wait is recorded for it"
+        text="Task #%d waits for the files of Task #%d, which has not moved for %d min (its own wait: %s)"%(waiter,claimant,minutes,own)
+        found.append(dict(key="%d|claimant-unmoved|%d"%(waiter,claimant),issue=waiter,kind="claimant-unmoved",place="claimant-wait",
+                          stage=record_of(state,waiter).get("stage"),minutes=minutes,bound=30,reason=text,text="Wait fault: "+text,
+                          cleared="Wait fault cleared: "+text))
     return found
 
 

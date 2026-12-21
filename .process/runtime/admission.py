@@ -177,6 +177,11 @@ def behind_by_order(state,holder,issue):
     line={number for number,_ in file_line(state)}
     if int(issue) not in line or int(holder) not in line or turn_out(state,holder):
         return False
+    from .seat_chain import blocks
+    if blocks(state,issue,holder):
+        return True
+    if blocks(state,holder,issue):
+        return False
     return line_key(state,issue)<line_key(state,holder)
 
 
@@ -247,10 +252,8 @@ def claim_conflict(state,issue):
         if (action.get("repairPr") and action["status"]!="settled" and action["issue"]!=issue
                 and mine.intersection(action.get("repairFiles") or [])):
             raise FilesHeld(f"write scope overlaps repair for task #{action['issue']}",mine)
-    from .seat_chain import claim_edges, dependency_counts, precedence
-    held=dependency_counts(state)
-    first=[number for number in claim_edges(state).get(int(issue),())
-           if precedence(state,number,held)<precedence(state,issue,held)]
+    from .seat_chain import claim_edges
+    first=claim_edges(state,True).get(int(issue))
     if first:
         # The Task whose claim goes first (a blocker, the earlier claimant) has not delivered: its dependent never gets the files before it.
         raise FilesHeld(f"write scope overlaps task #{min(first)}",mine)
