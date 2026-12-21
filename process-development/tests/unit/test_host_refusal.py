@@ -228,7 +228,8 @@ class StrandedTests(unittest.TestCase):
         self.assertEqual((task["stage"], task["active"], task.get("correction"), task.get("gateCorrection"), task["gateFindings"]),
                          ("verify-task-completion", None, None, None, []))
         self.assertEqual(task["ownerTurns"], dict(development=1, conformance=1, qa=1, completion=1))
-        self.assertEqual(task["processFaultTurns"], [dict(digest=self.digest, at=5000, credited=True)])
+        # the turns are credited by lowering ownerTurns above; processFaultTurns now names only turns by id (see dispatch.process_fault_turns), none here
+        self.assertEqual(task["processFaultTurns"], [])
         self.assertEqual((self.store.state["actions"]["turn"]["status"], self.store.state["actions"]["turn"]["disposition"]),
                          ("settled", "interrupted"))
         self.assertEqual(task["completionCheck"]["next"], "await-task-checks")
