@@ -35,7 +35,7 @@ def record():
 
 class DisputedEdgeTests(unittest.TestCase):
     def test_only_edges_the_review_calls_unsupported_are_found(self):
-        self.assertEqual(sorted(disputed_edges(record())), [(341, 769), (341, 771), (346, 792), (346, 794)])
+        self.assertEqual(sorted(disputed_edges(record())), [(341, 769), (341, 770), (341, 771), (346, 792), (346, 793), (346, 794)])
 
     def test_the_edge_is_unlinked_and_the_task_returns_to_delivery_in_the_same_pass(self):
         store = MemoryStore()
@@ -46,12 +46,13 @@ class DisputedEdgeTests(unittest.TestCase):
                 release_disputed(store, store.read()[1], lambda: True, dict(slug="r"),
                                  write=lambda binding, verb, task, other: unlinked.append((verb, task, other)))
         tasks = store.read()[1]["tasks"]
-        self.assertEqual(sorted(unlinked), [("unblock", 341, 769), ("unblock", 341, 771), ("unblock", 346, 792), ("unblock", 346, 794)])
-        # 341 still waits on 770 (not disputed); 346 still waits on 793; 792's blocker #826 is a criterion conflict, kept
-        self.assertEqual(tasks["341"]["ownerDecision"]["waitsOnTasks"], [770])
-        self.assertEqual(tasks["346"]["ownerDecision"]["waitsOnTasks"], [793])
+        self.assertEqual(sorted(unlinked), [("unblock", 341, 769), ("unblock", 341, 770), ("unblock", 341, 771),
+                                    ("unblock", 346, 792), ("unblock", 346, 793), ("unblock", 346, 794)])
+        # the review names the whole group, so both Tasks are released; 792's blocker #826 is a criterion conflict, kept
+        self.assertEqual((tasks["341"]["stage"], "ownerDecision" in tasks["341"]), ("development", False))
+        self.assertEqual((tasks["346"]["stage"], "ownerDecision" in tasks["346"]), ("plan", False))
         self.assertEqual(tasks["792"]["ownerDecision"]["waitsOnTasks"], [826])
-        self.assertEqual(log.getvalue().count("no longer waits on"), 4)
+        self.assertEqual(log.getvalue().count("no longer waits on"), 6)
 
     def test_a_task_with_no_blocker_left_is_released(self):
         store = MemoryStore()
@@ -80,6 +81,7 @@ class DisputedEdgeTests(unittest.TestCase):
         from kit.runtime.foresee import standing
         state = record()
         state["epoch"] = 1
+        state["tasks"]["346"]["ownerDecision"]["waitsOnTasks"] = [794]
         word, detail = standing(state, 346, 100, None)
         self.assertEqual(word, "parked")
         self.assertIn("[#794 waits on await-requirement-correction", detail)

@@ -1109,9 +1109,15 @@ def disputed_edges(state):
                     or (state.get("taskRecovery",{}).get(str(number)) or {}).get("admissionHold") or "")
             if not reason.startswith(DISPUTES) and not any(f"requires {name}" in reason for name in DISPUTES):
                 continue
-            if (re.search(rf"#{issue} (?:is )?(?:natively )?blocked by\b[^;]*?(?:\bbut\b|unsupported|no tracked)",reason,re.I)
-                    or re.search(rf"#{issue} lists [^.;]*as dependenc[^;]*?(?:no tracked|not|nothing)",reason,re.I)):
-                found.append((issue,number))
+            said=(re.search(rf"#{issue} (?:is )?(?:natively )?blocked by\b[^;]*?(?:\bbut\b|unsupported|no tracked)",reason,re.I)
+                  or re.search(rf"#{issue} lists [^.;]*as dependenc[^;]*?(?:no tracked|not|nothing)",reason,re.I))
+            if said:
+                # The review names the whole group of edges it finds unsupported, so every one of them goes.
+                group={number,*(int(n) for n in re.findall(r"#(\d+)",said.group(0)))}
+                for other in sorted(group):
+                    if (other!=issue and other in task["ownerDecision"]["waitsOnTasks"]
+                            and other in task.get("answerBlockers",[]) and (issue,other) not in found):
+                        found.append((issue,other))
     return found
 
 
