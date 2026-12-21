@@ -123,6 +123,18 @@ class IdleWorkerTests(unittest.TestCase):
         self.assertFalse((self.area / "grant/key").exists())
         self.assertIsNone(self.attend())
 
+    def test_a_worker_blocked_on_a_dialog_or_failed_is_reminded_and_then_ended_like_an_idle_one(self):
+        for state in ("blocked", "error"):
+            with self.subTest(state):
+                self.setUp()
+                self.status = dict(state=state)
+                self.now = 9_000 + idle_worker.REMIND_AFTER
+                self.assertEqual(self.attend(), "reminded")
+                self.now += idle_worker.REMIND_AFTER
+                self.assertEqual(self.attend(), "reminded")
+                self.now += idle_worker.REMIND_AFTER
+                self.assertEqual(self.attend(), "ended")
+
     def test_a_working_settling_or_differently_recovered_worker_is_left_alone(self):
         self.now = 20_000
         cases = dict(working=lambda: self.status.update(state="working"),

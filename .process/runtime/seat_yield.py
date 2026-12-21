@@ -199,6 +199,14 @@ def no_team_reason(state, issue, now=None, *, asking=False):
     wait = None if asking else standing(state, issue)
     if wait:
         return "the process holds its dispatch: " + " ".join(str(wait.get("reason")).split())[:200]
+    if stage == "development":
+        # Its development edits files another Task holds: a lead seated for it would only wait for them and give the seat
+        # up again, so it takes no seat until they are free (measured from the journal, as the dispatch gate measures).
+        names = (task.get("resources") or {}).get("files") or []
+        if names:
+            from .admission import files_free
+            if not files_free(state, issue, names, now):
+                return "its development waits for files another Task edits, and takes a seat when they are free"
     if asking:
         return None
     last = (task.get("seatYields") or [{}])[-1]

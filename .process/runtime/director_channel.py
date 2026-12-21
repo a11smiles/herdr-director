@@ -15,7 +15,7 @@ from concurrent.futures import ThreadPoolExecutor
 from .journal import Conflict
 from datetime import date
 
-from .dispatch import Refused, BudgetExhausted
+from .dispatch import Refused, BudgetExhausted, NoSeat
 from .context import stop_guidance
 from .reviews import ReviewStopped
 from .herdr import find_director
@@ -389,6 +389,9 @@ class DirectorChannel:
                               if action.get("next") in ("observe-capacity","reconcile-existing-action") else unselected(action))
         if completed and launched_issue(completed.get("action",{})):
             self.boot_check_at=0
+        elif completed and completed.get("fast") and completed.get("wakeAt"):
+            # A free seat with a Task waiting for it: the next pass is at the early wake the pass recorded.
+            self.boot_check_at=min(self.boot_check_at,completed["wakeAt"])
 
     def scheduled_bootstrap(self,now):
         if not self.cfg.get("automaticSources"):
@@ -399,9 +402,12 @@ class DirectorChannel:
             self.collect_bootstrap()
         if now<self.boot_check_at:
             return
-        self.boot_check_at=(int(now)//60+1)*60
         _,state=self.store.read()
         saved=(state or {}).get("directorBootstrap") or {}
+        # Looked at again each minute, or at the early wake a pass recorded for a free seat that a Task waits for.
+        minute=(int(now)//60+1)*60
+        early=saved.get("wakeAt",0) if "action" in saved and saved.get("fast") else 0
+        self.boot_check_at=early if now<early<minute else minute
         owner=(state or {}).get("owner") or {}
         if not saved or saved["epoch"]!=state["epoch"] or owner.get("machine")!=self.cfg["machine"]:
             return
@@ -441,7 +447,18 @@ class DirectorChannel:
         from .director import seat_holders
         try:
             cap,live=self.broker.capacity()
-            return f"every team seat is taken ({cap}): "+"; ".join(seat_holders(state,live,cap))
+            from .director import occupied_issues
+            taken=len(occupied_issues(state,live))
+            rows=seat_holders(state,live,cap)
+            if taken>=cap:
+                head=f"every team seat is taken ({cap}): "
+            elif any(row.startswith("a free seat is kept") for row in rows):
+                head=f"{taken} of {cap} team seats are taken, the free seat is kept for a blocker: "
+            elif any(" is given the free seat first" in row for row in rows):
+                head=f"{taken} of {cap} team seats are taken, the free seat goes to the queue head: "
+            else:
+                head=f"{taken} of {cap} team seats are taken, no Task can take the free seat: "
+            return head+"; ".join(rows)
         except (Refused,OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError) as error:
             return "every team seat is taken, and who holds them could not be read ("+fault(error)+")"
 
@@ -489,7 +506,7 @@ class DirectorChannel:
         done=no_team_reason(state,issue,asking=True)
         if done:
             # Its review and its train are the process's own: a lead seated for it would hold a seat with no step.
-            raise Refused("the pull request takes no seat: "+done)
+            raise NoSeat("the pull request takes no seat: "+done)
         try:
             return assign(self,issue,state)
         except Refused as held:

@@ -97,3 +97,22 @@ class RecoveryPassTests(unittest.TestCase):
             mutate(self.store.state)
             self.assertFalse(recover_task(*args,self.row,50,1800,True))
             self.store.state=state
+
+
+class StaleAdmissionHoldTests(unittest.TestCase):
+    setUp=RecoveryPassTests.setUp
+    launch=RecoveryPassTests.launch
+
+    def test_a_lead_reserved_and_refused_admission_past_its_bound_gives_the_seat_back(self):
+        state=self.store.state
+        state["epoch"]=1
+        state["actions"]["L"]=dict(id="L",issue=41,stage="issue-team",epoch=1,status="reserved",transport="not-sent",ordinal=1)
+        state["issueTeams"]={"41":"L"}
+        with patch.object(tr,"require_capacity",side_effect=LaunchHeld("project start gate")),patch.object(tr.time,"time",return_value=1000):
+            self.assertFalse(self.launch())
+        self.assertEqual(self.store.state["actions"]["L"]["status"],"reserved")          # not yet: the hold is new
+        with patch.object(tr,"require_capacity",side_effect=LaunchHeld("project start gate")),patch.object(tr.time,"time",return_value=1000+tr.HOLD_BOUND+1):
+            self.assertFalse(self.launch())
+        state=self.store.state
+        self.assertEqual((state["actions"]["L"]["status"],state["actions"]["L"]["disposition"]),("settled","not-delivered"))
+        self.assertIn("slotWait",state["tasks"]["41"])

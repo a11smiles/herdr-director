@@ -7,7 +7,7 @@ import uuid
 
 from .broker import CapacityFull,require_capacity
 from .admission import LaunchHeld
-from .dispatch import BudgetExhausted,Refused
+from .dispatch import BudgetExhausted,NoSeat,Refused
 from .journal import Conflict
 from .directions import effective
 from .director import next_bootstrap_cycle
@@ -182,6 +182,31 @@ def startable_first(state,waiting):
 
 
 PASS_OVER_LIMIT=20
+FAST_AFTER=5      # seconds to the next pass while a free seat has a queue to take it
+FAST_PASSES=6     # such passes in a row before the pass goes back to its minute
+
+
+def next_wake(channel,state,prior,at):
+    """When the next pass is due and whether it is an early one. A pass that seats nothing waits for the next minute,
+    unless a seat is free and a Task waits for it: then the next pass is a few seconds off, or at the moment a Task that
+    yielded its seat stops resting, for a few passes in a row. Nothing that is free and nobody waits for runs early."""
+    minute=(at//60+1)*60
+    try:
+        if not channel.enabled() or not seat_is_free(channel,state) or prior.get("fast",0)>=FAST_PASSES:
+            return minute,False
+        from .director import slot_queue
+        if slot_queue(state,at):
+            return min(minute,at+FAST_AFTER),True
+        from .seat_yield import REST
+        ends=[task["slotYielded"]+REST for task in state.get("tasks",{}).values()
+              if task.get("slotYielded") and task.get("slotWait")==task["slotYielded"]
+              and (task.get("seatYields") or [{}])[-1].get("kind") not in ("files","held","process")]
+        ends=[end for end in ends if end>=at]
+        if ends:
+            return min(minute,min(ends)+1),True
+    except (Refused,RuntimeError,OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError):
+        pass
+    return minute,False
 _PASSED_OVER=set()
 
 
@@ -216,18 +241,35 @@ def first_action(channel,area,owner,epoch,*,wake=False,clock=None):
         _,state=store.read()
         if state["owner"]!=owner or state["epoch"]!=epoch or not current_inventory(state):
             raise Refused("Director cannot select work before the current repair inventory is ready")
+    if channel.enabled():
+        # A seat kept for the blocker of a held Task is taken by that blocker in this pass, whatever else is pending.
+        from .kept_seat import finish_kept
+        if finish_kept(channel):
+            _,state=store.read()
     directions=[r["id"] for r in effective(channel.cfg,state,None,None)]
     tasks=state.get("tasks",{})
     selected=cycle.get("pendingIssue") or next((int(number) for number,t in tasks.items() if t.get("registrationOrigin")==origin),None)
+    if selected is not None:
+        from .seat_yield import no_team_reason
+        none=no_team_reason(state,selected,asking=True)
+        if none:
+            # A pick that takes no seat is dropped, never tried again: the pass goes on to its next action.
+            note_passed_over(selected,"the pull request takes no seat: "+none)
+            selected=None
+    from .dispatch_wait import unseated
+    if selected is not None and unseated(state,selected):
+        # A pick the process holds takes no seat: it never keeps the registered queue, or selection, from this pass.
+        selected=None
     delivery=[r for r in state["actions"].values() if r["status"]!="settled" and r["stage"]!="backlog-filing"]
     ongoing=sorted(delivery,
                    key=lambda r:(r.get("transport")!="not-sent",r["id"]))
     # A Task whose lead is already launched waits for nothing from this pass: handing it out again would only
     # rewrite the journal until the recovery pass tracked it, and keep every other writer losing meanwhile.
+    from .seat_yield import no_team_reason
     waiting=sorted((int(n),t) for n,t in tasks.items() if t.get("scope_evidence") and not t["active"]
                    and t["stage"] not in {"complete","done"} and n not in state.get("landedTasks",{})
                    and not recovery_owns_stage(state,n,t) and not task_parked(t)
-                   and not initial_worker(state,int(n),None))
+                   and not initial_worker(state,int(n),None) and not no_team_reason(state,int(n),asking=True))
     def choose(current,passed):
         """What selection answers now, with the picks passed over in this pass left out."""
         if current.get("taskIntakePaused"):
@@ -241,6 +283,7 @@ def first_action(channel,area,owner,epoch,*,wake=False,clock=None):
         return channel.select((),claimed,active|in_progress,epoch,origin=origin,start_group=True)
     wait=False
     free=False
+    passed=set()
     if channel.enabled() and selected is None:
         free=seat_is_free(channel,state)
         if free and ongoing:
@@ -284,7 +327,6 @@ def first_action(channel,area,owner,epoch,*,wake=False,clock=None):
                 action=choose(state,frozenset())
                 if action["next"]=="dispatch":
                     selected=action["issue"]
-            passed=set()
             while selected is not None:
                 _,current=store.read()
                 if current["owner"]!=owner or current["epoch"]!=epoch or not channel.enabled():
@@ -297,6 +339,12 @@ def first_action(channel,area,owner,epoch,*,wake=False,clock=None):
                         receipt=dispatch_start_group(channel,area,current,selected,origin)
                 except (CapacityFull,BudgetExhausted,ReviewStopped):
                     raise
+                except NoSeat:
+                    # A pick that takes no seat is passed over without a word and without counting against the limit.
+                    passed.add(selected)
+                    action=choose(store.read()[1],passed)
+                    selected=action["issue"] if action["next"]=="dispatch" else None
+                    continue
                 except Refused as held:
                     # A pick that cannot start (its machine admission or its dispatch is refused) is passed over in this
                     # pass and the next candidate is tried: it never keeps selection, or the slot queue behind it, waiting.
@@ -314,6 +362,9 @@ def first_action(channel,area,owner,epoch,*,wake=False,clock=None):
         except CapacityFull:
             action=dict(next="observe-capacity")
             wait=True
+            if selected in passed:
+                # The pick that was passed over is not the work that waits for a seat: it is not kept for the next pass.
+                selected=None
         except LaunchHeld as held:
             action=dict(next="await-project-admission",issue=selected,reason=str(held))
             wait=True
@@ -328,7 +379,15 @@ def first_action(channel,area,owner,epoch,*,wake=False,clock=None):
         prior["action"]=action
         prior["directions"]=directions
         finished_at=int(clock())
-        prior["wakeAt"]=finished_at if launched_issue(action) else (finished_at//60+1)*60
+        if launched_issue(action):
+            prior["wakeAt"]=finished_at
+            prior.pop("fast",None)
+        else:
+            prior["wakeAt"],early=next_wake(channel,store.read()[1],prior,finished_at)
+            if early:
+                prior["fast"]=prior.get("fast",0)+1
+            else:
+                prior.pop("fast",None)
         if wait and selected is not None:
             prior.update(pendingIssue=selected,dispatchOrigin=origin)
         else:

@@ -290,7 +290,7 @@ WORKING={}      # project -> the day its earliest open iteration starts, from th
 BOARD={}        # project -> {issue: the day its iteration starts}, from the last board read
 OFFERED={}      # project -> when its own selection last ran to its end
 ASKED={}        # (project, issue) -> since when a free seat has been there for this queued Task of a later iteration
-OFFER_WAIT=180
+OFFER_WAIT=20
 
 
 def wait_order(record,since,issue):
@@ -605,7 +605,16 @@ def seats_left_for_others(state,occupied,cap):
     free=cap-len(occupied)
     if free<=0:
         return []
-    rows=[f"#{number} waits in the slot queue and is given the free seat first" for number in slot_queue(state)[:free]]
+    from .broker import CapacityFull
+    def admitted(number):
+        # The same refusal the Task meets when it asks for the seat: a Task admission would refuse is given nothing.
+        try:
+            require_slot(state,set(occupied),cap,number)
+            return True
+        except CapacityFull:
+            return False
+    rows=[f"#{number} waits in the slot queue and is given the free seat first"
+          for number in [number for number in slot_queue(state) if admitted(number)][:free]]
     kept=kept_slots(state,set(occupied))
     for held,numbers in sorted(kept.items()):
         if len(rows)<free:
