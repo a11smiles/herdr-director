@@ -65,17 +65,20 @@ def verify_metadata(packet,action,report,outcome):
     return assessed_body(packet,report)
 
 
-def launch_metadata(director,binding,slot,state,pull,measurement,archive,patch,fence,enabled):
+def launch_metadata(director,binding,slot,state,pull,measurement,archive,patch,fence,enabled,*,kind="coaching",limit=5):
+    """Assign the architect's assessment of the PR a project job of `kind` published (at most `limit` turns)."""
     from .reviewer_launch import deliver_train_review
     spec = director.cfg["targets"]["completion"]
     packet = dict(slot=slot,pr=pull["pr"],head=pull["head"],body=pull["body"],
                   evidence=measurement["evidence"],actor=architect_identity(spec))
     digest = save_bytes(archive,canonical(packet))
+    wanted = {"coaching":"coaching-metadata","validator-update":"validator-metadata"}[kind]
+    what = "coaching" if kind=="coaching" else "validator update"
     def admit(current,issue,stage,cause,epoch):
         check_epoch(current,epoch)
         job = current["jobs"][slot]
         if (current["owner"]!=state["owner"] or not enabled() or issue is not None or cause!=slot
-                or stage!="coaching-metadata" or job["state"]!="checking-publication"
+                or stage!=wanted or job.get("job",kind)!=kind or job["state"]!="checking-publication"
                 or (job["published"]["pr"],job["published"]["head"])!=(packet["pr"],packet["head"])):
             raise Refused("coaching metadata requires the current published PR")
         require_released(current,None,stage)
@@ -83,8 +86,9 @@ def launch_metadata(director,binding,slot,state,pull,measurement,archive,patch,f
             return current["actions"][job["metadataAction"]]
         require_capacity(current,director.broker.capacity)
         attempts = current["stages"].setdefault(slot+"/metadata",[])
-        if len(attempts)>=5:
-            raise Refused("coaching metadata reached its five-turn limit")
+        if len(attempts)>=limit:
+            raise Refused("coaching metadata reached its five-turn limit" if kind=="coaching"
+                          else f"{kind} metadata reached its {limit}-turn limit")
         receipt = hashlib.sha256(canonical([current["project"],stage,digest,len(attempts)+1])).hexdigest()
         action = dict(id=receipt,epoch=epoch,issue=None,stage=stage,cause=cause,ordinal=len(attempts)+1,
                       status="reserved",evidence=digest,inputHead=packet["head"],pr=packet["pr"])
@@ -93,11 +97,11 @@ def launch_metadata(director,binding,slot,state,pull,measurement,archive,patch,f
         job["metadataAction"] = receipt
         return action
     brief = """Acknowledge your assignment. Read packet.json, changes.patch and the installed PR metadata rubric.
-Assess risk and confidence for the published coaching change at the recorded head. Report JSON with pr, head,
+Assess risk and confidence for the published {what} change at the recorded head. Report JSON with pr, head,
 risk (R0 through R3), confidence (C0 through C4 or unknown), rationale, and limitations (an array of strings).
-Use the measured risk floor and confidence ceiling. Submit with process-worker settle approved /tmp/assessment.json."""
+Use the measured risk floor and confidence ceiling. Submit with process-worker settle approved /tmp/assessment.json.""".replace("{what}",what)
     return deliver_train_review(director.cfg,director.store,director.broker.capacity,enabled,binding,
-                (None,"coaching-metadata",slot,state["epoch"]),admit,spec,brief,
+                (None,wanted,slot,state["epoch"]),admit,spec,brief,
                 {"packet.json":canonical(packet),"changes.patch":patch.encode()},packet["head"],fence,pr=packet["pr"])
 
 
