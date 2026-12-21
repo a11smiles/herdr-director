@@ -82,5 +82,47 @@ class UncutWaitTests(unittest.TestCase):
         self.assertEqual(broker_cli.uncut_left(Mock(since=None)), broker_cli.UNCUT_WAIT)
 
 
+class RealServicesTests(unittest.TestCase):
+    """The receipt collector and the Director mailbox, each made to raise an AttributeError inside the real poll."""
+
+    def test_an_attribute_error_in_the_receipt_collector_leaves_the_other_services_served_and_is_retried(self):
+        import hashlib, tempfile
+        from pathlib import Path
+        from kit.runtime.worker_receipts import ReceiptCollector
+        with tempfile.TemporaryDirectory() as root:
+            cfg = dict(project="p", checkoutRoot=root, machine="m")
+            action = "a" * 64
+            area = Path(root) / (hashlib.sha256(b"p").hexdigest() + "-" + action)
+            (area / "outbox").mkdir(parents=True)
+            (area / "outbox" / "settle.json").write_text("{}")
+            clock = [100.0]
+            collector = ReceiptCollector(cfg, Mock(), clock=lambda: clock[0], enabled=lambda: True)
+            fake = ServePollIsolationTests().services(collector=collector)
+            with patch("kit.runtime.worker_receipts.receive", side_effect=AttributeError("get")) as receive, \
+                    redirect_stderr(io.StringIO()):
+                fake.poll()
+                clock[0] += 5
+                fake.poll()
+            self.assertEqual(receive.call_count, 2, "retried at the next pass")
+            self.assertEqual((fake.promotions.calls, fake.cleanup.calls), (2, 2))
+
+    def test_an_attribute_error_in_the_director_mailbox_leaves_the_other_services_served_and_is_retried(self):
+        from kit.runtime.director_channel import DirectorChannel
+        channel = object.__new__(DirectorChannel)
+        calls = []
+        def boom(now):
+            calls.append(now)
+            raise AttributeError("get")
+        channel.next_scan, channel.team_future, channel.cfg = 0, None, {}
+        channel.scheduled_bootstrap = boom
+        fake = ServePollIsolationTests().services(director_channel=channel)
+        with patch("kit.runtime.director_channel.time.monotonic", side_effect=[10, 20]), \
+                patch("kit.runtime.issue_team.service"), redirect_stderr(io.StringIO()):
+            fake.poll()
+            fake.poll()
+        self.assertEqual(len(calls), 2)
+        self.assertEqual((fake.promotions.calls, fake.cleanup.calls), (2, 2))
+
+
 if __name__ == "__main__":
     unittest.main()
