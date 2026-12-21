@@ -147,7 +147,8 @@ class UpdatePullRequest(unittest.TestCase):
             updated = validator_update.publish(hosted.binding, hosted.root, changed, read=hosted.read, fence=hosted.fence)
         self.assertEqual((updated["pr"], updated["branch"], updated["opened"], updated["updated"], updated["closed"]),
                          (50, "process/validator-cccccccccccc", False, True, []))
-        self.assertEqual((len(hosted.pulls), hosted.pulls[0]["title"], hosted.pulls[0]["body"]), (1, changed["title"], changed["body"]))
+        self.assertEqual((len(hosted.pulls), hosted.pulls[0]["title"], hosted.pulls[0]["body"]),
+                         (1, changed["title"], validator_update.stamp(changed["body"], updated["head"])))
         self.assertEqual(hosted.tip("process/validator-cccccccccccc"), updated["head"])
         self.assertNotEqual(updated["head"], first["head"])
         self.assertEqual(git(hosted.origin, "rev-parse", "refs/heads/main"), moved, "the default branch is never written")
@@ -252,7 +253,7 @@ class UpdatePullRequest(unittest.TestCase):
         self.assertEqual(hosted.pulls[0]["title"], "[process] Update the hosted validator to kit release aaaaaaaaaaaa")
         self.assertEqual(sorted(git(hosted.root, "diff", "--name-only", hosted.base, result["head"]).splitlines()),
                          [".github/process-validator/pr-metadata.py", ".github/workflows/trusted-train.yml"])
-        self.assertIn("(pull request #50 opened by the process, merged by the project's own review)", json.loads(record.read_text())["text"])
+        self.assertIn("(pull request #50 opened by the process)", json.loads(record.read_text())["text"])
         # a later pass on a new default-branch head keeps the line worded with the open pull request
         said.clear()
         hosted_validator.check(cfg, hosted.binding, seen, release=RELEASE, find=lambda binding: ["a.py"],
