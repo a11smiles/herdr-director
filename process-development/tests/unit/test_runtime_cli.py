@@ -14,6 +14,9 @@ from kit.runtime import cli
 from kit.runtime.dispatch import Refused
 
 
+from launched import past_interpreter  # noqa: E402
+
+
 class Stdin:
     def __init__(self, data, tty=False):
         self.buffer = io.BytesIO(data)
@@ -55,6 +58,7 @@ class BrokerTransportTests(unittest.TestCase):
                 patch.object(cli.subprocess, "run", return_value=reply) as runner:
             self.assertEqual(cli.broker_request("slug", "state", b"raw", flags=["--x", "1"], timeout=9), {"a": 1})
         command = runner.call_args.args[0]
+        command = past_interpreter(command)
         self.assertEqual(command[0].name, "process-broker")
         self.assertEqual(command[1:], ["state", "--config", Path("/c/b.json"), "--x", "1"])
         self.assertEqual((runner.call_args.kwargs["input"], runner.call_args.kwargs["timeout"]), (b"raw", 9))

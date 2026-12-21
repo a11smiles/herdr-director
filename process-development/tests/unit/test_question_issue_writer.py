@@ -10,6 +10,9 @@ from unittest.mock import patch
 from kit.runtime import settings
 
 
+from launched import past_interpreter  # noqa: E402
+
+
 class QuestionIssueWriterTests(unittest.TestCase):
     def setUp(self):
         scripts = Path(settings.__file__).resolve().parents[1] / "scripts"
@@ -25,7 +28,7 @@ class QuestionIssueWriterTests(unittest.TestCase):
         with patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, json.dumps(receipt))) as broker:
             self.assertEqual(self.writer["broker_question"](self.spec, self.question), receipt)
         args, options = broker.call_args
-        self.assertEqual(args[0][1], "create-question")
+        self.assertEqual(past_interpreter(args[0])[1], "create-question")
         self.assertEqual(json.loads(options["input"]), {"question": self.question, "proposal": {
             "title": self.spec.title, "body": self.spec.body, "parent": 12, "milestone": "MVP", "labels": ["product"]}})
 

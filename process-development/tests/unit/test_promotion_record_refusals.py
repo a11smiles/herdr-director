@@ -16,6 +16,9 @@ from kit.runtime.pull_review import ReviewEvidenceChanged
 HEAD, BASE = "a" * 40, "b" * 40
 
 
+from launched import past_interpreter  # noqa: E402
+
+
 class MatrixRecordRefusalTests(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -228,7 +231,7 @@ class PromoteVerifiedTests(unittest.TestCase):
 
     def test_the_merge_writer_runs_only_for_the_exact_verified_unconflicted_train_and_must_confirm_it(self):
         self.assertEqual(self.promote(), self.merged)
-        self.assertEqual(self.run.call_args.args[0][1:], ["4", "--json", "--verified-body=" + self.train["body"]])
+        self.assertEqual(past_interpreter(self.run.call_args.args[0])[1:], ["4", "--json", "--verified-body=" + self.train["body"]])
         self.assertEqual(self.hosted.call_args.args[3], "2026-12-04T17:07:05Z")
         refused = (
             ("base moved", dict(base="d" * 40), ReviewEvidenceChanged, "default branch advanced"),

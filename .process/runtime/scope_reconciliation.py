@@ -17,6 +17,7 @@ from .requirement_context import native
 from .task_links import owned_state,requirement_lock
 from .tracker import query
 from .train_source import git
+from .launch_argv import argv_for
 
 
 def pending_scope(state,issue):
@@ -106,7 +107,7 @@ def write_text(binding,verb,issue,body,head,fence):
         file.write_bytes(body.encode())
         fence()
         try:
-            subprocess.run([program,verb,str(issue),file],cwd=root,stdin=subprocess.DEVNULL,
+            subprocess.run([*argv_for(program),verb,str(issue),file],cwd=root,stdin=subprocess.DEVNULL,
                            capture_output=True,check=True,timeout=180)
         except subprocess.SubprocessError as error:
             raise Refused("registered Task amendment writer needs native readback") from error

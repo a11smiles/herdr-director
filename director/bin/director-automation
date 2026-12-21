@@ -22,7 +22,7 @@ screen, exit code and agent session are kept, the terminal is removed (so the se
 and the worktree is removed unless the run changed something. Its branch stays, so the run can be
 resumed in the same folder later. The newest 20 runs are kept.
 """
-import json, os, re, shutil, subprocess, sys, time, uuid
+import functools, json, os, re, shutil, subprocess, sys, time, uuid
 import hashlib
 from datetime import datetime, timedelta
 
@@ -54,6 +54,48 @@ def write_json(path, data):
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=1)
     os.replace(tmp, path)
+
+
+# --- argv_for: a copy of .process/runtime/launch_argv.py (tests/unit/no_shebang_launch.test.py keeps them equal) ---
+
+
+@functools.lru_cache(maxsize=512)
+def _interpreter(path, stamp):
+    try:
+        with open(path, "rb") as handle:
+            first = handle.readline(256)
+    except OSError:
+        return None
+    if not first.startswith(b"#!"):
+        return None
+    words = first[2:].decode("utf-8", "replace").split()
+    if not words:
+        return None
+    program, rest = words[0], words[1:]
+    if os.path.basename(program) == "env":
+        rest = [word for word in rest if not word.startswith("-")]
+        if not rest:
+            return None
+        program, rest = rest[0], rest[1:]
+        if "/" not in program:
+            program = shutil.which(program) or program
+    name = os.path.basename(program)
+    if name.startswith("python"):
+        return (sys.executable or program, "-B", *rest)
+    return (program, *rest)
+
+
+def argv_for(path, *args):
+    """`[interpreter..., path, *args]` for a `#!` file, `[path, *args]` for anything else (a binary, a missing file)."""
+    name = os.fspath(path)
+    if os.sep not in name:
+        return [path, *args]  # a bare name is looked up on PATH: a real program, or the gateway's shim
+    try:
+        stamp = os.stat(name).st_mtime_ns
+    except OSError:
+        return [path, *args]
+    return [*(_interpreter(name, stamp) or ()), path, *args]
+# --- end argv_for ---
 
 
 def which(name):
@@ -226,13 +268,16 @@ def install_start_hook(clone):
     else:
         config = {}
     groups = config.setdefault("hooks",{}).setdefault("UserPromptSubmit",[])
-    hook = {"type":"command","command":'"${HERDR_APP_HOME:-$HOME/.config/herdr-app}/director/bin/director-start" --claude-prompt',"timeout":180}
+    # The command names its interpreter: on macOS a `#!` file started from a `#!`-started process leaks kernel memory.
+    # The bare-path command an earlier setup wrote is replaced by it.
+    bare = '"${HERDR_APP_HOME:-$HOME/.config/herdr-app}/director/bin/director-start" --claude-prompt'
+    hook = {"type":"command","command":"python3 -B "+bare,"timeout":180}
     updated = []
     installed = False
     for group in groups:
         kept = []
         for existing in group["hooks"]:
-            if existing.get("type") != "command" or existing.get("command") != hook["command"]:
+            if existing.get("type") != "command" or existing.get("command") not in (hook["command"], bare):
                 kept.append(existing)
             elif not installed and not group.get("matcher"):
                 kept.append(hook)
@@ -332,7 +377,7 @@ def register_process(repo, selected=None):
 def director_window(repo):
     """Read the broker's current signed owner and its verified live Herdr terminal."""
     clone = process_clone(repo)
-    code, out, err = sh([expand("~/.process/bin/process"), "automation-status", "--project", clone])
+    code, out, err = sh(argv_for(expand("~/.process/bin/process"), "automation-status", "--project", clone))
     if code:
         raise RuntimeError(err.strip() or "Director status unavailable")
     window = json.loads(out)
@@ -347,8 +392,8 @@ def process_tick(a, since):
     job, repo = a.get("processJob"), a["repo"]
     if job not in PROCESS_JOBS or a["id"] != process_job_id(repo,job):
         raise ValueError("invalid managed automation identity")
-    argv = [expand("~/.process/bin/process"), "job-tick", "--project", process_clone(repo,a.get("checkout")), "--job", job,
-            "--since-ms", str(since)]
+    argv = argv_for(expand("~/.process/bin/process"), "job-tick", "--project", process_clone(repo,a.get("checkout")), "--job", job,
+                    "--since-ms", str(since))
     code, out, error = sh(argv,timeout=370)
     if code:
         raise RuntimeError(error.strip() or "scheduled broker call failed")
@@ -738,7 +783,7 @@ def install():
         p = plist_path()
         os.makedirs(os.path.dirname(p), exist_ok=True)
         with open(p, "wb") as f:
-            plistlib.dump({"Label": LABEL, "ProgramArguments": [py, me, "tick"], "StartInterval": 60, "RunAtLoad": True,
+            plistlib.dump({"Label": LABEL, "ProgramArguments": [py, "-B", me, "tick"], "StartInterval": 60, "RunAtLoad": True,
                            "AbandonProcessGroup": True, "StandardOutPath": log, "StandardErrorPath": log,
                            "EnvironmentVariables": {"PATH": path, "HERDR_APP_HOME": HOME}}, f)
         dom = f"gui/{os.getuid()}"

@@ -10,6 +10,7 @@ import time
 from .config import project_binding
 from .dispatch import Refused
 from .tracker import started_gaps
+from .launch_argv import argv_for
 
 
 class LaunchHeld(Refused):
@@ -354,7 +355,7 @@ def project_admission(cfg, state, issue):
         # The lead is told which check holds the launch, so it can route the correction.
         raise LaunchHeld("the task failed its readiness checks: "+"; ".join(gaps)[:600])
     script = Path(__file__).resolve().parents[1]/"scripts/launch-rules"
-    args = [script,str(issue)]
+    args = [*argv_for(script),str(issue)]
     for flag in ("sql","heavy"):
         if resources[flag]:
             args.append("--"+flag)

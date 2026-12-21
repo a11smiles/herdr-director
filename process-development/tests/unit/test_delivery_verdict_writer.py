@@ -15,6 +15,9 @@ HEAD = "a" * 40
 ACTION = dict(issue=7, pr=50, head=HEAD)
 
 
+from launched import past_interpreter  # noqa: E402
+
+
 def binding(statuses=None, ready="Ready", negative="Not Ready"):
     statuses = statuses if statuses is not None else [dict(name="Ready", setBy=["rev"]), dict(name="Not Ready", setBy=["rev"]),
                                                       dict(name="Todo", setBy=["human"])]
@@ -60,7 +63,7 @@ class WriteVerdictTests(unittest.TestCase):
         self.assertEqual(receipt, dict(status="Not Ready", head=HEAD, pr=50, issue=7))
         args, kw, comment = calls[0]
         self.assertEqual(comment, "F1\n\nC1\n")
-        self.assertEqual(args[1:6], ["7", "Not Ready", "--head", HEAD, "--expected-pr"])
+        self.assertEqual(past_interpreter(args)[1:6], ["7", "Not Ready", "--head", HEAD, "--expected-pr"])
         self.assertEqual((kw["stdin"], kw["timeout"]), (subprocess.DEVNULL, 300))
         ready = SimpleNamespace(returncode=0, stdout=json.dumps(dict(issue=7, verdict="Ready", head=HEAD, pr=[dict(number=50, head=HEAD)],
                                                                      result="already set", status_before="Ready")))

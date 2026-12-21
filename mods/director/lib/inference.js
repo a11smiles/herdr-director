@@ -8,7 +8,7 @@
 import { exec, machines, appHome, readTextFile } from "herdr";
 import { S, cfg, bump, editConfig } from "./store.js";
 
-const HELPER = '"$HOME/.config/herdr-app/director/bin/inference-server"';
+const HELPER = 'python3 -B "$HOME/.config/herdr-app/director/bin/inference-server"';
 // The helpers a machine needs: the inference server, and the ones Director's meters read.
 const HELPERS = ["inference-server", "gpu-usage", "agent-context", "claude-statusline", "codex-usage", "director-plan"];
 
@@ -39,7 +39,7 @@ export const PRESETS = [
 
 // This computer runs the helper from Director's own home (HERDR_APP_HOME may move it); other machines
 // from their default home, where Set up helpers copies it.
-const helperPath = (machine) => (machine ? HELPER : JSON.stringify(`${appHome()}/director/bin/inference-server`));
+const helperPath = (machine) => (machine ? HELPER : `python3 -B ${JSON.stringify(`${appHome()}/director/bin/inference-server`)}`);
 
 async function helper(machine, args, timeout = 30000) {
   const r = await exec("sh", ["-c", `${helperPath(machine)} "$@"`, "inference-server", ...args], { on: onOf(machine), timeout });

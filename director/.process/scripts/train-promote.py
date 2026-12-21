@@ -565,12 +565,19 @@ def fetch_tip(run):
     return tip
 
 
+def argv_for(*parts):
+    """[interpreter..., path, *args] for a kit script (see launch_argv.py): a `#!` file is never exec'd, so the process
+    started is not one with a shebang history (a macOS kernel leak)."""
+    import runpy
+    return runpy.run_path(os.path.join(os.path.dirname(os.path.realpath(__file__)), "launch_argv.py"))["argv_for"](*parts)
+
+
 def member_metadata(number, head):
     """`pr-metadata <pr> --notes-only --expected-head <head> --validate`: its exit code and output. The validator is
     the one definition of a compliant pull request; exit 1 lists each refused field on a `- ` line."""
     try:
-        done = subprocess.run([os.path.join(HERE, "pr-metadata"), str(number), "--notes-only", "--expected-head", head,
-                               "--validate"], capture_output=True, text=True, errors="replace", timeout=300)
+        done = subprocess.run(argv_for(os.path.join(HERE, "pr-metadata"), str(number), "--notes-only", "--expected-head", head,
+                               "--validate"), capture_output=True, text=True, errors="replace", timeout=300)
     except (OSError, subprocess.SubprocessError) as error:
         return 3, str(error)
     return done.returncode, (done.stdout or "") + (done.stderr or "")

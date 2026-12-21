@@ -8,6 +8,9 @@ from test_set_status_project import load, project
 HEAD, OTHER, THIRD = "a" * 40, "b" * 40, "c" * 40
 
 
+from launched import past_interpreter  # noqa: E402
+
+
 def process(stdout="", stderr="", code=0):
     return subprocess.CompletedProcess([], code, stdout, stderr)
 
@@ -148,7 +151,7 @@ class SetStatusDeliveryTests(unittest.TestCase):
         written, failures = self.s["metadata_written"], self.s["metadata_failures"]
         with patch("subprocess.run", return_value=process("", "", 0)) as run:
             self.assertTrue(written(5))
-        self.assertEqual(run.call_args.args[0][1:], ["5", "--write"])
+        self.assertEqual(past_interpreter(run.call_args.args[0])[1:], ["5", "--write"])
         for result, expected in ((process(code=1), False), (OSError("x"), False)):
             with self.subTest(result=result), patch("subprocess.run", **{"side_effect" if isinstance(result, Exception) else "return_value": result}):
                 self.assertIs(written(5), expected)

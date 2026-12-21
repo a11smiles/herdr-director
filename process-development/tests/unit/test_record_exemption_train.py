@@ -24,6 +24,9 @@ COMMENT = "https://github.com/%s/pull/5#issuecomment-900" % REPO
 QUOTE, RECEIVED = "approved", "received by 10:30:00 EST"
 
 
+from launched import past_interpreter  # noqa: E402
+
+
 def head_of(pr):
     return ("%x" % pr).rjust(40, "a")
 
@@ -92,6 +95,7 @@ class Train:
         return code
 
     def subprocess_run(self, command, *args, **kwargs):
+        command = past_interpreter(command)
         name = Path(command[0]).name
         if any(Path(part).name == "delivery_check.py" for part in command):
             name = "delivery_check.py"

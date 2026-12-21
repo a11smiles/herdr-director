@@ -15,6 +15,9 @@ from kit.runtime.pull_review import ReviewEvidenceChanged
 HEAD = "a" * 40
 
 
+from launched import past_interpreter  # noqa: E402
+
+
 class SettleHistoryTests(unittest.TestCase):
     def test_superseded_heads_in_the_signed_record_pass_and_current_heads_keep_the_checker_verdict(self):
         old, dropped, member, stray = "b" * 40, "c" * 40, "d" * 40, "e" * 40
@@ -60,7 +63,7 @@ class DraftProvenanceTests(unittest.TestCase):
             run(["/x/provenance-check", "--pr", str(number)], cwd="/c")
             return dict(required=True, exit=0, manual=[], counts={})
         def run(argv, **options):
-            if Path(argv[0]).name == "provenance-locate":
+            if Path(past_interpreter(argv)[0]).name == "provenance-locate":
                 return self.locator(argv, **options)
             return subprocess.CompletedProcess(argv, 0, "ok", "")
         checkout = Mock()

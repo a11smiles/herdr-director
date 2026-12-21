@@ -6,7 +6,8 @@ import unittest
 
 
 INSTALL = runpy.run_path(str(Path(__file__).resolve().parents[2] / "director/bin/director-automation"))["install_start_hook"]
-COMMAND = '"${HERDR_APP_HOME:-$HOME/.config/herdr-app}/director/bin/director-start" --claude-prompt'
+BARE = '"${HERDR_APP_HOME:-$HOME/.config/herdr-app}/director/bin/director-start" --claude-prompt'
+COMMAND = "python3 -B " + BARE
 
 
 class ProjectStartHookTests(unittest.TestCase):
@@ -17,7 +18,7 @@ class ProjectStartHookTests(unittest.TestCase):
             settings.parent.mkdir()
             unrelated = {"type": "command", "command": "my-project-helper"}
             settings.write_text(json.dumps({"hooks": {"UserPromptSubmit": [
-                {"hooks": [{"type": "command", "command": COMMAND, "timeout": 60}, unrelated]},
+                {"hooks": [{"type": "command", "command": BARE, "timeout": 60}, unrelated]},
             ]}, "env": {"PROJECT": "fixture"}}))
             INSTALL(str(project))
             first = settings.read_bytes()
@@ -26,6 +27,7 @@ class ProjectStartHookTests(unittest.TestCase):
             self.assertEqual([h for h in hooks if h["command"] == COMMAND],
                              [{"type": "command", "command": COMMAND, "timeout": 180}])
             self.assertIn(unrelated, hooks)
+            self.assertNotIn(BARE, [h["command"] for h in hooks])  # the bare-path command an earlier setup wrote is gone
             self.assertEqual(config["env"], {"PROJECT": "fixture"})
             INSTALL(str(project))
             self.assertEqual(settings.read_bytes(), first)

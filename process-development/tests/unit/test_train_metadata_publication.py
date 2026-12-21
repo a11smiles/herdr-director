@@ -16,6 +16,9 @@ BASE, HEAD, PR_HEAD = "b" * 40, "h" * 40, "p" * 40
 BRANCH = "train/x"
 
 
+from launched import past_interpreter  # noqa: E402
+
+
 def block(name, value):
     return "<!-- %s\n%s\n-->" % (name, json.dumps(value, indent=2))
 
@@ -145,7 +148,7 @@ class PublishBuildTests(unittest.TestCase):
             return ""
 
         def run(argv, **kw):
-            argv = [str(a) for a in argv]
+            argv = [str(a) for a in past_interpreter(argv)]
             self.calls.append(tuple(argv))
             if argv[0] == "git":
                 return subprocess.CompletedProcess(argv, self.ancestor, b"", b"")

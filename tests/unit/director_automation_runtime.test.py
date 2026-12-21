@@ -382,7 +382,7 @@ class InstallTests(Base):
                 patch.object(m, "sh", shell), contextlib.redirect_stdout(out):
             m.install()
             plist = plistlib.loads((home / "Library/LaunchAgents" / (m.LABEL + ".plist")).read_bytes())
-            self.assertEqual(plist["ProgramArguments"][1:], [os.path.abspath(m.__file__), "tick"])
+            self.assertEqual(plist["ProgramArguments"][1:], ["-B", os.path.abspath(m.__file__), "tick"])
             shell.return_value = (5, "", "denied")
             with self.assertRaisesRegex(SystemExit, "bootstrap failed: denied"):
                 m.install()

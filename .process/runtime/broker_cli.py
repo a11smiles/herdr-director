@@ -31,6 +31,7 @@ from .broker import Broker
 from .commission import challenge, enroll
 from .dispatch import Refused,unstarted
 from .harness import launch_argv
+from . import broker_launch
 from .herdr import find_director, find_launch, helper, launched, live_terminals, start_director, verify_director_session,worker_launch_parent
 from .director import automation_window, caller_identity, claim, finished_local_launch, open_session
 from .director_channel import DirectorChannel, mount_mailbox
@@ -1131,6 +1132,8 @@ def uncut_left(release, clock=time.monotonic):
 
 
 def _serve(rt, args):
+    # A broker launchd started by exec'ing a `#!` file is corrected and restarted before it serves anything.
+    broker_launch.ensure()
     # The serving loop's services read the journal every second each; they share one remote read.
     for signed in (rt.store,getattr(rt.store,"store",None)):
         if hasattr(type(signed),"share_reads"):

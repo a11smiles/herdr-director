@@ -22,6 +22,7 @@ import tempfile
 import time
 from pathlib import Path
 
+from . import broker_launch
 from .container_watch import find_alert
 
 LIMIT_ELEMENTS = 20_000_000     # data.kalloc.1024 at the 2026-12-21 panic
@@ -73,9 +74,13 @@ def level(count):
     return 4 if share >= HOLD_AT else sum(1 for band in BANDS if share >= band)
 
 
+LEAK = ("a `#!` script started from a `#!`-started process leaks 1 KiB of kernel memory per start on this macOS: "
+        "every launch of ours names its interpreter")
+
+
 def words(count, rate):
     left = days_left(count, rate)
-    return (f"Kernel memory: {ZONE} at {count} buffers, "
+    return (f"Kernel memory: {ZONE} at {count} buffers ({LEAK}), "
             + ("growth not yet measured" if rate is None else
                f"growing {rate:.0f} a minute; at this rate the machine panics in about {left:.1f} days" if left is not None
                else "not growing; no panic is projected"))
@@ -149,6 +154,7 @@ def measure(cfg, state, data, now, say, run, hc):
                     left = days_left(count, rate)
                     alert(cfg, state, hc, f"kernel-memory-{pct}", "Machine memory is leaking",
                           f"{ZONE} holds {count} buffers, {pct}% of the {LIMIT_ELEMENTS} at which the machine panicked on 2026-12-21; "
+                          f"cause: {LEAK}. "
                           + (f"it grows {rate:.0f} a minute, so the machine panics in about {left:.1f} days. " if left is not None
                              else "it is not growing now. ")
                           + "Only a restart of the machine clears it. The process stops launching new workers at "
@@ -191,12 +197,30 @@ def measure(cfg, state, data, now, say, run, hc):
         data["filesAlerted"] = False
 
 
+def launch(cfg, state, memory, say, hc, now):
+    """Once per broker: when launchd started it by exec'ing a `#!` file (broker_launch.ensure could not correct that),
+    one fault line and one Alert. Never raises."""
+    text = broker_launch.fault()
+    if text is None or memory.get("launchSaid") == text or now - memory.get("launchAt", 0) < EVERY:
+        return
+    memory["launchAt"] = now
+    try:
+        alert(cfg, state, hc, "broker-launch-shebang", "The broker leaks kernel memory",
+              f"{text}. The process corrects the job's launch by itself and has not been able to; restarting the broker "
+              "job so that launchd loads ProgramArguments naming the interpreter fixes it.")
+        memory["launchSaid"] = text
+        say("Machine health: " + text)
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
+        say(f"Machine health: the broker launch Alert could not be raised ({' '.join(str(error).split())[:160]})")
+
+
 def sweep(cfg, state, memory, *, clock=time.time, platform=sys.platform, run=subprocess.run, hc=subprocess.run,
           directory=None, out=None):
     """One pass: measure when the machine-wide interval has passed. Never raises."""
     say = out or (lambda text: print(text, file=sys.stderr, flush=True))
     if platform != "darwin" or not state or not (state.get("owner") or {}).get("terminal"):
         return
+    launch(cfg, state, memory, say, hc, int(clock()))
     now = int(clock())
     try:
         directory = Path(directory or home())

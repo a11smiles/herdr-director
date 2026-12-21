@@ -14,6 +14,7 @@ from .pull_review import review_checkout
 from .task_completion import task_status
 from .task_links import owned_state,requirement_lock
 from .tracker import query
+from .launch_argv import argv_for
 
 
 def publication_plan(scope,report,packets):
@@ -125,7 +126,7 @@ def native_planned(source,n):
     root=Path(source["root"]).resolve(strict=True)
     from .config import registered_program
     writer = registered_program(source, "setStatus")
-    run=subprocess.run([writer,"--plan-if-todo",str(n)],cwd=root,stdin=subprocess.DEVNULL,text=True,capture_output=True,
+    run=subprocess.run([*argv_for(writer),"--plan-if-todo",str(n)],cwd=root,stdin=subprocess.DEVNULL,text=True,capture_output=True,
                        env=dict(os.environ,PROCESS_PROJECT_ROOT=str(root)),timeout=900)
     if run.returncode:
         raise Refused(f"conditional status writer refused #{n} (exit {run.returncode})")

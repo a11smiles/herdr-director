@@ -9,6 +9,9 @@ import unittest
 from kit.runtime import check_budget, train_candidates
 
 
+from launched import past_interpreter  # noqa: E402
+
+
 class Validation(unittest.TestCase):
     def setUp(self):
         self.addCleanup(check_budget.clear)
@@ -21,7 +24,7 @@ class Validation(unittest.TestCase):
     def test_members_are_validated_side_by_side_and_each_keeps_its_own_verdict(self):
         live, most, seen = [0], [0], threading.Lock()
         def run(command, **kw):
-            number = int(command[1])
+            number = int(past_interpreter(command)[1])
             with seen:
                 live[0] += 1
                 most[0] = max(most[0], live[0])

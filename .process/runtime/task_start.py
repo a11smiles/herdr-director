@@ -13,6 +13,7 @@ from .plans import read_plan,save_bytes
 from .pull_review import review_checkout
 from .task_completion import task_status
 from .train_source import git
+from .launch_argv import argv_for
 
 
 class CriteriaChanged(Refused):
@@ -89,7 +90,7 @@ def start_task(binding,state,issue,source,plans,storage,fence,*,current_status=t
     with review_checkout(binding) as trusted,tempfile.TemporaryDirectory() as scratch:
         root = Path(trusted["root"])
         scripts = trusted["project"]["scripts"]
-        command = [registered_program(trusted, "startTask")]
+        command = argv_for(registered_program(trusted, "startTask"))
         if scripts["startTask"] == "@process":
             command.append("--start-task")
         head = source["revision"]

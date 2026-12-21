@@ -13,6 +13,7 @@ from .pull_review import review_checkout
 from .task_completion import task_status
 from .task_links import owned_state,requirement_lock
 from .tracker import query
+from .launch_argv import argv_for
 
 FEEDBACK_LIMIT=2000
 
@@ -84,7 +85,7 @@ def native_status(binding,issue,target,fence):
         from .config import registered_program
         script = registered_program(source, "setStatus")
         fence()
-        result=subprocess.run([script,str(issue),target],cwd=root,capture_output=True,stdin=subprocess.DEVNULL,
+        result=subprocess.run([*argv_for(script),str(issue),target],cwd=root,capture_output=True,stdin=subprocess.DEVNULL,
                               env=dict(os.environ,PROCESS_PROJECT_ROOT=str(root)),timeout=300)
         if result.returncode:
             raise Refused("plan handoff needs native status readback")

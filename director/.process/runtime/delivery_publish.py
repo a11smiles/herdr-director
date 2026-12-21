@@ -15,6 +15,7 @@ from .plans import read_plan,save_bytes
 from .process_text import exempt_recorded
 from .authority import canonical
 from .pull_review import ReviewEvidenceChanged,review_checkout,review_inputs,review_packet
+from .launch_argv import argv_for
 
 
 def route_rejected_delivery(state,receipt,assessment,storage):
@@ -92,7 +93,7 @@ def write_verdict(binding,action,answer,verdict,approved):
     with review_checkout(binding) as source, tempfile.TemporaryDirectory(prefix="delivery-verdict-") as tmp:
         if verdict_name(source,approved) != verdict:
             raise Refused("default-branch reviewer status ownership changed")
-        args = [command,str(action["issue"]),verdict,"--head",action["head"],"--expected-pr",str(action["pr"]),"--json"]
+        args = [*argv_for(command),str(action["issue"]),verdict,"--head",action["head"],"--expected-pr",str(action["pr"]),"--json"]
         if not approved:
             comment = Path(tmp)/"findings.md"
             comment.write_text("\n".join(answer["findings"]+[""]+answer["checks"])+"\n")

@@ -11,6 +11,9 @@ from kit.runtime.admission import (FilesHeld, LaunchHeld, Refused, check_files, 
 from test_file_claims_and_seat_order import claims
 
 
+from launched import past_interpreter  # noqa: E402
+
+
 class AdmissionTests(unittest.TestCase):
     def test_claim_release_is_atomic_when_one_file_is_unowned_or_the_worker_is_active(self):
         for active, files in ((None, ["a.py", "other.py"]), ("receipt", ["a.py"])):
@@ -105,7 +108,7 @@ Free text is not a path.
                 run.return_value = Mock(returncode=0,stdout="launch\n")
                 self.assertEqual(project_admission(config,state,12),
                                  dict(policy="launch-rules",hotFiles=["shared/file"],writeFiles=["shared/file"]))
-                self.assertEqual(run.call_args.args[0][1:],["12","--sql","--file","alias/file"])
+                self.assertEqual(past_interpreter(run.call_args.args[0])[1:],["12","--sql","--file","alias/file"])
                 ready.assert_called_once_with(root,12)
                 run.return_value = Mock(returncode=1,stderr="launch-rules: SQL pools: (0, 1); free >= 1\n")
                 with self.assertRaisesRegex(LaunchHeld,"SQL pools"):

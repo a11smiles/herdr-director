@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+from .launch_argv import argv_for
 
 
 def from_evidence(evidence):
@@ -29,7 +30,7 @@ def covered(binding, pr, head, *, run=subprocess.run):
     base. An answer that cannot be had is not covered."""
     tool = Path(__file__).resolve().parents[1] / "scripts/pr-metadata"
     try:
-        reply = run([tool, str(pr), "--notes-only", "--expected-head", head, "--evidence"], cwd=binding["root"],
+        reply = run([*argv_for(tool), str(pr), "--notes-only", "--expected-head", head, "--evidence"], cwd=binding["root"],
                     env=dict(os.environ, PROCESS_PROJECT_ROOT=binding["root"]), stdin=subprocess.DEVNULL,
                     capture_output=True, text=True, timeout=180)
         found = json.loads(reply.stdout)

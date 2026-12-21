@@ -38,6 +38,9 @@ NUMBER = 40
 IMAGE = "sha256:" + "a" * 64
 
 
+from launched import past_interpreter  # noqa: E402
+
+
 class Cut(BaseException):
     """The broker died here. It is no Exception: nothing in the step may catch it and carry on."""
 
@@ -342,6 +345,7 @@ class Hosted:
     # ---- the programs that write to the hosted project
     def command(self, argv, **options):
         argv = [str(item) for item in argv]
+        argv = past_interpreter(argv)
         train = self.train
         if argv[:3] == ["gh", "pr", "ready"]:
             if "--undo" in argv:

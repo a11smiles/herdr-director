@@ -9,6 +9,7 @@ from . import check_budget
 from .delivery import SHA
 from .dispatch import Refused
 from .tracker import query, status_queue
+from .launch_argv import argv_for
 
 
 PULLS = """closedByPullRequestsReferences(first:20,includeClosedPrs:false,after:$prCursor) {
@@ -126,7 +127,7 @@ def security_owed(binding,rows,*,run=None,checkout=None):
                 if check_budget.expired(5):
                     return number,check_budget.PENDING%"metadata"
                 try:
-                    reply = (run or subprocess.run)([tool,str(number),"--notes-only","--expected-head",head,"--validate"],cwd=root,
+                    reply = (run or subprocess.run)([*argv_for(tool),str(number),"--notes-only","--expected-head",head,"--validate"],cwd=root,
                                                     env=dict(os.environ,PROCESS_PROJECT_ROOT=root),stdin=subprocess.DEVNULL,
                                                     capture_output=True,text=True,timeout=check_budget.limit(180))
                 except subprocess.TimeoutExpired:

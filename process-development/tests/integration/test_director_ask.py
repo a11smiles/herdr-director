@@ -5,6 +5,7 @@ import subprocess
 import tempfile
 import unittest
 
+from tests.unit.launched import past_interpreter
 from kit.runtime.alerts import advance_question, queue_question
 from tests.unit.test_effects import MemoryStore
 
@@ -50,7 +51,7 @@ class DirectorAskTests(unittest.TestCase):
             key=queue_question(cfg,store,1,packet,dict(route="owner"))
             calls=[]
             def precheck(args,**kwargs):
-                self.assertEqual(args[:2],[str(ask),"--check-disposition"])
+                self.assertEqual(past_interpreter(args)[:2],[str(ask),"--check-disposition"])
                 calls.append(args)
                 return subprocess.run(args,**kwargs)
             for _ in range(2):

@@ -12,6 +12,7 @@ import subprocess
 import sys
 
 from .config import broker_config, project_binding
+from .launch_argv import argv_for
 from .tracker import selection_queue
 from .jobs import MANAGED_JOBS
 from .iteration import selected_iteration
@@ -62,7 +63,7 @@ def broker_request(slug, operation, raw=b"", *, flags=(), timeout=60):
     config = broker_config(slug)
     program = Path(__file__).resolve().parents[1] / "bin/process-broker"
     reply = subprocess.run(
-        [program, operation, "--config", config, *flags], input=raw, capture_output=True, timeout=timeout
+        argv_for(program, operation, "--config", config, *flags), input=raw, capture_output=True, timeout=timeout
     )
     if reply.returncode:
         raise Refused(reply.stderr.decode(errors="replace").strip() or "broker refused request")

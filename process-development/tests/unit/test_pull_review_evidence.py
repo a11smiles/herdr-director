@@ -16,6 +16,9 @@ HEAD = "a" * 40
 BASE = "b" * 40
 
 
+from launched import past_interpreter  # noqa: E402
+
+
 def git(root, *args):
     return subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True, text=True).stdout.strip()
 
@@ -222,7 +225,7 @@ class ReviewPacketTests(unittest.TestCase):
         with patch.object(pull_review.subprocess, "run", return_value=reply) as run:
             packet = self.packet(checkout_project=dict(review=dict(scopes=[])), since=BASE)
         self.assertEqual(packet["scope"], dict(pr=4, head=HEAD, since=BASE, files=["a"]))
-        self.assertEqual(run.call_args.args[0][1:], ["4", "--json", "--since", BASE])
+        self.assertEqual(past_interpreter(run.call_args.args[0])[1:], ["4", "--json", "--since", BASE])
         for reply, message in ((Mock(returncode=1, stdout="{}"), "unavailable"),
                                (Mock(returncode=0, stdout=json.dumps(dict(scope, pr=9))), "another PR")):
             with self.subTest(message), patch.object(pull_review.subprocess, "run", return_value=reply), \

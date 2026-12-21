@@ -174,7 +174,7 @@ class Base(unittest.TestCase):
         scripts = os.path.join(self.root, ".process", "scripts")
         os.makedirs(scripts, exist_ok=True)
         for name in ("train-promote", "status_write.py", "gh_process.py", "train_project.py", "train-record.py",
-                     "train_record_block.py"):
+                     "train_record_block.py", "launch_argv.py", "board.py"):
             shutil.copy2(os.path.join(SCRIPTS, name), scripts)
         shutil.copy2(os.path.join(os.environ.get("TRAIN_PROMOTE_SOURCE", SCRIPTS), "train-promote.py"), scripts)
         # Each included PR's block is checked through pr-metadata --validate; here every member is compliant.

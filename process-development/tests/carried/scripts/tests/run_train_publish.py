@@ -188,7 +188,7 @@ class Base(unittest.TestCase):
         os.makedirs(scripts, exist_ok=True)
         source = os.environ.get("TRAIN_PUBLISH_SOURCE", SCRIPTS)
         for name in ("train-publish", "train-record", "train-record.py", "gh_process.py", "status_write.py",
-                     "train_project.py", "train_record_block.py"):
+                     "train_project.py", "train_record_block.py", "board.py", "launch_argv.py"):
             shutil.copy2(os.path.join(SCRIPTS, name), scripts)
         shutil.copy2(os.path.join(source, "train-publish.py"), scripts)
         with open(os.path.join(self.root, ".process", "project.json"), "w", encoding="utf-8") as f:

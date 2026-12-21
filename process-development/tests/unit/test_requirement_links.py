@@ -15,6 +15,9 @@ from kit.runtime.task_links import attach, link_task
 from test_effects import MemoryStore
 
 
+from launched import past_interpreter  # noqa: E402
+
+
 class ProjectLinkTests(unittest.TestCase):
     def test_native_debt_filing_keeps_first_placement_when_a_retry_crosses_capacity(self):
         root=Path(__file__).resolve().parents[2]
@@ -41,7 +44,7 @@ class ProjectLinkTests(unittest.TestCase):
             with patch.dict(file.__globals__,stubs),patch.dict("os.environ",PROCESS_DEBT_FINDING="a"*64), \
                     patch("subprocess.run",received),contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(file(spec),0)
-            self.assertEqual(received.call_args.args[0][1:],["create-debt","--project",root])
+            self.assertEqual(past_interpreter(received.call_args.args[0])[1:],["create-debt","--project",root])
             self.assertEqual(json.loads(received.call_args.kwargs["input"])["proposal"]["iteration"],"Future B")
             expected=settle.call_args.args[3]
             self.assertEqual((expected["Iteration"],expected["Status"],expected["Blocked-by"]),("Future A","Todo",[]))
@@ -51,7 +54,7 @@ class ProjectLinkTests(unittest.TestCase):
                     patch.dict("os.environ",PROCESS_PLANNED_REQUIREMENT="a"*64),patch("subprocess.run",received), \
                     contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(file(normal),0)
-            self.assertEqual(received.call_args.args[0][1:],["create-requirement","--project",root])
+            self.assertEqual(past_interpreter(received.call_args.args[0])[1:],["create-requirement","--project",root])
             self.assertTrue(settle.call_args.args[3]["Body"].startswith("<!-- process-planning:"))
             main=native["main"]
             with patch.dict(main.__globals__,dict(local_spec=lambda args:(spec,0,""),reported=Mock(side_effect=AssertionError))):
@@ -73,7 +76,7 @@ class ProjectLinkTests(unittest.TestCase):
         with patch("subprocess.run",return_value=reply) as broker,contextlib.redirect_stdout(io.StringIO()):
             status.gh.side_effect=[parent,child]
             self.assertEqual(main(["sub-issue","7","8"]),0)
-            self.assertEqual(broker.call_args.args[0][1:],["link-task","--project",root,"--requirement","7","--task","8"])
+            self.assertEqual(past_interpreter(broker.call_args.args[0])[1:],["link-task","--project",root,"--requirement","7","--task","8"])
             status.gh.side_effect=[parent,dict(child,type=dict(name="Question")),{}]
             self.assertEqual(main(["sub-issue","7","8"]),0)
             broker.assert_called_once()
@@ -113,7 +116,7 @@ class ProjectLinkTests(unittest.TestCase):
                     contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(native["new_issue"](spec,filed), 0)
             self.assertEqual(filed, [43])
-            self.assertEqual(run.call_args.args[0][1:], ["create-task","--project",root,"--requirement","40"])
+            self.assertEqual(past_interpreter(run.call_args.args[0])[1:], ["create-task","--project",root,"--requirement","40"])
             self.assertEqual(json.loads(run.call_args.kwargs["input"])["blockers"],[5,6])
             self.assertEqual(json.loads(run.call_args.kwargs["input"])["expectedIteration"],"it")
             self.assertEqual(settle.call_args.args[3]["Body"], "<!-- process-task:"+token+" -->\n\nwritten criterion")

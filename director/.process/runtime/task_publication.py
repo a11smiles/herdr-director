@@ -33,6 +33,7 @@ from .task_create import complete_create
 from .train_source import git
 from .worker_receipts import verify_pr_handoff,source_for
 from .seat_yield import fault
+from .launch_argv import argv_for
 
 
 # How long the project may refuse the start of an approved plan for one reason before the Task is stopped.
@@ -321,7 +322,7 @@ def share_task_notes(checkout,source,storage,fence):
     git(checkout,"config","user.email","process@localhost")
     share = Path(__file__).resolve().parents[1]/"scripts/agent-note"
     fence()
-    shared = subprocess.run([share,"push-notes","origin"],cwd=checkout,capture_output=True,
+    shared = subprocess.run([*argv_for(share),"push-notes","origin"],cwd=checkout,capture_output=True,
                             stdin=subprocess.DEVNULL,timeout=110)
     if shared.returncode or shared.stderr:
         return save_bytes(storage,shared.stdout+b"\n"+shared.stderr)
@@ -342,7 +343,7 @@ def open_pull_request(binding,issue,handoff,opener,checkout,body_path,root,stora
     body_path.write_text(handoff["body"])
     fence()
     confirm_issue(binding,issue,None)
-    result = subprocess.run([opener,str(issue),handoff["title"],body_path],cwd=checkout,capture_output=True,
+    result = subprocess.run([*argv_for(opener),str(issue),handoff["title"],body_path],cwd=checkout,capture_output=True,
                             stdin=subprocess.DEVNULL,env=dict(os.environ,PROCESS_PROJECT_ROOT=str(root)),timeout=300)
     if result.returncode:
         log = save_bytes(storage,result.stdout+b"\n"+result.stderr)
