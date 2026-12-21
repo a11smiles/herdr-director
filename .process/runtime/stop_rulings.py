@@ -787,6 +787,26 @@ def question_row(cfg,state,issue,parent,row,stopped):
     return identity
 
 
+def hold_forward(cfg,state,issue,row,packet,now):
+    """A Governor's "this is a process defect" is no end for the Task. What it says needs repair is filed once as backlog
+    debt (the kit's incidental filing), and the stop takes the forward route: the ordinary more-turns ruling, which for a
+    held delivery gate measures the gates again from the start. The hold is never recorded as a ruling, so it neither
+    parks the Task nor gives the Governor a free turn again."""
+    said=" ".join(str(row.get("reason") or "the Governor held it").split())
+    observed=(f"The Governor ruled on the stop of Task #{issue} ({short(' '.join(str(packet.get('evidence') or '').split()),400)}) "
+              f"that something in the process must be repaired: {said}")[:8000]
+    report=dict(title=short(f"Process defect the Governor named on Task #{issue}: {said}",200),observed=observed,
+                outcome="Repair the process so that this stop no longer arises, and say how it was verified.")
+    digest=save_bytes(Path(cfg["witness"]).with_suffix(".incidental-evidence"),canonical(report))
+    identity=hashlib.sha256(canonical([issue,digest])).hexdigest()
+    state.setdefault("incidentalFindings",{}).setdefault(identity,dict(issue=issue,source=SOURCE+row["case"],status="awaiting-architect",digest=digest))
+    criteria=[text for text in (packet.get("criteria") or []) if isinstance(text,str) and text.strip()]
+    return dict(stage=STOP,case=row["case"],at=row["at"],choice=RESUME_TURNS,criterion=criteria[0] if criteria else "Deliver the written criteria of the Task.",
+                statement=short("Carry the work on within the approved plan and the written criteria. The Governor named a defect in "
+                                f"the process here, which is filed as backlog debt and is no reason to stop: {said}",1500),
+                heldAsDefect=said,debt=identity)
+
+
 def apply_task(cfg,store,epoch,issue,packet,result,now,*,parent=None):
     """Carry one ruling out for a registered Task, once, while its case is still the open one."""
     from .owner_stop import resume
@@ -799,6 +819,8 @@ def apply_task(cfg,store,epoch,issue,packet,result,now,*,parent=None):
                 or packet["action"]!=f"stop/task/{own['asked']}/{len(rows(task))}"):
             return None
         row=dict(ruling_row(packet,result,now),ran=ran(state,issue),kit=kit_release())
+        if row.get("choice")==HOLD:
+            row=dict(hold_forward(cfg,state,issue,row,packet,now),ran=row["ran"],kit=row["kit"])
         if row.get("choice")==PRODUCT and parent is None:
             row=dict(stage=STOP,case=packet["action"],at=now,reason="the Task's parent could not be read to file the product Question")
         if own.get("scope") and row.get("choice"):
@@ -894,6 +916,8 @@ def apply_entry(cfg,store,epoch,issue,packet,result,now,*,debt=None):
                 or packet["action"]!=f"{entry_prefix(own)}{len(rows(entry))}"):
             return None
         row=dict(ruling_row(packet,result,now),ran=ran(state,issue))
+        if row.get("choice")==HOLD:
+            row=dict(hold_forward(cfg,state,issue,row,packet,now),ran=row["ran"])
         if GRANT_SCOPE in packet["options"]:
             # These files had their scope case: a hold that asks for the same ones is not reopened as one again.
             row["scopeCase"]=own["head"]
