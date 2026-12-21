@@ -89,6 +89,25 @@ def turns(store, tries=8, *, after=HOLD_AFTER, held=HELD_MAX, out=None):
                    if spent >= held else ""))
 
 
+# A scheduled write that loses its turn to the broker and the lanes waits and tries again, instead of using eight turns up
+# in a few milliseconds. Pauses grow from WAIT_FIRST to WAIT_LAST seconds, each stretched by up to half again at random
+# so writers do not keep meeting; WAIT_TRIES turns bound the whole wait at about half a minute.
+WAIT_TRIES = 30
+WAIT_FIRST = 0.05
+WAIT_LAST = 1.0
+
+
+def waited(tries=WAIT_TRIES, *, sleep=None, rand=None):
+    """The turns of a short journal write that is waited out: `for _ in waited(): tip, state = store.read() ...
+    store.append(tip, state)`. The first turn runs at once; each later one follows a pause that doubles from 0.05 s to
+    1 s with jitter. `sleep` and `rand` are injectable for tests."""
+    import random
+    for turn in range(tries):
+        if turn:
+            (sleep or time.sleep)(min(WAIT_LAST, WAIT_FIRST*2**(turn-1))*(1+0.5*(rand or random.random)()))
+        yield turn
+
+
 class RemoteUnavailable(RuntimeError):
     """The journal's remote gave no answer after every retry."""
 

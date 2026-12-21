@@ -423,7 +423,7 @@ def with_ticking(body):
 from .lane_default import with_lane  # one Lane default for every filing path
 
 
-def file_native(binding,identity,spec,kind,parent,row,*,check_only=False,planning=False,recover=False):
+def file_native(binding,identity,spec,kind,parent,row,*,check_only=False,planning=False,recover=False,gap=None):
     root=Path(binding["root"]).resolve(strict=True)
     writer=registered_program(binding, "newIssue")
     with tempfile.TemporaryDirectory() as tmp:
@@ -445,6 +445,9 @@ def file_native(binding,identity,spec,kind,parent,row,*,check_only=False,plannin
         env=dict(os.environ,PROCESS_PROJECT_ROOT=str(root))
         env.pop("PROCESS_DEBT_FINDING",None)
         env.pop("PROCESS_RESUME_PLANNED_TASK",None)
+        env.pop("PROCESS_ACCEPTANCE_GAP",None)
+        if gap and kind=="Task":
+            env["PROCESS_ACCEPTANCE_GAP"]=f"{gap['identity']}:{gap['criterion']}"
         env.pop("PROCESS_PLANNED_REQUIREMENT",None)
         if planning and kind=="Requirement":
             env["PROCESS_PLANNED_REQUIREMENT"]=identity
@@ -599,6 +602,12 @@ class DebtService:
                 ruling_faults(self.cfg,self.store.read()[1],self.__dict__.setdefault("rulingFaults",{}),time.time())
             except (OSError,ValueError,KeyError,TypeError,RuntimeError,subprocess.SubprocessError) as error:
                 print("Duplicate Question check pending",fault(error)," ".join(str(error).split())[:300],file=sys.stderr,flush=True)
+        try:
+            from .requirement_acceptance import advance as accept_requirements
+            accept_requirements(self.cfg,self.store,project_binding(self.cfg["worktree"]),self.enabled,self.capacity,
+                                memory=self.__dict__.setdefault("acceptanceAt",{}))
+        except (OSError,ValueError,KeyError,TypeError,RuntimeError,subprocess.SubprocessError) as error:
+            print("Requirement acceptance pending",fault(error)," ".join(str(error).split())[:300],file=sys.stderr,flush=True)
         try:
             from .requirement_drive import drive
             drive(self.cfg,self.store,project_binding(self.cfg["worktree"]),self.enabled,self.capacity,

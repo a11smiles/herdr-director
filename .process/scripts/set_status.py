@@ -1277,6 +1277,30 @@ def set_status(number, status,*,plan_if_todo=False):
     return 0
 
 
+def requirement_done(number):
+    """Mark a REQUIREMENT Done and close it, for the business analyst's turn after its acceptance review ticked every
+    criterion (the owner's rule, definitions/definition-of-done.md condition 2). Narrow by construction: the issue must be
+    an open Requirement of this repository whose every criterion is ticked by the acceptance review
+    (criteria.requirement_problems); no other status, issue type or caller changes: the FLOOR still refuses Done through
+    every other path."""
+    ISSUES.clear()
+    record = issue(number)
+    if record["number"] != number or issue_repository(record) != REPOSITORY or type_name(record, number) != "Requirement":
+        raise Failure("#%d is not a Requirement of the registered project" % number)
+    if record["state"] != "open":
+        raise Failure("Requirement #%d is already closed" % number)
+    found = criteria.requirement_problems(record.get("body"))
+    if found:
+        raise Failure("Requirement #%d can't be Done: %s" % (number, "; ".join(found)))
+    project_id, field_id, option_id = status_ids("Done")
+    gh("project", "item-edit", "--id", project_item_id(number), "--project-id", project_id,
+       "--field-id", field_id, "--single-select-option-id", option_id, "--format", "json")
+    read_back(number, "Done")
+    gh("issue", "close", str(number), "--repo", REPOSITORY, "--reason", "completed", parse=False)
+    print("#%d Status: Done (Requirement accepted, closed)" % number)
+    return 0
+
+
 def reported(name, call, unexpected=(KeyError, TypeError)):
     """call()'s exit code; a Failure, or one of the `unexpected` errors from gh output of the wrong shape, is printed
     as one line starting with `name` and exits 3."""
@@ -1393,6 +1417,9 @@ def main(args):
             and not PROJECT_ERROR and not SKIPPED and IN_PROGRESS in SETTABLE):
         return reported("start-task", lambda: start_registered_task(int(args[1])),
                         (KeyError, TypeError, ValueError, subprocess.TimeoutExpired))
+    if (len(args) == 4 and args[0] == "--requirement-done" and re.fullmatch(r"[1-9][0-9]{0,8}", args[1])
+            and args[2:] == ["--by", "business-analyst"] and not PROJECT_ERROR and not SKIPPED):
+        return reported("requirement-done", lambda: requirement_done(int(args[1])), (KeyError, TypeError, ValueError))
     plan_if_todo=len(args)==2 and args[0]=="--plan-if-todo"
     if plan_if_todo:
         args=[args[1],"Planned"]

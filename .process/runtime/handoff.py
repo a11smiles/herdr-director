@@ -182,6 +182,10 @@ def action_evidence_members(state):
             required.add("requirement-evidence/"+action["evidence"])
             if action.get("assessment"):
                 required.add("requirement-evidence/"+action["assessment"])
+        if action.get("stage")=="requirement-acceptance":
+            required.add("acceptance-evidence/"+action["evidence"])
+            if action.get("assessment"):
+                required.add("acceptance-evidence/"+action["assessment"])
         if action.get("stage")=="backlog-filing":
             required.add("incidental-evidence/"+action["evidence"])
         if action.get("stage")=="prior-work-review":
