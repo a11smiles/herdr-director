@@ -53,7 +53,7 @@ class StartGateSeatTests(unittest.TestCase):
             k: v for k, v in state["tasks"]["123"].items() if k != "dispatchWait"}})), {"t2", "t3"}), {123, 456, 789})
         self.assertEqual(seats(state, {"t2", "t3"}), {456, 789})
         # Selection and the queue see a free seat; the Task is not in the queue while the hold stands.
-        director.require_slot(state, seats(state, {"t2", "t3"}), 3, 999)
+        director.require_slot(state, seats(state, {"t2", "t3"}), 4, 999)   # a fourth Task under way is within a cap of four
         self.assertNotIn("slotWait", state["tasks"]["123"])
         # A seated lead keeps its seat while the hold is young.
         state["actions"]["l123"].update(status="acknowledged", disposition=None)

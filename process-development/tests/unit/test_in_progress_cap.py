@@ -43,8 +43,8 @@ class Fixture(unittest.TestCase):
                                        dict(slug="r", root=tmp, project=dict(director=dict(settings=dict(holdExistingBacklog=True)))),
                                        dict(iteration="week", issues=rows, others=options.pop("others", []), starts=options.pop("starts", {})),
                                        [], 1, lambda: True, origin="o", capacity=lambda: (cap, set()),
-                                       observe=lambda binding, row: (dict(FRESH), list(WRITTEN)), ready=lambda *_: True,
-                                       blockers=lambda *_: [], clock=lambda: 1000, **options)
+                                       **dict(dict(observe=lambda binding, row: (dict(FRESH), list(WRITTEN)), ready=lambda *_: True,
+                                                   blockers=lambda *_: [], clock=lambda: 1000), **options))
         return result, said.getvalue(), self.store.read()[1]["tasks"]
 
 
@@ -134,6 +134,52 @@ class UnstartedWhileDependencyUnfinishedTests(Fixture):
         self.assertEqual(sorted(after), ["794"])
 
 
+class LivenessTests(Fixture):
+    def test_at_the_cap_a_blocker_of_a_blocker_of_a_parked_task_starts_so_the_parked_task_can_finish(self):
+        # #157 is parked on #701, which is not ready until #702 is delivered; two more Tasks fill the cap with waits on nothing started
+        tasks = {"157": parked([701]), "158": parked([900]), "159": parked([901])}
+        rows = [dict(issue=n, parent=7, status="Planned") for n in (701, 702, 999)]
+        result, said, after = self.run_selection(tasks, rows, ready=lambda root, n: n != 701, blockers=lambda binding, n: [702] if n == 701 else [])
+        self.assertEqual((result["next"], result["issue"]), ("dispatch", 702))
+        self.assertIn("Task #702 starts at the cap: Task #157 waits on it", said)
+        self.assertNotIn("999", after)
+
+    def test_with_seats_free_and_the_count_at_the_cap_a_started_task_or_an_exempt_blocker_is_always_launchable(self):
+        from kit.runtime import director
+        state = self.state({"157": parked([701]), "158": dict(stage="development", active=None, slotWait=5, slotEpoch=1, scope_evidence="e"),
+                            "159": parked([901])})
+        state["epoch"] = 1
+        launchable = set(director.slot_queue(state)) | {n for n in (701, 999) if in_progress.refusal(state, 3, n) is None}
+        self.assertEqual(launchable, {158, 701})
+        waiting_only = self.state({"157": parked([701]), "158": parked([900]), "159": parked([901])})
+        self.assertEqual({n for n in (701, 999) if in_progress.refusal(waiting_only, 3, n) is None}, {701},
+                         "when every started Task waits, the Task it waits on is still startable at the cap")
+
+
+class RequirementRuleEndsTests(Fixture):
+    def test_the_requirement_wait_ends_when_both_tasks_files_are_known_and_do_not_overlap(self):
+        tasks = {"345": dict(stage="development", resources=dict(files=["apps/site/a.html"]), parent=134)}
+        state = self.state(tasks)
+        self.assertEqual([n for n, _ in start_gate.waits_on(state, 346, [], 134)], [345])
+        self.assertEqual(start_gate.waits_on(state, 346, ["apps/site/b.html"], 134), [])
+        self.assertEqual([n for n, _ in start_gate.waits_on(state, 346, ["apps/site/a.html"], 134)], [345])
+        done = self.state({"345": dict(stage="complete", resources=dict(files=["apps/site/a.html"]), parent=134)})
+        self.assertEqual(start_gate.waits_on(done, 346, [], 134), [], "delivered: nothing is waited for")
+
+
+class ClaimOrderAgreesTests(Fixture):
+    def test_the_gate_and_the_seat_chain_name_the_same_earlier_claimant_for_the_same_files(self):
+        from kit.runtime import seat_chain
+        files = ["apps/site/src/pages/features.html"]
+        earlier = dict(stage="development", active=None, launchAdmission=dict(writeFiles=files), resources=dict(files=files))
+        later = dict(stage="development", active=None, launchAdmission=dict(writeFiles=files), resources=dict(files=files))
+        both = self.state({"345": earlier, "794": later})
+        both["actions"] = {"a": dict(issue=345, reservedAt=10), "b": dict(issue=794, reservedAt=20)}
+        self.assertEqual(seat_chain.claim_edges(both), {794: {345}})
+        only = self.state({"345": earlier})
+        self.assertEqual([n for n, _ in start_gate.waits_on(only, 794, files, None)], [345], "a Task not yet started claims last")
+
+
 class StartGateTests(Fixture):
     def test_a_task_waits_for_a_started_sibling_that_writes_the_same_files_or_whose_files_are_unknown(self):
         tasks = {"345": dict(stage="development", resources=dict(files=["apps/site/src/pages/features.html"]), parent=134),
@@ -148,5 +194,7 @@ class StartGateTests(Fixture):
 
     def test_a_task_never_waits_for_the_task_that_waits_on_it(self):
         state = self.state({"792": parked([826]), "346": parked([792])})
-        held = start_gate.waits_on(state, 826, [], 5, {792: 5, 346: 5})
-        self.assertEqual([number for number, _ in held], [346], "Task #792 is parked on #826, so #826 does not wait for it")
+        self.assertEqual(start_gate.waits_on(state, 826, [], 5, {792: 5, 346: 5}), [],
+                         "#792 is parked on #826 and #346 on #792: #826 waits for neither")
+        other = self.state({"792": parked([826]), "346": parked([792]), "400": dict(stage="development")})
+        self.assertEqual([n for n, _ in start_gate.waits_on(other, 826, [], 5, {792: 5, 346: 5, 400: 5})], [400])

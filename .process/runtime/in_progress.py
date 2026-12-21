@@ -63,6 +63,39 @@ def blockers(state,now=None):
     return found
 
 
+CHAINS={}   # project -> {Task: (the parked Task it serves, the blocker it is behind)}: the Tasks behind a blocker that is itself blocked (extend)
+
+
+def extend(project,chain):
+    """Selection names the blockers of a blocker that has not started (the tracker's open dependencies, read at the cap),
+    so that the whole chain behind a parked Task can start: a blocker's blocker serves the same parked Task."""
+    if chain:
+        CHAINS[project]=dict(chain)
+    else:
+        CHAINS.pop(project,None)
+
+
+def served(state,issue,now=None):
+    """The started Tasks that wait for this Task, directly or through other started Tasks (and, for a Task named by
+    extend, the parked Task it serves): none of them can be waited for by it."""
+    direct=blockers(state,now)
+    waiters={}
+    for blocker,parked in direct.items():
+        waiters.setdefault(blocker,set()).add(parked)
+    found,todo=set(),[issue]
+    root=(CHAINS.get(state.get("project"),{}).get(issue) or (None,None))[0]
+    if root is not None:
+        found.add(root)
+        todo.append(root)
+    while todo:
+        for number in waiters.get(todo.pop(),()):
+            if number not in found:
+                found.add(number)
+                todo.append(number)
+    found.discard(issue)
+    return found
+
+
 def fresh(state,issue,now=None):
     """Whether the Task has not started: the process holds no Task and no existing-PR record that is under work."""
     return str(issue) not in state.get("tasks",{}) and issue not in {row["issue"] for row in started(state,now)[0]}
@@ -72,7 +105,12 @@ def exempt(state,issue,now=None):
     """The in-progress Task that waits on this one, when it may start at the cap; None otherwise."""
     if str(issue) in state.get("landedTasks",{}):
         return None
-    return blockers(state,now).get(issue)
+    return blockers(state,now).get(issue) or (CHAINS.get(state.get("project"),{}).get(issue) or (None,None))[0]
+
+
+def behind(state,issue):
+    """The blocker that this Task, a blocker of a blocker, works for: the slot kept for that blocker is its own."""
+    return (CHAINS.get(state.get("project"),{}).get(issue) or (None,None))[1]
 
 
 def refusal(state,cap,issue,now=None):

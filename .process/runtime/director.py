@@ -506,6 +506,20 @@ def kept_slots(state,occupied,*,lent=True):
 
 
 def require_slot(state,occupied,cap,issue=None,*,behalf=None):
+    """Refuse a team slot beyond the cap, and a Task that has not started once the Tasks under way are at the cap
+    (in_progress.refusal: the cap bounds the Tasks under way, not only the seats).
+    """
+    seat_slot(state,occupied,cap,issue,behalf=behalf)
+    if issue is not None and behalf is None:
+        # (work done on behalf of a blocker is the blocker's own start, which the count lets through)
+        from . import in_progress
+        from .broker import CapacityFull
+        why=in_progress.refusal(state,cap,issue)
+        if why:
+            raise CapacityFull(why)
+
+
+def seat_slot(state,occupied,cap,issue=None,*,behalf=None):
     """Refuse a team slot beyond the cap. A released Task takes the next free slot in its turn, and no other new
     Task takes a slot that a released Task is waiting for. A Task that a held Task waits on comes before both: one
     slot is kept for it, and work done to make it startable (behalf) takes that slot too."""
@@ -513,12 +527,6 @@ def require_slot(state,occupied,cap,issue=None,*,behalf=None):
     from .seat_yield import resting
     if issue is not None and resting(state,issue,time.time()):
         raise CapacityFull("project issue cap reached: the Task yielded an idle seat and the queue and selection go first")
-    if issue is not None:
-        # The cap bounds the Tasks under way, not only the seats: a Task that has not started starts only while there is room.
-        from . import in_progress
-        why=in_progress.refusal(state,cap,issue)
-        if why:
-            raise CapacityFull(why)
     queue=launchable_queue(state,issue)
     free=cap-len(occupied)
     kept=kept_slots(state,set(occupied))

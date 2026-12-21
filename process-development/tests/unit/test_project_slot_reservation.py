@@ -59,7 +59,10 @@ class ProjectSlotReservationTests(unittest.TestCase):
             for issue, parent in [(41, 9), (42, 9), (43, 9), (44, 9), (45, 12)]]}
 
         def observe(binding, row):
-            return {"createdAt": "2026-12-02T00:00:00Z", "closedByPullRequestsReferences": {"totalCount": 0}}, ["One result"]
+            # each sibling names the files it writes, none of them the same: siblings that name none start one at a time
+            body = {"createdAt": "2026-12-02T00:00:00Z", "closedByPullRequestsReferences": {"totalCount": 0},
+                    "body": "## Scope\n- `src/f%d.py`\n" % row["issue"]}
+            return body, ["One result"]
 
         with tempfile.TemporaryDirectory() as root:
             result = register_selected({"machine": "host", "witness": root + "/head"}, store,

@@ -912,12 +912,29 @@ def _select_next(cfg,store,binding,queue,claimed,epoch,enabled,*,swept=None,obse
         # on are offered, and the seats go to the started Tasks (the slot queue).
         from . import in_progress
         cap,_=capacity()
+        chain={}
         if in_progress.room(initial,cap)<1:
-            waited=set(in_progress.blockers(initial))
+            waited=dict(in_progress.blockers(initial))
+            listed_rows={found["issue"] for found in [*queue.get("others",[]),*queue.get("issues",[])]}
+            todo=[(number,parked) for number,parked in waited.items() if number in listed_rows and str(number) not in initial.get("tasks",{})]
+            while blockers is not None and todo and len(chain)<50:
+                # A blocker that has not started may itself be blocked: the Tasks behind it start too, or the parked Task
+                # could never finish.
+                number,parked=todo.pop()
+                try:
+                    behind=blockers(binding,number)
+                except UNMEASURED:
+                    continue
+                for found in behind:
+                    if found in listed_rows and found not in waited and found not in chain and str(found) not in initial.get("tasks",{}):
+                        chain[found]=(parked,number)
+                        todo.append((found,parked))
+            waited=set(waited)|set(chain)
             in_progress.not_run(initial,cap,binding.get("slug"))
             queue=dict(queue,**{field:[row for row in queue.get(field,[]) if row["issue"] in waited]
                                 for field in ("issues","existing","others") if field in queue})
             listed={found["issue"]:found for found in [*queue.get("others",[]),*queue["issues"]]}
+        in_progress.extend(binding.get("slug"),chain)
     def late():
         # A pass that measured longer than its budget stops measuring: what it measured is kept in SWEPT, so the next
         # pass goes on with the candidates nobody measured yet.
@@ -1107,7 +1124,7 @@ def free_slots(state,capacity,issue=None):
         if room<1:
             raise CapacityFull(f"project Task cap reached: {in_progress.count(state)} Tasks are in progress and the cap is {cap}")
         return min(count,room)
-    require_slot(state,occupied,cap,issue)
+    require_slot(state,occupied,cap,issue,behalf=in_progress.behind(state,issue))
     exempted=in_progress.fresh(state,issue) and room<1
     if exempted:
         in_progress.say((state.get("project"),"exempt",issue),

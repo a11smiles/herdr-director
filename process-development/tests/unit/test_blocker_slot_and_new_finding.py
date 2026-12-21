@@ -76,7 +76,7 @@ class KeptSlotTests(unittest.TestCase):
         with self.assertRaises(CapacityFull) as full:
             take(state, 99)
         self.assertEqual(str(full.exception), "project issue cap reached")
-        take(state, 99, cap=4)
+        take(state, 99, cap=5)   # four Tasks are under way: a cap of four would refuse a fifth by the count
         # the first blocker landed and the second has no seat: a slot is kept for the second
         state["tasks"]["40"]["stage"] = "complete"
         self.assertEqual(kept_slots(state, seated(state)), {7: [41]})
