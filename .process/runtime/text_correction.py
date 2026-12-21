@@ -51,7 +51,9 @@ exactly as written, and add or correct only what the ruling or the finding state
 "- [ ] <n>. <observable result>" numbered from 1 in order. Change no criterion's meaning beyond what the ruling states: a ruling
 that gives the line itself is copied word for word. packet.answers holds an owner's recorded answer to a product Question about
 a started issue; write that answer, and only that, into the issue. Write {"text":<packet.text>,"bodies":[{"issue":<number>,
-"body":"<the complete new description>"}]} to /tmp/text.json with one entry for each issue you changed, and submit it with
+"body":"<the complete new description>"}]} to /tmp/text.json with one entry for each issue you changed. If every issue in
+packet.issues already reads as the ruling states, change nothing and write {"text":<packet.text>,"bodies":[],"current":true}.
+Submit it with
 process-worker settle approved /tmp/text.json. The worker has no network. Nobody answers questions in this terminal."""
 
 
@@ -120,12 +122,20 @@ def verify_text(packet, assigned, report, disposition):
     section and every criterion it had still there."""
     from .description_rewrite import check_body
     from .requirement_correction import criteria_texts, headings
-    if (disposition != "approved" or assigned["issue"] != packet["text"] or assigned["contextDigest"] != packet["digest"]
+    if disposition != "approved":
+        raise Refused("settle approved: with the corrected bodies, or with bodies [] and current true when every issue in "
+                      "packet.issues already reads as the ruling states; a settlement with another disposition is not accepted here")
+    if (assigned["issue"] != packet["text"] or assigned["contextDigest"] != packet["digest"]
             or assigned["inputHead"] != packet["revision"]):
-        raise Refused("issue text correction differs from its measured packet or assignment")
-    if not isinstance(report, dict) or set(report) != {"text", "bodies"} or report["text"] != packet["text"]:
-        raise Refused("return the corrected texts as {text, bodies} for the assigned packet")
+        raise Refused("issue text correction differs from its measured packet or assignment: it was measured for another "
+                      "issue, digest or revision than the turn it settles")
+    if (not isinstance(report, dict) or not {"text", "bodies"} <= set(report) <= {"text", "bodies", "current"}
+            or report["text"] != packet["text"]):
+        raise Refused('return {"text": <packet.text>, "bodies": [{"issue", "body"}]}, or {"text", "bodies": [], "current": true} '
+                      "when every issue in packet.issues already reads as the ruling states")
     bodies = report["bodies"]
+    if report.get("current") is True and bodies == []:
+        return
     originals = {row["number"]: row["body"] for row in packet["issues"]}
     if (not isinstance(bodies, list) or not bodies or any(not isinstance(row, dict) or set(row) != {"issue", "body"} for row in bodies)
             or len({row["issue"] for row in bodies}) != len(bodies) or any(row["issue"] not in originals for row in bodies)):
@@ -183,6 +193,11 @@ def advance(cfg, store, binding, enabled, key, found, *, read=query, review=None
     def record(**change):
         row.update(change)
         def put(live_state, live):
+            held = live.get("textCorrection") or {}
+            if held.get("receipt") == row["receipt"] and held.get("status") in ("settled", "spent") and row["status"] != held["status"]:
+                # Another pass of the same correction ended it first: an end is never taken back by a pass that began earlier.
+                row.update(held)
+                return
             live["textCorrection"] = dict(row)
             if "textDigest" in row:
                 live["textDigest"] = row["textDigest"]
@@ -231,7 +246,28 @@ def advance(cfg, store, binding, enabled, key, found, *, read=query, review=None
     if review is None:
         from .prior_work import planning_review
         review = lambda p: planning_review(cfg, store, binding, p, enabled, None, subject=SUBJECT, stage=STAGE,
-                                           archive_name=ARCHIVE, brief=BRIEF, report_fields=("bodies",))
+                                           archive_name=ARCHIVE, brief=BRIEF, report_fields=("bodies", "current"))
+    texts_now = {i["number"]: i["body"] for i in packet["issues"]}
+    if task.get("textDigest") and not asked and digest(texts_now) == task["textDigest"]:
+        # The texts these issues read as now are the texts a correction of this Task already wrote and recorded: it is settled,
+        # and no turn is sent to find that nothing is left to change.
+        record(status="settled", textDigest=task["textDigest"], issues=sorted(texts_now))
+        print(f"Task #{key}: the issue texts #" + ", #".join(str(n) for n in sorted(texts_now)) + " already read as the correction "
+              f"recorded (digest {task['textDigest'][:12]}); no further turn is sent and its {stop['stage']} review judges the head again",
+              file=say, flush=True)
+        return "settled"
+    _, fresh = store.read()
+    ended = (fresh["tasks"].get(key, {}).get("textCorrection") or {})
+    if ended.get("receipt") == stop["receipt"] and ended.get("status") in ("settled", "spent"):
+        return ended["status"]
+    sent = state["actions"].get(row.get("action")) or {}
+    if (row.get("turns", 0) >= TURNS and sent.get("status") == "settled"
+            and not (sent.get("disposition") == "approved" and sent.get("assessment") and sent.get("contextDigest") == packet["digest"])):
+        record(status="spent")
+        print(f"Process fault: Task #{key}: the business analyst's {TURNS} turns on the issue texts of its {stop['stage']} finding "
+              "ended without a recorded correction; no third turn is sent and the Governor holds the Task by the existing route",
+              file=say, flush=True)
+        return "spent"
     result = review(packet)
     if result["next"].startswith("await-"):
         if row.get("action") != result.get("receipt"):
@@ -249,8 +285,9 @@ def advance(cfg, store, binding, enabled, key, found, *, read=query, review=None
             return "spent"
         record(status="turn", failed=failed, action=None)
         return "turn"
-    bodies = {int(e["issue"]): e["body"] for e in result["bodies"]}
     originals = {i["number"]: i["body"] for i in packet["issues"]}
+    # "current": every issue already reads as the ruling states, so nothing is written; the texts as they read are recorded.
+    bodies = dict(originals) if result.get("current") else {int(e["issue"]): e["body"] for e in result["bodies"]}
     prefix = f"repos/{binding['slug']}/issues/"
     def current(number):
         live = read(["api", prefix + str(number)])

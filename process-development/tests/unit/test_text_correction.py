@@ -143,6 +143,50 @@ class TextCorrectionTests(unittest.TestCase):
                 text_correction.verify_text(packet, assigned, bad, "approved")
 
 
+class TextCorrectionLiveTests(unittest.TestCase):
+    """What the first live run showed: a third turn past the bound, and a refusal of a settlement that had nothing to change."""
+    def test_an_end_recorded_meanwhile_is_never_taken_back_by_a_pass_that_began_before_it(self):
+        state, issues = world()
+        store, tracker = Store(state), Tracker(issues)
+        def review(packet):
+            state["tasks"]["759"]["textCorrection"] = dict(receipt="conf1", status="settled", textDigest="a" * 64)
+            return dict(next="await-task-text-review", receipt="late")
+        self.assertEqual(run(store, tracker, review), "turn")
+        self.assertEqual(state["tasks"]["759"]["textCorrection"]["status"], "settled")
+
+    def test_the_third_turn_is_never_sent_and_the_correction_ends_with_one_fault_line(self):
+        state, issues = world()
+        state["actions"]["t2"] = dict(id="t2", status="settled", disposition="revision-required", contextDigest="x")
+        state["tasks"]["759"]["textCorrection"] = dict(receipt="conf1", status="turn", turns=2, failed=0, action="t2")
+        sent, lines = [], []
+        out = SimpleNamespace(write=lambda t: lines.append(t), flush=lambda: 0)
+        with patch.object(text_correction, "texts", return_value=(FINDING, RULING)):
+            found = text_correction.pending({}, state, "759", state["tasks"]["759"])
+            outcome = text_correction.advance(dict(machine="m"), Store(state), dict(slug="r"), lambda: True, "759", found, read=Tracker(issues).read,
+                                              review=lambda p: sent.append(p), head=lambda b: "b" * 40, out=out)
+        self.assertEqual((outcome, sent, state["tasks"]["759"]["textCorrection"]["status"]), ("spent", [], "spent"))
+        self.assertEqual(len([t for t in lines if "Process fault" in t]), 1)
+
+    def test_texts_that_read_as_the_recorded_correction_wrote_them_settle_without_a_turn(self):
+        state, issues = world()
+        store, tracker, sent = Store(state), Tracker(issues), []
+        state["tasks"]["759"]["textDigest"] = text_correction.digest({n: issues[n]["body"] for n in SEVEN})
+        self.assertEqual(run(store, tracker, lambda p: sent.append(p)), "settled")
+        self.assertEqual((sent, state["tasks"]["759"]["textCorrection"]["status"]), ([], "settled"))
+
+    def test_texts_that_already_read_as_ruled_are_settled_as_current_and_nothing_is_written(self):
+        state, issues = world()
+        store, tracker = Store(state), Tracker(issues)
+        done = lambda packet: dict(next="reviewed", receipt="t", bodies=[], current=True)
+        self.assertEqual(run(store, tracker, done), "settled")
+        self.assertEqual((tracker.written, len(state["tasks"]["759"]["textDigest"])), ([], 64))
+        packet = dict(text=204, digest="d", revision="r", issues=[dict(number=204, title="t", body=body(204))])
+        assigned = dict(issue=204, contextDigest="d", inputHead="r")
+        text_correction.verify_text(packet, assigned, dict(text=204, bodies=[], current=True), "approved")
+        with self.assertRaisesRegex(Refused, "settle approved"):
+            text_correction.verify_text(packet, assigned, dict(text=204, bodies=[]), "revision-required")
+
+
 class TextDigestTests(unittest.TestCase):
     def test_the_same_head_and_plan_are_judged_again_only_when_the_texts_they_judged_changed(self):
         state, _ = world()
