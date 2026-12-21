@@ -301,6 +301,20 @@ class TrainFirst(unittest.TestCase):
         for number in ("345", "367"):
             del state["tasks"][number]
         free_slots(state, lambda: (3, set()), 488)
+        # Live 11:38Z: #759 heads the queue and is also a blocker of parked #342, at conformance, with one free seat. It was
+        # refused for the Task behind it, and that Task was refused for it: the seat stayed free. A queued blocker is
+        # a started Task and is admitted in its place; the Task behind it waits.
+        state = self.state()
+        state["tasks"].update({"759": dict(stage="conformance", slotWait=10, iterationStart="2026-11-30", scope_evidence="e"),
+                               "342": dict(stage="owner-decision", slotEpoch=1, scope_evidence="e",
+                                           ownerDecision=dict(waitsOnTasks=[759], reason="blocked"))})
+        del state["tasks"]["345"], state["tasks"]["341"], state["tasks"]["480"]
+        with patch.object(director, "queue_rank", return_value=1):
+            self.assertEqual(director.seats_left_for_others(state, {1, 2}, 3),
+                             ["#759 waits in the slot queue and is given the free seat first"])
+            free_slots(state, lambda: (3, set()), 759)
+            with self.assertRaises(CapacityFull):
+                free_slots(state, lambda: (3, set()), 367)
 
     def test_a_train_correction_is_never_hidden_from_the_queue_by_a_refused_launch(self):
         state = self.state()
@@ -333,3 +347,4 @@ class NearestToMergeFirst(unittest.TestCase):
             # one free seat: the train correction has it, and a fresh blocker is refused behind the queue
         with patch.object(director, "queue_rank", return_value=1):
             self.assertEqual(director.launchable_queue(state)[0], 366)
+

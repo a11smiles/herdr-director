@@ -505,7 +505,9 @@ def require_slot(state,occupied,cap,issue=None,*,behalf=None):
     # The Tasks that owe the review comments of a draft train come before every other use of a free seat: the train
     # merges at its slot. A kept slot and a blocker's turn both stand behind them.
     train=[number for number in queue if number!=issue and queue_rank(state,number)==0]
-    if issue in blockers or behalf in blockers:
+    # A blocker that stands in the slot queue is a started Task: it is served in its place in the queue, like the others.
+    # Only a blocker that is not queued is a fresh one, and it comes after the queue.
+    if (issue in blockers and issue not in queue) or behalf in blockers:
         if issue not in occupied and free<=0:
             ASKED.pop((state.get("project"),issue if issue in blockers else behalf),None)
             raise CapacityFull("project issue cap reached")
