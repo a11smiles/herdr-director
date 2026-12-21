@@ -124,11 +124,38 @@ def release_process_lead(state, key):
 
 
 def returned_to_work(state, key, task):
-    """Whether a Task whose lead was stood down has been sent back to a stage that needs a team."""
+    """Whether a Task whose lead was stood down has been sent back to a stage that needs a team. A Task that already
+    stands in the slot queue (the process queued it itself when it returned it: a head retargeted to the pull request's
+    own) is one too when a team step is owed: its stood-down lead is replaced, or nothing ever asks for its seat."""
     stage = str(task.get("stage") or "")
-    return (team_lead(state, key).get("disposition") == STOOD_DOWN and team_lead(state, key).get("epoch") == state.get("epoch")
+    if not (team_lead(state, key).get("disposition") == STOOD_DOWN and team_lead(state, key).get("epoch") == state.get("epoch")
             and key not in state.get("landedTasks", {}) and stage not in PROCESS_STAGES
-            and not stage.startswith("adjudicate") and not task.get("slotWait"))
+            and not stage.startswith("adjudicate") and not task.get("active")):
+        return False
+    if not task.get("slotWait"):
+        return True
+    from .seat_yield import no_team_reason
+    return not no_team_reason(state, key)
+
+
+def stranded_lead(state, key, task):
+    """Whether this Task stands in the slot queue with a lead that ended and that nothing replaces (the admission would
+    hand back that settled lead and launch none): one stood down for a review it was then returned from, or one that ended
+    with its Ready. The words say which."""
+    lead = team_lead(state, key)
+    if returned_to_work(state, key, task):
+        return f"its last lead ended as {lead.get('disposition')} when the Task was returned to {task.get('stage')}"
+    if ended_lead_owed(state, key, task):
+        return f"its last lead ended with its Ready and the Task was returned to {task.get('stage')}"
+    return None
+
+
+def replace_stranded(state, key, task, now):
+    """Have the team service replace that lead, the Task keeping its place in the queue."""
+    if returned_to_work(state, key, task):
+        call_back(state, key, task, now)
+    else:
+        replace_ended_lead(state, key, task)
 
 
 def ended_lead_owed(state, key, task):
@@ -153,7 +180,7 @@ def replace_ended_lead(state, key, task):
 
 def call_back(state, key, task, now):
     """Queue the Task for the next free seat ahead of new work and have the team service replace its lead."""
-    task.update(slotWait=now, slotResumed=True)
+    task.update(slotWait=task.get("slotWait") or now, slotResumed=True)
     team_lead(state, key)["disposition"] = "interrupted"
 
 

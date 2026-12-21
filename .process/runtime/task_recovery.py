@@ -93,6 +93,20 @@ def _launch_pending(channel,area,owner,epoch,key,row):
             if not replace_ended_lead(channel,key,sent["id"]):
                 # Nothing launched and nothing replaced: this Task takes no seat in this pass, and the one behind it does.
                 refuse(live,issue,"its lead ended with its Ready and nothing replaced it")
+        elif sent and sent.get("status")=="settled":
+            # The admission handed back a lead that ended (stood down for a review the Task was then returned from): no lead
+            # was launched. The stranded lead is marked for replacement and the Task behind it takes the seat meanwhile.
+            from .review_wait import replace_stranded,stranded_lead
+            now=int(time.time())
+            words=stranded_lead(live,key,live["tasks"][key]) or f"its last lead ended as {sent.get('disposition')} and nothing replaced it"
+            def mark(current):
+                task=current["tasks"][key]
+                if not stranded_lead(current,key,task):
+                    return False
+                replace_stranded(current,key,task,now)
+            from .journal import settle
+            settle(channel.store,mark)
+            refuse(live,issue,words)
         return bool(sent)
     except CapacityFull:
         # A first dispatch can wait for its slot. An interrupted developer
