@@ -154,6 +154,9 @@ function parsed(key, n, f) {
 export const pauseForHost = () => readTextFile(`${appHome()}/director/roi/.pause`).catch(() => null);
 const SLICE_MS = 40;
 
+/** A closed Question the owner answered: one closed as a duplicate or as not planned (dropped) took none of their time. A node synced before stateReason was read has none and counts. */
+export const answered = (n) => !/^(duplicate|not_planned)$/i.test(String(n?.stateReason ?? ""));
+
 export async function fromSnapshot(GHs, repos, types, pause = pauseForHost) {
   let sliceAt = Date.now();
   const breathe = async () => { if (Date.now() - sliceAt >= SLICE_MS) { await pause(); sliceAt = Date.now(); } };
@@ -177,7 +180,7 @@ export async function fromSnapshot(GHs, repos, types, pause = pauseForHost) {
     }
     for (const n of Object.values(snap.issues)) {
       const type = (n.issueType?.name ?? "").toLowerCase();
-      if (type === questionType && n.closedAt) out.questions.push({ repo, number: n.number, closedAt: Date.parse(n.closedAt) || null });
+      if (type === questionType && n.closedAt && answered(n)) out.questions.push({ repo, number: n.number, closedAt: Date.parse(n.closedAt) || null });
       const labels = (n.labels?.nodes ?? []).map((l) => l.name);
       if (type === bugType || labels.some((l) => /^(bug|regression)$/i.test(l))) {
         await breathe();
@@ -457,7 +460,7 @@ export function rebuildNow(reason = "", retried = false) {
       const billed = billedRepos().filter((r) => sameRepo(r, repo));
       const byRepo = (r) => entries.find((e) => String(e.repo).toLowerCase() === String(r).toLowerCase());
       const accountOf = accountResolver({ identities: identities(), home: home(), repoIdentity: (r) => { const e = byRepo(r); return e ? e.identity ?? null : undefined; } });
-      R.model = buildRoi({ now: Date.now(), periodDays: P, conf: roiConf(), repo, accountOf, prs: withComplete(g.prs), trains: g.trains, evidence: g.evidence, ledger, inference,
+      R.model = buildRoi({ now: Date.now(), periodDays: P, conf: roiConf(), repo, accountOf, trackedRepos: entries.map((e) => e.repo), prs: withComplete(g.prs), trains: g.trains, evidence: g.evidence, ledger, inference,
         questions: g.questions ?? [], alerts: EV.data?.alerts ?? [], github: githubBilling(repo), ci: { runs: RUNS.runs(billed), ...RUNS.coverage(billed) },
         earliest: earliestDay ? Date.parse(earliestDay) : null });
     }

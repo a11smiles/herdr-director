@@ -227,7 +227,7 @@ test("CI: billed Actions dollars shared by runner minutes; each PR and train get
 const isoDayOf = (ms) => new Date(ms).toISOString().slice(0, 10);
 test("your time: oversight starts at the first PR; merges in an automated batch aren't yours; cash leaves your time out", () => {
   const conf = { stabilizationDays: 28, enablementLabels: [], enablementLifeDays: 182, trainChecks: {}, loadedRate: 100, oversightHoursWeekly: 7,
-    humanMinutes: { question: 0, merge: 6, train: 0, alert: 0 }, licenses: [{ name: "Plan", monthly: 300 }] };
+    humanMinutes: { question: 0, merge: 6, train: 0, alert: 0 }, licenses: [{ name: "Plan", monthly: 300 }], mergesByHand: true };
   const t0 = now - 14 * D; // the first PR, two weeks ago, in a 90-day period
   const batch = [0, 1, 2].map((i) => pr({ number: 10 + i, createdAt: t0 + i * 3600000, mergedAt: now - 5 * D + i * 60000 }));
   const byHand = [pr({ number: 20, createdAt: t0, mergedAt: now - 3 * D }), pr({ number: 21, createdAt: t0, mergedAt: now - 2 * D })];

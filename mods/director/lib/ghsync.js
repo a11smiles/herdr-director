@@ -45,7 +45,7 @@ export function compactIssue(n) {
   return { ...n, body: bug ? trimBody(n.body) : null };
 }
 
-export const ISSUE_FIELDS = `number title url state createdAt closedAt updatedAt body issueType { name } labels(first: 20) { nodes { name } }
+export const ISSUE_FIELDS = `number title url state stateReason createdAt closedAt updatedAt body issueType { name } labels(first: 20) { nodes { name } }
   blockedBy(first: 50) { nodes { number state repository { nameWithOwner } } }`;
 
 /** The engine. deps: { graphql(query) -> data, exec(cmd, args, opts), readTextFile(path), writeTextFile(path, text), dir() }. */

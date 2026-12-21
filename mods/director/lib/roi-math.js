@@ -508,14 +508,14 @@ export const HUMAN_MINUTES = { question: 10, merge: 5, train: 0, alert: 2 };
  * figure for oversight that leaves no event (directing agents, reading reports). events: { question, merge,
  * train, alert } counts. Agent runtime is never human time: it's in tokens and licenses.
  */
-export function humanCost(conf, events, days, oversightDays = days) {
+export function humanCost(conf, events, days, oversightDays = days, oversightShare = 1) {
   const per = { ...HUMAN_MINUTES, ...(conf.humanMinutes ?? {}) };
   const rows = Object.keys(per).map((k) => ({ kind: k, count: events?.[k] ?? null, minutes: Number(per[k]) || 0,
     hours: ((events?.[k] ?? 0) * (Number(per[k]) || 0)) / 60 }));
   const weekly = Number(conf.oversightHoursWeekly) || 0;
-  const hours = sum(rows, (r) => r.hours) + weekly * oversightDays / 7;
+  const hours = sum(rows, (r) => r.hours) + weekly * oversightDays / 7 * oversightShare;
   const rate = Number(conf.loadedRate) || 0;
-  return { hours, cost: rate * hours, rate, rows, weeklyHours: weekly * oversightDays / 7, oversightDays };
+  return { hours, cost: rate * hours, rate, rows, weeklyHours: weekly * oversightDays / 7 * oversightShare, oversightDays, oversightShare };
 }
 
 // ---------- accounts: one subscription's cost, shared by usage between the projects that use it ----------
@@ -692,6 +692,38 @@ export function planCost(l, pStart, pEnd) {
   return total;
 }
 
+/**
+ * The part of the owner's weekly oversight allowance one project carries: it is one person's hours, so each project is charged its
+ * share of the tracked projects' agent activity in the window from when oversight starts (its ledger activeSeconds ÷ all tracked projects'), never the whole
+ * allowance in every project. No activity anywhere in the window, or no list of tracked projects: the whole allowance, as before.
+ */
+export function oversightShare(data, inWindow, mine) {
+  const tracked = data.trackedRepos;
+  if (!data.allLedger || !tracked?.length) return 1;
+  const active = (rows) => sum(rows, (l) => Number(l.activeSeconds) || 0);
+  const isTracked = (l) => l.repo && tracked.some((r) => sameRepo(r, l.repo));
+  const all = active(data.allLedger.filter((l) => inWindow(l) && isTracked(l)));
+  return all > 0 ? Math.min(1, active(mine.filter((l) => isTracked(l) && inWindow(l))) / all) : 1;
+}
+
+// ---------- the kind of work an agent session did ----------
+/** The kinds of agent work Cost by line splits the agents' spend into, in chart order. */
+export const WORK_KINDS = [
+  { key: "planning", name: "Planning (agents)", what: "architect, project-manager and issue-plan-author sessions, and plan review (codex-plan-reviewer)" },
+  { key: "development", name: "Development (agents)", what: "developer sessions (any developer agent)" },
+  { key: "qa", name: "QA (agents)", what: "qa-analyst sessions" },
+  { key: "review", name: "Review (agents)", what: "code, security, conformance and delivery review (reviewer role other than plan review)" },
+  { key: "other", name: "Other agent work", what: "Director/lead sessions, business-analyst, document-writer, designer, performance-coach, general-purpose, fork, explore, web-fetch and any session with no or an unknown role" },
+];
+/** role (or, for a row with no role, its agent) -> kind. A reviewer whose agent is a plan reviewer is Planning. */
+export const WORK_KIND_OF_ROLE = { architect: "planning", "project-manager": "planning", "issue-plan-author": "planning", developer: "development", "qa-analyst": "qa", reviewer: "review" };
+export function workKind(row) {
+  const role = String(row?.role ?? "").trim().toLowerCase(), agent = String(row?.agent ?? "").trim().toLowerCase();
+  if (/plan-review/.test(agent)) return "planning";
+  const r = role && role !== "unknown" ? role : agent;
+  return WORK_KIND_OF_ROLE[r] ?? "other";
+}
+
 /** The period's cost components before enablement is moved out (accrual), from config. */
 function directCosts(conf, pStart, pEnd, O, ledgerLines, events, github, activityFrom, usage) {
   const days = (pEnd - pStart) / DAY;
@@ -709,6 +741,20 @@ function directCosts(conf, pStart, pEnd, O, ledgerLines, events, github, activit
   const split = splitByAccount({ plans: plansBy, overages: overBy, compute: computeAccount && sharing ? { [computeAccount]: computeAll } : {}, names: conf.accounts,
     allRows: usage?.allRows ?? ledgerLines, mineRows: ledgerLines, accountOf: usage?.accountOf, shares: usage?.shares });
   const whole = { plans: plansBy[""] ?? 0, overages: overBy[""] ?? 0, compute: computeAccount && sharing ? 0 : computeAll };
+  // The agent spend (plans + overages + account-tied compute charged to this project) by kind of work: within an account, in
+  // proportion to the tokens this project's rows of each kind used on it in the period; an account with none of this project's rows
+  // in the period (a bucket without work) takes the period's mix (usage.mixes); a line tied to no account takes the mix of all its rows.
+  const kinds = Object.fromEntries(WORK_KINDS.map((k) => [k.key, 0])), mix = {};
+  const tally = (pick) => { const t = {}; for (const l of ledgerLines) if (pick(l)) { const k = workKind(l); t[k] = (t[k] ?? 0) + tokTotal(l.tokens); } return t; };
+  const divide = (amount, t, fallback) => {
+    const total = sum(Object.values(t), (v) => v);
+    const f = total > 0 ? Object.fromEntries(Object.entries(t).map(([k, v]) => [k, v / total])) : fallback ?? { other: 1 };
+    for (const [k, v] of Object.entries(f)) kinds[k] = (kinds[k] ?? 0) + amount * v;
+    return total > 0 ? f : null;
+  };
+  for (const r of split.rows) { const f = divide(r.charged, usage?.accountOf ? tally((l) => usage.accountOf(l) === r.account) : {}, usage?.mixes?.[r.account]); if (f) mix[r.account] = f; }
+  const wf = divide(whole.plans + whole.overages, tally(() => true), usage?.mixes?.[""]);
+  if (wf) mix[""] = wf;
   const lic = whole.plans + split.charged.plans, cmp = whole.compute + split.charged.compute;
   const tok = whole.overages + split.charged.overages;
   let hum = 0, humBasis = null, human = null;
@@ -716,11 +762,11 @@ function directCosts(conf, pStart, pEnd, O, ledgerLines, events, github, activit
   else if (conf.loadedRate > 0) {
     // Oversight is time spent on agent work, so it starts when the work does (the first PR, or roi.oversightFrom).
     const from = Math.max(pStart, activityFrom ?? pStart);
-    human = humanCost(conf, events, days, Math.max(0, (pEnd - from) / DAY)); hum = human.cost; humBasis = "events";
+    human = humanCost(conf, events, days, Math.max(0, (pEnd - from) / DAY), usage?.oversightShare ?? 1); hum = human.cost; humBasis = "events";
   }
   else notes.push("hum");
   const ghc = githubCost(github?.items, github?.repos ?? [], pStart, pEnd);
-  return { tok, hum, cmp, lic, whole, accounts: split.rows, unattributed: split.unattributed, gh: ghc.total, ghByProduct: ghc.byProduct, ghOrgWide: ghc.orgWide, humBasis, human, overages: over, notes, premiumRequests: sum(ledgerLines, (l) => l.cost?.premiumRequests), credits: sum(ledgerLines, (l) => l.cost?.credits) };
+  return { tok, hum, cmp, lic, whole, kinds, kindMix: mix, kindCompute: split.charged.compute, accounts: split.rows, unattributed: split.unattributed, gh: ghc.total, ghByProduct: ghc.byProduct, ghOrgWide: ghc.orgWide, humBasis, human, overages: over, notes, premiumRequests: sum(ledgerLines, (l) => l.cost?.premiumRequests), credits: sum(ledgerLines, (l) => l.cost?.credits) };
 }
 
 /**
@@ -791,7 +837,7 @@ export function flowTimes(settled, pStart, pEnd) {
  * Everything for one period [pStart, pEnd). data: { prs (task PRs), trains, evidence (by repo), ledger }.
  * Returns figures plus the per-PR rows the charts use.
  */
-export function periodFigures(data, conf, pStart, pEnd, now, shares = null) {
+export function periodFigures(data, conf, pStart, pEnd, now, shares = null, mixes = null) {
   const days = (pEnd - pStart) / DAY;
   const inP = (t) => t != null && t >= pStart && t < pEnd;
   const trainsOf = data.trainsOf ?? (() => []);
@@ -813,11 +859,13 @@ export function periodFigures(data, conf, pStart, pEnd, now, shares = null) {
   // MERGE_BATCH_MINUTES of another merge are an automated loop working through a batch, and cost nothing here.
   for (const p of data.allPrs) {
     if (!inPm(p.mergedAt) || p.isTrain || trainsOf(p).some((m) => m.role !== "left" && m.t.mergedAt)) continue;
-    if (data.batchMerge?.(p.mergedAt)) events.mergeAutomated += 1; else events.merge += 1;
+    // GitHub names the owner as the merger of every merge the process makes (it merges with the owner's token), so a merge is the
+    // owner's only when roi.mergesByHand says they merge by hand; without it every direct merge is the process's.
+    if (!conf.mergesByHand || data.batchMerge?.(p.mergedAt)) events.mergeAutomated += 1; else events.merge += 1;
   }
   const inWindow = (l) => { const t = Date.parse(l.day); return t >= pStart - DAY / 2 && t < pEnd; };
   const allRows = data.allLedger ? data.allLedger.filter(inWindow) : ledger;
-  const direct = directCosts(conf, pStart, pEnd, acc.O, ledger, events, data.github, data.activityFrom, { allRows, accountOf: data.accountOf, shares });
+  const direct = directCosts(conf, pStart, pEnd, acc.O, ledger, events, data.github, data.activityFrom, { allRows, accountOf: data.accountOf, shares, mixes, oversightShare: oversightShare(data, (l) => inWindow(l) && Date.parse(l.day) >= Math.max(pStart, data.activityFrom ?? pStart) - DAY / 2, ledger) });
   const directTotal = direct.tok + direct.hum + direct.cmp + direct.lic + direct.gh;
   const ledgerActive = sum(ledger, (l) => l.activeSeconds);
   const metaActive = sum(prs, (p) => metaWork(p.meta).active);
@@ -845,6 +893,7 @@ export function periodFigures(data, conf, pStart, pEnd, now, shares = null) {
   // The enablement PRs' own cost in P is capitalized: taken out of the direct lines in proportion.
   const keep = directTotal > 0 ? Math.max(0, 1 - ena.inP / directTotal) : 1;
   const costs = { tok: direct.tok * keep, hum: direct.hum * keep, cmp: direct.cmp * keep, lic: direct.lic * keep, gh: direct.gh * keep, ena: sum(ena.items, (i) => i.share) };
+  const kinds = Object.fromEntries(Object.entries(direct.kinds).map(([k, v]) => [k, v * keep])); // the agent spend (lic + tok + account-tied compute) by kind of work
   const total = tcad(costs);
   const U = acc.A != null ? unitCost(total, acc.A) : null;
   // Cash: what was paid out (plans, overages, GitHub, compute), without your time or enablement's spread.
@@ -871,7 +920,7 @@ export function periodFigures(data, conf, pStart, pEnd, now, shares = null) {
     }
   }
 
-  return { pStart, pEnd, days, prs, settled, ...acc, events, flow: flowTimes(settled, pStart, pEnd), direct, directTotal, costs, total, U, cash, Ucash, aiPaid, ci, ena, keep, activeBasis, perActiveSecond,
+  return { pStart, pEnd, days, prs, settled, ...acc, events, flow: flowTimes(settled, pStart, pEnd), direct, directTotal, costs, kinds, computeWhole: direct.whole.compute * keep, total, U, cash, Ucash, aiPaid, ci, ena, keep, activeBasis, perActiveSecond,
     ledger, ledgerActive, tokens: sum(ledger, (l) => tokTotal(l.tokens)), apiEq, unpricedModels: [...unpricedModels] };
 }
 
@@ -1105,7 +1154,7 @@ export function buildRoi(input) {
   const starts = [...(input.prs ?? []), ...(input.trains ?? [])].map((p) => p.createdAt).filter(Number.isFinite);
   const oversightFrom = Date.parse(conf.oversightFrom ?? "");
   data.activityFrom = Number.isFinite(oversightFrom) ? oversightFrom : starts.length ? Math.min(...starts) : null;
-  data.allLedger = input.allLedger ?? null; data.accountOf = input.accountOf ?? null;
+  data.trackedRepos = input.trackedRepos ?? null; data.allLedger = input.allLedger ?? null; data.accountOf = input.accountOf ?? null;
   data.batchMerge = batchMerges([...(input.prs ?? []), ...(input.trains ?? [])].map((p) => p.mergedAt));
   // Each PR is settled once and reused by the period, the previous period and every trend bucket.
   const evFor = Object.fromEntries(Object.entries(input.evidence ?? {}).map(([repo, list]) => [repo, indexEvidence(list)]));
@@ -1119,9 +1168,10 @@ export function buildRoi(input) {
   const cur = periodFigures(data, conf, pStart, pEnd, now);
   const shares = Object.fromEntries((cur.direct.accounts ?? []).map((r) => [r.account, r.share])); // the period's shares, for each trend bucket
   // The trend: the same figures per bucket (day or week), for the charts.
+  const mixes = cur.direct.kindMix; // the period's mix of kinds per account, for a bucket with no work of its own
   const trend = buckets(pStart, pEnd).map((b) => {
-    const f = periodFigures(data, conf, b.start, b.end, now, shares);
-    return { start: b.start, size: b.size, U: f.U, R: f.R, A: f.A, O: f.O, costs: f.costs, total: f.total, cash: f.cash, aiPaid: f.aiPaid, apiEq: f.apiEq, ci: { task: f.ci.byKind.task.minutes, train: f.ci.byKind.train.minutes, other: f.ci.byKind.other.minutes, covered: f.ci.covered }, lead: f.flow.lead.median };
+    const f = periodFigures(data, conf, b.start, b.end, now, shares, mixes);
+    return { start: b.start, size: b.size, U: f.U, R: f.R, A: f.A, O: f.O, costs: f.costs, kinds: f.kinds, computeWhole: f.computeWhole, total: f.total, cash: f.cash, aiPaid: f.aiPaid, apiEq: f.apiEq, ci: { task: f.ci.byKind.task.minutes, train: f.ci.byKind.train.minutes, other: f.ci.byKind.other.minutes, covered: f.ci.covered }, lead: f.flow.lead.median };
   });
   const prev = periodFigures(data, conf, pStart - periodDays * DAY, pStart, now);
   const U0 = conf.baselineUnitCost > 0 && conf.baselineNote ? Number(conf.baselineUnitCost) : null;

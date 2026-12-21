@@ -11,7 +11,7 @@ import { theme, openOverlay } from "herdr";
 import { panel, muted, button, chip, shortDate, ago, icon } from "../lib/ui.js";
 import { pick, setPick, openRepos } from "../lib/nav.js";
 import { R, roiModel, roiRepo, periodDays, PERIODS, sourceStatus, refreshRoi, githubCovers } from "../lib/roi.js";
-import { DAY, stageFallout } from "../lib/roi-math.js";
+import { DAY, stageFallout, WORK_KINDS } from "../lib/roi-math.js";
 
 // The categorical palette pm.js uses (validated for the dark surface); hues follow the entity.
 export const PALETTE = ["#3987e5", "#d95926", "#199e70", "#c98500", "#d55181", "#0ca30c"];
@@ -133,6 +133,8 @@ function lineChart(id, xs, series, { fmt = compact, xLabel = (x) => x, tipValue 
   ], fmt);
 }
 
+/** The least height, in px, a non-zero segment of a stacked bar is drawn at: a line a few percent of its bar (Plans next to Your time) would otherwise vanish under the 2px divider. */
+export const SEG_MIN_H = 4;
 /** Stacked columns. cols: [{ label, segs: [{ v, color, name }] }]; a 2px surface gap between segments. */
 export function stackedBars(id, cols, fmt = compact) {
   const t = theme();
@@ -146,7 +148,7 @@ export function stackedBars(id, cols, fmt = compact) {
       return div().id(`${id}-c${ci}`).flex_1().h_full().flex().flex_col().justify_end().items_center()
         .tooltip(`${c.label}: ${fmt(total)}${segs.length ? `\n${[...segs].reverse().map((s) => `${s.name}: ${fmt(s.v)}`).join("\n")}` : ""}`)
         .child(v_flex().w_full().max_w(28).h(pct((total / max) * 100)).min_h(total > 0 ? 2 : 0).rounded_t(4).overflow_hidden()
-          .children([...segs].reverse().map((s, si) => div().w_full().h(pct((s.v / total) * 100)).bg(s.color).when(si > 0, (el) => el.border_t(2).border_color(t.surface)))));
+          .children([...segs].reverse().map((s, si) => div().w_full().h(pct((s.v / total) * 100)).min_h(SEG_MIN_H).bg(s.color).when(si > 0, (el) => el.border_t(2).border_color(t.surface)))));
     }));
   return plot(id, 0, max, labels, [body], fmt);
 }
@@ -274,18 +276,23 @@ function valueChart(M) {
     "Cumulative for periods with priced usage. Paid includes agent plans and overages. API prices use the configured per-token rates.");
 }
 
+const LINE_COLORS = { planning: PALETTE[0], development: PALETTE[2], qa: PALETTE[3], review: PALETTE[4], other: OTHER, gh: PALETTE[5], hum: PALETTE[1], cmp: "#7a5cc7", ena: "#2fb7c9" };
 function costByLineChart(M) {
-  const names = { lic: "Plans", gh: "GitHub", tok: "Overages", hum: "Your time", cmp: "Compute", ena: "Enablement" };
-  const keys = ["lic", "gh", "tok", "hum", "cmp", "ena"];
-  const cols = M.trend.map((b) => ({ label: bucketLabel(b), segs: keys.map((k, i) => ({ v: b.costs?.[k] || 0, color: PALETTE[i], name: names[k] })) }));
+  const kindNames = Object.fromEntries(WORK_KINDS.map((k) => [k.key, k.name]));
+  const names = { ...kindNames, gh: "GitHub", hum: "Your time", cmp: "Compute", ena: "Enablement" };
+  const keys = [...WORK_KINDS.map((k) => k.key), "gh", "hum", "cmp", "ena"];
+  // The agents' spend (plans, overages and account-tied compute charged to this project) is split by the kind of work; Compute is what no account owns.
+  const val = (b, k) => (kindNames[k] ? b.kinds?.[k] : k === "cmp" ? b.computeWhole : b.costs?.[k]) || 0;
+  const cols = M.trend.map((b) => ({ label: bucketLabel(b), segs: keys.map((k) => ({ v: val(b, k), color: LINE_COLORS[k], name: names[k] })) }));
   const any = cols.some((c) => c.segs.some((x) => x.v > 0));
   const pct = (x) => `${Math.round(x * 1000) / 10}%`;
   const acct = (M.scope?.accounts ?? []).map((r) => `${r.name}: ${money(r.cost)} · this project ${pct(r.share)} · charged ${money(r.charged)}${r.note ? ` (${r.note})` : ""}`);
   const unattr = (M.scope?.unattributed ?? []).map((u) => `${u.name} ${compact(u.tokens)} tokens`);
   const accountText = acct.length ? `\nBy account (a plan's cost is shared by tokens used): ${acct.join("; ")}.${unattr.length ? ` Not attributed to a project, charged to none: ${unattr.join(", ")}.` : ""}` : "";
-  return frame("roi-cbl", "Cost by line", null, keys.map((k, i) => [names[k], PALETTE[i], "box"]),
+  const kindText = `\nAgent spend by kind of work, this period: ${WORK_KINDS.map((k) => `${k.name} ${money(M.cur.kinds?.[k.key] || 0)}`).join("; ")}. Each account's charge is divided by the tokens this project's sessions of each kind used on it. ${WORK_KINDS.map((k) => `${k.name}: ${k.what}`).join(". ")}.`;
+  return frame("roi-cbl", "Cost by line", null, keys.map((k) => [names[k], LINE_COLORS[k], "box"]),
     any ? stackedBars("roi-cbl-b", cols, money) : muted("Set your plans in Cost inputs."), null,
-    `Plans: your subscriptions, spread over time. GitHub: what GitHub billed your organizations, day by day (${ghBreakdown(M)}). Overages: months you entered. Your time: Questions, merges by hand and prompts × minutes, plus oversight hours from the first PR on (${M.cur.events?.merge ?? 0} merges by hand; ${M.cur.events?.mergeAutomated ?? 0} automated, not counted). Enablement: tooling PRs spread over their life.${accountText}`);
+    `Agent lines: your subscriptions, overages and compute tied to an account, spread over time and split by the kind of work the agents did. GitHub: what GitHub billed your organizations, day by day (${ghBreakdown(M)}). Your time: Questions, merges by hand and prompts × minutes, plus oversight hours from the first PR on (${M.cur.events?.merge ?? 0} merges by hand; ${M.cur.events?.mergeAutomated ?? 0} automated, not counted). Enablement: tooling PRs spread over their life.${accountText}${kindText}`);
 }
 
 const CI_KINDS = [["task", "Task PRs", PALETTE[0]], ["train", "Trains", PALETTE[2]], ["other", "Main, Dependabot, other", OTHER]];
