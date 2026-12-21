@@ -191,7 +191,9 @@ def unamended(cfg,state,parent):
     found=[]
     for row in ruling_rows(cfg,state,parent):
         entry=listed.get(row["number"])
-        if entry and entry["issue"] in named and entry.get("criteria") and not ((entry.get("answer") or {}).get("incorporated")):
+        # A Question whose quotes cover none, or only some, of the criteria its review lists for it is unamended.
+        cited={c.get("criterion") for c in ((entry or {}).get("answer") or {}).get("incorporated") or [] if isinstance(c,dict)}
+        if entry and entry.get("criteria") and entry["issue"] in named and not set(entry["criteria"])<=cited:
             published=state["actions"][state["questionPublications"][str(row["number"])]["action"]]
             found.append((row,published.get("settledAt") or 0))
     return found
