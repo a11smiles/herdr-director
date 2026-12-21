@@ -1738,13 +1738,16 @@ def lane_failures(risk, computed):
     return []
 
 
-def compliance_failures(get, computed, settings):
+def compliance_failures(get, computed, settings, train=False):
     """The fields that say unknown where a train needs the data: an unassessed confidence, unattributed lines."""
     # Each value is one the rubric allows, and a train merges nothing out of compliance. An unknown risk level, an
     # unnamed assessor, a missing or unreadable block and a security review that is owed are refused by the checks
     # beside this one. A pull request that retains no line has nothing to attribute and stays valid.
     lines = []
-    if get("assessments.confidence.level") == "unknown":
+    # A train member never reaches the key and enum checks of block_failures, so with `train` a level that is missing,
+    # null or not C0..C4 counts as unassessed here.
+    stated = get("assessments.confidence.level")
+    if stated == "unknown" or (train and stated not in CEILINGS):
         lines.append("assessments.confidence.level is unknown: nobody assessed the confidence of this head")
     attribution = computed.get("attribution") or {}
     now, total = attribution.get("contributionBand"), (attribution.get("retained") or {}).get("totalLines") or 0
@@ -2091,7 +2094,7 @@ def recorded_contribution(pr, commits, found, settings, train_head, train_counts
                     % (number, train_head, json.dumps(actual), json.dumps(recorded)))
     # A train merges nothing out of compliance: the member is held to the checks its own --validate applies to the data.
     measured = {"attribution": {"retained": actual, "contributionBand": band(actual["agentLines"], actual["humanLines"], counted)}}
-    unmet = compliance_failures(lambda name: field(value, name), measured, settings)
+    unmet = compliance_failures(lambda name: field(value, name), measured, settings, train=True)
     if unmet:
         raise Stale("#%d's block is out of compliance: %s" % (number, "; ".join(unmet)))
     agents = {}

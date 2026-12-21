@@ -2,7 +2,8 @@
 
 Usage: pr-metadata <pr> [--notes-only] [--write] [--json] | pr-metadata <pr> --notes-only --check |
 pr-metadata <pr> [--notes-only] --evidence | pr-metadata <pr> [--notes-only] --validate |
-pr-metadata --train <pr> [--notes-only] [--write] [--json] [--security-findings <file>]
+pr-metadata --train <pr> [--notes-only] [--write] [--json] [--security-findings <file>] |
+pr-metadata <pr> [--notes-only] [--write] [--json] --assess <file>
 
 The repository (`repository.slug`) and default branch (`repository.defaultBranch`, default "main") come from
 ../project.json beside this folder, and so does `prMetadata` (every key optional): enforceAttribution (false),
@@ -68,7 +69,10 @@ pr-metadata <pr>:
   head with a
   `<!-- security-review: {"level": "intermediate", "assessor": "codex:<security.intermediateModel>", ...} -->`
   marker is the security entry "Intermediate security review" (verdict pass passed, fail failed, none not run); a
-  configured assessor's marker must match the broker's signed review ID, head, assessor and verdict.
+  configured assessor's marker must match the broker's signed review ID, head, assessor and verdict. The pass
+  stands for the head it reviewed, whatever the default branch is now, when the PR gets its own principal review on a
+  train (floor at or above security.principalMinLevel: risk.principalCovered); any other PR's pass counts only on the
+  default branch head it was made on. A new head needs a new review.
   securityReview is
   completed when a security entry passed or an authorized human approved the current head while the PR carries
   the `security-reviewed` label. Set prMetadata.securityApprovers to the permitted GitHub logins. It defaults
@@ -77,19 +81,29 @@ pr-metadata <pr>:
   placeholder is filled and appended. The script sets agents (merged), attribution, confidence.basis and
   risk.domains and risk.securityReview; confidence.limitations becomes its entries plus the block's other entries.
   Text outside the block, earlier agents whose id isn't
-  computed, confidence.level, risk.level, both assessors, risk.rationale and every field this script doesn't
-  compute are kept as found.
+  computed, confidence.level, both assessors, risk.rationale and every field this script doesn't
+  compute are kept as found. risk.level is kept when it is a level at or above the floor; any other value (unknown
+  included) becomes the floor, so the risk matrix always gives the level. A confidence.level above a known ceiling
+  becomes the ceiling.
+- --assess <file> writes the recorded verdicts into the block: JSON {"risk": {"level", "rationale", "assessor"},
+  "confidence": {"level", "assessor"}}, either key optional, each assessor {"id", "role", "harness", "model"};
+  confidence may also carry "limitations", sentences added to confidence.limitations.
+  risk.level becomes the higher of the given level and the floor, with the rationale and the assessor's id;
+  confidence.level the lower of the given level and a known ceiling, with the assessor's id. An assessor whose id
+  isn't in agents gets an entry there with no commits or lines. When the lane is unknown or below RISK_LANES of
+  the written risk, the body's first Lane: line is raised to it, or `Lane: <lane>` is added above the block when
+  the body has none: the lane is raised, the risk never lowered.
 
 --evidence prints {"head", "lane": {"value", "source": "pr-body"|"task-issue"|"commits"|null}, "confidence":
-{"ceiling", "checks", "failed"}, "risk": {"floor", "domains", "domainSources", "matchedRules", "securityReview",
+{"ceiling", "checks", "failed"}, "risk": {"floor", "principalCovered", "domains", "domainSources", "matchedRules", "securityReview",
 "intermediate": {"verdict", "assessor"}, "ignoredReviews"}, "attribution": {"files", "excluded", "squashed",
 "largestCommitShare"}} and writes nothing. --validate checks the block against the rubric and a fresh evidence run,
 prints one `- <failure>` line each and `warning:` lines, and exits 1 on any failure; else it prints that the block is
 valid. With the effective risk the higher of the block's risk.level and the floor, its failures include: a PR body
 with more than one Lane: line (each named; keep one); a lane that is unknown, or below RISK_LANES[effective risk] (the refusal names the only fix: raise the lane, never lower the
 risk); and a securityReview that isn't completed when the lane is High or the effective risk is at or above
-security.recordAtLevel (or blockAtLevel, when lower). Neither combines with the other, --write, --json, --check or
---train.
+security.recordAtLevel (or blockAtLevel, when lower). Neither combines with the other, --write, --json, --check,
+--assess or --train.
 
 pr-metadata --train <pr> lists the train's PRs from its `<!-- train-record v1` block's `included`, else from its
 description lines `- #<n> — <sha>`, computes each as above at that head, and fills `<!-- train-metadata:` with
@@ -138,7 +152,8 @@ from train_project import effective_project, project_file, shared_argument  # no
 
 USAGE = ("usage: pr-metadata <pr> [--notes-only] [--write] [--json] | pr-metadata <pr> --notes-only --check | "
          "pr-metadata <pr> [--notes-only] --evidence | pr-metadata <pr> [--notes-only] --validate | "
-         "pr-metadata --train <pr> [--notes-only] [--write] [--json] [--security-findings <file>]")
+         "pr-metadata --train <pr> [--notes-only] [--write] [--json] [--security-findings <file>] | "
+         "pr-metadata <pr> [--notes-only] [--write] [--json] --assess <file>")
 def project_config_path():
     try:
         return project_file(os.path.dirname(os.path.realpath(__file__)))
@@ -151,6 +166,9 @@ BLAME_HEADER = re.compile(r"([0-9a-f]{40}) [0-9]+ [0-9]+(?: [0-9]+)?")
 HUNK = re.compile(r"@@ -[0-9]+(?:,([0-9]+))? \+([0-9]+)(?:,([0-9]+))? @@")
 TRAIN_LINE = re.compile(r"[ \t]*[-*][ \t]+#([1-9][0-9]*)[ \t]+—[ \t]+`?([0-9a-f]{7,40})`?")
 REVIEW_MARKER = re.compile(r"<!-- security-review: (\{.*?\}) -->")
+# What the kit reads in this file to know a hosted copy counts a recorded pass for a head whatever the default branch is
+# when the PR is covered by the train's principal review (principal_covers).
+SECURITY_STANDS_FOR_HEAD = True
 HUMAN = re.compile(r"human:@[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?")
 NOTES = ("refs/notes/agent", "refs/notes/agent-remote")
 REMOTE_NOTES = ("refs/notes/agent-remote",)
@@ -237,7 +255,7 @@ RECORD_BLOCK = block_pattern("train-record v1")
 def arguments(argv):
     """{number, train, flags, findings}; a bad combination is a BadInput."""
     rest, flags, findings = list(argv), set(), None
-    expected = None
+    expected = assess = None
     train = False
     if rest[:1] == ["--train"]:
         train, rest = True, rest[1:]
@@ -255,6 +273,9 @@ def arguments(argv):
         if item == "--security-findings" and findings is None and index + 1 < len(items):
             findings, index = items[index + 1], index + 2
             continue
+        if item == "--assess" and assess is None and index + 1 < len(items):
+            assess, index = items[index + 1], index + 2
+            continue
         if item not in FLAGS or item in flags:
             raise BadInput(USAGE)
         flags.add(item)
@@ -266,7 +287,10 @@ def arguments(argv):
         raise BadInput(USAGE)
     if findings is not None and not train:
         raise BadInput(USAGE)
-    return {"number": int(rest[0]), "train": train, "flags": flags, "findings": findings, "expected": expected}
+    if assess is not None and (train or reports or "--check" in flags):
+        raise BadInput(USAGE)
+    return {"number": int(rest[0]), "train": train, "flags": flags, "findings": findings, "expected": expected,
+            "assess": assess}
 
 
 def level(value):
@@ -490,11 +514,26 @@ def nodes(pr, key):
     return [node for node in value or [] if isinstance(node, dict)]
 
 
-def git(*args, check=True, text=True, input=None):
-    try:
-        done = subprocess.run(["git", *args], capture_output=True, text=text, input=input)
-    except OSError as error:
-        raise Failure("can't run git: %s" % error)
+# What Git says when a connection to the host was not made or was dropped before it answered.
+UNREACHED = (b"Failed to connect", b"Couldn't connect", b"Could not resolve host", b"Connection refused", b"Connection reset",
+             b"Connection timed out", b"Operation timed out", b"Empty reply from server",
+             b"The requested URL returned error: 5", b"unexpected disconnect", b"early EOF")
+
+
+def git(*args, check=True, text=True, input=None, wait=time.sleep):
+    """Run git. A fetch, ls-remote or push whose connection to the host was refused or dropped is run again after a
+    short wait, four times at most: one refused connection is not a host that is unavailable."""
+    # Where the GitHub gateway stands in front of git it runs the command again itself, for every caller.
+    for pause in ((0.2, 0.5, 1.0, 2.0, None) if args and args[0] in ("fetch", "ls-remote", "push")
+                  and not os.environ.get("PROCESS_GITHUB_GATEWAY") else (None,)):
+        try:
+            done = subprocess.run(["git", *args], capture_output=True, text=text, input=input)
+        except OSError as error:
+            raise Failure("can't run git: %s" % error)
+        said = done.stderr.encode("utf-8", "replace") if isinstance(done.stderr, str) else done.stderr or b""
+        if not done.returncode or pause is None or not any(mark in said for mark in UNREACHED):
+            break
+        wait(pause)
     if check and done.returncode != 0:
         message = done.stderr if text else done.stderr.decode("utf-8", "replace")
         raise Failure("git %s failed: %s" % (args[0], message.strip()))
@@ -1209,18 +1248,33 @@ def scope_digest(scope):
     return hashlib.sha256(json.dumps(scope,ensure_ascii=False,sort_keys=True,separators=(",",":")).encode()).hexdigest()
 
 
-def recorded_security_review(state, pr, head, review, marker, read_task=None):
-    for work in (*state.get("tasks", {}).values(), *state.get("jobs", {}).values()):
+def principal_covers(floor, security):
+    """Whether a PR whose risk floor is `floor` gets its own principal review on a train: its floor is a level at or above
+    security.principalMinLevel. The one definition the kit and this copy share. A floor or a level that is not a known
+    one is not covered: whatever cannot be decided here is decided on the strict side."""
+    merged = dict(SECURITY_DEFAULTS, **(security if isinstance(security, dict) else {}))
+    return level(floor) >= 0 and level(merged.get("principalMinLevel")) >= 0 and level(floor) >= level(merged["principalMinLevel"])
+
+
+def recorded_security_review(state, pr, head, review, marker, read_task=None, covered=False):
+    # An existing PR the process adopted keeps its receipt on its inventory entry, not on a registered Task.
+    for work in (*state.get("tasks", {}).values(), *state.get("jobs", {}).values(),
+                 *state.get("migrationInventory", {}).values()):
         receipt = work.get("securityReview") or {}
         if (type(review.get("databaseId")) is not int or receipt.get("review") != review["databaseId"]
                 or receipt.get("head") != head or receipt.get("verdict") != marker["verdict"]
                 or receipt.get("assessor") != marker.get("assessor")):
             continue
         action = state["actions"].get(receipt.get("action")) or {}
+        # A pass stands for the head it reviewed whatever the default branch is now when the PR is covered by the
+        # train's principal review: the base it was made on is recorded by the receipt and its action alike, and is
+        # not compared with the live one. A PR the principal review does not cover counts the pass only on the default
+        # branch head it was made on. A new head carries no receipt, so it is reviewed again.
+        made = action.get("reviewBase")
         live_base = ((pr.get("baseRef") or {}).get("target") or {}).get("oid")
-        if (not isinstance(live_base, str) or not re.fullmatch("[0-9a-f]{40}", live_base)
-                or action.get("reviewBase") != live_base or receipt.get("base") != live_base
-                or action.get("issue") != receipt.get("issue")):
+        if (not isinstance(made, str) or not re.fullmatch("[0-9a-f]{40}", made) or receipt.get("base") != made
+                or action.get("issue") != receipt.get("issue")
+                or (not covered and made != live_base)):
             continue
         if action.get("slot","").startswith("task-pr-security/") or "reviewScope" in action:
             issue = action.get("issue")
@@ -1236,7 +1290,7 @@ def recorded_security_review(state, pr, head, review, marker, read_task=None):
     return False
 
 
-def intermediate_review(pr, head, settings):
+def intermediate_review(pr, head, settings, covered=False):
     """Return the newest authenticated intermediate verdict on the head and any ignored markers."""
     model = settings["security"].get("intermediateModel")
     expected = "%s:%s" % (settings.get("securityHarness","codex"),model) if model else None
@@ -1272,7 +1326,7 @@ def intermediate_review(pr, head, settings):
                             raise
                         signed = {}
                 trusted = recorded_security_review(signed, pr, head, review, marker,
-                    lambda issue: gh("api",f"repos/{repo['slug']}/issues/{issue}"))
+                    lambda issue: gh("api",f"repos/{repo['slug']}/issues/{issue}"), covered)
             if not trusted:
                 ignored.append({"assessor": marker.get("assessor"), "verdict": marker["verdict"], "head": head})
                 continue
@@ -1303,7 +1357,7 @@ def security_review_complete(required, intermediate, scanned, approved):
     return approved or (intermediate == "passed" if required else scanned)
 
 
-def confidence_of(slug, pr, head, settings, paths, needs_review):
+def confidence_of(slug, pr, head, settings, paths, needs_review, covered=False):
     """The confidence evidence, basis, limitations and securityReview of the PR at `head`; the intermediate security
     review is looked up and graded only when `needs_review`."""
     entries = settings["requiredChecks"]
@@ -1355,7 +1409,7 @@ def confidence_of(slug, pr, head, settings, paths, needs_review):
         graded.append((entry["label"], kind, state))
     intermediate, ignored = {"verdict": "not required", "assessor": None}, []
     if needs_review:
-        intermediate, ignored = intermediate_review(pr, head, settings)
+        intermediate, ignored = intermediate_review(pr, head, settings, covered)
         graded.append((INTERMEDIATE, "security", intermediate["verdict"]))
         checks.append({"name": "security-review", "label": INTERMEDIATE, "kind": "security", "source": "review",
                        "result": intermediate["verdict"]})
@@ -1406,19 +1460,20 @@ def lane_of(pr, head, default_branch):
     return None, None
 
 
-def evaluate(slug, pr, default_branch, found, settings, notes_only=False):
+def evaluate(slug, pr, default_branch, found, settings, notes_only=False, lane=None):
     """Everything the script computes for a PR at its head: the contribution, the lane, the risk floor and the
     confidence. The intermediate security review is looked up when the floor reaches security.intermediateMinLevel
-    or the lane is High."""
+    or the lane is High. `lane` is the lane the body is about to carry (a raised one), taken in place of the body's."""
     head = pr["headRefOid"]
     computed = contribution(pr, head, default_branch, found, settings, ledger=not notes_only)
     paths = changed_paths(computed["base"], head)
     floor, _, matched = risk_floor(paths, settings)
     sources = domain_sources(matched, stream_domains(pr, settings))
-    lane, lane_source = lane_of(pr, head, default_branch)
+    lane, lane_source = (lane, "pr-body") if lane else lane_of(pr, head, default_branch)
     needs_review = level(floor) >= level(settings["security"]["intermediateMinLevel"]) or lane == "High"
-    confidence = confidence_of(slug, pr, head, settings, paths, needs_review)
-    computed.update(number=pr["number"], floor=floor, domains=sorted(sources), sources=sources, matched=matched,
+    covered = principal_covers(floor, settings["security"])
+    confidence = confidence_of(slug, pr, head, settings, paths, needs_review, covered)
+    computed.update(number=pr["number"], floor=floor, principalCovered=covered, domains=sorted(sources), sources=sources, matched=matched,
                     confidence=confidence, lane=lane, laneSource=lane_source,
                     bodyLanes=[" ".join(match.group(0).split()).lstrip("-* ")
                                for match in LANE.finditer(pr.get("body") or "")])
@@ -1430,7 +1485,7 @@ def evidence_of(computed, head):
     return {"head": head, "lane": {"value": computed["lane"], "source": computed["laneSource"]},
             "confidence": {"ceiling": confidence["ceiling"], "checks": confidence["checks"],
                            "failed": confidence["failed"]},
-            "risk": {"floor": computed["floor"], "domains": computed["domains"], "domainSources": computed["sources"],
+            "risk": {"floor": computed["floor"], "principalCovered": computed["principalCovered"], "domains": computed["domains"], "domainSources": computed["sources"],
                      "matchedRules": computed["matched"],
                      "securityReview": confidence["securityReview"], "intermediate": confidence["intermediate"],
                      "ignoredReviews": confidence["ignoredReviews"]},
@@ -1520,7 +1575,84 @@ def merge_assessments(meta, computed):
     risk["securityReview"] = confidence["securityReview"]
 
 
-def pr_description(slug, pr, default_branch, found, settings, notes_only=False):
+ASSESSOR_KEYS = ("id", "role", "harness", "model")
+
+
+def read_assessment(path):
+    """The --assess file: the recorded verdicts the block's assessed fields are written from."""
+    try:
+        with open(path, encoding="utf-8") as source:
+            value = json.load(source)
+    except (OSError, ValueError) as error:
+        raise BadInput("the --assess file can't be read as JSON: %s" % error)
+    shapes = (("risk", LEVELS, ("level", "rationale", "assessor")), ("confidence", CEILINGS, ("level", "assessor")))
+    if not isinstance(value, dict) or set(value) - {"risk", "confidence"}:
+        raise BadInput("the --assess file holds only risk and confidence")
+    for name, levels, keys in shapes:
+        entry = value.get(name)
+        if entry is None:
+            continue
+        assessor = entry.get("assessor") if isinstance(entry, dict) else None
+        stated = entry.get("limitations", []) if isinstance(entry, dict) and name == "confidence" else []
+        if (not isinstance(stated, list) or any(not isinstance(item, str) or not item.strip() for item in stated)):
+            raise BadInput("the --assess file's confidence limitations are a list of sentences")
+        if (not isinstance(entry, dict) or set(entry) - ({"limitations"} if name == "confidence" else set()) != set(keys) or entry["level"] not in levels
+                or not isinstance(assessor, dict) or set(assessor) != set(ASSESSOR_KEYS)
+                or any(not isinstance(assessor[key], str) or not assessor[key].strip() for key in ASSESSOR_KEYS)
+                or assessor["id"] == "unknown"
+                or (name == "risk" and (not isinstance(entry["rationale"], str) or not entry["rationale"].strip()))):
+            raise BadInput("the --assess file's %s needs %s, a level of %s and an assessor with %s"
+                           % (name, ", ".join(keys), ", ".join(levels), ", ".join(ASSESSOR_KEYS)))
+    return value
+
+
+def assessor_id(meta, assessor):
+    """The assessor's agents[].id, adding its entry (no commits or lines) when the block lacks it."""
+    agents = meta.get("agents") if isinstance(meta.get("agents"), list) else []
+    if not any(isinstance(entry, dict) and entry.get("id") == assessor["id"] for entry in agents):
+        agents.append(dict({key: assessor[key] for key in ASSESSOR_KEYS}, sessions=[], commits=0, wallSeconds=None,
+                           activeSeconds=None, tokens=None, lines={"added": 0, "removed": 0}))
+    meta["agents"] = agents
+    return assessor["id"]
+
+
+def settle_levels(meta, computed, assess=None):
+    """The block's levels brought inside the evidence: risk.level is never unknown and never below the floor, and
+    confidence.level never above a known ceiling. `assess` adds the recorded verdicts and their assessors."""
+    assessments = section(meta, "assessments")
+    risk, confidence = section(assessments, "risk"), section(assessments, "confidence")
+    given = (assess or {}).get("risk")
+    if given:
+        risk.update(level=given["level"], rationale=given["rationale"], assessor=assessor_id(meta, given["assessor"]))
+    if risk.get("level") not in LEVELS or level(risk["level"]) < level(computed["floor"]):
+        risk["level"] = computed["floor"]
+    given = (assess or {}).get("confidence")
+    if given:
+        confidence.update(level=given["level"], assessor=assessor_id(meta, given["assessor"]))
+        held = confidence.get("limitations") if isinstance(confidence.get("limitations"), list) else []
+        # What a recorded verdict rests on besides the checks, such as a Governor ruling that settled QA.
+        confidence["limitations"] = held + [item for item in given.get("limitations", []) if item not in held]
+    ceiling = computed["confidence"]["ceiling"]
+    if (confidence.get("level") in CEILINGS and ceiling in CEILINGS
+            and CEILINGS.index(confidence["level"]) > CEILINGS.index(ceiling)):
+        confidence["level"] = ceiling
+
+
+def raise_lane(body, risk, computed):
+    """The body with its lane raised to the lowest one `risk` allows, when the lane is unknown or below it."""
+    required = RISK_LANES[risk]
+    if computed["lane"] is not None and lane_rank(computed["lane"]) >= lane_rank(required):
+        return body
+    found = LANE.search(body)
+    if found:
+        return body[:found.start(1)] + required + body[found.end(1):]
+    block = PR_BLOCK.search(body)
+    if block is None:
+        return body.rstrip("\n") + "\n\nLane: %s\n" % required
+    return body[:block.start()] + "Lane: %s\n\n" % required + body[block.start():]
+
+
+def pr_description(slug, pr, default_branch, found, settings, notes_only=False, assess=None):
     match, value = blocks(pr["body"] or "", PR_BLOCK, "pr-metadata")
     meta = json.loads(json.dumps(PLACEHOLDER)) if value is None else value
     computed = evaluate(slug, pr, default_branch, found, settings, notes_only)
@@ -1529,7 +1661,19 @@ def pr_description(slug, pr, default_branch, found, settings, notes_only=False):
     attribution.update(computed["attribution"])
     meta["attribution"] = attribution
     merge_assessments(meta, computed)
-    return meta, replace_block(pr["body"] or "", match, render("pr-metadata:", meta))
+    settle_levels(meta, computed, assess)
+    if assess is not None:
+        required = RISK_LANES[meta["assessments"]["risk"]["level"]]
+        if computed["lane"] is None or lane_rank(computed["lane"]) < lane_rank(required):
+            # The lane is about to be raised: the confidence and the security review are those of the final lane, so a
+            # PR raised to High is not recorded as reviewed on the strength of a lane that no longer holds.
+            final = evaluate(slug, pr, default_branch, found, settings, notes_only, lane=required)
+            merge_assessments(meta, final)
+            settle_levels(meta, final, assess)
+    body = replace_block(pr["body"] or "", match, render("pr-metadata:", meta))
+    if assess is not None:
+        body = raise_lane(body, meta["assessments"]["risk"]["level"], computed)
+    return meta, body
 
 
 def differences(meta, agents, attribution):
@@ -1594,6 +1738,27 @@ def lane_failures(risk, computed):
     return []
 
 
+def compliance_failures(get, computed, settings, train=False):
+    """The fields that say unknown where a train needs the data: an unassessed confidence, unattributed lines."""
+    # Each value is one the rubric allows, and a train merges nothing out of compliance. An unknown risk level, an
+    # unnamed assessor, a missing or unreadable block and a security review that is owed are refused by the checks
+    # beside this one. A pull request that retains no line has nothing to attribute and stays valid.
+    lines = []
+    # A train member never reaches the key and enum checks of block_failures, so with `train` a level that is missing,
+    # null or not C0..C4 counts as unassessed here.
+    stated = get("assessments.confidence.level")
+    if stated == "unknown" or (train and stated not in CEILINGS):
+        lines.append("assessments.confidence.level is unknown: nobody assessed the confidence of this head")
+    attribution = computed.get("attribution") or {}
+    now, total = attribution.get("contributionBand"), (attribution.get("retained") or {}).get("totalLines") or 0
+    if now == "unknown" and total:
+        lines.append("attribution.contributionBand is unknown: none of the %d retained lines is attributed to an agent "
+                     "or a person (no agent note names their commits)" % total)
+    elif get("attribution.contributionBand") == "unknown" and now not in (None, "unknown"):
+        lines.append("attribution.contributionBand is unknown: the notes at this head give %s" % now)
+    return lines
+
+
 def block_failures(value, computed, settings):
     """(failures, warnings) of a parsed block against the rubric and the computed evidence."""
     failures, warnings = [], []
@@ -1623,9 +1788,10 @@ def block_failures(value, computed, settings):
     elif confidence in CEILINGS and CEILINGS.index(confidence) > CEILINGS.index(ceiling):
         failures.append("assessments.confidence.level %s is above the ceiling %s" % (confidence, ceiling))
     band_now = computed["attribution"]["contributionBand"]
-    if settings["enforceAttribution"] and get("attribution.contributionBand") != band_now:
+    if settings["enforceAttribution"] and get("attribution.contributionBand") not in (MISSING, band_now):
         failures.append("attribution.contributionBand %s differs from the computed %s"
                         % (json.dumps(get("attribution.contributionBand")), band_now))
+    failures += compliance_failures(get, computed, settings)
     failures += lane_failures(risk, computed)
     review = get("assessments.risk.securityReview")
     review = computed["confidence"]["securityReview"] if review == "completed" else review
@@ -1709,8 +1875,35 @@ def journal_policy_read(path):
     return gh("api", path)
 
 
-def signed_project_state(slug, default_branch):
-    """Read the journal at an exact commit and verify it against the default branch trust anchor."""
+def signed_project_state(slug, default_branch, *, wait=time.sleep):
+    """Read the journal at an exact commit and verify it against the default branch trust anchor.
+
+    The journal takes a new commit every few seconds, so the read names the commit it found at its start and reads
+    everything else of the journal by that commit's id: one commit's snapshot is whole however far the head has moved
+    since. GitHub can fail one request; that is not missing evidence either, so the read is made again, three times,
+    before the evidence is called unavailable. The refusal names which it was, or the fault in the evidence itself,
+    so a reader knows whether to read again or to repair something."""
+    failed = 0
+    def cause(error):
+        return " ".join(f"{type(error).__name__}: {error}".split())[:240]
+    while True:
+        try:
+            return read_signed_state(slug, default_branch)
+        except Failure as error:
+            failed += 1
+            if failed >= 3:
+                raise BadInput("authenticated principal evidence unavailable or invalid: GitHub failed three reads of "
+                               f"the project journal ({cause(error)}); the evidence itself was not found wrong, and the "
+                               "same check reads it again") from error
+        except (KeyError, TypeError, AttributeError, ValueError, OSError, subprocess.SubprocessError) as error:
+            raise BadInput("authenticated principal evidence unavailable or invalid: the signed project journal "
+                           f"does not verify ({cause(error)})") from error
+        wait(min(4.0, 0.5 * 2 ** (failed - 1)))
+
+
+def read_signed_state(slug, default_branch):
+    """One read of the signed journal: (default branch head, journal state), all of the one journal commit that was
+    the head when the read began."""
     from urllib.parse import quote
 
     def ref(branch):
@@ -1724,38 +1917,33 @@ def signed_project_state(slug, default_branch):
         return gh("api", "-H", "Accept: application/vnd.github.raw+json",
                   f"repos/{slug}/contents/{path}?ref={oid}", parse=False)
 
-    try:
-        trusted_base = ref(default_branch)
-        journal = ref("process-state")
-        envelope = json.loads(contents("state.json", journal))
-        event = envelope["event"]
-        parents = gh("api", f"repos/{slug}/git/commits/{journal}")["parents"]
-        state = event["state"]
-        if (event["purpose"] != "project-state" or event["version"] != 1 or event["project"] != slug
-                or state["project"] != slug or len(parents) > 1
-                or event["parent"] != (parents[0]["sha"] if parents else None)):
-            raise ValueError("invalid journal provenance")
-        with tempfile.NamedTemporaryFile() as anchor, tempfile.NamedTemporaryFile() as proof:
-            directory = gh("api", f"repos/{slug}/contents/.process?ref={trusted_base}")
-            if not isinstance(directory, list):
-                raise ValueError("invalid process directory")
-            anchor_path = ".process/journal.allowed-signers"
-            if not any(entry["path"] == anchor_path for entry in directory):
-                anchor_path = ".process/project/journal.allowed-signers"
-            anchor.write(contents(anchor_path, trusted_base))
-            anchor.flush()
-            proof.write(envelope["signature"].encode("ascii"))
-            proof.flush()
-            subprocess.run(["ssh-keygen", "-Y", "verify", "-I", "process-journal", "-n", "herdr-process-event-v1",
-                            "-f", anchor.name, "-s", proof.name], input=canonical(event),
-                           capture_output=True, timeout=15, check=True)
-        verify_journal_protection(slug, state.get("journalProtection"), journal_policy_read,
-                                  require_writer=anchor_path == ".process/journal.allowed-signers")
-        if ref("process-state") != journal:
-            raise ValueError("journal head changed during hosted validation")
-        return trusted_base, state
-    except (Failure, KeyError, TypeError, AttributeError, ValueError, OSError, subprocess.SubprocessError) as error:
-        raise BadInput("authenticated principal evidence unavailable or invalid") from error
+    trusted_base = ref(default_branch)
+    journal = ref("process-state")
+    envelope = json.loads(contents("state.json", journal))
+    parents = gh("api", f"repos/{slug}/git/commits/{journal}")["parents"]
+    event = envelope["event"]
+    state = event["state"]
+    if (event["purpose"] != "project-state" or event["version"] != 1 or event["project"] != slug
+            or state["project"] != slug or len(parents) > 1
+            or event["parent"] != (parents[0]["sha"] if parents else None)):
+        raise ValueError("invalid journal provenance")
+    with tempfile.NamedTemporaryFile() as anchor, tempfile.NamedTemporaryFile() as proof:
+        directory = gh("api", f"repos/{slug}/contents/.process?ref={trusted_base}")
+        if not isinstance(directory, list):
+            raise ValueError("invalid process directory")
+        anchor_path = ".process/journal.allowed-signers"
+        if not any(entry["path"] == anchor_path for entry in directory):
+            anchor_path = ".process/project/journal.allowed-signers"
+        anchor.write(contents(anchor_path, trusted_base))
+        anchor.flush()
+        proof.write(envelope["signature"].encode("ascii"))
+        proof.flush()
+        subprocess.run(["ssh-keygen", "-Y", "verify", "-I", "process-journal", "-n", "herdr-process-event-v1",
+                        "-f", anchor.name, "-s", proof.name], input=canonical(event),
+                       capture_output=True, timeout=15, check=True)
+    verify_journal_protection(slug, state.get("journalProtection"), journal_policy_read,
+                              require_writer=anchor_path == ".process/journal.allowed-signers")
+    return trusted_base, state
 
 
 def hosted_principal_matches(slug, pr, default_branch, record, metadata, principal_required, aggregate_required=False):
@@ -1897,13 +2085,18 @@ def recorded_contribution(pr, commits, found, settings, train_head, train_counts
         raise Stale("#%d: %s" % (number, error))
     if value is None:
         raise Stale("#%d has no pr-metadata block" % number)
-    actual = retained_from(train_counts, commits, agent_commits(commits, found, settings),
-                           settings["enforceAttribution"])[0]
+    actual, _, _, counted = retained_from(train_counts, commits, agent_commits(commits, found, settings),
+                                          settings["enforceAttribution"])
     attribution = value.get("attribution") if isinstance(value.get("attribution"), dict) else {}
     recorded = attribution.get("retained") if isinstance(attribution.get("retained"), dict) else {}
     if {key: recorded.get(key) for key in actual} != actual:
         raise Stale("#%d's retained lines at the train head %s are %s, but its block records %s"
                     % (number, train_head, json.dumps(actual), json.dumps(recorded)))
+    # A train merges nothing out of compliance: the member is held to the checks its own --validate applies to the data.
+    measured = {"attribution": {"retained": actual, "contributionBand": band(actual["agentLines"], actual["humanLines"], counted)}}
+    unmet = compliance_failures(lambda name: field(value, name), measured, settings, train=True)
+    if unmet:
+        raise Stale("#%d's block is out of compliance: %s" % (number, "; ".join(unmet)))
     agents = {}
     for entry in value.get("agents") or []:
         if isinstance(entry, dict) and isinstance(entry.get("id"), str):
@@ -2043,6 +2236,7 @@ def main(argv):
         notes_only = "--notes-only" in flags
         slug, default_branch, settings = project()
         findings = read_findings(options["findings"]) if options["findings"] is not None else None
+        assess = read_assessment(options["assess"]) if options["assess"] is not None else None
         pr = pulls(slug, [number], None if options["train"] else settings["trainPrefix"])[number]
         if options["expected"] is not None and options["expected"] != pr["headRefOid"]:
             raise Failure("#%d head differs from --expected-head" % number)
@@ -2067,7 +2261,7 @@ def main(argv):
         if options["train"]:
             meta, body, drops = train_description(slug, pr, default_branch, found, settings, notes_only, findings)
         else:
-            meta, body = pr_description(slug, pr, default_branch, found, settings, notes_only)
+            meta, body = pr_description(slug, pr, default_branch, found, settings, notes_only, assess)
         if "--write" in flags:
             write(slug, number, pr["body"] or "", body, pr["headRefOid"])
             print("pr-metadata: wrote #%d's %s block" % (number, "train-metadata" if options["train"] else "pr-metadata"))
