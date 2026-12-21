@@ -194,6 +194,12 @@ def gate_owed(cfg,action,*,load=read_plan,settled=False):
         return None
     if checks and not threads and not any(told(row) for row in checks):
         return dict(nothing=True)
+    refusal=action.get("receiptRefusal") or {}
+    if (checks and not threads and refusal.get("count",0)>=3 and str(refusal.get("reason","")).startswith("delivery gate correction")):
+        # The worker was refused three times for handing in the head it was sent, and no commit of its own can make a
+        # failed hosted check different: the process takes the head as a no-change handoff and starts the checks again
+        # itself (gate_findings.route); a check that fails again goes through the Task's bounded gate corrections.
+        return dict(nothing=True)
     if settled and threads:
         return dict(said=f"the head {head} is unchanged, and an answers-only result is refused for these {len(threads)} review "
                          "comments: they were answered with a reason, the Governor gave no ruling, and they stand unless the code "

@@ -111,6 +111,15 @@ class UnchangedHeadTests(CommentRoundFixture):
         self.assertIn("no answers.json is in your outbox with a reason for each of the 2 review comments", owed["said"])
         self.assertIsNone(cr.gate_owed(self.cfg, self.action("f" * 64)))
 
+    def test_a_check_only_correction_the_worker_was_refused_three_times_for_is_taken_as_no_change(self):
+        said = dict(name="verify", excerpt="FAIL a.test.ts", failing=["FAIL a.test.ts"])
+        action = self.action(self.checks_packet(said))
+        self.assertIn("said", cr.gate_owed(self.cfg, action))
+        action["receiptRefusal"] = dict(reason="delivery gate correction: the head is unchanged", count=3)
+        self.assertEqual(cr.gate_owed(self.cfg, action), dict(nothing=True))
+        action["receiptRefusal"] = dict(reason="invalid developer head", count=3)
+        self.assertIn("said", cr.gate_owed(self.cfg, action))
+
     def test_an_answers_file_that_does_not_reason_names_the_entries_to_fix(self):
         from kit.runtime.worker_receipts import action_area
         self.cfg["checkoutRoot"] = str(self.root / "co")
