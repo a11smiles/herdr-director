@@ -58,10 +58,9 @@ class IssueTextTests(unittest.TestCase):
         self.assertEqual(issue["title"], "T")
         self.assertEqual(len(pauses), 2)
 
-    def test_the_dispatch_is_held_while_the_task_or_a_criterion_issue_is_unreadable(self):
+    def test_the_dispatch_is_held_while_the_task_is_unreadable_but_never_for_an_issue_a_criterion_names(self):
         table = {123: dict(title="Task", state="open", type="Task", body="Parent: #456")}
-        with self.assertRaisesRegex(LaunchHeld, "issue #789 could not be read"):
-            issue_text.require_readable(SLUG, 123, ["see #789"], read=fake(table), sleep=lambda seconds: None)
+        issue_text.require_readable(SLUG, 123, ["see #789"], read=fake(table), sleep=lambda seconds: None)
         with self.assertRaisesRegex(LaunchHeld, "issue #123 could not be read"):
             issue_text.require_readable(SLUG, 123, [], read=fake({}), sleep=lambda seconds: None)
         issue_text.require_readable(SLUG, 123, [], read=fake(table), sleep=lambda seconds: None)
