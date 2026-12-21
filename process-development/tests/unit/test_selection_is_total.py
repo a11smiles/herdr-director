@@ -75,6 +75,13 @@ def reachable(failure, issue):
 
 
 class TotalSelectionTests(unittest.TestCase):
+    def setUp(self):
+        # selection notes the board in the process-wide director memory (keyed by project): leave none for other tests
+        from kit.runtime import director
+        for memory in (director.WORKING, director.BOARD, director.OFFERED, director.ASKED):
+            memory.clear()
+            self.addCleanup(memory.clear)
+
     def test_every_candidate_failing_in_every_way_never_ends_the_pass_nor_hides_the_next_startable_one(self):
         for position in ORDER:
             for failure in MODES:
