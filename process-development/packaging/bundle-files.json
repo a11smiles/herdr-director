@@ -332,6 +332,7 @@
   "runtime/prior_work.py",
   "runtime/task_links.py",
   "runtime/container_watch.py",
+  "runtime/machine_health.py",
   "runtime/terminal_sweep.py",
   "runtime/dispatch_wait.py",
   "runtime/foresee.py",
