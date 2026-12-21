@@ -216,9 +216,21 @@ def first_action(channel,area,owner,epoch,*,wake=False,clock=None):
         _,state=store.read()
         if state["owner"]!=owner or state["epoch"]!=epoch or not current_inventory(state):
             raise Refused("Director cannot select work before the current repair inventory is ready")
+    if channel.enabled():
+        # A seat kept for the blocker of a held Task is taken by that blocker in this pass, whatever else is pending.
+        from .kept_seat import finish_kept
+        if finish_kept(channel):
+            _,state=store.read()
     directions=[r["id"] for r in effective(channel.cfg,state,None,None)]
     tasks=state.get("tasks",{})
     selected=cycle.get("pendingIssue") or next((int(number) for number,t in tasks.items() if t.get("registrationOrigin")==origin),None)
+    if selected is not None and selected==cycle.get("pendingIssue"):
+        from .seat_yield import no_team_reason
+        none=no_team_reason(state,selected,asking=True)
+        if none:
+            # A pick that takes no seat is dropped, never tried again: the pass goes on to its next action.
+            note_passed_over(selected,"the pull request takes no seat: "+none)
+            selected=None
     delivery=[r for r in state["actions"].values() if r["status"]!="settled" and r["stage"]!="backlog-filing"]
     ongoing=sorted(delivery,
                    key=lambda r:(r.get("transport")!="not-sent",r["id"]))
@@ -241,6 +253,7 @@ def first_action(channel,area,owner,epoch,*,wake=False,clock=None):
         return channel.select((),claimed,active|in_progress,epoch,origin=origin,start_group=True)
     wait=False
     free=False
+    passed=set()
     if channel.enabled() and selected is None:
         free=seat_is_free(channel,state)
         if free and ongoing:
@@ -284,7 +297,6 @@ def first_action(channel,area,owner,epoch,*,wake=False,clock=None):
                 action=choose(state,frozenset())
                 if action["next"]=="dispatch":
                     selected=action["issue"]
-            passed=set()
             while selected is not None:
                 _,current=store.read()
                 if current["owner"]!=owner or current["epoch"]!=epoch or not channel.enabled():
@@ -314,6 +326,9 @@ def first_action(channel,area,owner,epoch,*,wake=False,clock=None):
         except CapacityFull:
             action=dict(next="observe-capacity")
             wait=True
+            if selected in passed:
+                # The pick that was passed over is not the work that waits for a seat: it is not kept for the next pass.
+                selected=None
         except LaunchHeld as held:
             action=dict(next="await-project-admission",issue=selected,reason=str(held))
             wait=True

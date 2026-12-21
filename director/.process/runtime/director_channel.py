@@ -441,7 +441,18 @@ class DirectorChannel:
         from .director import seat_holders
         try:
             cap,live=self.broker.capacity()
-            return f"every team seat is taken ({cap}): "+"; ".join(seat_holders(state,live,cap))
+            from .director import occupied_issues
+            taken=len(occupied_issues(state,live))
+            rows=seat_holders(state,live,cap)
+            if taken>=cap:
+                head=f"every team seat is taken ({cap}): "
+            elif any(row.startswith("a free seat is kept") for row in rows):
+                head=f"{taken} of {cap} team seats are taken, the free seat is kept for a blocker: "
+            elif any(" is given the free seat first" in row for row in rows):
+                head=f"{taken} of {cap} team seats are taken, the free seat goes to the queue head: "
+            else:
+                head=f"{taken} of {cap} team seats are taken, no Task can take the free seat: "
+            return head+"; ".join(rows)
         except (Refused,OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError) as error:
             return "every team seat is taken, and who holds them could not be read ("+fault(error)+")"
 

@@ -593,7 +593,16 @@ def seats_left_for_others(state,occupied,cap):
     free=cap-len(occupied)
     if free<=0:
         return []
-    rows=[f"#{number} waits in the slot queue and is given the free seat first" for number in slot_queue(state)[:free]]
+    from .broker import CapacityFull
+    def admitted(number):
+        # The same refusal the Task meets when it asks for the seat: a Task admission would refuse is given nothing.
+        try:
+            require_slot(state,set(occupied),cap,number)
+            return True
+        except CapacityFull:
+            return False
+    rows=[f"#{number} waits in the slot queue and is given the free seat first"
+          for number in [number for number in slot_queue(state) if admitted(number)][:free]]
     kept=kept_slots(state,set(occupied))
     for held,numbers in sorted(kept.items()):
         if len(rows)<free:
