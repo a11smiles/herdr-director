@@ -318,6 +318,10 @@ def check_files(binding,state,issue,names):
 
 
 def project_admission(cfg, state, issue):
+    from .machine_health import held
+    kernel=held()
+    if kernel:
+        raise LaunchHeld(kernel)
     binding = project_binding(cfg["worktree"])
     if binding["slug"] != state["project"]:
         raise Refused("launch checkout belongs to another project")

@@ -116,10 +116,10 @@ def start_docker(memory, now, say, *, start=subprocess.run, platform=sys.platfor
         say(f"Docker does not answer: starting Docker Desktop failed, attempt {memory['attempts']}: {' '.join(str(error).split())[:200]}")
 
 
-def find_alert(cfg, hc):
+def find_alert(cfg, hc, name=ALERT):
     reply = hc(["hc", "ls", "--json"], capture_output=True, text=True, timeout=15, check=True).stdout
     return [row["address"] for row in json.loads(reply)["terminals"]
-            if row.get("name") == "ask-" + ALERT and row.get("state") == "live" and "/" not in str(row.get("address"))]
+            if row.get("name") == "ask-" + name and row.get("state") == "live" and "/" not in str(row.get("address"))]
 
 
 def raise_alert(cfg, state, memory, now, say, *, hc=subprocess.run):
