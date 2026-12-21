@@ -429,14 +429,12 @@ class OwnerQuestionAndBlockers(unittest.TestCase):
         self.assertFalse(rig.said())
         self.assertTrue(rig.task(501)["ownerDecision"])
 
-    def test_a_dependent_whose_blockers_are_delivered_is_released_and_a_failed_release_is_retried(self):
+    def test_a_dependent_whose_blockers_are_delivered_is_left_to_the_kits_own_release(self):
         rig = Rig(self.blocked("delivered"))
-        with patch("kit.runtime.question_hold.release", side_effect=OSError("busy")):
-            rig.run_minutes(5)
-        self.assertEqual(rig.task()["stage"], "owner-decision")
-        rig.run_minutes(1)
-        self.assertNotEqual(rig.task()["stage"], "owner-decision")
-        self.assertIn(432, queued(rig.state(), rig.now))
+        with patch("kit.runtime.question_hold.release") as release:
+            rig.run_minutes(3 * 60)
+        release.assert_not_called()
+        self.assertEqual((rig.task()["stage"], rig.lines, rig.store.writes), ("owner-decision", [], 0))
 
     def test_a_blocker_that_cannot_start_is_said_once_and_its_hold_is_never_dropped(self):
         rig = Rig(self.blocked("orphan"))

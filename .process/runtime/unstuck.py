@@ -78,9 +78,10 @@ def lead_of(state,issue):
     return seated_lead(state,issue)
 
 
-def delivered(state,issue):
+def open_blocker(state,issue):
+    """Whether this blocker is still to be delivered: neither landed nor finished."""
     task=state.get("tasks",{}).get(str(issue)) or {}
-    return str(issue) in state.get("landedTasks",{}) or task.get("stage") in FINISHED
+    return str(issue) not in (state.get("landedTasks") or {}) and task.get("stage") not in FINISHED
 
 
 def book_of(state):
@@ -623,30 +624,14 @@ def blocker_step(cfg,store,enabled,snapshot,row,ep,rec,rows,now,same,out):
     own=record_of(snapshot,issue).get("ownerDecision") or {}
     blockers=own.get("waitsOnTasks") or numbers_of(row.get("who"))
     underway={r["issue"] for r in rows}
-    waiting=[n for n in blockers if not delivered(snapshot,n)]
+    waiting=[n for n in blockers if open_blocker(snapshot,n)]
     if not blockers:
         return None
     if any(n in underway for n in waiting):
         # a blocker that is under work: it is moving, or it is faulted and its own ladder runs
         return None
     if not waiting:
-        if entry_of(snapshot,issue):
-            return None
-        def release_parked(state):
-            if not same(state):
-                return False
-            record=record_of(state,issue)
-            if record.get("ownerDecision",{}).get("waitsOnTasks"):
-                from .question_hold import release
-                release(state,issue,record,now)
-            settle(state,key,now,episode=ep,rung=1,counted=True)
-        try:
-            if not write(store,snapshot,enabled,release_parked):
-                return None
-        except Exception as error:
-            once(out,"Unstuck failed: Task #%d: %s"%(issue,one_line("%s %s"%(fault(error),error),300)))
-            return None
-        return "Unstuck: Task #%d blocker: every Task it waited on is delivered, so the park is released"%issue
+        return None      # the kit's own hold_on_tasks releases a dependent when its blocker lands
     from .seat_yield import no_team_reason
     reasons=[]
     for n in waiting:
