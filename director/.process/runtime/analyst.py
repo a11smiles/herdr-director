@@ -136,7 +136,10 @@ def task_review(cfg,store,binding,issue,enabled,capacity,*,ready=task_readiness,
         # its registered scope is still checked against the written criteria below.
         from .requirement_correction import untouched
         recorded=state.get("tasks",{}).get(str(issue)) or {}
-        if recorded.get("stage") and not untouched(state,issue):
+        # A contradiction waits on its product Question, and a Task parked on a Question of its own stays parked
+        # (question_hold.held): neither is released here.
+        if (recorded.get("stage") and not untouched(state,issue)
+                and not any(gap.get("conflict")=="contradiction" for gap in result.get("gaps",[]))):
             result=dict(result,ready=True,next="ready",gaps=[])
     if result["ready"]:
         _,state=store.read()
@@ -245,7 +248,7 @@ recorded answer."""
 
 
 REQUIREMENT_HOLDS=("correct-requirement","await-requirement-review","refresh-requirement-review","resolve-requirement-review",
-                   "await-requirement-correction","resolve-requirement-correction","await-product-question")
+                   "await-requirement-correction","resolve-requirement-correction")
 WAITS={"await-requirement-review":"Requirement #%(requirement)d: its review %(review)s is out; its Tasks start when it settles ready",
        "refresh-requirement-review":"Requirement #%(requirement)d: its review is sent again for the text it has now",
        "resolve-requirement-review":("Requirement #%(requirement)d: five reviews of its present text ended without a verdict; "

@@ -80,6 +80,18 @@ class TaskReviewHoldTests(unittest.TestCase):
         self.store.state["tasks"]["7"]["criteria"] = ["Changed."]
         self.held("record-scope-decision", review=Mock(return_value=dict(verdict)))
 
+    def test_a_taken_up_task_waiting_on_a_product_question_stays_held(self):
+        digest = hashlib.sha256(canonical(["Do it."])).hexdigest()
+        self.store.state["tasks"] = {"7": dict(stage="qa", approvedPlan="p", criteria=["Do it."])}
+        # the review's own Question hold, and a contradiction that only the owner can rule on, are never released
+        self.held("requires await-product-question", review=Mock(return_value=dict(
+            requirement=2, ready=False, next="await-product-question", taskCriteria={"7": digest},
+            gaps=[dict(issue=7, reason="open Question")])))
+        contradiction = dict(issue=7, criterion=1, reason="Criterion 1 contradicts the prototype.", conflict="contradiction", affected=[7])
+        self.held("requires correct-requirement", review=Mock(return_value=dict(
+            requirement=2, ready=False, next="correct-requirement", receipt="r", taskCriteria={"7": digest}, findings=[],
+            delivers={"7": [1]}, gaps=[contradiction])), )
+
     def test_ready_assessment_must_cover_the_task_and_match_its_registered_scope(self):
         digest = hashlib.sha256(canonical(["Do it."])).hexdigest()
         review = Mock(return_value=dict(ready=True, taskCriteria={"7": digest}))
