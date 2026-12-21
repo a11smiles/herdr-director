@@ -89,6 +89,19 @@ class RulingTests(unittest.TestCase):
                     self.assertEqual((result["route"], reason in result["reason"]), ("owner", True))
         indeterminate = dict(ruling(packet()), indeterminate=True)
         self.assertEqual(proposed_route(packet(), indeterminate), dict(route="owner", action="act"))
+        # a delivery-gate ruling that corrects in code stands at high impact and nothing else does
+        gate = packet(risk="unknown", action="delivery-gate/x", options=["answer", "correct-within-approved-scope"])
+        high = dict(impact="high", impactEvidence="facts")
+        self.assertEqual(proposed_route(gate, ruling(gate, choice="correct-within-approved-scope", **high))["route"], "implement")
+        self.assertEqual(proposed_route(gate, ruling(gate, choice="answer", **high))["route"], "owner")
+        self.assertEqual(proposed_route(gate, ruling(gate, choice="correct-within-approved-scope", impact="critical",
+                                                     impactEvidence="facts"))["route"], "implement")
+        self.assertEqual(proposed_route(gate, ruling(gate, choice="answer", impact="critical", impactEvidence="facts"))["reason"],
+                         "implementation risk critical")
+        other = packet(risk="unknown", options=["a", "correct-within-approved-scope"])
+        self.assertEqual(proposed_route(other, ruling(other, choice="correct-within-approved-scope", **high))["route"], "owner")
+        self.assertEqual(proposed_route(gate, ruling(gate, choice="correct-within-approved-scope", impact="high",
+                                                     impactEvidence="absent"))["route"], "owner")
         self.assertEqual(proposed_route(packet(category="product"), ruling(packet(category="product")))["route"],
                          "backlog-question")
 

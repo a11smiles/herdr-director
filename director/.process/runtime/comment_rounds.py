@@ -10,6 +10,7 @@ each round costs a development turn, both reviews, and a security review of the 
 
 Every comment still ends resolved with a correction or a reason: nothing here closes one without either."""
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -17,6 +18,18 @@ from .governor import Refused
 from .plans import read_plan
 
 ROUNDS=2          # rounds a developer answers by itself before the Governor rules on what is still open
+LIMIT=5           # rounds of comments one Task has; the round after them closes what an automated reviewer still has open
+AUTOMATED=("copilot-pull-request-reviewer",)
+FINDING=re.compile(r"\[R[1-3]\]")  # a delivery review's finding, posted under the repository owner's login
+BOUND=("The repository's automated reviewer has now commented in %d rounds on this Task, each answered in code or with a "
+       "reason. No further round is made: this comment is answered with this recorded reason and resolved, and the Task "
+       "goes on to its delivery gate.")
+UNRULED=("The Governor gave no ruling on this round after %d cases, and the developer's reason for each comment stands "
+         "on an unchanged head: it is posted and the comment resolved, and the Task goes on to its delivery gate.")
+FINAL=("These comments were answered with a reason on an unchanged head and the Governor gave no ruling on them. A "
+       "comment that is not an automated reviewer's stands unless the code changes: the developer delivers a commit "
+       "that corrects it, an answers-only result is refused for it, and the security review then judges the finding "
+       "again on the new head.")
 ANSWER,CORRECT="answer-with-reason","correct-within-approved-scope"
 REASON="review comment rounds"
 FILE="answers.json"
@@ -48,6 +61,37 @@ QUESTION=("The pull request of this Task has review comments nobody resolved, in
 
 def _storage(cfg):
     return Path(cfg["witness"]).with_suffix(".pr-evidence")
+
+
+def automated(row):
+    """Whether a comment is the repository's automated reviewer's, which a round limit may close. A delivery review's
+    finding, a person's comment, and one whose author is unknown are never closed that way."""
+    return row.get("author") in AUTOMATED and not FINDING.search(row.get("body") or "")
+
+
+def ending(task,decision,threads,number,*,forced=False,cases=3):
+    """The result that closes a round of comments without a Governor turn or a developer, or None. From round LIMIT+1 of
+    one Task the automated reviewer's comments are answered by the process with a recorded reason. A round the Governor
+    left without a ruling, whose developer reasons stand on the same head as an earlier unruled case, is closed with those
+    reasons when they are all an automated reviewer's; when one is not, the comment is settled as a correction in code
+    that is final (see final): the developer is not sent it as an answer again, and nobody is parked."""
+    if not threads:
+        return None
+    every=all(automated(row) for row in threads)
+    if every and number>LIMIT:
+        return dict(route="implement",choice=ANSWER,closure=BOUND%(number-1),bound=True)
+    again=any(row.get("unruled") and row.get("digest")==decision["digest"] and row.get("head")==decision["head"]
+              for row in task.get("commentCases",[]))
+    said=decision.get("answers") or {}
+    if forced and again and all(said.get(str(index)) for index in range(1,len(threads)+1)):
+        return (dict(route="implement",choice=ANSWER,closure=UNRULED%cases,bound=True) if every
+                else dict(route="implement",choice=CORRECT,closure=FINAL,final=True))
+    return None
+
+
+def final(task,digest):
+    """Whether these comments were settled as a correction in code that is final: no answers-only turn is taken for them."""
+    return any(row.get("final") and row.get("digest")==digest for row in task.get("commentCases",[]))
 
 
 def binding_of(cfg):
@@ -118,7 +162,8 @@ def owed(state,issue,task,packet,digest,storage,*,load=read_plan):
         return None
     count=rounds(state,issue,task,storage,load=load)
     cases=task.get("commentCases",[])
-    if count<ROUNDS or (cases and cases[-1].get("unruled") and cases[-1].get("round")==count):
+    if (count<ROUNDS or (cases and cases[-1].get("unruled") and cases[-1].get("round")==count)
+            or any(row.get("digest")==digest and row.get("head")==packet["head"] for row in cases)):
         return None
     return dict(stage="adjudicate-delivery-gate",gateDecision=dict(
         gate="threads",head=packet["head"],digest=digest,receipt=task.get("prReceipt"),exhausted=[],reason=REASON,
@@ -137,7 +182,7 @@ def evidence(text,decision,count):
     return json.dumps(facts,sort_keys=True,ensure_ascii=False)
 
 
-def gate_owed(cfg,action,*,load=read_plan):
+def gate_owed(cfg,action,*,load=read_plan,settled=False):
     """What a development turn that hands off its unchanged head still owes, from the correction it was sent: None when
     the correction cannot be read, dict(nothing=True) when it names nothing a developer can change (hosted checks that
     failed with no text anywhere: the process starts them again itself), else dict(said=the one thing missing)."""
@@ -149,6 +194,11 @@ def gate_owed(cfg,action,*,load=read_plan):
         return None
     if checks and not threads and not any(told(row) for row in checks):
         return dict(nothing=True)
+    if settled and threads:
+        return dict(said=f"the head {head} is unchanged, and an answers-only result is refused for these {len(threads)} review "
+                         "comments: they were answered with a reason, the Governor gave no ruling, and they stand unless the code "
+                         f"changes. Commit the correction they name as a new commit on top of {head} and hand off that head; "
+                         "the security review then judges the finding again on it")
     if checks:
         return dict(said=f"the head {head} is unchanged, and the failing hosted checks "
                          f"({', '.join(row['name'] for row in checks if told(row))}) are not fixed: commit the fix for the "
@@ -187,6 +237,8 @@ def note_answers(cfg,store,state,action,request,*,read=None,load=read_plan):
             or request.get("head")!=action.get("inputHead") or task.get("active")!=action.get("id")
             or (task.get("publication") or {}).get("head")!=action.get("inputHead") or action.get("answersOnly")):
         return
+    if final(task,action["gateEvidence"]):
+        return
     packet=_packet(_storage(cfg),action["gateEvidence"],load)
     threads=packet.get("threads") or []
     said=(read or written)(cfg,action["id"]) or {}
@@ -220,7 +272,7 @@ def confirm(task,action):
     return True
 
 
-def answer(cfg,binding,task,decision,closure,*,close=None,load=read_plan):
+def answer(cfg,binding,task,decision,closure,*,close=None,load=read_plan,bound=False):
     """Post the reason to every comment of the round and resolve it. The resolved threads, or None when one of them
     is not on this open pull request head any more: the round is then measured again."""
     if close is None:
@@ -231,7 +283,8 @@ def answer(cfg,binding,task,decision,closure,*,close=None,load=read_plan):
     closed=[]
     for number,row in enumerate(_packet(_storage(cfg),decision["digest"],load).get("threads",[]),1):
         own=said.get(str(number))
-        text=(f"Answered with a reason at {head[:12]}, which the Governor confirmed: {own} The Governor's ruling: {closure}"
+        text=((f"Answered with a reason at {head[:12]}: {own} {closure}" if own else closure) if bound
+              else f"Answered with a reason at {head[:12]}, which the Governor confirmed: {own} The Governor's ruling: {closure}"
               if own else f"Governor ruling for this pull request at {head[:12]}: {closure}")
         train=row.get("train")
         if not close(binding,train["pr"] if train else published.get("pr"),None if train else head,row["thread"],closure,body=text):
@@ -245,7 +298,8 @@ def record(task,decision,result,count,now,*,closed=None):
     ruled=result.get("route")=="implement" and result.get("choice") in (ANSWER,CORRECT) and bool(result.get("closure"))
     row=dict(digest=decision["digest"],head=decision["head"],round=count,at=now)
     if ruled:
-        row.update(choice=result["choice"],statement=" ".join(str(result["closure"]).split()))
+        row.update(choice=result["choice"],statement=" ".join(str(result["closure"]).split()),
+                   **{name:True for name in ("bound","final") if result.get(name)})
     else:
         row["unruled"]=True
     if closed is not None:
@@ -257,7 +311,11 @@ def record(task,decision,result,count,now,*,closed=None):
 def announce(issue,pr,row,out=None):
     count=len(row.get("closed") or [])
     print(f"Task #{issue} review comments, round {row.get('round')}: "
-          +(f"the Governor answered {count} with a reason and the process resolved them on PR #{pr}; no head changes, "
+          +(f"no ruling on an unchanged head: the comment stands unless the code changes, and the developer must commit "
+            f"its correction ({row['statement'][:200]})" if row.get("final")
+            else f"the round limit ended it: {count} comment{'' if count==1 else 's'} answered with a recorded reason and resolved "
+            f"on PR #{pr}; the Task goes on to its delivery gate" if row.get("bound")
+            else f"the Governor answered {count} with a reason and the process resolved them on PR #{pr}; no head changes, "
             f"nothing is reviewed again: {row['statement'][:300]}" if row.get("choice")==ANSWER
             else f"the Governor ruled that the developer corrects in code: {row['statement'][:300]}" if row.get("choice")
             else "the Governor returned no ruling, so the developer answers them within the approved scope"),
@@ -271,6 +329,8 @@ def ruling(task,digest):
             continue
         if row.get("choice")!=CORRECT:
             break
+        if row.get("final"):
+            return " The process settled these comments: "+row["statement"]
         return (" The Governor ruled on these comments: "+row["statement"]+" That ruling is binding: correct "
                 "what it says is corrected, and answer the others with the reason it gives.")
     return ""

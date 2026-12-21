@@ -182,7 +182,11 @@ def proposed_route(packet,ruling,target=DEFAULT_TARGET):
         risk = ruling.get("impact")
         if not quoted(citation,packet["evidence"]):
             risk = "unknown"
-    if risk not in ("low","medium") or ruling.get("indeterminate") is not False:
+    # A correction within the approved scope is the cautious answer to a delivery gate: its impact needs no owner (the
+    # process takes that route itself when no ruling comes), so a ruling that chooses it stands whatever impact it names.
+    corrects=(packet["action"].startswith("delivery-gate/") and ruling.get("choice")=="correct-within-approved-scope"
+              and risk in ("high","critical"))
+    if (risk not in ("low","medium") and not corrects) or ruling.get("indeterminate") is not False:
         if packet["risk"]=="unknown":
             reason = "implementation risk "+risk if risk in ("high","critical") else "the evidence did not settle the implementation choice or its impact"
             return {"route":"owner","action":packet["action"],"reason":reason}
