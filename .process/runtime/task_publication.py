@@ -564,6 +564,8 @@ class TaskPublication:
                                 return None
                         if not starting:
                             said = self._say_held(key,task["stage"],error,witness)
+                            if self._stop_spent(turn,error,said):
+                                return None
                             # A branch the moved default branch conflicts with goes back to its developer.
                             moved = self._base_moved(turn)
                             if moved:
@@ -889,6 +891,31 @@ class TaskPublication:
                   f"{changes['baseMerge']['base'][:12]} and conflicts in {', '.join(changes['baseMerge']['files'])[:300]}",
                   file=sys.stderr,flush=True)
         return changes
+
+    def _stop_spent(self,turn,error,said):
+        """A security review the process itself runs for the completion check has no turn left: the Task parks for a
+        Governor ruling at once, as a lead's refused dispatch of it would (refused_handoff.park_dispatch), and the
+        ruling's turns reach the stage (owner_stop.resume). It is said once, and no pass tries the step again. True
+        when the stop was written."""
+        from .dispatch import BudgetExhausted
+        from .refused_handoff import park_dispatch
+        if not isinstance(error,BudgetExhausted) or (turn.task.get("completionCheck") or {}).get("next")!="review-task-security":
+            return False
+        for _ in range(8):
+            try:
+                tip,live = turn.fence()
+            except Refused:
+                return False
+            lead = live["actions"].get(live.get("issueTeams",{}).get(turn.key)) or dict(issue=turn.issue)
+            park_dispatch(live,lead,"security"," ".join(str(error).split())[:300],int(time.time()),spent=True)
+            try:
+                self.store.append(tip,live)
+            except Conflict:
+                continue
+            print(f"Task #{turn.key} stopped for a Governor ruling: its security stage has no turn left ({said[:200]}); its seat is free",
+                  file=sys.stderr,flush=True)
+            return True
+        return False
 
     def _stop_start(self,turn,said,stage=None):
         """Stop a Task whose start the project keeps refusing, or (`stage`) whose publication or completion check
