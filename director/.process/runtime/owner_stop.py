@@ -3,6 +3,7 @@
 A development referral with delivered work goes on to review. Any other stop parks the Task: its lead is settled and
 its terminal closed, its slot goes to other work, the issue gets one notice, and one Alert asks its owner only when
 an answer is what resumes it."""
+import copy
 import hashlib
 import subprocess
 import sys
@@ -251,6 +252,49 @@ def restore_governor(state,issue,task,now):
             row["credited"]=True
     task["ownerDecision"]={key:value for key,value in task_stop(state,issue,task,own,now).items() if key!="noticed"}
     task["ownerDecision"]["receipt"]=hashlib.sha256(canonical([own["receipt"],"governor-credited"])).hexdigest()
+
+
+def stale_active(state,task):
+    """Whether the turn this Task names as running is gone or settled, so nothing is left to wait for."""
+    if not task.get("active"):
+        return False
+    row=state["actions"].get(task["active"])
+    return not row or row.get("status")=="settled"
+
+
+def repair_unrecorded(state,issue,task,now,why):
+    """A Task at owner-decision that no stop record explains goes back to the stage its evidence supports, with no owner asked.
+
+    The stage before the stop when one is recorded (the stopping turn or the spent stage), else the stage the gates on its
+    head measure: its pull request's completion when it has one, else development, else the plan."""
+    spent=task.get("spentStage")
+    last=None if spent else stopping_action(state,issue,task)
+    stage=(spent or {}).get("back") or (last or {}).get("stage")
+    if stage not in WORK:
+        sent=task.get("publication") if isinstance(task.get("publication"),dict) else {}
+        stage="verify-task-completion" if sent.get("pr") else "development" if task.get("approvedPlan") else "plan"
+    task["ownerDecision"]=dict(stage=stage,resume=stage,ask=False,at=now,reason="no stop record explained this park: "+why,
+                               receipt=hashlib.sha256(canonical([state["project"],issue,"unrecorded-stop",state["epoch"]])).hexdigest())
+    resume(state,issue,task,grant=0)
+    print(f"Task #{issue} was at owner-decision with no owner decision record: this is a defect in the process ({why}); "
+          f"it returns to {stage} and no owner is asked",file=sys.stderr,flush=True)
+
+
+def park_or_repair(state,issue,task,now):
+    """Park the Task with its record, or, when that cannot be written, return it to its evidence's stage: never left unrecorded."""
+    if stale_active(state,task):
+        task["active"]=None
+    saved=copy.deepcopy(state)
+    try:
+        forward_or_park(state,issue,task,now)
+        why="the stop left no record"
+    except Exception as error:
+        state.clear()
+        state.update(saved)
+        why=" ".join(f"{fault(error)}: {error}".split())[:200]
+    live=state["tasks"][str(issue)]
+    if live.get("stage")=="owner-decision" and not live.get("ownerDecision"):
+        repair_unrecorded(state,issue,live,now,why)
 
 
 def forward_or_park(state,issue,task,now):
@@ -594,7 +638,7 @@ def advance(cfg,store,binding,snapshot,enabled,*,post=post_notice,ask=question,c
                     changed|=_write(store,snapshot,enabled,key,task,
                                     lambda state,live:park_review_loop(state,issue,live,said,correction,int(clock())))
                 continue
-            if task.get("active") or key in snapshot.get("landedTasks",{}):
+            if (task.get("active") and not (not task.get("ownerDecision") and stale_active(snapshot,task))) or key in snapshot.get("landedTasks",{}):
                 continue
             own=task.get("ownerDecision")
             if (waiting:=dependency_owed(cfg,binding,snapshot,issue,task,issue_open,read)):
@@ -615,7 +659,7 @@ def advance(cfg,store,binding,snapshot,enabled,*,post=post_notice,ask=question,c
                 changed|=_write(store,snapshot,enabled,key,task,
                                 lambda state,live:restore_refunded(state,issue,live,refundable(state,issue,live)))
             elif not own:
-                changed|=_write(store,snapshot,enabled,key,task,lambda state,live:forward_or_park(state,issue,live,int(clock())))
+                changed|=_write(store,snapshot,enabled,key,task,lambda state,live:park_or_repair(state,issue,live,int(clock())))
             elif owed_ruling(snapshot,issue,task,int(clock())):
                 # Parked by a release that asked the owner about a turn budget: the question is withdrawn and the
                 # Governor rules on the open finding.
