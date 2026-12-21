@@ -146,6 +146,10 @@ def task_place(state,issue,*,cap=None,seated=None):
     if task:
         stage=task.get("stage")
         own=task.get("ownerDecision") or {}
+        if stage=="owner-decision" and not own:
+            # A stop the broker wrote and has not yet recorded (owner_stop.advance records it or returns the Task): the
+            # process owns it, and no owner is asked.
+            return "process","the process is recording why it stopped and where it resumes; no owner is asked",None
         if stage=="owner-decision" or (own and parked(task)):
             if own.get("governor") or own.get("process"):
                 return "parked","waits for the process, not the owner: "+str(own.get("reason"))+held_note(own),None
