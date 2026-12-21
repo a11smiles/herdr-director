@@ -26,6 +26,9 @@ BOUND=("The repository's automated reviewer has now commented in %d rounds on th
        "goes on to its delivery gate.")
 UNRULED=("The Governor gave no ruling on this round after %d cases, and the developer's reason for each comment stands "
          "on an unchanged head: it is posted and the comment resolved, and the Task goes on to its delivery gate.")
+NO_RULING=("The Governor gave no ruling on these comments in %d rounds, and the same comments stand on an unchanged head "
+           "with no developer reason. No further round is made: this comment is answered with this recorded reason and "
+           "resolved, and the Task goes on to its delivery gate.")
 FINAL=("These comments were answered with a reason on an unchanged head and the Governor gave no ruling on them. A "
        "comment that is not an automated reviewer's stands unless the code changes: the developer delivers a commit "
        "that corrects it, an answers-only result is refused for it, and the security review then judges the finding "
@@ -69,23 +72,44 @@ def automated(row):
     return row.get("author") in AUTOMATED and not FINDING.search(row.get("body") or "")
 
 
+def unruled_count(task,decision):
+    """How many Governor cases for these very comments on this very head returned no ruling."""
+    return sum(1 for row in task.get("commentCases",[]) if row.get("unruled") and row.get("digest")==decision["digest"]
+               and row.get("head")==decision["head"])
+
+
+def own(row):
+    """A comment the process's own delivery review posted: it is bounded like an automated one once the Governor, asked
+    for a final ruling, gave none."""
+    return automated(row) or bool(FINDING.search(row.get("body") or "")) or bool(row.get("finding"))
+
+
 def ending(task,decision,threads,number,*,forced=False,cases=3):
     """The result that closes a round of comments without a Governor turn or a developer, or None. From round LIMIT+1 of
     one Task the automated reviewer's comments are answered by the process with a recorded reason. A round the Governor
-    left without a ruling, whose developer reasons stand on the same head as an earlier unruled case, is closed with those
-    reasons when they are all an automated reviewer's; when one is not, the comment is settled as a correction in code
-    that is final (see final): the developer is not sent it as an answer again, and nobody is parked."""
+    left without a ruling GATE_CASES times (or, at the end of its cases, a second time) on the same head is closed with a
+    recorded reason when every comment is an automated reviewer's, whatever the developer said: nobody is parked. When
+    the developer's reason for each comment stands it is the one posted. Comments of the process's own delivery review
+    are closed the same way after LIMIT rounds; a person's comment is settled as a correction in code that is final
+    (see final): the developer is not sent it as an answer again."""
     if not threads:
         return None
     every=all(automated(row) for row in threads)
     if every and number>LIMIT:
         return dict(route="implement",choice=ANSWER,closure=BOUND%(number-1),bound=True)
-    again=any(row.get("unruled") and row.get("digest")==decision["digest"] and row.get("head")==decision["head"]
-              for row in task.get("commentCases",[]))
+    unruled=unruled_count(task,decision)
+    if every and unruled>=cases:
+        return dict(route="implement",choice=ANSWER,closure=NO_RULING%unruled,bound=True)
+    again=unruled>0
     said=decision.get("answers") or {}
-    if forced and again and all(said.get(str(index)) for index in range(1,len(threads)+1)):
-        return (dict(route="implement",choice=ANSWER,closure=UNRULED%cases,bound=True) if every
-                else dict(route="implement",choice=CORRECT,closure=FINAL,final=True))
+    if forced and again:
+        complete=all(said.get(str(index)) for index in range(1,len(threads)+1))
+        if every:
+            return dict(route="implement",choice=ANSWER,bound=True,closure=UNRULED%cases if complete else NO_RULING%(unruled+1))
+        if number>LIMIT and all(own(row) for row in threads):
+            return dict(route="implement",choice=ANSWER,closure=NO_RULING%(unruled+1),bound=True)
+        if complete or number>LIMIT:
+            return dict(route="implement",choice=CORRECT,closure=FINAL,final=True)
     return None
 
 
