@@ -66,7 +66,7 @@ class SpentStageTests(unittest.TestCase):
         title, text = question_text(dict(issue=7), dict(packet, reason="Task #7 is parked: " + own["reason"]), None)
         self.assertNotIn("\n", title + text)
         self.assertIn("open finding: Referer keeps the name. Task #7 stopped at development", text)
-        self.assertEqual(packet["options"], [owner_stop.RESUME, owner_stop.HOLD])
+        self.assertEqual(packet["options"], [owner_stop.RESUME], "keeping it parked is no answer the process offers (audit/gate)")
         before = copy.deepcopy(state)
         route_spent(state, 7, task, 10)
         self.assertEqual(state, before)

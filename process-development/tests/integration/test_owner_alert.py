@@ -177,15 +177,15 @@ class OwnerAlertTests(unittest.TestCase):
                         break
                     time.sleep(.1)
                 handle_choices(cfg,store,Mock(),model)
-                decision=json.loads(subprocess.check_output([cmd,"decision",referral["request"]],env=worker_env,text=True))
+                decision=json.loads(subprocess.check_output([cmd,"decision",referral["proposal"]],env=worker_env,text=True))
                 self.assertEqual((decision["route"],decision["authority"],decision["choice"]),
                                  ("implement","product-owner","stage the rollout"))
                 self.assertEqual(decision["receipt"],worker["id"])
                 self.assertTrue(advance_question(cfg,store,referral["question"],run)["released"])
-                (area/"grant"/("choice-"+referral["request"]+".json")).unlink()
+                (area/"grant"/("choice-"+referral["proposal"]+".json")).unlink()
                 original_questions=copy.deepcopy(store.state["questions"])
                 handle_choices(cfg,store,Mock(),model)
-                restored=json.loads(subprocess.check_output([cmd,"decision",referral["request"]],env=worker_env,text=True))
+                restored=json.loads(subprocess.check_output([cmd,"decision",referral["proposal"]],env=worker_env,text=True))
                 self.assertEqual(restored,decision)
                 self.assertEqual(store.state["questions"],original_questions)
                 self.assertEqual(model.call_count,2,"the first reading and the ruling, once each")

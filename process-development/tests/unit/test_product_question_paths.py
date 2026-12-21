@@ -44,7 +44,7 @@ class QuestionSpecTests(unittest.TestCase):
         self.assertEqual((kind, spec["labels"], spec["milestone"]), ("Feature", ["a", "question"], "M"))
         nolabel = {"slug": "r", "project": {}}
         self.assertEqual(pq.question_spec(nolabel, REPORT, lambda args: parent_issue())[1]["labels"], [])
-        for changes, message in ((dict(state="closed"), "open Feature"), (dict(number=9), "open Feature"),
+        for changes, message in ((dict(state="closed"), "is closed"), (dict(number=9), "open Feature"),
                                  (dict(type={"name": "Task"}), "open Feature"), (dict(type=None), "open Feature"),
                                  (dict(milestone=None), "requires a milestone")):
             with self.subTest(changes=changes), self.assertRaisesRegex(Refused, message):
