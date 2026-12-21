@@ -1,0 +1,89 @@
+"""A Task parked on a blocker that the process itself linked, whose Requirement review finds that very edge unsupported,
+is released by the process in the same pass: the tracker link is removed and no owner is asked."""
+import io
+import unittest
+from unittest.mock import patch
+
+from kit.runtime.dispatch import new_state
+from kit.runtime.question_hold import blocker_reason, disputed_edges, release_disputed
+from test_effects import MemoryStore
+
+R341 = ("await-product-question (#341 is blocked by #771 and #770 and #769, but its criterion (401 signed-out state, 404 page) "
+        "does not use the account id or per-account queue they deliver.)")
+R346 = ("await-requirement-correction (#346 lists #792, #793 and #794 as dependencies. No tracked file shows #346 consuming an "
+        "identifier produced by them.)")
+R792 = ("await-requirement-correction (Criterion 6 and 7 require no difference in content from prototypes, while criterion 2 and "
+        "Task #826 require the timed-sets line to stay.)")
+
+
+def parked(waits, resume="development"):
+    return dict(stage="owner-decision", active=None, slotEpoch=1, answerBlockers=list(waits),
+                ownerDecision=dict(stage=resume, resume=resume, receipt="r", ask=False, at=1, waitsOnTasks=list(waits),
+                                   reason=blocker_reason(list(waits))))
+
+
+def record():
+    state = new_state("r")
+    state.update(epoch=1, owner=dict(machine="host", terminal="t1"))
+    state["tasks"] = {"341": parked([769, 770, 771]), "346": parked([792, 793, 794], "plan"), "792": parked([826])}
+    state["slotLent"] = {"769": dict(at=1, reason=R341), "770": dict(at=1, reason="correct-task-readiness (Condition 5 failed: #769.)"),
+                         "794": dict(at=1, reason=R346), "826": dict(at=1, reason=R792)}
+    state["taskRecovery"] = {"771": dict(admissionHold="Task #771 under Requirement #131 requires " + R341),
+                             "792": dict(admissionHold="Task #792 requires " + R346)}
+    return state
+
+
+class DisputedEdgeTests(unittest.TestCase):
+    def test_only_edges_the_review_calls_unsupported_are_found(self):
+        self.assertEqual(sorted(disputed_edges(record())), [(341, 769), (341, 771), (346, 792), (346, 794)])
+
+    def test_the_edge_is_unlinked_and_the_task_returns_to_delivery_in_the_same_pass(self):
+        store = MemoryStore()
+        store.state.update(record())
+        unlinked = []
+        with patch("sys.stderr", io.StringIO()) as log:
+            for _ in range(3):
+                release_disputed(store, store.read()[1], lambda: True, dict(slug="r"),
+                                 write=lambda binding, verb, task, other: unlinked.append((verb, task, other)))
+        tasks = store.read()[1]["tasks"]
+        self.assertEqual(sorted(unlinked), [("unblock", 341, 769), ("unblock", 341, 771), ("unblock", 346, 792), ("unblock", 346, 794)])
+        # 341 still waits on 770 (not disputed); 346 still waits on 793; 792's blocker #826 is a criterion conflict, kept
+        self.assertEqual(tasks["341"]["ownerDecision"]["waitsOnTasks"], [770])
+        self.assertEqual(tasks["346"]["ownerDecision"]["waitsOnTasks"], [793])
+        self.assertEqual(tasks["792"]["ownerDecision"]["waitsOnTasks"], [826])
+        self.assertEqual(log.getvalue().count("no longer waits on"), 4)
+
+    def test_a_task_with_no_blocker_left_is_released(self):
+        store = MemoryStore()
+        state = record()
+        state["tasks"] = {"341": parked([769])}
+        store.state.update(state)
+        with patch("sys.stderr", io.StringIO()):
+            release_disputed(store, store.read()[1], lambda: True, dict(slug="r"), write=lambda *a: None)
+        task = store.read()[1]["tasks"]["341"]
+        self.assertNotIn("ownerDecision", task)
+        self.assertEqual((task["stage"], task["slotWait"] > 0), ("development", True))
+
+    def test_a_refused_unlink_leaves_the_record_and_is_retried(self):
+        from kit.runtime.dispatch import Refused
+        store = MemoryStore()
+        state = record()
+        state["tasks"] = {"341": parked([769])}
+        store.state.update(state)
+        def refuse(*a):
+            raise Refused("tracker down")
+        with patch("sys.stderr", io.StringIO()):
+            self.assertFalse(release_disputed(store, store.read()[1], lambda: True, dict(slug="r"), write=refuse))
+        self.assertEqual(store.read()[1]["tasks"]["341"]["ownerDecision"]["waitsOnTasks"], [769])
+
+    def test_a_parked_task_names_the_step_that_holds_each_blocker(self):
+        from kit.runtime.foresee import standing
+        state = record()
+        state["epoch"] = 1
+        word, detail = standing(state, 346, 100, None)
+        self.assertEqual(word, "parked")
+        self.assertIn("[#794 waits on await-requirement-correction", detail)
+
+
+if __name__ == "__main__":
+    unittest.main()
