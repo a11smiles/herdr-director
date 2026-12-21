@@ -32,6 +32,8 @@ ATTEMPTS=3
 RULING_TRIES=3
 HOURLY=6
 HOUR=3600
+DAY=24*HOUR
+ROUNDS=5  # the review's own bound (five turns of one written state), applied to the correction turns of one Requirement in a day
 SUBJECT="correction"
 STAGE="requirement-review"
 ARCHIVE="requirement-evidence"
@@ -568,13 +570,12 @@ def advance(cfg,store,binding,requirement,enabled,result=None,*,read=query,revie
             if not items:
                 return REVIEWING
     problem=brief(items)
-    def fault(why):
+    def fault(why,tail="the correction is tried again when its items change"):
         """Log the fault once for these items and remember which gaps are clerical: nobody is asked."""
         key=hashlib.sha256(problem.encode()).hexdigest()
         if row.get("faulted")!=key:
             print(f"Requirement correction fault: Requirement #{requirement} {why}: {problem}. Nobody is asked: its "
-                  "clerical gaps no longer hold its Tasks, a product decision is asked as a Question, and the correction "
-                  "is tried again when its items change",file=out,flush=True)
+                  f"clerical gaps no longer hold its Tasks, a product decision is asked as a Question, and {tail}",file=out,flush=True)
             update(cfg,store,binding,enabled,requirement,lambda r:r.update(
                 faulted=key,faultItems=[[i,reason] for i,reason in clerical_pairs(result,items)]))
             from .correction_release import release
@@ -594,6 +595,13 @@ def advance(cfg,store,binding,requirement,enabled,result=None,*,read=query,revie
                   "owner already answered" % (requirement,"s" if len(said)>1 else "",", ".join(f"#{n}" for n in said),RULING_TRIES),
                   file=out,flush=True)
             update(cfg,store,binding,enabled,requirement,lambda r:r.update(rulingDefect=said))
+    daily=[at for at in row.get("dispatches",[]) if clock()-at<DAY]
+    if len(daily)>=ROUNDS and not owed:
+        # Turns of one Requirement are bounded whatever the reviewer words next: the items of a reviewer that finds something
+        # new each time are a new set each time, and no set would ever be spent. The gaps are released and filed once.
+        fault(f"had {len(daily)} correction turns in the last day and its review still finds it wrong"+unmeetable(context,result),
+              "no further turn is sent for a day")
+        return OWNER
     recent=[at for at in row.get("dispatches",[]) if clock()-at<HOUR]
     if len(recent)>=HOURLY and not owed:
         # A reviewer whose findings keep changing never spins the analyst: the next try waits for the hour.
@@ -628,10 +636,59 @@ def advance(cfg,store,binding,requirement,enabled,result=None,*,read=query,revie
                 tries[str(a["question"])]=tries.get(str(a["question"]),0)+1
             r.update(status="dispatched",action=receipt,review=result["receipt"],anchor=anchor,items=problem,
                      turns=(0 if r.get("turnsFor")!=key else r.get("turns",0))+1,turnsFor=key,at=int(clock()),rulingTries=tries,
-                     dispatches=[*(at for at in r.get("dispatches",[]) if clock()-at<HOUR),int(clock())])
+                     dispatches=[*(at for at in r.get("dispatches",[]) if clock()-at<DAY),int(clock())])
         update(cfg,store,binding,enabled,requirement,dispatched)
         print(f"Requirement #{requirement} correction dispatched: {problem}",file=out,flush=True)
     return CORRECTING
+
+
+def unmeetable(context,result):
+    """What the review demands that no description can supply, when that is the cause: a criterion nobody owns on a
+    Requirement that already holds the most Tasks an agent files (the validator wants an owning Task for every criterion; the
+    owner's rules are ten Tasks filed by an agent and no existing Requirement ever split). Empty for any other gap."""
+    from .planning_filing import TASK_LIMIT
+    ownerless=re.compile(r"(?i)\bno (?:owning |implementing |verifying )?Task\b|\bmissing Task\b|\bhas no owner\b|\bno Task (?:owns|adds|verifies)\b")
+    if (result.get("proposedTasks") or any(ownerless.search(str(gap.get("reason",""))) for gap in result.get("gaps",[]))) \
+            and len(context["tasks"])>=TASK_LIMIT:
+        return (f" (the validator wants an owning Task for each criterion, but the Requirement holds {len(context['tasks'])} "
+                f"Tasks, an agent files at most {TASK_LIMIT} and an existing Requirement is never split: no description meets "
+                "it, so it is filed for the architect and holds no Task)")
+    return ""
+
+
+def standing(cfg,state,requirement):
+    """The context and the verdict of the last settled review of the Requirement, read again from what it signed: what the
+    review says about each Task while a newer review of the corrected text is out. None when it has no such review."""
+    from .requirement_review import evaluate
+    archive=Path(cfg["witness"]).with_suffix("."+ARCHIVE)
+    for key in reversed(state.get("stages",{}).get(f"{requirement}/{STAGE}",[])):
+        row=state.get("actions",{}).get(key) or {}
+        if row.get("status")=="settled" and row.get("disposition")=="approved" and row.get("assessment") and row.get("evidence"):
+            packet=json.loads(read_plan(archive,row["evidence"]))
+            return packet["context"],evaluate(packet["context"],json.loads(read_plan(archive,row["assessment"])),lambda ref:None,
+                                              split_sources=packet.get("splitSources",[]))
+    return None
+
+
+def unheld(cfg,state,requirement,issue,digest):
+    """Whether the last settled verdict leaves this Task unheld, while a newer review of its Requirement is out: its own
+    written criteria are the ones that review read (their digest), no correction under way may rewrite it, and no open gap
+    names it, a criterion it delivers or a Question that governs one. The newer review answers for the rest."""
+    from .correction_release import holds_nothing
+    try:
+        found=standing(cfg,state,requirement)
+        if not found:
+            return False
+        context,result=found
+        row=next((r for r in context["tasks"] if r["number"]==issue),None)
+        if (row is None or hashlib.sha256(canonical(row["criteria"])).hexdigest()!=digest
+                or issue in rewriting(cfg,state,requirement)):
+            return False
+        verdict=blocking(result,issue,{str(r["number"]):1 for r in context["tasks"]},
+                         fault_pairs(state,requirement)|holds_nothing(state,requirement,result))
+        return bool(verdict["ready"])
+    except (Refused,OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError):
+        return False
 
 
 PLACEMENT=("Iteration has ","Recorded sequential work on ","Requirement sizing failed (")
