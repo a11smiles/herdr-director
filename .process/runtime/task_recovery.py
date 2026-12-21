@@ -199,6 +199,10 @@ def send_reminder(channel,key,row,owner,epoch,now,send=None,*,again=False):
         outcome="sent" if delivered.returncode==0 else "send-failed"
     except (OSError,subprocess.SubprocessError):
         outcome="delivery-unconfirmed"
+    if outcome=="sent":
+        # The claim already holds the cadence (`at`, `reminders`) and nothing reads the state of a delivered reminder: a
+        # second append of the same instant would only say what the claim stands for. Every other outcome is recorded.
+        return
     def result(current):
         record=current.get("taskRecovery",{}).get(key,{})
         if current["owner"]!=owner or current["epoch"]!=epoch or record.get("source")!=row["source"]:

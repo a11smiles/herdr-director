@@ -9,15 +9,59 @@ MANAGED_JOBS = ("completed-work-review", "train-build", "train-promotion", "ques
                 "stall-watchdog", "review-repair", "coaching")
 
 
-def collect_progress(store, machine, epoch, slot, observed_at, inventory):
-    """Record one private report per hour; a tracker read failure leaves the same slot retryable."""
+def report_bytes(report):
+    return json.dumps(report,sort_keys=True,separators=(",",":")).encode()
+
+
+def with_report(record, evidence):
+    """The job record as the Director reads it: a completed progress report kept apart from the journal is read back
+    through its digest (the record's receipt). A record that still holds its report, or a journal with no archive, is
+    returned as it is."""
+    if (evidence is None or record.get("job") != "progress" or record.get("state") != "complete"
+            or "report" in record):
+        return record
+    from .plans import read_plan
+    try:
+        report = json.loads(read_plan(evidence, record["receipt"]))
+    except (OSError, ValueError, KeyError, Refused):
+        report = dict(unavailable=record.get("receipt"))
+    return dict(record, report=report)
+
+
+def compact_reports(store, epoch, evidence):
+    """Move the report of every completed progress job from the journal to the archive, in one append. A job whose
+    receipt is not its report's digest keeps the report. The journal is written only when a report is left to move."""
+    from .journal import settle
+    from .plans import save_bytes
+    def moved(state):
+        check_epoch(state, epoch)
+        done = False
+        for record in state.get("jobs",{}).values():
+            if (record.get("job") == "progress" and record.get("state") == "complete" and isinstance(record.get("report"),dict)
+                    and hashlib.sha256(report_bytes(record["report"])).hexdigest() == record.get("receipt")):
+                save_bytes(evidence, report_bytes(record.pop("report")))
+                done = True
+        return None if done else False
+    settle(store, moved)
+
+
+def collect_progress(store, machine, epoch, slot, observed_at, inventory, evidence=None):
+    """Record one private report per hour; a tracker read failure leaves the same slot retryable. With an `evidence`
+    archive the report is kept there under its digest and the journal keeps the record without it; the record returned
+    always carries the report."""
     _, current = store.read()
     check_epoch(current,epoch)
     if (current.get("owner") or {}).get("machine") != machine:
         raise Refused("progress report requires current project ownership")
+    if evidence is not None:
+        try:
+            compact_reports(store, epoch, evidence)
+        except Conflict:
+            # Nothing depends on the move: the next report moves what is left.
+            pass
     _, prior = start_slot(store, epoch, "progress", slot, {"progress"})
     if prior["state"] == "complete":
-        return prior
+        return with_report(prior, evidence)
     snapshot = inventory()
     for _ in range(8):
         tip, state = store.read()
@@ -26,7 +70,7 @@ def collect_progress(store, machine, epoch, slot, observed_at, inventory):
             raise Refused("progress report requires current project ownership")
         record = state["jobs"][slot]
         if record["state"] == "complete":
-            return record
+            return with_report(record, evidence)
         work = []
         for receipt, action in sorted(state["actions"].items()):
             # Include open work and settlements during the reporting hour.
@@ -57,11 +101,16 @@ def collect_progress(store, machine, epoch, slot, observed_at, inventory):
         current_watch = watch if watch.get("epoch") == epoch else {}
         report = dict(observedAt=observed_at, tracker=snapshot, work=work, director=recovery_brief(state),
                       stallObservations=current_watch.get("workers",{}))
-        digest = hashlib.sha256(json.dumps(report,sort_keys=True,separators=(",",":")).encode()).hexdigest()
-        record.update(state="complete", receipt=digest, report=report)
+        digest = hashlib.sha256(report_bytes(report)).hexdigest()
+        record.update(state="complete", receipt=digest)
+        if evidence is None:
+            record["report"] = report
+        else:
+            from .plans import save_bytes
+            save_bytes(evidence, report_bytes(report))
         try:
             store.append(tip,state)
-            return record
+            return dict(record, report=report)
         except Conflict:
             continue
     raise Conflict("progress journal changed during reporting")

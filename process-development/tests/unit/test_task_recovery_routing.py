@@ -101,4 +101,4 @@ class RecoveryRoutingTests(unittest.TestCase):
         remind = Mock(return_value=Mock(returncode=0))
         reconcile_task_actions(self.channel, clock=lambda: 1810, locate=lambda *_: "director", send=remind)
         self.channel.recover_development.assert_not_called()
-        self.assertEqual(self.store.state["taskRecovery"]["44"].get("escalation"), {"state": "sent", "at": 1810})
+        self.assertEqual(self.store.state["taskRecovery"]["44"].get("escalation"), {"state": "claimed", "at": 1810})

@@ -1872,45 +1872,35 @@ def journal_policy_read(path):
     return gh("api", path)
 
 
-class JournalMoved(ValueError):
-    """The project journal took a new commit while it was being read."""
-
-
 def signed_project_state(slug, default_branch, *, wait=time.sleep):
     """Read the journal at an exact commit and verify it against the default branch trust anchor.
 
-    The journal takes a new commit whenever the process records a step, so a read can find its head moved, and
-    GitHub can fail one request. Neither is missing evidence: the read is made again, six times for a moved head and
-    three for a failed request, before the evidence is called unavailable. The refusal names which of the two it
-    was, or the fault in the evidence itself, so a reader knows whether to read again or to repair something."""
-    moved = failed = 0
+    The journal takes a new commit every few seconds, so the read names the commit it found at its start and reads
+    everything else of the journal by that commit's id: one commit's snapshot is whole however far the head has moved
+    since. GitHub can fail one request; that is not missing evidence either, so the read is made again, three times,
+    before the evidence is called unavailable. The refusal names which it was, or the fault in the evidence itself,
+    so a reader knows whether to read again or to repair something."""
+    failed = 0
     def cause(error):
         return " ".join(f"{type(error).__name__}: {error}".split())[:240]
     while True:
         try:
             return read_signed_state(slug, default_branch)
-        except JournalMoved as error:
-            moved += 1
-            problem, again = error, moved < 6
         except Failure as error:
             failed += 1
-            problem, again = error, failed < 3
+            if failed >= 3:
+                raise BadInput("authenticated principal evidence unavailable or invalid: GitHub failed three reads of "
+                               f"the project journal ({cause(error)}); the evidence itself was not found wrong, and the "
+                               "same check reads it again") from error
         except (KeyError, TypeError, AttributeError, ValueError, OSError, subprocess.SubprocessError) as error:
             raise BadInput("authenticated principal evidence unavailable or invalid: the signed project journal "
                            f"does not verify ({cause(error)})") from error
-        if not again:
-            raise BadInput("authenticated principal evidence unavailable or invalid: " + (
-                "the project journal took a new commit during each of six reads, so no read saw one commit whole; "
-                "the evidence itself was not found wrong, and the same check reads it again"
-                if isinstance(problem, JournalMoved) else
-                f"GitHub failed three reads of the project journal ({cause(problem)}); the evidence itself was not "
-                "found wrong, and the same check reads it again")) from problem
-        wait(min(4.0, 0.5 * 2 ** (moved + failed - 1)))
+        wait(min(4.0, 0.5 * 2 ** (failed - 1)))
 
 
 def read_signed_state(slug, default_branch):
-    """One read of the signed journal: (default branch head, journal state). JournalMoved when the journal head is
-    no longer the commit that was read."""
+    """One read of the signed journal: (default branch head, journal state), all of the one journal commit that was
+    the head when the read began."""
     from urllib.parse import quote
 
     def ref(branch):
@@ -1928,10 +1918,6 @@ def read_signed_state(slug, default_branch):
     journal = ref("process-state")
     envelope = json.loads(contents("state.json", journal))
     parents = gh("api", f"repos/{slug}/git/commits/{journal}")["parents"]
-    # The head is compared as soon as the commit is read: what follows verifies that commit and reads nothing more
-    # of the journal, so the time in which a new step can move the head is as short as it can be.
-    if ref("process-state") != journal:
-        raise JournalMoved("journal head changed during hosted validation")
     event = envelope["event"]
     state = event["state"]
     if (event["purpose"] != "project-state" or event["version"] != 1 or event["project"] != slug
