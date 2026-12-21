@@ -68,18 +68,12 @@ class GateForwardTests(GateFixture):
         self.assertFalse(decide.called)
         return self.store.state["tasks"]["1"]
 
-    def test_an_exhausted_gate_is_measured_again_then_corrected_once_then_held_for_that_head(self):
+    def test_an_exhausted_gate_is_corrected_once_never_measured_again_then_held_for_that_head(self):
         task = self.spent()
-        self.assertEqual((task["stage"], task["gateForward"]["step"]), ("verify-task-completion", "measured"))
-        # it fails again on the same head: one correction turn carries the exact finding, every stage has a turn for it
-        before = dict(task.get("ownerTurns", {}))
-        self.gate(exhausted=["qa"])
-        self.store.state["tasks"]["1"]["gateForward"] = task["gateForward"]
-        task = self.spent_again()
         self.assertEqual((task["stage"], task["gateCorrection"], task["gateForward"]["step"]),
                          ("development", dict(head="a" * 40, digest=self.digest), "corrected"))
-        self.assertEqual(task["ownerTurns"]["qa"], before.get("qa", 0) + 1)
-        # both steps are taken for this head: only now is it held
+        self.assertEqual(task["ownerTurns"]["qa"], 1)
+        # it fails again on the same head: the head already went forward, so only now is it held
         self.gate(exhausted=["qa"])
         self.store.state["tasks"]["1"]["gateForward"] = task["gateForward"]
         task = self.spent_again()
@@ -96,7 +90,7 @@ class GateForwardTests(GateFixture):
         self.gate(exhausted=["qa"])
         self.store.state["tasks"]["1"]["gateForward"] = dict(head="b" * 40, step="corrected", at=1)
         task = self.spent_again()
-        self.assertEqual(task["gateForward"]["step"], "measured")
+        self.assertEqual(task["gateForward"]["step"], "corrected")
 
 
 class GateAdjudicationTests(GateFixture):
@@ -109,9 +103,9 @@ class GateAdjudicationTests(GateFixture):
              "verify-task-completion", False),
             ("an unchanged remeasurement is measured once more when the process repaired the description",
              dict(gate="metadata", reason="unchanged after remeasurement", repaired="repaired"), None, None, "verify-task-completion", False),
-            ("a retained hold goes forward: its gate is measured again on the head", {}, dict(route="implement", choice="retain-delivery-hold", closure="Hold it"),
-             None, "verify-task-completion", True),
-            ("a spent stage goes forward: its gate is measured again on the head", dict(exhausted=["qa"]), None, None, "verify-task-completion", False),
+            ("a retained hold goes forward: one correction turn carries its finding", {}, dict(route="implement", choice="retain-delivery-hold", closure="Hold it"),
+             None, "development", True),
+            ("a spent stage goes forward: one correction turn carries its finding", dict(exhausted=["qa"]), None, None, "development", False),
             ("a Governor that returns no ruling is asked again later", {}, dict(route="owner", reason="governor invocation failed"),
              None, "adjudicate-delivery-gate", True),
             ("an exhausted governor budget is asked again later", {}, None, BudgetExhausted("spent"), "adjudicate-delivery-gate", True),
@@ -135,8 +129,9 @@ class GateAdjudicationTests(GateFixture):
                     self.assertEqual(task["metadataRemeasured"], self.digest)
                     self.assertNotIn("gateDecision", task)
                     repair.assert_called_once()
-                elif stage == "verify-task-completion":
-                    self.assertEqual((task["gateForward"]["step"], "gateDecision" in task, task["gateFindings"]), ("measured", False, []))
+                elif stage == "development":
+                    self.assertEqual((task["gateForward"]["step"], "gateDecision" in task, task["gateFindings"]),
+                                     ("corrected", False, [self.digest]))
                 if stage == "owner-decision":
                     self.assertTrue(task["gateDecision"]["held"])
                     self.assertIn("That is the Governor's ruling: nobody else is asked" if "Governor kept" in task["gateDecision"]["held"]
@@ -227,7 +222,7 @@ class GateAdjudicationTests(GateFixture):
             self.store.conflicts = 1
             _, state = self.store.read()
             adj.adjudicate_gate(self.cfg, self.store, state, 1, Mock(), Mock())
-            self.assertEqual(self.store.state["tasks"]["1"]["stage"], "verify-task-completion", "a raced write is retried and goes forward")
+            self.assertEqual(self.store.state["tasks"]["1"]["stage"], "development", "a raced write is retried and goes forward")
             self.gate(exhausted=["qa"])
             self.store.conflicts = 9
             _, state = self.store.read()
