@@ -322,7 +322,7 @@ def advance(cfg, binding, seen, *, release=None, read=None, checkout=None, fence
             record = json.loads(name.read_text())
             if record.get("names"):
                 record["text"] = hosted_validator.text(binding["slug"], binding["branch"], record["names"], result["pr"],
-                                                       seen.get("answering") or 0)
+                                                       seen.get("answering") or 0, seen.get("phase"))
                 name.write_text(json.dumps(record))
         except (OSError, ValueError):
             pass

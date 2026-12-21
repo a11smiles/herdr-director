@@ -7,19 +7,22 @@ from pathlib import Path
 from kit.runtime import defects, hosted_validator, validator_threads
 
 RELEASE = "a" * 64
+BLOCK = "Lane: High\n<!-- pr-metadata:\n" + json.dumps(dict(assessments=dict(
+    confidence=dict(level="C2", assessor="architect"), risk=dict(level="R2", assessor="architect")))) + "\n-->"
 GOOD, STALE = validator_threads.blob(b"kit file\n"), "1" * 40
 
 
 class Host:
     """A fake GitHub: the update pull request #50 with its review threads, and every write made to them."""
     def __init__(self, threads, held=GOOD):
-        self.threads, self.held, self.writes = threads, held, []
+        self.threads, self.held, self.writes, self.body = threads, held, [], "Lane: High"
 
     def read(self, args):
         if args == ["api", "user"]:
             return dict(login="writer", id=7)
         if args[:3] == ["api", "--method", "GET"] and args[3].endswith("/pulls"):
-            return [dict(number=50, head=dict(ref="process/validator-abc", sha="h" * 40, repo=dict(full_name="o/r")), user=dict(login="writer"))]
+            return [dict(number=50, head=dict(ref="process/validator-abc", sha="h" * 40, repo=dict(full_name="o/r")), user=dict(login="writer"),
+                         body=self.body)]
         if args[:3] == ["api", "--method", "GET"]:
             return dict(sha=self.held)
         if args[:3] == ["api", "--method", "POST"]:
@@ -89,7 +92,11 @@ class ValidatorThreads(unittest.TestCase):
     def test_with_no_unresolved_thread_the_pull_request_may_wait_on_the_owner_and_a_stale_head_waits_for_the_update(self):
         host = Host([])
         self.assertEqual(self.run_pass(host), 0)
-        self.assertIn("merged by the project's own review", self.words())
+        self.assertIn("its metadata is not assessed yet", self.words())
+        self.assertNotIn("merged by the project's own review", self.words())
+        host.body = BLOCK
+        self.assertEqual(self.run_pass(host), 0)
+        self.assertIn("no train carries it yet", self.words())
         self.assertEqual(host.writes, [])
         host.threads.append(thread("t1"))
         host.held = STALE  # the pull request head is not the kit's current file yet: the update pass owns it
