@@ -255,6 +255,17 @@ class HostedPrincipalTest(unittest.TestCase):
                 return api[args[-1].removeprefix(f"repos/{slug}/")]
             with patch.dict(verify.__globals__, {"gh": query}), patch("time.sleep"):
                 verify(slug, pr, "main", record, metadata)
+                # a journal that takes a new commit while the read runs is still read whole: the snapshot is the commit
+                # that was the head at its start, and the head is asked for once in one read
+                heads = []
+                def moving(*args, **kwargs):
+                    if args[-1].endswith("git/ref/heads/process-state"):
+                        heads.append(1)
+                        return {"object": {"type": "commit", "sha": journal if len(heads) == 1 else "c" * 40}}
+                    return query(*args, **kwargs)
+                with patch.dict(verify.__globals__, {"gh": moving}):
+                    verify.__globals__["read_signed_state"](slug, "main")
+                self.assertEqual(len(heads), 1)
                 anchor = ".process/journal.allowed-signers"
                 api[f"contents/.process?ref={base}"] = [{"path": anchor}]
                 api[f"contents/{anchor}?ref={base}"] = b"invalid signer"
@@ -289,9 +300,9 @@ class HostedPrincipalTest(unittest.TestCase):
                     verify(slug, pr, "main", record, metadata)
 
 
-    def test_the_signed_journal_is_read_again_when_its_head_moved_or_github_failed_a_request(self):
+    def test_the_signed_journal_is_read_again_when_github_failed_a_request_but_not_when_its_head_moved(self):
         module = runpy.run_path(str(METADATA))
-        read, moved, failed, bad = module["signed_project_state"], module["JournalMoved"], module["Failure"], module["BadInput"]
+        read, failed, bad = module["signed_project_state"], module["Failure"], module["BadInput"]
         signed = ("b" * 40, {"tasks": {}})
         def attempt(*replies):
             replies, waits = list(replies), []
@@ -305,22 +316,16 @@ class HostedPrincipalTest(unittest.TestCase):
                     return read("org/project", "main", wait=waits.append), waits, len(replies)
                 except bad as refusal:
                     return (str(refusal), type(refusal.__cause__).__name__), waits, len(replies)
-        # the journal took new commits during two reads and one request failed: the fourth read is the evidence
-        self.assertEqual(attempt(moved("head changed"), failed("gh api failed"), moved("head changed"), signed),
-                         (signed, [0.5, 1.0, 2.0], 0))
-        # a journal that keeps moving is read six times and a failing host three times before the evidence is refused
+        self.assertEqual(attempt(failed("gh api failed"), failed("gh api failed"), signed), (signed, [0.5, 1.0], 0))
         unavailable = "authenticated principal evidence unavailable or invalid: "
         again = "; the evidence itself was not found wrong, and the same check reads it again"
-        self.assertEqual(attempt(*[moved("head changed")] * 7), ((
-            unavailable + "the project journal took a new commit during each of six reads, so no read saw one commit whole"
-            + again, "JournalMoved"), [0.5, 1.0, 2.0, 4.0, 4.0], 1))
         self.assertEqual(attempt(*[failed("gh api failed")] * 4), ((
             unavailable + "GitHub failed three reads of the project journal (Failure: gh api failed)" + again, "Failure"),
             [0.5, 1.0], 1))
         # evidence that is wrong, not late, is refused at once, with what is wrong
         self.assertEqual(attempt(ValueError("invalid journal provenance"), signed), ((
             unavailable + "the signed project journal does not verify (ValueError: invalid journal provenance)", "ValueError"), [], 1))
-
+        self.assertNotIn("JournalMoved", read.__globals__)
 
     def test_a_fetch_whose_connection_was_refused_is_run_again_and_other_git_commands_are_not(self):
         module = runpy.run_path(str(METADATA))

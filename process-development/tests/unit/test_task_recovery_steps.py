@@ -84,12 +84,12 @@ class RecoveryStepTests(unittest.TestCase):
             escalate_fallback(*args,1900,1800,send)
             send.assert_called_once_with(["hc","send","director","start"],capture_output=True,timeout=15)
             record=self.store.state["taskRecovery"]["41"]
-            self.assertEqual((record["escalation"],record["reminders"]),(dict(state="sent",at=1900),1))
+            self.assertEqual((record["escalation"],record["reminders"]),(dict(state="claimed",at=1900),1))
             self.assertNotIn("fallback",record)
             queue.assert_not_called()
 
-    def test_reminder_is_claimed_then_records_each_delivery_outcome(self):
-        outcomes=[(Mock(returncode=0),"sent"),(Mock(returncode=1),"send-failed"),
+    def test_reminder_is_claimed_then_records_each_failed_delivery_outcome_and_a_delivered_one_stays_claimed(self):
+        outcomes=[(Mock(returncode=0),"claimed"),(Mock(returncode=1),"send-failed"),
                   (OSError("no hc"),"delivery-unconfirmed"),(subprocess.TimeoutExpired("hc",15),"delivery-unconfirmed")]
         for delivered,expected in outcomes:
             with self.subTest(expected=expected):
@@ -111,7 +111,7 @@ class RecoveryStepTests(unittest.TestCase):
         busy.state["taskRecovery"]={"41":dict(self.row())}
         self.channel.store=busy
         send_reminder(self.channel,"41",self.row(),self.owner,1,78,Mock(return_value=Mock(returncode=0)))
-        self.assertEqual(busy.state["taskRecovery"]["41"]["escalation"],dict(state="sent",at=78))
+        self.assertEqual(busy.state["taskRecovery"]["41"]["escalation"],dict(state="claimed",at=78))
         self.assertEqual(busy.state["taskRecovery"]["41"]["reminders"],1)
         self.channel.store=self.store
         row=self.row()
