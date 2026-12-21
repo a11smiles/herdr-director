@@ -13,6 +13,7 @@ from kit.runtime.broker import CapacityFull
 from kit.runtime.dispatch import Refused
 from kit.runtime.plans import save_bytes
 from test_effects import MemoryStore
+from test_validator_update import Hosted, kit_files
 
 HEAD, OTHER = "a" * 40, "b" * 40
 SLOT = "o/r/validator-update/50/" + HEAD
@@ -263,3 +264,34 @@ class Wording(unittest.TestCase):
         self.assertEqual(validator_threads.job_phase(seen, 50, HEAD, PROSE), ("assessing", None))
         self.assertEqual(validator_threads.job_phase(seen, 50, OTHER, PROSE), ("assessing", None))
         self.assertEqual(validator_threads.job_phase({}, 50, HEAD, PROSE), ("assessing", None))
+
+
+class UnchangedHead(unittest.TestCase):
+    """The update pass leaves a pull request that already delivers its plan exactly as it is, assessed block included."""
+
+    def test_a_head_that_carries_its_line_and_its_assessed_block_is_never_rewritten_and_a_new_head_is_written_once(self):
+        from kit.runtime import validator_update
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        hosted, store, seen = Hosted(folder.name), journal(), {}
+        with patch.dict(validator_update.changed.__kwdefaults__, files=kit_files):
+            made = validator_update.plan(hosted.binding, hosted.root, hosted.base, "a" * 64)
+            first = validator_update.publish(hosted.binding, hosted.root, made, read=hosted.read, fence=hosted.fence)
+            validator_job.ensure(dict(machine="m"), store, binding(), seen, read=hosted.read, clock=lambda: 10)
+            hosted.pulls[0]["body"] += "\n" + block()
+            body, writes, tip = hosted.pulls[0]["body"], len(hosted.writes()), store.tip
+            for _ in range(2):
+                again = validator_update.publish(hosted.binding, hosted.root, made, read=hosted.read, fence=hosted.fence)
+            validator_job.ensure(dict(machine="m"), store, binding(), seen, read=hosted.read, clock=lambda: 10_000)
+            self.assertEqual((again["head"], again["updated"], hosted.pulls[0]["body"], len(hosted.writes()), store.tip),
+                             (first["head"], False, body, writes, tip))
+            kit = dict(kit_files(hosted.root))
+            kit[hosted.root / ".github/workflows/trusted-train.yml"] = b"workflow two\n"
+            with patch.dict(validator_update.changed.__kwdefaults__, files=lambda root, strict=True: kit):
+                newer = validator_update.publish(hosted.binding, hosted.root,
+                                                 validator_update.plan(hosted.binding, hosted.root, hosted.base, "a" * 64),
+                                                 read=hosted.read, fence=hosted.fence)
+            validator_job.ensure(dict(machine="m"), store, binding(), seen, read=hosted.read, clock=lambda: 20_000)
+        self.assertEqual((newer["updated"], newer["head"] != first["head"], "pr-metadata" in hosted.pulls[0]["body"]), (True, True, False))
+        states = sorted((job["published"]["head"] == newer["head"], job["state"]) for job in store.state["jobs"].values())
+        self.assertEqual(states, [(False, "complete"), (True, "checking-publication")])
