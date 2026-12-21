@@ -460,6 +460,8 @@ class TaskPublication:
         self.draft_threads = DraftThreads()
         self.open_pulls,self.pull_open = {},pull_open
         self.coverage,self.covered = {},covered_by_principal
+        from .ready_left_out import LeftOut
+        self.left_out = LeftOut()
 
     def advance(self,*,publish=publish_task,materialize=source_for,complete=complete_task,start=start_task):
         if not self.enabled():
@@ -524,7 +526,11 @@ class TaskPublication:
                 # recorded now, so the hosted validator counts it.
                 repeat = (not starting and not dropped and not moved and key not in state.get("landedTasks",{})
                           and self._repeat_unrecorded(binding,state,key,task,base))
-                returned = returned or moved or repeat
+                # The last train build left this finished Task out for a reason its completion check clears: it is
+                # measured again at once (ready_left_out), a bounded number of times.
+                owed = None if (starting or dropped or parked or key in state.get("landedTasks",{}) or returned or moved or repeat
+                                ) else self.left_out.pick(state,key,task)
+                returned = returned or moved or repeat or bool(owed)
                 if (not starting and not dropped and not parked and not returned and key not in state.get("landedTasks",{})
                         and review_threads.before_security(task) and review_threads.owed_registered(state,key,task)):
                     # Unresolved comments on the head whose security review is owed: answered first, by its developer.
@@ -543,7 +549,7 @@ class TaskPublication:
                 if self.metadata:
                     self.metadata.flagged.discard(key)
                 turn = _Turn(binding=binding,state=state,key=key,task=task,issue=int(key),witness=witness,starting=starting,
-                             parked=parked,returned=returned,moved=moved,repeat=repeat,
+                             parked=parked,returned=returned,moved=moved,repeat=repeat,owed=owed,
                              funcs=funcs,fence=self._fence(state,key,task),measured_tip=None)
                 if dropped:
                     # A train left this finished Task out for a conflict: once its head conflicts with the default
@@ -1080,6 +1086,9 @@ class TaskPublication:
                           f"{str(turn.task['publication']['head'])[:12]} was made on base "
                           f"{turn.task['securityReview']['base'][:12]} and the default branch is now {turn.moved[:12]}; "
                           "its completion waits for the security review on that base (the train's principal review does not cover it)",file=sys.stderr,flush=True)
+            elif getattr(turn,"owed",None) and (changes.get("completionCheck") or {}).get("next")=="review-task-security" and "stage" not in changes:
+                # Left out of the train build for a review it owes: its team dispatches it from the completion step.
+                changes["stage"] = "verify-task-completion"
             return changes
         if turn.task["stage"]=="verify-task-completion":
             return self._completion_changes(turn)
