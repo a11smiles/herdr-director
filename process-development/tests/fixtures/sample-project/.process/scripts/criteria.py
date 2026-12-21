@@ -194,13 +194,34 @@ def problems(body, *, require_ticked=True):
     return out
 
 
+REQUIREMENT_LINE = re.compile(r"^- \[([ xX])\] (?:(\d+)\. )?(\S.*)$")
+
+
+def requirement_criteria(body):
+    """A REQUIREMENT's criteria as (line index, number, text, ticked): each `- [ ] ...` line under its Acceptance criteria
+    heading, written with a number (`- [ ] 1. text`) or without one (`- [ ] text`). The number is the criterion's place in
+    the list, one to n, whatever the line says, so a Requirement written either way is read the same and no line is ever
+    renumbered or reworded; `text` is what follows the box (and the number, when there is one)."""
+    found = []
+    for index, line in section_lines((body or "").splitlines()):
+        match = REQUIREMENT_LINE.match(line)
+        if match:
+            found.append((index, len(found) + 1, match.group(3).strip(), match.group(1) != " "))
+    return found
+
+
+def requirement_parse(body):
+    """Each Requirement criterion as {number, text, ticked}, in order."""
+    return [{"number": number, "text": text, "ticked": ticked} for _, number, text, ticked in requirement_criteria(body)]
+
+
 def requirement_problems(body):
     """Each reason a REQUIREMENT's criteria aren't all ticked by its acceptance review: none found, a criterion missing, an
     unticked one, or a tick that the acceptance review didn't record. The same rules as `problems`, with ACCEPTOR the
     one role whose tick counts."""
-    found = parse(body)
+    found = requirement_parse(body)
     if not found:
-        return ["no checkbox criteria: the Requirement has no `- [ ] <n>. ...` criteria under its Acceptance criteria heading"]
+        return ["no checkbox criteria: the Requirement has no `- [ ] ...` criteria under its Acceptance criteria heading"]
     entries, out = ledger(body), []
     for criterion in found:
         number, entry = criterion["number"], entries.get(str(criterion["number"]))
@@ -213,30 +234,36 @@ def requirement_problems(body):
     return out
 
 
+def set_requirement_box(body, index, ticked):
+    """The body with the box on line `index` set, the rest of the line untouched."""
+    lines = (body or "").splitlines()
+    lines[index] = "- [%s]%s" % ("x" if ticked else " ", lines[index][5:])
+    return newline(body).join(lines) + newline(body)
+
+
 def accept(body, report):
     """(the Requirement body with each criterion the acceptance `report` calls satisfied ticked and recorded, the numbers
     ticked). `report` is {"criteria": [{"number", "verdict", "citation"}, ...]} covering every criterion in order; a
     Refusal when it doesn't, or a satisfied criterion has no citation. A criterion not satisfied is left as it is, and one
-    ticked earlier whose verdict is no longer satisfied is unticked."""
-    current = parse(body)
+    ticked earlier whose verdict is no longer satisfied is unticked. Only the box changes: no line is renumbered or reworded."""
+    current = requirement_criteria(body)
     rows = report.get("criteria") if isinstance(report, dict) else None
     if (not current or not isinstance(rows, list) or [r.get("number") if isinstance(r, dict) else None for r in rows]
-            != [c["number"] for c in current]):
+            != [c[1] for c in current]):
         raise Refusal("the acceptance report must cover every written criterion of the Requirement, in order")
     entries, fresh, ticked = ledger(body), body, []
-    for criterion, row in zip(current, rows):
-        number = criterion["number"]
+    for (index, number, text, was), row in zip(current, rows):
         if row.get("verdict") == "satisfied":
             citation = row.get("citation")
             if not isinstance(citation, str) or not citation.strip():
                 raise Refusal("a satisfied criterion needs the file, test or PR that shows it (criterion %d)" % number)
-            entries[str(number)] = {"by": ACCEPTOR, "evidence": citation.strip(), "hash": text_hash(criterion["text"])}
-            fresh = set_box(fresh, number, True)
+            entries[str(number)] = {"by": ACCEPTOR, "evidence": citation.strip(), "hash": text_hash(text)}
+            fresh = set_requirement_box(fresh, index, True)
             ticked.append(number)
-        elif criterion["ticked"]:
+        elif was:
             entries.pop(str(number), None)
-            fresh = set_box(fresh, number, False)
-    return with_ledger(fresh, entries, current_numbers(body)), ticked
+            fresh = set_requirement_box(fresh, index, False)
+    return with_ledger(fresh, entries, [c[1] for c in current]), ticked
 
 
 def set_box(body, number, ticked):
