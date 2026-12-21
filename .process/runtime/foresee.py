@@ -9,6 +9,7 @@ does at the host. Nothing is written to the journal, to the tracker or to a term
 import contextlib
 import copy
 import io
+import sys
 import time
 from types import SimpleNamespace
 
@@ -227,45 +228,147 @@ def report(cfg, store, capacity=None, *, iteration=None, now=None):
                 refused=[row["issue"] for row in rows if any(gate.get("refused") for gate in row["gates"])])
 
 
-def waiting(state, now):
+TOLD = set()     # what was said already, so a Task that stays dirty is said once
+
+
+def said_once(text):
+    if text not in TOLD:
+        TOLD.add(text)
+        print(text, file=sys.stderr, flush=True)
+
+
+def numeric(value):
+    return value is None or (type(value) in (int, float))
+
+
+def dirty_reason(record):
+    """Why this record cannot be read as a Task, or None: a value of the wrong type that the view would fail on."""
+    if not isinstance(record, dict):
+        return "its record is not a record"
+    own, wait = record.get("ownerDecision"), record.get("dispatchWait")
+    if own is not None and not isinstance(own, dict):
+        return "its ownerDecision is not a record"
+    if wait is not None and not isinstance(wait, dict):
+        return "its dispatchWait is not a record"
+    for name in ("publication", "completionCheck", "gateDecision"):
+        if record.get(name) is not None and not isinstance(record[name], dict):
+            return "its %s is not a record" % name
+    for name in ("slotWait", "slotYielded"):
+        if not numeric(record.get(name)):
+            return "its %s is not a time" % name
+    if not numeric((own or {}).get("at")) or not numeric((wait or {}).get("since")):
+        return "a time of its stop or hold is not a time"
+    for name in ("waitsOnTasks", "waitsOn"):
+        found = (own or {}).get(name)
+        if found is not None and not (isinstance(found, list) and all(type(n) is int for n in found)):
+            return "its %s is not a list of numbers" % name
+    rows = record.get("seatYields")
+    if rows is not None and not (isinstance(rows, list) and all(isinstance(row, dict) for row in rows)):
+        return "its seatYields are not records"
+    return None
+
+
+def clean(state):
+    """(a copy of the state the view can read, {issue: why a Task was left out}). One Task's dirty value, or a table that
+    is not a table, never stops the others from being read."""
+    out, dirty = dict(state), {}
+    for name in ("tasks", "migrationInventory", "landedTasks", "issueTeams", "fileWaits", "actions", "productQuestions", "questions"):
+        if not isinstance(out.get(name), dict):
+            out[name] = {}
+    for name in ("tasks", "migrationInventory"):
+        kept = {}
+        for key, record in out[name].items():
+            why = dirty_reason(record)
+            if why:
+                dirty[str(key)] = why
+            else:
+                kept[key] = record
+        out[name] = kept
+    out["fileWaits"] = {key: row for key, row in out["fileWaits"].items() if isinstance(row, dict)}
+    out["actions"] = {key: row for key, row in out["actions"].items() if isinstance(row, dict) and "id" in row}
+    return out, dirty
+
+
+def seats_taken(state):
+    """How many seats are taken: seated, reserved and replacing leads all count."""
+    from .director import occupied_issues
+    taken = {issue for issue in occupied_issues(state, ()) if type(issue) is int}
+    for action in state.get("actions", {}).values():
+        if (action.get("stage") == "issue-team" and action.get("status") in ("reserved", "launched", "acknowledged")
+                and action.get("epoch") == state.get("epoch") and type(action.get("issue")) is int):
+            taken.add(action["issue"])
+    return len(taken)
+
+
+def queue_reason(state, record, detail, cap):
+    """Why a queued Task waits, in words: behind current-iteration work, or for a free seat."""
+    from .director import NO_ITERATION, WORKING
+    start = str(record.get("iterationStart") or NO_ITERATION)
+    working = WORKING.get(state.get("project")) or (state.get("boardOrder") or {}).get("working")
+    if working is not None and start > str(working) and start != NO_ITERATION:
+        return "waits behind current-iteration work (its iteration starts %s)" % start
+    if type(cap) is int and cap >= 1:
+        taken = seats_taken(state)
+        if taken >= cap:
+            return "waits for a free seat (%d of %d taken)" % (taken, cap)
+    return detail
+
+
+def waiting(state, now, cap=None):
     """One row per Task the process has under work: where it stands for a seat, who it waits on and since when. Only
     the journal is read, so this is cheap and writes nothing; it is what the Director's control panel shows for a Task
-    that has no terminal. `who` is one of: lead, owner, process, Task #N, Question #N."""
-    from .places import PROCESS_STAGES
+    that has no terminal. `who` is one of: lead, owner, process, Task #N, Question #N. A Task whose record cannot be read
+    is said once and left out; the others are served."""
+    state, dirty = clean(state)
+    for key, why in sorted(dirty.items()):
+        said_once("Wait view: Task #%s is left out: %s" % (key, why))
     rows = []
-    for key in sorted({*state.get("tasks", {}), *state.get("migrationInventory", {})}, key=int):
-        task = state.get("tasks", {}).get(key)
-        entry = state.get("migrationInventory", {}).get(key) or {}
-        if key in state.get("landedTasks", {}) or (task or {}).get("stage") in FINISHED:
+    for key in sorted({*state.get("tasks", {}), *state.get("migrationInventory", {})}, key=lambda name: (not str(name).isdigit(), int(name) if str(name).isdigit() else 0)):
+        try:
+            row = waiting_row(state, key, now, cap)
+        except Exception as error:
+            said_once("Wait view: Task #%s is left out: %s" % (key, " ".join(("%s %s" % (fault(error), error)).split())[:200]))
             continue
-        if not task and entry.get("next") != "resume-existing-pr":
-            continue
-        record = task or entry
-        place, detail = standing(state, int(key), now, None)
-        own = record.get("ownerDecision") or {}
-        wait = record.get("dispatchWait") or {}
-        stage = record.get("stage") or record.get("next")
-        if place == "parked":
-            numbers = lambda name: ", ".join("#%d" % n for n in own.get(name) or [])
-            who = ("process" if own.get("governor") or own.get("process") or own.get("waitsOnFiling")
-                   or own.get("waitsOn") and own.get("answering") else
-                   "Task " + numbers("waitsOnTasks") if own.get("waitsOnTasks") else
-                   "Question " + numbers("waitsOn") if own.get("waitsOn") else "owner")
-            since = own.get("at")
-        elif place == "seated":
-            who, since = "lead", None
-        else:
-            who, since = "process", wait.get("since") or (task or {}).get("slotWait")
-            if place == "unseated" and stage in PROCESS_STAGES:
-                detail = "the process takes its %s step itself" % stage
-        if task and place != "parked" and stage == "development" and not task.get("active"):
-            from .admission import overlap_holder
-            holder = overlap_holder(state, int(key))
-            if holder:
-                # Another Task's work writes the same files: an ordinary wait on that Task, never a fault.
-                who, detail = "Task #%d" % holder, "waits for Task #%d, whose work writes the same files" % holder
-        rows.append(dict(issue=int(key), stage=stage, place=place, who=who, reason=detail, since=since))
+        if row:
+            rows.append(row)
     return rows
+
+
+def waiting_row(state, key, now, cap):
+    from .places import PROCESS_STAGES
+    task = state.get("tasks", {}).get(key)
+    entry = state.get("migrationInventory", {}).get(key) or {}
+    if key in state.get("landedTasks", {}) or (task or {}).get("stage") in FINISHED:
+        return None
+    if not task and entry.get("next") != "resume-existing-pr":
+        return None
+    record = task or entry
+    place, detail = standing(state, int(key), now, None)
+    own = record.get("ownerDecision") or {}
+    wait = record.get("dispatchWait") or {}
+    stage = record.get("stage") or record.get("next")
+    if place == "parked":
+        numbers = lambda name: ", ".join("#%d" % n for n in own.get(name) or [])
+        who = ("process" if own.get("governor") or own.get("process") or own.get("waitsOnFiling")
+               or own.get("waitsOn") and own.get("answering") else
+               "Task " + numbers("waitsOnTasks") if own.get("waitsOnTasks") else
+               "Question " + numbers("waitsOn") if own.get("waitsOn") else "owner")
+        since = own.get("at")
+    elif place == "seated":
+        who, since = "lead", None
+    else:
+        who, since = "process", wait.get("since") or record.get("slotWait")
+        if place == "queued":
+            detail = queue_reason(state, record, detail, cap)
+        if place == "unseated" and stage in PROCESS_STAGES:
+            detail = "the process takes its %s step itself" % stage
+    if task and place != "parked" and stage == "development" and not task.get("active"):
+        from .admission import overlap_holder
+        holder = overlap_holder(state, int(key))
+        if holder:
+            # Another Task's work writes the same files: an ordinary wait on that Task, never a fault.
+            who, detail = "Task #%d" % holder, "waits for Task #%d, whose work writes the same files" % holder
+    return dict(issue=int(key), stage=stage, place=place, who=who, reason=detail, since=since)
 
 
 def under_work(store, *, now=None, cfg=None):
@@ -274,16 +377,17 @@ def under_work(store, *, now=None, cfg=None):
     if not state:
         raise Refused("the journal holds no state")
     now = int(time.time() if now is None else now)
-    rows = waiting(state, now)
+    cap = None
+    try:
+        from .wait_faults import session_cap
+        cap = session_cap(cfg) if cfg else None
+    except Exception:
+        pass
+    rows = waiting(state, now, cap)
     reading = dict(project=state.get("project"), epoch=state.get("epoch"), rows=rows)
     try:
         # Additive and read-only: the waits past their bound, for the control panel (wait_faults).
-        from .wait_faults import faults, session_cap
-        cap = None
-        try:
-            cap = session_cap(cfg) if cfg else None
-        except Exception:
-            pass
+        from .wait_faults import faults
         reading["waitFaults"] = [{k: v for k, v in fault.items() if k not in ("text", "cleared")} for fault in faults(state, rows, now, cap)]
     except Exception:
         reading["waitFaults"] = []

@@ -46,13 +46,12 @@ class WaitFaultTests(unittest.TestCase):
 
     def run_again(self, world, service):
         before = len(world.lines)
-        with patch.object(foresee, "waiting", side_effect=lambda state, now: list(world.rows)):
+        with patch.object(foresee, "waiting", side_effect=lambda state, now, cap=None: list(world.rows)):
             service.run()
         return world.lines[before:]
 
     def test_each_bound_fires_once_and_again_every_half_hour(self):
         kinds = [
-            ("queued", 10, row(place="queued", reason="position 1 of 1 in the slot queue"), {}),
             ("process", 30, row(), {}),
             ("repair", 30, row(place="held", reason="the Governor held it for process repair"), {}),
             ("hosted", 45, row(place="held", reason="the train's hosted checks are still running"), {}),
@@ -148,6 +147,140 @@ class WaitFaultTests(unittest.TestCase):
         self.assertNotIn("text", found["waitFaults"][0])
         with patch.object(foresee, "waiting", return_value=rows), patch.object(wait_faults, "faults", side_effect=ValueError):
             self.assertEqual(foresee.under_work(foresee.Copy(state), now=45 * MIN)["waitFaults"], [])
+
+
+T0 = 1_000_000
+
+
+def queue_state(seats=0, later=False):
+    """Task #451 queued for a seat with `seats` other Tasks seated (an acknowledged lead each)."""
+    from kit.runtime.dispatch import new_state
+    state = new_state("o/r")
+    state["epoch"], state["owner"] = 3, dict(machine="m", terminal="t")
+    for name in ("tasks", "actions", "issueTeams", "migrationInventory"):
+        state.setdefault(name, {})
+    state["tasks"]["451"] = dict(stage="qa", approvedPlan="p", slotEpoch=3, slotWait=T0 - 9000, criteria=[])
+    if later:
+        state["tasks"]["451"]["iterationStart"] = "2027-01-25"
+    for number in range(1, seats + 1):
+        lead = "%064x" % number
+        state["tasks"][str(number)] = dict(stage="development", approvedPlan="p", slotEpoch=3, criteria=[])
+        state["actions"][lead] = dict(id=lead, issue=number, stage="issue-team", status="acknowledged", epoch=3, terminal="t%d" % number)
+        state["issueTeams"][str(number)] = lead
+    return state
+
+
+class QueuedFaultTests(unittest.TestCase):
+    def passes(self, state, minutes, cap=3, free=None, change=None):
+        free = {} if free is None else free
+        said = []
+        for minute in range(minutes + 1):
+            now = T0 + minute * MIN
+            if change:
+                change(state, minute)
+            rows = foresee.waiting(state, now, cap)
+            said += [(minute, f["text"]) for f in wait_faults.faults(state, rows, now, cap, {}, free) if f["kind"] == "queued"]
+        return said
+
+    def test_a_queued_head_is_a_fault_only_after_a_seat_was_free_for_the_whole_bound(self):
+        said = self.passes(queue_state(seats=2), 25)
+        self.assertEqual([minute for minute, _ in said], list(range(10, 26)))
+        self.assertIn("queued at qa for 10 min", said[0][1])
+
+    def test_with_every_seat_taken_no_queued_row_is_a_fault_however_long_it_waits(self):
+        self.assertEqual(self.passes(queue_state(seats=3), 300), [])
+
+    def test_a_seat_taken_inside_the_bound_starts_the_clock_again_and_a_reserved_lead_counts_as_taken(self):
+        def reserve(state, minute):
+            lead = "%064x" % 2
+            state["actions"][lead]["status"] = "reserved" if minute == 6 else "acknowledged"
+            if minute == 6:
+                state["tasks"].pop("2")
+                state["tasks"]["2"] = dict(stage="development", approvedPlan="p", criteria=[])
+        state = queue_state(seats=2)
+        state["tasks"]["3"] = dict(stage="development", approvedPlan="p", criteria=[])
+        lead = "%064x" % 3
+        state["actions"][lead] = dict(id=lead, issue=3, stage="issue-team", status="reserved", epoch=3)
+        state["issueTeams"]["3"] = lead
+        self.assertEqual(self.passes(state, 40), [])
+        def freed(state, minute):
+            if minute == 0:
+                state["actions"]["%064x" % 3]["status"] = "settled"
+            if minute == 5:
+                state["actions"]["%064x" % 3]["status"] = "reserved"
+            if minute == 6:
+                state["actions"]["%064x" % 3]["status"] = "settled"
+        minutes = [minute for minute, _ in self.passes(state, 25, change=freed)]
+        self.assertEqual(minutes[0], 16)
+
+    def test_a_row_behind_the_head_of_the_queue_is_never_a_fault(self):
+        state = queue_state(seats=2)
+        state["tasks"]["452"] = dict(state["tasks"]["451"], slotWait=T0 - 100)
+        said = self.passes(state, 25)
+        self.assertEqual({text.split("#")[1].split()[0] for _, text in said}, {"451"})
+
+    def test_the_view_says_why_a_queued_row_waits_and_since_when(self):
+        rows = {row["issue"]: row for row in foresee.waiting(queue_state(seats=3), T0, 3)}
+        self.assertEqual(rows[451]["reason"], "waits for a free seat (3 of 3 taken)")
+        self.assertEqual(rows[451]["since"], T0 - 9000)
+        state = queue_state(seats=3, later=True)
+        state["boardOrder"] = dict(working="2026-12-14")
+        self.assertEqual(foresee.waiting(state, T0, 3)[-1]["reason"], "waits behind current-iteration work (its iteration starts 2027-01-25)")
+
+    def test_an_existing_pull_request_that_waits_has_its_wait_in_the_view(self):
+        state = queue_state(seats=3)
+        state["migrationInventory"]["480"] = dict(next="resume-existing-pr", pr=9, head="h" * 40, slotWait=T0 - 500)
+        row = [found for found in foresee.waiting(state, T0, 3) if found["issue"] == 480][0]
+        self.assertEqual(row["since"], T0 - 500)
+        self.assertEqual(row["reason"], "waits for a free seat (3 of 3 taken)")
+
+
+class DirtyDataTests(unittest.TestCase):
+    MUTATIONS = {
+        "slotWait str": lambda st: st["tasks"]["2"].update(slotWait="soon"),
+        "ownerDecision str": lambda st: st["tasks"]["2"].update(ownerDecision="stopped"),
+        "ownerDecision list": lambda st: st["tasks"]["2"].update(ownerDecision=["x"]),
+        "own.at str": lambda st: st["tasks"]["2"].update(ownerDecision=dict(process=True, at="yesterday")),
+        "waitsOnTasks strs": lambda st: st["tasks"]["2"].update(ownerDecision=dict(waitsOnTasks=["#601", "x"], at=T0 - 9000)),
+        "seatYields str": lambda st: st["tasks"]["2"].update(seatYields="x"),
+        "seatYields rows not dict": lambda st: st["tasks"]["2"].update(seatYields=[1, "a"]),
+        "dispatchWait str": lambda st: st["tasks"]["2"].update(dispatchWait="held"),
+        "issueTeams None": lambda st: st.update(issueTeams=None),
+        "actions rows lose id": lambda st: [row.pop("id") for row in st["actions"].values()],
+        "landedTasks None": lambda st: st.update(landedTasks=None),
+        "migrationInventory entry str": lambda st: st["migrationInventory"].update({"413": "x"}),
+        "publication str": lambda st: st["tasks"]["2"].update(publication="x"),
+        "fileWaits garbage": lambda st: st.update(fileWaits={"2": "x"}),
+    }
+
+    def test_one_dirty_value_never_stops_the_others_from_being_read_and_checked(self):
+        for name, mutate in self.MUTATIONS.items():
+            with self.subTest(name):
+                state = queue_state(seats=1)
+                state["tasks"]["2"] = dict(stage="qa", approvedPlan="p", slotEpoch=3, slotWait=T0 - 7000, criteria=[])
+                mutate(state)
+                rows = foresee.waiting(state, T0, 3)
+                self.assertIn(451, [found["issue"] for found in rows])
+                wait_faults.faults(state, rows, T0 + 10 ** 5, 3, {}, {})
+
+    def test_a_dirty_task_is_said_once_and_left_out(self):
+        foresee.TOLD.clear()
+        state = queue_state(seats=1)
+        state["tasks"]["2"] = dict(stage="qa", slotWait="soon")
+        lines = []
+        with patch("sys.stderr") as err:
+            foresee.waiting(state, T0, 3)
+            foresee.waiting(state, T0, 3)
+            lines = [call.args[0] for call in err.write.call_args_list if "Task #2" in call.args[0]]
+        self.assertEqual(len(lines), 1)
+        self.assertNotIn(2, [found["issue"] for found in foresee.waiting(state, T0, 3)])
+
+    def test_a_row_that_cannot_be_checked_is_said_once_and_the_rest_are_checked(self):
+        wait_faults.TOLD.clear()
+        good = row(issue=1, since=0)
+        bad = row(issue=2, since="x")
+        found = wait_faults.faults(dict(tasks={"1": {}, "2": {}}), [bad, good], 10 ** 5, 3, {}, {})
+        self.assertEqual([item["issue"] for item in found], [1])
 
 
 if __name__ == "__main__":
