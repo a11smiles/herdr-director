@@ -29,6 +29,9 @@ from .tracker import query
 from .rulings import RulingCovers,as_questions as rulings_as,note_refusal,public as rulings_public,refused_by,ruling_rows
 
 ATTEMPTS=3
+RULING_TRIES=3
+HOURLY=6
+HOUR=3600
 SUBJECT="correction"
 STAGE="requirement-review"
 ARCHIVE="requirement-evidence"
@@ -342,6 +345,24 @@ def verify_correction(packet,assigned,report,disposition):
             raise Refused("a product Question needs its title and body")
 
 
+def about(row):
+    """What one item is about, not how it is worded: its issue, its kind and the Questions, issues and criteria it names."""
+    reason=" ".join(str(row["reason"]).split())
+    if reason==UNWRITTEN:
+        return [row["issue"],"unwritten"]
+    ruling=re.match(r"the owner's answer to Question #(\d+) is in no written criterion",reason)
+    if ruling:
+        return [row["issue"],"ruling",int(ruling[1])]
+    names=sorted({int(n) for n in re.findall(r"#(\d+)",reason)}|{-int(n) for n in re.findall(r"(?i)criteri(?:on|a)s? (\d+)",reason)})
+    kind="dependency" if re.search(r"(?i)blocked by|native dependenc",reason) else "finding"
+    return [row["issue"],kind,*names]
+
+
+def items_key(items):
+    """The identity of a set of items: rewording the same findings is the same set."""
+    return hashlib.sha256(canonical(sorted(about(row) for row in items))).hexdigest()
+
+
 def brief(items):
     text="; ".join(f"#{row['issue']} {' '.join(row['reason'].split())[:110]}" for row in items)
     return text if len(text)<=900 else text[:897]+"..."
@@ -558,10 +579,33 @@ def advance(cfg,store,binding,requirement,enabled,result=None,*,read=query,revie
                 faulted=key,faultItems=[[i,reason] for i,reason in clerical_pairs(result,items)]))
             from .correction_release import release
             release(cfg,store,binding,enabled,requirement,anchor,items,[g for g in result.get("gaps",[]) if not g.get("conflict")],problem)
-    if row.get("turns",0)>=ATTEMPTS:
-        wait=BACKOFF*2**min(row["turns"]-ATTEMPTS,6)
+    # The try count belongs to one set of items: a different set starts at zero and is sent to the analyst at once.
+    key=items_key(items)
+    fresh=row.get("turnsFor")!=key
+    spent=0 if fresh else row.get("turns",0)
+    # An owner's recorded answer that is in no criterion is its own obligation, never refused for the tries spent on other
+    # findings: it has its own turns, bounded apart.
+    owed=[a["question"] for a in answers if (row.get("rulingTries") or {}).get(str(a["question"]),0)<RULING_TRIES]
+    if answers and not owed:
+        said=sorted(a["question"] for a in answers)
+        if row.get("rulingDefect")!=said:
+            print("Process defect: Requirement #%d: the owner's answer to Question%s %s is in no written criterion after %d "
+                  "correction turns each: the reviewer's finding and the business analyst's rewrite disagree. Nobody is asked: the "
+                  "owner already answered" % (requirement,"s" if len(said)>1 else "",", ".join(f"#{n}" for n in said),RULING_TRIES),
+                  file=out,flush=True)
+            update(cfg,store,binding,enabled,requirement,lambda r:r.update(rulingDefect=said))
+    recent=[at for at in row.get("dispatches",[]) if clock()-at<HOUR]
+    if len(recent)>=HOURLY and not owed:
+        # A reviewer whose findings keep changing never spins the analyst: the next try waits for the hour.
+        if row.get("churn")!=recent[0]:
+            print(f"Process defect: Requirement #{requirement} had {len(recent)} correction dispatches in the last hour and its items "
+                  f"keep changing: {problem}. Nobody is asked: the next try waits for the hour",file=out,flush=True)
+            update(cfg,store,binding,enabled,requirement,lambda r:r.update(churn=recent[0]))
+        return OWNER
+    if spent>=ATTEMPTS and not owed:
+        wait=BACKOFF*2**min(spent-ATTEMPTS,6)
         if clock()-row.get("at",0)<wait:
-            fault(f"was tried {row['turns']} times and its review still finds it wrong")
+            fault(f"was tried {spent} times and its review still finds it wrong")
             return OWNER
     if answer is None:
         from .question_hold import recorded_answer
@@ -578,9 +622,14 @@ def advance(cfg,store,binding,requirement,enabled,result=None,*,read=query,revie
         fault("could not be sent to the business analyst")
         return OWNER
     if row.get("action")!=receipt:
-        update(cfg,store,binding,enabled,requirement,lambda r:r.update(
-            status="dispatched",action=receipt,review=result["receipt"],anchor=anchor,items=problem,
-            turns=r.get("turns",0)+1,at=int(clock())))
+        def dispatched(r):
+            tries=dict(r.get("rulingTries") or {})
+            for a in answers:
+                tries[str(a["question"])]=tries.get(str(a["question"]),0)+1
+            r.update(status="dispatched",action=receipt,review=result["receipt"],anchor=anchor,items=problem,
+                     turns=(0 if r.get("turnsFor")!=key else r.get("turns",0))+1,turnsFor=key,at=int(clock()),rulingTries=tries,
+                     dispatches=[*(at for at in r.get("dispatches",[]) if clock()-at<HOUR),int(clock())])
+        update(cfg,store,binding,enabled,requirement,dispatched)
         print(f"Requirement #{requirement} correction dispatched: {problem}",file=out,flush=True)
     return CORRECTING
 
