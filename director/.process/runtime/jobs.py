@@ -6,7 +6,7 @@ import json
 
 
 MANAGED_JOBS = ("completed-work-review", "train-build", "train-promotion", "question-sweep", "progress",
-                "stall-watchdog", "review-repair", "coaching")
+                "stall-watchdog", "review-repair", "coaching", "validator-update")
 
 
 def report_bytes(report):
