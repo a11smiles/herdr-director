@@ -224,10 +224,44 @@ def refused_start(own):
     return refused_step(own)=="start"
 
 
+NO_STEP=re.compile(r"has no admissible next step at ([a-z-]+)")
+
+
+def lift_held_defect(state,issue,record,now):
+    """Lift, whoever was asked, the park of a Task whose stop is a defect of the process (a step the process named and
+    then refused, or no admissible next step) at a review its delivered head and plan already hold the approving verdict
+    of. The Task is resumed and carried through every held verdict to the first stage without one; its owner's Alert
+    ends with the stop (owner_stop.stale) and its Question is marked withdrawn. No Governor turn is spent, and no turn
+    was spent by the refused dispatch, which never reserved one. A stop that is not that defect (a product Question, a
+    scope decision, a turn budget) is never lifted here. Returns what was done, or None."""
+    own=record.get("ownerDecision") or {}
+    said=str(own.get("stopped") or own.get("reason") or "")
+    found=named_refused(own) or (NO_STEP.search(said) or [None,None])[1]
+    if (record.get("stage")!="owner-decision" or "defect in the process" not in said or own.get("productQuestion")
+            or not found or not held_forward(state,issue,found)):
+        return None
+    from .owner_stop import resume
+    from .workflow import advance_held
+    asked=state.get("questions",{}).get(own.get("question"))
+    if asked and asked.get("state") in ("open","pending"):
+        asked["withdrawn"]=True
+    resume(state,issue,record,grant=0)
+    passed=advance_held(state,issue,record)
+    record.pop("slotResumed",None)
+    record.update(slotWait=now)
+    return (f"the {found} step the process named is closed because this head and plan already hold the approving "
+            f"{' and '.join(passed)} verdict{'s' if len(passed)>1 else ''}; the Task stands at {record['stage']}, its owner's "
+            "Alert is withdrawn and no Governor turn is spent")
+
+
 def reexamine(state,issue,record,now,*,entry=False,declares=None):
     """Open a defect hold again when the kit release or the Task's state changed since it was judged. The stop gets
     a new name, so the Governor is asked afresh within the same bounds. Returns what changed, or None."""
     own=record.get("ownerDecision") or {}
+    if not entry:
+        lifted=lift_held_defect(state,issue,record,now)
+        if lifted:
+            return lifted
     if not entry:
         measured=remeasure_gate(state,issue,record,now)
         if measured:
