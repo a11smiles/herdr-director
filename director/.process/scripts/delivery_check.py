@@ -222,6 +222,11 @@ def head_problems(body, head):
     return ["the body's Head: %s isn't the PR head %s" % (sha, head) for sha in found if not head.startswith(sha)]
 
 
+def recorded_id(token):
+    """A token that is, or starts, a Governor ruling id the process recorded for this Task (PROCESS_RECORDED_IDS)."""
+    return len(token) >= 7 and any(known.startswith(token) for known in os.environ.get("PROCESS_RECORDED_IDS", "").split(","))
+
+
 def sha_problems(body, head, main_head):
     """A problem for each SHA in the body that isn't a commit here, or isn't an ancestor of the head and isn't a merge
     commit in the history of main's head `main_head`."""
@@ -229,7 +234,7 @@ def sha_problems(body, head, main_head):
     for sha in dict.fromkeys(SHA.findall(body)):
         if not is_commit(sha):
             # a number such as 1234567 is only a SHA when it names a commit
-            if not sha.isdigit() and not head_tree(sha, head):
+            if not sha.isdigit() and not recorded_id(sha) and not head_tree(sha, head):
                 problems.append("the body names %s, which isn't a commit in this repository" % sha)
             continue
         if is_ancestor(sha, head):
