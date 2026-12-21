@@ -10,7 +10,7 @@ from kit.runtime.dispatch import Refused
 from kit.runtime.plans import save_bytes
 from test_question_hold import BINDING, Store, asking
 
-BODY = "### Outcome\n\nSign-in returns the user.\n\n### Acceptance criteria\n\n- [ ] 1. The verify response carries user id and role.\n"
+BODY = "### Outcome\n\nSign-in returns the user.\n\n### Acceptance criteria\n\n- [ ] 1. The verify response carries user id and role.\n\n### Scope\n\n`services/auth/verify.py` only.\n"
 
 
 def answered():

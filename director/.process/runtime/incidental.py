@@ -59,8 +59,11 @@ def retain_worker_report(cfg,store,area,action_id,path):
         pending=state.setdefault("productQuestions" if product else "incidentalFindings",{})
         identity=next((key for key,row in pending.items() if row["issue"]==action["issue"] and row["digest"]==digest),
                       hashlib.sha256(canonical([action["issue"],digest])).hexdigest())
-        from .question_hold import answered_numbers,attach_report,scope_report,scope_reported
+        from .question_hold import INSIDE,answered_numbers,attach_report,scope_inside,scope_report,scope_reported
         scope=not product and scope_report(state,action["issue"],observation)
+        held=scope_inside(state,action["issue"],observation) if scope else []
+        if held:
+            raise Refused(INSIDE.format(files=", ".join(held)[:300]))
         known=scope_reported(state,action["issue"]) if scope and identity not in pending else None
         if known:
             # One report per Task and answered Questions: the same gap reported again attaches to the first.
