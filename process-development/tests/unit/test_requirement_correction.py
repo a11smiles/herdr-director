@@ -247,14 +247,14 @@ class CorrectionTests(CorrectionCase):
         self.assertEqual(len(self.sent), 1)
 
     def test_three_turns_are_tried_then_a_fault_is_logged_once_nobody_is_asked_and_a_changed_item_is_tried_after_the_wait(self):
-        for turn in range(3):
+        for turn in range(4):  # the first turn numbers the criteria, so its item set is another one
             self.assertEqual(self.step(verdict()), rc.CORRECTING)
             self.settle(None, disposition="interrupted")
             self.assertEqual(self.step(), rc.CORRECTING)  # the failed turn is closed
             self.bodies[601] = TASK + f"\nNote {turn}.\n"  # a changed text is a new measurement
         self.assertEqual(self.step(verdict()), rc.OWNER)
         self.assertEqual(self.step(verdict()), rc.OWNER)
-        self.assertEqual((len(self.sent), self.asked), (3, []))
+        self.assertEqual((len(self.sent), self.asked), (4, []))
         self.assertEqual(self.out.getvalue().count("Requirement correction fault: Requirement #32"), 1)
         self.assertTrue(self.store.state["requirementCorrections"]["32"]["faultItems"])
         # the same items wait out the growing backoff, then are tried again: a ruling fault says so until the criterion is amended
@@ -262,7 +262,73 @@ class CorrectionTests(CorrectionCase):
         self.assertEqual(self.step(verdict()), rc.OWNER)
         self.now += rc.BACKOFF * 10
         self.assertEqual(self.step(verdict()), rc.CORRECTING)
+        self.assertEqual(len(self.sent), 5)
+
+    def test_a_different_set_of_items_starts_at_zero_and_is_sent_to_the_analyst_at_once_even_when_the_last_set_is_spent(self):
+        """Live #134: eight tries spent on older findings held back the next finding set, only logged as a new fault."""
+        self.bodies[32] = NUMBERED
+        for turn in range(3):
+            self.assertEqual(self.step(verdict()), rc.CORRECTING)
+            self.settle(None, disposition="interrupted")
+            self.assertEqual(self.step(), rc.CORRECTING)
+            self.bodies[601] = TASK + f"\nNote {turn}.\n"
+        self.store.state["requirementCorrections"]["32"]["rulingTries"] = {"518": rc.RULING_TRIES}  # no ruling is owed any more
+        self.assertEqual(self.step(verdict()), rc.OWNER)
+        later = dict(verdict(), questionRoutes=[], findings=[dict(issue=601, reason="Task #601 says Blocked by #158 but has no native dependency.")],
+                     gaps=[dict(issue=601, reason="Task #601 says Blocked by #158 but has no native dependency.")])
+        self.assertEqual(self.step(later), rc.CORRECTING)
         self.assertEqual(len(self.sent), 4)
+        row = self.store.state["requirementCorrections"]["32"]
+        self.assertEqual(row["turns"], 1)
+
+    def test_an_owner_ruling_in_no_criterion_has_its_own_turns_then_one_process_defect_line_and_nobody_is_asked(self):
+        """Live #134 Question #910: the ruling is never refused for the tries spent on the same Requirement's other findings."""
+        self.bodies[32] = NUMBERED
+        items, _ = rc.correction_items(self.store.state, context(), verdict())
+        key = rc.items_key(items)
+        self.store.state["requirementCorrections"] = {"32": dict(turns=8, turnsFor=key, at=self.now, status="closed", rulingTries={})}
+        self.assertEqual(self.step(verdict()), rc.CORRECTING)  # spent turns, unwritten ruling: sent at once
+        self.assertEqual(len(self.sent), 1)
+        row = self.store.state["requirementCorrections"]["32"]
+        self.assertEqual(row["rulingTries"], {"518": 1})
+        self.store.state["requirementCorrections"]["32"].update(status="closed", action=None, rulingTries={"518": rc.RULING_TRIES})
+        self.assertEqual(self.step(verdict()), rc.OWNER)
+        self.assertEqual(self.step(verdict()), rc.OWNER)
+        self.assertEqual((len(self.sent), self.asked), (1, []))
+        self.assertEqual(self.out.getvalue().count("Process defect: Requirement #32: the owner's answer to Question #518"), 1)
+
+    def test_a_reworded_finding_is_the_same_set_and_a_churning_reviewer_cannot_spin_more_than_the_hourly_dispatches(self):
+        # the bound is rc.HOURLY (6); four keep the fixture's own launch budget out of the way
+        with patch.object(rc, "HOURLY", 4):
+            self.churning_reviewer()
+
+    def churning_reviewer(self):
+        self.bodies[32] = NUMBERED
+        def churn(n, wording="has no native dependency"):
+            gap = dict(issue=601, reason=f"Task #601 says Blocked by #{900 + n} but {wording}.")
+            return dict(verdict(), questionRoutes=[], findings=[gap], gaps=[gap])
+        def spend(result):
+            self.bodies[601] = TASK + f"\nNote {len(self.sent)}.\n"  # a changed text is a new measurement
+            self.assertEqual(self.step(result), rc.CORRECTING)
+            self.settle(None, disposition="interrupted")
+            self.assertEqual(self.step(), rc.CORRECTING)
+        for _ in range(3):
+            spend(churn(1))
+        self.assertEqual(self.step(churn(1, "its dependencies are not recorded")), rc.OWNER)  # the same finding, reworded: still spent
+        self.assertEqual(len(self.sent), 3)
+        spend(churn(2))  # a different finding: the fourth dispatch in the hour
+        self.assertEqual(self.step(churn(3)), rc.OWNER)
+        self.assertEqual(self.step(churn(4)), rc.OWNER)
+        self.assertEqual((len(self.sent), self.asked), (4, []))
+        self.assertEqual(self.out.getvalue().count("keep changing"), 1)
+        self.bodies[601] = TASK + "\nNote ruling.\n"
+        self.assertEqual(self.step(verdict()), rc.CORRECTING)  # an owner's answer in no criterion is exempt from the hourly bound
+        self.settle(None, disposition="interrupted")
+        self.assertEqual(self.step(), rc.CORRECTING)
+        self.now += rc.HOUR + 1
+        self.bodies[601] = TASK + "\nNote later.\n"
+        self.step(churn(7))
+        self.assertEqual(self.out.getvalue().count("keep changing"), 1)  # the hour is over: the bound says nothing more
 
     def test_a_refusal_the_broker_recorded_is_named_in_the_next_turns_brief(self):
         self.assertEqual(self.step(verdict()), rc.CORRECTING)
