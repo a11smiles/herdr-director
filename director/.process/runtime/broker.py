@@ -309,6 +309,9 @@ def record_successor(state,request,*,machine,read_plan_text,check_registration):
     return dict(issue=issue,decision=identity),True
 
 
+from .refreshed_handoff import refreshed
+
+
 class Broker:
     def __init__(self, project, store, trust, executor, clock=time.time, *, machine=None, capacity=None,
                  verify_head=None, archive_plan=None, verify_finding=None, load_finding=None,
@@ -588,8 +591,10 @@ class Broker:
     def _verify_developer_head(self, state, action, request):
         if self.verify_head is None or action["status"] != "acknowledged":
             raise Refused("verified developer artifact required")
-        if action.get("gateEvidence") and request["head"]==action.get("inputHead") and not action.get("answersOnly"):
-            # A turn that answers every review comment with a reason changes no code (comment_rounds.note_answers).
+        if (action.get("gateEvidence") and request["head"]==action.get("inputHead") and not action.get("answersOnly")
+                and not refreshed(state,action)):
+            # A turn that answers every review comment with a reason changes no code (comment_rounds.note_answers). The head
+            # of the process's own base refresh is the new commit, however little the developer changed (refreshed_handoff).
             owed=None
             if self.premise_config is not None:
                 from .comment_rounds import gate_owed
