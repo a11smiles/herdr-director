@@ -209,6 +209,60 @@ class InitializeProjectTests(unittest.TestCase):
                                              return_value=profile or {"allowedSigners": str(Path(home) / "signers")}))
             return registration.initialize_project(root, slug)
 
+    def commit_old_copy(self, root, text="an older kit copy"):
+        target = root / ".github/process-validator/agent_logs.py"
+        target.parent.mkdir(parents=True)
+        target.write_text(text)
+        git = ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t"]
+        subprocess.run([*git, "add", "-A"], check=True)
+        subprocess.run([*git, "commit", "-qm", "old"], check=True)
+        return target
+
+    def test_an_older_copy_the_project_has_committed_unedited_is_replaced_and_named(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            home = Path(scratch).resolve() / "home"
+            home.mkdir()
+            (home / "signers").write_text("process-journal ssh-ed25519 AAAA\n")
+            root = make_repo(scratch)
+            target = self.commit_old_copy(root)
+            self.assertTrue(registration.replaceable_validator(root, target))
+            result = self.initialize(root, "o/r", home=home)
+            self.assertIn(".github/process-validator/agent_logs.py", result["installed"])
+            self.assertNotEqual(target.read_text(), "an older kit copy")
+            self.assertEqual(subprocess.run(["git", "-C", str(root), "show", "HEAD:.github/process-validator/agent_logs.py"],
+                                            capture_output=True, text=True).stdout, "an older kit copy")
+
+    def test_an_uncommitted_edit_an_untracked_file_and_a_link_are_refused_with_what_to_do(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            home = Path(scratch).resolve() / "home"
+            home.mkdir()
+            (home / "signers").write_text("process-journal ssh-ed25519 AAAA\n")
+            root = make_repo(scratch)
+            target = self.commit_old_copy(root)
+            target.write_text("local edit")
+            with self.assertRaisesRegex(Refused, r"agent_logs.py \(it has changes that are not committed.*git checkout"):
+                self.initialize(root, "o/r", home=home)
+            self.assertEqual(target.read_text(), "local edit")
+            subprocess.run(["git", "-C", str(root), "rm", "-q", "--cached", str(target)], check=True)
+            subprocess.run(["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "x"], check=True)
+            target.write_text("an older kit copy")
+            self.assertFalse(registration.replaceable_validator(root, target))
+            target.unlink()
+            (root / "elsewhere").write_text("x")
+            target.symlink_to(root / "elsewhere")
+            with self.assertRaisesRegex(Refused, "invalid project validator path.*is a link"):
+                self.initialize(root, "o/r", home=home)
+
+    def test_a_known_digest_is_still_replaced_without_any_commit(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = make_repo(scratch)
+            target = root / ".github/process-validator/agent_logs.py"
+            target.parent.mkdir(parents=True)
+            target.write_text("untracked")
+            self.assertFalse(registration.replaceable_validator(root, target))
+            with patch.object(registration, "previous_validator", return_value=True):
+                self.assertTrue(registration.replaceable_validator(root, target))
+
     def test_a_fresh_checkout_receives_project_configuration_signer_anchor_and_validators(self):
         with tempfile.TemporaryDirectory() as scratch:
             home = Path(scratch).resolve() / "home"

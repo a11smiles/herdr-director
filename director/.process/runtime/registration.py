@@ -130,6 +130,7 @@ def previous_validator(root, path):
                                              "9b0f2d8e8dbe0d71f9767bcafba69ba85c8d55018db550a894c7e217ff71b7db",
                                              "84705faeb2fdc07acdf1cf6ef2b6f0e4ef439ea1b5ff5e70dc2b816d6d14a418"},
         ".github/process-validator/agent_logs.py": {"41e1a7ff009b97eae0da151d028a952c7d3e393e5b86128bbf499e60b00901dd",
+                                                   "4bde3ccc5d2898d42020b830da2f967ec459a97f0cdb3f2ea76e094e83aa4ab7",
                                                    "03bd15577afb27b13a340b977335c907b765deff252d6ea84f303ef2ecfd7948"},
         ".github/process-validator/train_project.py": {"445b21b1b0570f415cf8f806fc16602b983e2d60dc2738136c6bfb0ae4af8959",
                                                     "40b8c21c5cbf2b8c8eab746b452ecf87fe90c48e539baefe71a222108408e855",
@@ -162,6 +163,37 @@ def previous_validator(root, path):
             "3614e911591ec0cad8193e86294a89c942db1061867e4316527d62adb67355de",
         }
     return False
+
+
+def committed_unchanged(root, path):
+    """True when `path` is a regular file whose bytes equal the blob committed at HEAD: nothing in it can be lost,
+    because the copy stays recoverable from history."""
+    if path.is_symlink() or not path.is_file():
+        return False
+    try:
+        committed = subprocess.run(
+            ["git", "--no-replace-objects", "-c", "core.hooksPath=/dev/null", "-C", str(root), "cat-file", "blob",
+             "HEAD:" + path.relative_to(root).as_posix()],
+            stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
+        return committed.returncode == 0 and committed.stdout == path.read_bytes()
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def replaceable_validator(root, path):
+    """An existing validator file that differs from the bundled one may be replaced when it is a known earlier kit
+    version or an unedited committed copy; a symlink, a non-file or a locally edited file never is."""
+    return previous_validator(root, path) or committed_unchanged(root, path)
+
+
+def differs_message(root, path):
+    name = path.relative_to(root).as_posix()
+    if path.is_symlink() or (path.exists() and not path.is_file()):
+        advice = "it is a link or folder; replace it with a regular file or remove it"
+    else:
+        advice = ("it has changes that are not committed (or is not tracked); commit it, or discard them with "
+                  "`git checkout -- " + name + "`, or move it aside")
+    return "project validator differs from the bundled file: " + name + " (" + advice + ", then install again)"
 
 
 def project_validator_files(root, *, strict=True):
@@ -201,9 +233,10 @@ def project_validator_files(root, *, strict=True):
             assets[workflow]=ordinary
     for path, content in assets.items():
         if path.resolve() != path or any(p.exists() and not p.is_dir() for p in (path.parent, root/".github")):
-            raise Refused("invalid project validator path: "+str(path.relative_to(root)))
-        if path.exists() and (not path.is_file() or (strict and path.read_bytes() != content and not previous_validator(root, path))):
-            raise Refused("project validator differs from the bundled file: "+str(path.relative_to(root)))
+            raise Refused("invalid project validator path: "+str(path.relative_to(root))+
+                          " (it or a folder above it is a link, or a file stands where a folder belongs; replace it with a regular file or folder, then install again)")
+        if path.exists() and (not path.is_file() or (strict and path.read_bytes() != content and not replaceable_validator(root, path))):
+            raise Refused(differs_message(root, path))
     return assets
 
 
@@ -331,7 +364,7 @@ def initialize_project(checkout, slug):
                 os.link(draft.name, path)
                 result["installed"].append(path.relative_to(root).as_posix())
             except FileExistsError:
-                if previous_validator(root, path):
+                if path.is_file() and not path.is_symlink() and path.read_bytes() != content and replaceable_validator(root, path):
                     with tempfile.NamedTemporaryFile(dir=path.parent,delete=False) as update:
                         update.write(content)
                         update.flush()
@@ -341,7 +374,7 @@ def initialize_project(checkout, slug):
                     result["installed"].append(path.relative_to(root).as_posix())
                     continue
                 if path.is_symlink() or not path.is_file() or path.read_bytes() != content:
-                    raise Refused("project validator differs from the bundled file: "+str(path.relative_to(root)))
+                    raise Refused(differs_message(root, path))
     return result
 
 
