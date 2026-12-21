@@ -112,9 +112,9 @@ class AnalystTests(unittest.TestCase):
             spent=review()
             self.assertEqual((spent["next"],len(launches)),("resolve-requirement-review",10))
             self.assertIn("five reviews of its present text ended without a verdict",spent["waits"])
-            asked=[row for row in store.state["questions"].values() if row["action"]=="requirement-review/2"]
-            self.assertEqual(len(asked),1)
+            self.assertEqual(list(store.state.get("questions",{}).values()),[])  # nobody is asked
+            self.assertTrue(store.state["requirementCorrections"]["2"]["reviewFault"])
             self.assertEqual(review()["next"],"resolve-requirement-review")
-            self.assertEqual(len([row for row in store.state["questions"].values() if row["action"]=="requirement-review/2"]),1)
+            self.assertEqual(list(store.state.get("questions",{}).values()),[])
             with self.assertRaises(Refused):
                 review(False)

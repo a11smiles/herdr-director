@@ -35,7 +35,7 @@ def verify_source(repository,head,ref):
 
 def indexed(rows,key,expected,kind):
     if not isinstance(rows,list) or any(not isinstance(row,dict) or type(row.get(key))!=int for row in rows):
-        raise Refused("invalid "+kind+" assessment")
+        raise Refused(f"invalid {kind} assessment: every row is an object whose integer {key!r} names the {kind} it assesses")
     found={row[key]:row for row in rows}
     if set(found)!=set(expected) or len(rows)!=len(found):
         raise Refused("assessment must cover each "+kind+" exactly once")
@@ -58,12 +58,14 @@ def scope_conflicts(items,rows,tasks):
         affected=set()
         for citation in row["citations"]:
             if not isinstance(citation,dict) or set(citation)!={"issue","criterion","quote"}:
-                raise Refused("scope conflict requires a written criterion citation")
+                raise Refused("scope conflict requires a written criterion citation: each citation is exactly "
+                              '{"issue":<number>,"criterion":<number>,"quote":"<verbatim criterion text>"}')
             issue,n=citation["issue"],citation["criterion"]
             if (type(issue)!=int or issue not in items or type(n)!=int or not 1<=n<=len(items[issue]["criteria"])
                     or not description(citation["quote"]) or citation["quote"] not in items[issue]["criteria"][n-1]
                     or (issue,n) in affected):
-                raise Refused("scope conflict citation differs from the written criterion")
+                raise Refused(f"scope conflict citation differs from the written criterion: #{issue} criterion {n} must be one "
+                              "of the numbered written criteria of the Requirement or its Tasks, with a quote copied from its text")
             affected.add((issue,n))
         related=sorted({i for i,_ in affected})
         if row["kind"]=="duplicate-owner" and len(set(related).intersection(tasks))<2:
@@ -151,7 +153,15 @@ def criterion_delivery_gaps(number, index, row, tasks, retired, verify_existing)
             task, criterion = ref["task"], ref["criterion"]
             if (type(task) is not int or task not in tasks or type(criterion) is not int
                     or not 1 <= criterion <= len(tasks[task]["criteria"]) or (task, criterion) in seen):
-                raise Refused(f"invalid direct Task criterion for #{number} criterion {index}")
+                if type(task) is not int or task not in tasks:
+                    why=f"#{task} is not a direct Task; the direct Tasks are "+", ".join(f"#{t}" for t in sorted(tasks))
+                elif type(criterion) is not int or not 1<=criterion<=len(tasks[task]["criteria"]):
+                    count=len(tasks[task]["criteria"])
+                    why=(f"Task #{task} has {count} numbered written criteria, so criterion must be 1 to {count}" if count
+                         else f"Task #{task} has no numbered written criterion to cite")
+                else:
+                    why=f"Task #{task} criterion {criterion} is named twice"
+                raise Refused(f"invalid direct Task criterion for #{number} criterion {index}: {why}")
             seen.add((task, criterion))
             if task in retired:
                 gaps.append(dict(issue=task, reason=f"retired aggregate cannot supply {role} for Requirement criterion {index}"))

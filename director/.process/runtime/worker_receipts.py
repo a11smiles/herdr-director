@@ -1008,6 +1008,21 @@ def note_receipt_refusal(cfg, store, seen, action_id, text, *, send=None, observ
     return []
 
 
+def remember_refusal(store, action_id, reason):
+    """Keep what a Requirement review or correction was last refused for, so that the next turn's brief names it."""
+    for _ in range(4):
+        tip, state = store.read()
+        action = (state or {}).get("actions", {}).get(action_id)
+        if not action or (action.get("stage") != "requirement-review" and not action.get("planningSubject")):
+            return
+        action["lastRefusal"] = " ".join(reason.split())[:600]
+        try:
+            store.append(tip, state)
+            return
+        except Exception:  # a moved journal or a closed store: the refusal text is only advice for the next turn
+            continue
+
+
 def return_settlement(cfg, store, area, action_id, reason, *, send=None, observe=None, example=None):
     """Hand a refused settlement back: record the reason in the grant, free the outbox slot and tell the worker.
 
@@ -1209,6 +1224,7 @@ class ReceiptCollector:
                 self.retry_after[action_id] = now + 30
                 # The refusal is worded by the process itself and tells the worker what to correct.
                 print("Worker settlement refused", action_id, str(refusal)[:400], file=sys.stderr, flush=True)
+                remember_refusal(self.store, action_id, str(refusal))
                 try:
                     return_settlement(self.cfg, self.store, area, action_id, str(refusal),
                                       example=getattr(refusal,"example",None))

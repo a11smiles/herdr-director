@@ -112,9 +112,11 @@ def task_review(cfg,store,binding,issue,enabled,capacity,*,ready=task_readiness,
         if file and verdict.get("proposedTasks"):
             # Criteria nobody owns get their proposed Tasks filed: they hold the Requirement, not this Task.
             file(verdict)
-        result=blocking(verdict,issue,digests)
-        # What the review found wrong with the written criteria is corrected whether or not it holds this Task.
+        # What the review found wrong with the written criteria is corrected whether or not it holds this Task. A
+        # gap the correction could not land is clerical: it is logged as a fault and holds no Task.
         step=correcting(verdict)
+        from .requirement_correction import fault_pairs
+        result=blocking(verdict,issue,digests,fault_pairs(store.read()[1],parent["requirement"]))
         if step and not result["ready"]:
             result=dict(result,next=step)
             from .requirement_correction import QUESTION,conflicts,file_conflicts
@@ -237,21 +239,21 @@ recorded answer."""
 WAITS={"await-requirement-review":"Requirement #%(requirement)d: its review %(review)s is out; its Tasks start when it settles ready",
        "refresh-requirement-review":"Requirement #%(requirement)d: its review is sent again for the text it has now",
        "resolve-requirement-review":("Requirement #%(requirement)d: five reviews of its present text ended without a verdict; "
-                                     "its owner is asked, and any change to it or its Tasks is reviewed anew")}
+                                     "nobody is asked, and any change to it or its Tasks is reviewed anew")}
 SPENT="requirement-review/"
 
 
-def ask_spent(cfg,store,state,requirement,digest):
-    """Ask the owner once about a Requirement whose present text five reviews left without a verdict."""
-    from .alerts import queue_question
-    evidence=(f"Requirement #{requirement} keeps its Tasks from starting: five reviews of its present text ended without "
-              "a verdict, so the process sends no more for this text. Change the Requirement or one of its Tasks and "
-              "the process reviews it again by itself.")
-    packet=dict(project=state["project"],issue=requirement,action=SPENT+str(requirement),category="implementation",criteria=[],
-                risk="unknown",options=["I changed the Requirement","Leave this Requirement for now"],evidence=evidence,
-                measurement=digest)
-    return queue_question(cfg,store,state["epoch"],packet,
-                          dict(route="owner",reason=f"Requirement #{requirement} has no review verdict after five reviews of its present text"))
+def ask_spent(cfg,store,binding,enabled,state,requirement,digest,*,out=None):
+    """Log once that five reviews of a Requirement's present text ended without a verdict. Nobody is asked: that is no
+    product decision, and any change to the Requirement or its Tasks is reviewed anew."""
+    row=state.get("requirementCorrections",{}).get(str(requirement)) or {}
+    if row.get("reviewFault")==digest:
+        return
+    from .requirement_correction import update
+    print(f"Requirement review fault: Requirement #{requirement}: five reviews of its present text ended without a verdict "
+          "(see the refusals logged above); nobody is asked, and any change to it or its Tasks is reviewed anew",
+          file=out or __import__("sys").stderr,flush=True)
+    update(cfg,store,binding,enabled,requirement,lambda r:r.update(reviewFault=digest))
 
 
 def advise(cfg,store,binding,enabled,requirement,result,*,checkout=review_checkout,comment=None,out=None):
@@ -288,13 +290,25 @@ def advise(cfg,store,binding,enabled,requirement,result,*,checkout=review_checko
 
 
 def assess(cfg,store,binding,number,enabled,capacity,*,observe=requirement_context,checkout=review_checkout,send=None,
-           behalf=None,comment=None):
+           behalf=None,comment=None,fill=None):
     if send is None:
         from .reviewer_launch import send_reviewer
         send=send_reviewer
     _,state=owned_state(cfg,store,binding,enabled)
     owner,epoch=state["owner"],state["epoch"]
     context=observe(binding,number)
+    if fill is None and observe is requirement_context:
+        from .requirement_correction import record_budgets as fill
+    if fill is not None:
+        try:
+            filled=fill(cfg,store,binding,enabled,context)
+        except (Refused,Conflict,OSError,KeyError,TypeError,ValueError,subprocess.SubprocessError) as error:
+            import sys
+            print(f"Requirement #{number} budgets not recorded: {fault(error)} {str(error)[:200]}",file=sys.stderr,flush=True)
+            filled=[]
+        if filled:
+            # The process recorded the budgets itself: the Requirement is reviewed as it reads now, never as budgetless.
+            context=observe(binding,number)
     if state.get("requirementSplits"):
         from .sibling_hierarchy import sizing_gaps
         gaps=sizing_gaps(state,binding,number,context,observe)
@@ -323,7 +337,7 @@ def assess(cfg,store,binding,number,enabled,capacity,*,observe=requirement_conte
         # Nothing the process can do is left: the owner is asked once, and any change to the Requirement or its Tasks
         # writes a state that is reviewed anew.
         try:
-            ask_spent(cfg,store,state,number,context["digest"])
+            ask_spent(cfg,store,binding,enabled,state,number,context["digest"])
         except (Refused,Conflict,OSError,KeyError,TypeError,ValueError) as error:
             import sys
             print(f"Requirement #{number} review question pending: {fault(error)} {str(error)[:200]}",file=sys.stderr,flush=True)
@@ -331,7 +345,8 @@ def assess(cfg,store,binding,number,enabled,capacity,*,observe=requirement_conte
     def dispatch(source,packet,row):
         spec=cfg["targets"][stage]
         from .issue_text import PLANNING_NOTE
-        command=launch_argv(spec["harness"],spec["role"],BRIEF+PLANNING_NOTE,spec.get("model"))
+        refused=(" The previous review was refused: "+last["lastRefusal"]+" Correct exactly that.") if last and last.get("lastRefusal") else ""
+        command=launch_argv(spec["harness"],spec["role"],BRIEF+refused+PLANNING_NOTE,spec.get("model"))
         return send(cfg,store,enabled,source,packet["head"],spec,command,{"packet.json":canonical(packet)},row,writable=False)
     if last and last["status"]!="settled":
         if last["status"]=="reserved" and last.get("transport")=="not-sent" and last["epoch"]==epoch:

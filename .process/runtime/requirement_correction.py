@@ -6,8 +6,11 @@ its Tasks that have not started. Criteria that are only unnumbered the process n
 registered business analyst in one session beside the issue teams: it rewrites the descriptions from the recorded
 owner answers, the process writes them through the registered issue editor, and the changed text is reviewed again.
 Only descriptions of issues that already exist are written: nothing is filed, closed, split, merged or moved. A
-criterion that needs a product decision nobody recorded becomes a Question, and the Requirement waits on it. Three
-corrections are tried; after them the owner is told once."""
+criterion that needs a product decision nobody recorded becomes a Question, and the Requirement waits on it. Missing
+data the process can state itself (a Task's budget, recorded as explicitly unmeasured) is recorded by the process before
+a review is sent, never asked of the analyst or the owner. Three corrections are tried at once; after them a
+"Requirement correction fault" line is logged once, nobody is asked, the clerical gaps stop holding the Tasks, and the
+correction is tried again, after a growing wait, whenever its items change."""
 import hashlib
 import json
 from pathlib import Path
@@ -30,6 +33,10 @@ SUBJECT="correction"
 STAGE="requirement-review"
 ARCHIVE="requirement-evidence"
 ALERT="requirement-correction/"
+SPENT_REVIEW="requirement-review/"
+BUDGET_GAP="Recorded budget is missing"
+BACKOFF=600
+BUDGET_LINE="- Budget: unmeasured"
 UNWRITTEN="missing written acceptance criteria"
 INCORPORATE="incorporate-answer-in-written-criteria"
 CORRECTING="await-requirement-correction"
@@ -63,7 +70,10 @@ cannot be written without a product decision that nobody recorded, do not guess 
 add "question":{"title":"<the decision in one line>","body":"<what must be decided, the options, and what each
 changes>"} beside the bodies you could correct, or in place of them. Submit with process-worker settle approved
 /tmp/correction.json. The worker has no network. Nobody answers questions in this terminal, so never wait for an
-answer."""
+answer. Never write a Task budget: the process records it. Accepted shape, exactly: {"requirement":<number>,"bodies":
+[{"issue":<number>,"body":"<complete description>"}],"added":[{"issue":<n>,"criterion":<n>,"quote":"<verbatim text>"}]};
+every body differs from its original, keeps every section and criterion, and each added criterion is in "added"."""
+RETRY=" The previous attempt was refused: %s Correct exactly that and submit the accepted shape."
 
 
 def untouched(state,number):
@@ -135,8 +145,70 @@ def correction_items(state,context,result):
     # missing Tasks, which a rewritten description cannot supply.
     proposed=bool(result.get("proposedTasks"))
     items.extend(dict(issue=gap["issue"],reason=gap["reason"]) for gap in findings
-                 if (gap["issue"]==number and not proposed) or gap["issue"] in open_tasks)
+                 if ((gap["issue"]==number and not proposed) or gap["issue"] in open_tasks)
+                 and not str(gap["reason"]).startswith(BUDGET_GAP))
     return items,answers
+
+
+def add_budget(body):
+    """The description with an explicit unmeasured budget on its Context list, or the description itself when it
+    already carries a Budget line."""
+    if re.search(r"^[ \t]*(?:[-*][ \t]+)?Budget:",body,re.I|re.M):
+        return body
+    lines=body.split("\n")
+    start=next((i for i,line in enumerate(lines) if re.match(r"^###\s+Context\s*$",line.rstrip("\r"))),None)
+    if start is None:
+        return body.rstrip("\n")+"\n\n### Context\n\n"+BUDGET_LINE+"\n"
+    end=next((i for i in range(start+1,len(lines)) if lines[i].startswith("### ")),len(lines))
+    last=max((i for i in range(start+1,end) if lines[i].strip()),default=start)
+    return "\n".join(lines[:last+1]+[BUDGET_LINE]+lines[last+1:])
+
+
+def record_budgets(cfg,store,binding,enabled,context,*,read=query,write=None,head=None,out=None):
+    """Record "Budget: unmeasured" on each Task of the Requirement that no team has taken up and whose description holds
+    no Budget line, before the Requirement is reviewed. Returns the Tasks written."""
+    if write is None:
+        from .scope_reconciliation import edit_body as write
+    if head is None:
+        from .base_merge import default_head as head
+    _,state=owned_state(cfg,store,binding,enabled)
+    prefix=f"repos/{binding['slug']}/issues/"
+    done=[]
+    for number in unstarted_tasks(state,context):
+        row=next((r for r in context["tasks"] if r["number"]==number),{})
+        if (row.get("budget") or {}).get("status")!="missing":
+            continue
+        live=read(["api",prefix+str(number)])
+        body=live.get("body") or ""
+        if live.get("number")!=number or live.get("state")!="open" or "<!-- criteria-ledger" in body or add_budget(body)==body:
+            continue
+        def fence(number=number,before=body):
+            if (read(["api",prefix+str(number)]).get("body") or "")!=before:
+                raise Refused(f"#{number} changed before its budget was recorded")
+        write(binding,number,add_budget(body),head(binding),fence)
+        done.append(number)
+        print(f"Task #{number}: the process recorded an explicitly unmeasured budget in its description; nobody is asked",
+              file=out or sys.stderr,flush=True)
+    return done
+
+
+def clerical_pairs(result,items):
+    """The review's own wording gaps (not contradictions) that this correction was asked to fix."""
+    named={(row["issue"],row["reason"]) for row in items}
+    incorporate={route["issue"] for route in result.get("questionRoutes",[]) if route.get("next")==INCORPORATE}
+    return sorted({(gap["issue"],gap["reason"]) for gap in [*result.get("gaps",[]),*result.get("findings",[])]
+                   if not gap.get("conflict") and ((gap["issue"],gap["reason"]) in named or gap["issue"] in incorporate)})
+
+
+def fault_pairs(state,requirement):
+    row=state.get("requirementCorrections",{}).get(str(requirement)) or {}
+    return {(issue,reason) for issue,reason in row.get("faultItems",[])}
+
+
+def stale(state,rec,details):
+    """An Alert of the Requirement correction or review is never asked of the owner any more: one left from an earlier
+    release is withdrawn by the process."""
+    return details["action"].startswith((ALERT,SPENT_REVIEW))
 
 
 def observe(binding,anchor,context,items,answers,receipt,state=None,*,read=query,head=None,answer=None,rulings=(),refused=()):
@@ -285,21 +357,6 @@ def update(cfg,store,binding,enabled,requirement,change):
     return False
 
 
-def alert_packet(state,requirement,problem):
-    evidence=(f"Requirement #{requirement} keeps its Tasks from starting: {problem}. The business analyst corrected its "
-              f"written criteria {ATTEMPTS} times and the review still finds them missing or wrong. Correct the criteria "
-              "on the Requirement; its Tasks start once its review passes.")
-    return dict(project=state["project"],issue=requirement,action=ALERT+str(requirement),category="implementation",criteria=[],
-                risk="unknown",options=["I corrected the criteria","Leave this Requirement for now"],evidence=evidence,
-                measurement=hashlib.sha256(str(requirement).encode()).hexdigest())
-
-
-def ask_owner(cfg,store,state,requirement,problem):
-    from .alerts import queue_question
-    return queue_question(cfg,store,state["epoch"],alert_packet(state,requirement,problem),
-                          dict(route="owner",reason=f"Requirement #{requirement} still needs its criteria corrected: {problem}"))
-
-
 def unsourced_origins(cfg,state,requirement):
     """Criteria that an earlier correction added to the Requirement without naming a source, by correction."""
     row=state.get("requirementCorrections",{}).get(str(requirement)) or {}
@@ -356,7 +413,14 @@ def note_origins(cfg,store,binding,requirement,enabled,*,comment=None,out=None):
         update(cfg,store,binding,enabled,requirement,lambda r,key=key:r.update(originNoted=sorted({*r.get("originNoted",[]),key})))
 
 
-def advance(cfg,store,binding,requirement,enabled,result=None,*,read=query,review=None,write=None,number=None,ask=ask_owner,
+def refusal(state,requirement):
+    """What the broker last refused of this Requirement's correction, worded for the next turn's brief."""
+    row=state.get("requirementCorrections",{}).get(str(requirement)) or {}
+    reason=(state.get("actions",{}).get(row.get("action")) or {}).get("lastRefusal")
+    return RETRY%reason if reason else ""
+
+
+def advance(cfg,store,binding,requirement,enabled,result=None,*,read=query,review=None,write=None,number=None,
             waits=None,head=None,answer=None,raise_question=None,out=None,clock=time.time,comment=None):
     """Move the Requirement's correction one step. Without a verdict it only carries a correction already under way.
     Returns what its Tasks wait for, or None when there is nothing the analyst can correct."""
@@ -366,11 +430,13 @@ def advance(cfg,store,binding,requirement,enabled,result=None,*,read=query,revie
         from .prior_work import planning_review
         # The analyst works beside the issue teams: no team slot is asked for.
         review=lambda packet:planning_review(cfg,store,binding,packet,enabled,None,subject=SUBJECT,stage=STAGE,
-                                             archive_name=ARCHIVE,brief=BRIEF,report_fields=("bodies","question"))
+                                             archive_name=ARCHIVE,brief=BRIEF+refusal(state_of(),requirement),
+                                             report_fields=("bodies","question"))
     if write is None:
         from .scope_reconciliation import edit_body as write
     if head is None:
         from .base_merge import default_head as head
+    state_of=lambda:owned_state(cfg,store,binding,enabled)[1]
     note_origins(cfg,store,binding,requirement,enabled,comment=comment,out=out)
     _,state=owned_state(cfg,store,binding,enabled)
     row=dict(state.get("requirementCorrections",{}).get(str(requirement)) or {})
@@ -477,11 +543,20 @@ def advance(cfg,store,binding,requirement,enabled,result=None,*,read=query,revie
             if not items:
                 return REVIEWING
     problem=brief(items)
+    def fault(why):
+        """Log the fault once for these items and remember which gaps are clerical: nobody is asked."""
+        key=hashlib.sha256(problem.encode()).hexdigest()
+        if row.get("faulted")!=key:
+            print(f"Requirement correction fault: Requirement #{requirement} {why}: {problem}. Nobody is asked: its "
+                  "clerical gaps no longer hold its Tasks, a product decision is asked as a Question, and the correction "
+                  "is tried again when its items change",file=out,flush=True)
+            update(cfg,store,binding,enabled,requirement,lambda r:r.update(
+                faulted=key,faultItems=[[i,reason] for i,reason in clerical_pairs(result,items)]))
     if row.get("turns",0)>=ATTEMPTS:
-        if not row.get("asked"):
-            ask(cfg,store,state,requirement,problem)
-            update(cfg,store,binding,enabled,requirement,lambda r:r.update(asked=True))
-        return OWNER
+        wait=BACKOFF*2**min(row["turns"]-ATTEMPTS,6)
+        if problem==row.get("items") or clock()-row.get("at",0)<wait:
+            fault(f"was tried {row['turns']} times and its review still finds it wrong")
+            return OWNER
     if answer is None:
         from .question_hold import recorded_answer
         answer=lambda question:recorded_answer(cfg,state,question)
@@ -494,9 +569,7 @@ def advance(cfg,store,binding,requirement,enabled,result=None,*,read=query,revie
     if reviewed["next"]=="reviewed":
         return apply(packet,{k:reviewed[k] for k in ("bodies","question") if k in reviewed},receipt)
     if not reviewed["next"].startswith("await-") or not receipt:
-        if not row.get("asked"):
-            ask(cfg,store,state,requirement,problem)
-            update(cfg,store,binding,enabled,requirement,lambda r:r.update(asked=True))
+        fault("could not be sent to the business analyst")
         return OWNER
     if row.get("action")!=receipt:
         update(cfg,store,binding,enabled,requirement,lambda r:r.update(
@@ -567,7 +640,7 @@ def file_conflicts(cfg,store,binding,enabled,requirement,issue,verdict,*,raise_q
     return unanswered
 
 
-def blocking(result,issue,tasks):
+def blocking(result,issue,tasks,clerical=()):
     """The verdict as it holds this Task. A Task is held for what is wrong with itself, with the Requirement
     criteria it delivers, with a Question that governs them, and by a Requirement that has no usable criteria at
     all. A criterion nobody owns, a finding about another Task, and work that does not fit the iteration hold the
@@ -579,6 +652,9 @@ def blocking(result,issue,tasks):
     routes={route["issue"]:route for route in result.get("questionRoutes",[])}
     def holds(gap):
         number=gap.get("issue")
+        # A clerical gap (a missing budget, wording the correction could not land) is carried and holds no Task.
+        if str(gap.get("reason","")).startswith(BUDGET_GAP) or (number,gap.get("reason")) in clerical:
+            return False
         if number==issue or issue in gap.get("affected",()):
             return True
         if number in others:

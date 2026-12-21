@@ -155,14 +155,15 @@ class RequirementReviewOfANewWrittenState(unittest.TestCase):
             sent += again
         self.assertEqual((results[0]["next"], len(sent)), ("resolve-requirement-review", 4))
 
-    def test_five_reviews_of_the_present_text_without_a_verdict_end_them_and_ask_the_owner_once(self):
+    def test_five_reviews_of_the_present_text_without_a_verdict_end_them_and_log_a_fault_once_asking_nobody(self):
         digest = self.observe()["digest"]
         for turn in range(1, 6):
             self.seed("b%d" % turn, digest, turn, disposition="interrupted")
         results, sent = self.passes()
         self.assertEqual(([found["next"] for found in results], sent), (["resolve-requirement-review"] * 3, []))
-        self.assertIn("five reviews of its present text ended without a verdict; its owner is asked", results[0]["waits"])
-        self.assertEqual([row["action"] for row in self.store.state["questions"].values()], ["requirement-review/32"])
+        self.assertIn("five reviews of its present text ended without a verdict; nobody is asked", results[0]["waits"])
+        self.assertEqual(list(self.store.state.get("questions", {}).values()), [])
+        self.assertEqual(self.store.state["requirementCorrections"]["32"]["reviewFault"], digest)
 
 
 class PublicationRefusedForTheSameReason(unittest.TestCase):

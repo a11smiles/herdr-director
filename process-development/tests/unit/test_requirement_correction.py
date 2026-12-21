@@ -64,7 +64,7 @@ class CorrectionCase(unittest.TestCase):
                                                       disposition="approved", evidence=evidence, epoch=1, ordinal=1)})
         self.binding = dict(slug="o/r", branch="main", root="/r", project={})
         self.bodies = {32: UNNUMBERED, 158: TASK, 601: TASK}
-        self.sent, self.writes, self.asked, self.notes, self.out = [], [], [], [], io.StringIO()
+        self.sent, self.writes, self.asked, self.notes, self.out, self.now = [], [], [], [], io.StringIO(), 100
 
     def read(self, args):
         path = args[1].removeprefix("repos/o/r/issues/")
@@ -101,7 +101,7 @@ class CorrectionCase(unittest.TestCase):
                 patch("kit.runtime.harness.launch_argv", side_effect=lambda harness, role, brief, model: [harness, role, brief]):
             return rc.advance(self.cfg, self.store, self.binding, 32, lambda: True, result, read=self.read, review=review,
                               write=self.write, number=self.number, head=lambda binding: REVISION, answer=lambda row: None,
-                              ask=lambda *a: self.asked.append(a[-1]), out=self.out, clock=lambda: 100,
+                              out=self.out, clock=lambda: self.now,
                               comment=lambda issue, text: self.notes.append((issue, text)), **options)
 
     def settle(self, report, disposition="approved"):
@@ -246,7 +246,7 @@ class CorrectionTests(CorrectionCase):
                                          findings=[gap for gap in verdict()["findings"] if gap["issue"] == 32])))
         self.assertEqual(len(self.sent), 1)
 
-    def test_three_turns_are_tried_and_then_the_owner_is_told_once(self):
+    def test_three_turns_are_tried_then_a_fault_is_logged_once_nobody_is_asked_and_a_changed_item_is_tried_after_the_wait(self):
         for turn in range(3):
             self.assertEqual(self.step(verdict()), rc.CORRECTING)
             self.settle(None, disposition="interrupted")
@@ -254,7 +254,49 @@ class CorrectionTests(CorrectionCase):
             self.bodies[601] = TASK + f"\nNote {turn}.\n"  # a changed text is a new measurement
         self.assertEqual(self.step(verdict()), rc.OWNER)
         self.assertEqual(self.step(verdict()), rc.OWNER)
-        self.assertEqual((len(self.sent), len(self.asked)), (3, 1))
+        self.assertEqual((len(self.sent), self.asked), (3, []))
+        self.assertEqual(self.out.getvalue().count("Requirement correction fault: Requirement #32"), 1)
+        self.assertTrue(self.store.state["requirementCorrections"]["32"]["faultItems"])
+        # the same items are not tried again however long it waits; changed items are, once the wait has passed
+        self.now += rc.BACKOFF * 10
+        self.assertEqual(self.step(verdict()), rc.OWNER)
+        changed = verdict()
+        changed["findings"] = [dict(gap, reason=gap["reason"] + " Again.") for gap in changed["findings"]]
+        self.assertEqual(self.step(changed), rc.CORRECTING)
+        self.assertEqual(len(self.sent), 4)
+
+    def test_a_refusal_the_broker_recorded_is_named_in_the_next_turns_brief(self):
+        self.assertEqual(self.step(verdict()), rc.CORRECTING)
+        state = self.store.state
+        state["actions"][state["requirementCorrections"]["32"]["action"]]["lastRefusal"] = "each corrected description names once the Requirement."
+        self.assertIn("each corrected description names once", rc.refusal(state, 32))
+        self.assertEqual(rc.refusal(state, 456), "")
+
+    def test_a_missing_budget_is_recorded_as_unmeasured_by_the_process_and_is_no_item(self):
+        self.assertEqual(rc.add_budget(TASK), TASK.rstrip("\n") + "\n\n### Context\n\n- Budget: unmeasured\n")
+        contextual = TASK + "\n### Context\n\n- Parent: #32\n- Lane: Standard\n\n### Source\n\n- Ana\n"
+        self.assertIn("- Lane: Standard\n- Budget: unmeasured\n\n### Source", rc.add_budget(contextual))
+        self.assertEqual(rc.add_budget(TASK + "\n- Budget: 30 minutes\n"), TASK + "\n- Budget: 30 minutes\n")
+        gap = dict(issue=601, reason="Recorded budget is missing (status 'missing', no observations); record one.")
+        items, _ = rc.correction_items(self.store.state, context(), dict(verdict(), findings=[gap], gaps=[gap]))
+        self.assertNotIn(601, [row["issue"] for row in items if "budget" in row["reason"]])
+        row = dict(number=601, state="open", budget=dict(status="missing", observations=[]))
+        written = []
+        done = rc.record_budgets(self.cfg, self.store, self.binding, lambda: True, dict(context(), tasks=[row]), read=self.read,
+                                 write=lambda binding, issue, body, head, fence: (fence(), written.append((issue, body))),
+                                 head=lambda binding: REVISION, out=self.out)
+        self.assertEqual((done, written), ([601], [(601, rc.add_budget(TASK))]))
+        self.assertIn("recorded an explicitly unmeasured budget", self.out.getvalue())
+
+    def test_a_clerical_gap_holds_no_task_and_an_alert_of_the_correction_is_withdrawn(self):
+        gap = dict(issue=157, reason="wording the reviewer wants")
+        result = dict(requirement=32, gaps=[gap], findings=[])
+        self.assertFalse(rc.blocking(result, 157, {"157": "d"}).get("ready"))
+        self.assertTrue(rc.blocking(result, 157, {"157": "d"}, {(157, gap["reason"])})["ready"])
+        budget = dict(issue=157, reason="Recorded budget is missing (status 'missing')")
+        self.assertTrue(rc.blocking(dict(result, gaps=[budget]), 157, {"157": "d"})["ready"])
+        self.assertTrue(rc.stale({}, {}, dict(action="requirement-correction/32")))
+        self.assertFalse(rc.stale({}, {}, dict(action="parent-capacity")))
 
 
 class TaskVerdictTests(unittest.TestCase):
