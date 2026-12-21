@@ -631,7 +631,7 @@ class DebtService:
             print("Requirement correction drive pending",fault(error)," ".join(str(error).split())[:300],file=sys.stderr,flush=True)
         refused=self.__dict__.setdefault("refusedQuestions",{})
         for identity,item in state.get("productQuestions",{}).items():
-            if item["status"]=="filed":
+            if item["status"] in ("filed","dropped"):
                 refused.pop(identity,None)
                 continue
             if time.time()<refused.get(identity,("",0))[1]:
