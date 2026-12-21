@@ -398,6 +398,7 @@ class DirectorChannel:
         """The minute's selection. A read of the host that fails (Herdr unreachable, an answer that cannot be used) ends
         this pass of it only: it is said once and the selection runs again on the next pass."""
         from .dispatch import transient
+        self.sweep_worktrees(now)
         try:
             self.run_scheduled_bootstrap(now)
             from .read_faults import clear
@@ -444,6 +445,24 @@ class DirectorChannel:
             self.land_while_full(now,state["epoch"])
             return
         self.boot_future=self.pool.submit(continue_queue,self,mailbox(self.cfg,launch["id"]),owner,state["epoch"])
+
+    def sweep_worktrees(self,now):
+        """Every ten minutes remove the worktrees of Tasks that landed (landed_worktrees), a few at a time, off the selection
+        thread. A failure is said and never ends the pass."""
+        future=self.__dict__.get("worktree_future")
+        if future and not future.done():
+            return
+        if future:
+            self.worktree_future=None
+            if future.exception():
+                print("Worktree sweep failed",fault(future.exception()),file=sys.stderr,flush=True)
+        if now<self.__dict__.get("worktree_at",0) or not self.cfg.get("worktree"):
+            return
+        self.worktree_at=now+LAND_EVERY
+        from .landed_worktrees import sweep
+        checkout,state=self.cfg["worktree"],self.store.read()[1]
+        if state and state.get("landedTasks"):
+            self.worktree_future=self.pool.submit(sweep,checkout,state)
 
     def land_while_full(self,now,epoch):
         """Every ten minutes while no Task can be selected, record the merges that landed, on the selection thread."""
