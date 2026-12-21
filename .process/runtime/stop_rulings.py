@@ -263,7 +263,9 @@ def reexamine(state,issue,record,now,*,entry=False,declares=None):
     if not entry:
         from .refreshed_handoff import lift
         from .check_report import lift as lift_checks
-        lifted=lift_held_defect(state,issue,record,now) or lift(state,issue,record,now) or lift_checks(state,issue,record,now)
+        from .answered_correction import lift as lift_answered
+        lifted=(lift_held_defect(state,issue,record,now) or lift(state,issue,record,now) or lift_checks(state,issue,record,now)
+                or lift_answered(state,issue,record,now))
         if lifted:
             return lifted
     if not entry:

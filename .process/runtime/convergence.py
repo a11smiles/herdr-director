@@ -82,7 +82,7 @@ def unchanged_loop(state,issue,task):
     same head cannot end differently, and the stages that already approved it have nothing new to review."""
     history=[state["actions"][key] for key in state.get("stages",{}).get(f"{issue}/development",[])]
     review=latest_rejection(state,issue)
-    if (len(history)<2 or not review or task.get("gateCorrection") or task.get("publication") or task.get("gateDecision")
+    if (len(history)<2 or not review or task.get("answeredLift")==review["id"] or task.get("gateCorrection") or task.get("publication") or task.get("gateDecision")
             or task.get("disputedReview") or task.get("spentStage")
             or (task.get("governorBinding") or {}).get("receipt")==review["id"]):
         # A ruling that gave this finding more turns stands until development has used one.
