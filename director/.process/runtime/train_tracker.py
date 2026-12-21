@@ -1,13 +1,16 @@
 """Read typed GitHub issue hierarchies and remove only a verified source's outgoing blocks."""
 from .dispatch import Refused
 
+# The login the project's built-in "Item closed" workflow writes as: a Done it wrote is not the owner's Done.
+PROJECT_AUTOMATION = "github-project-automation"
+
 
 STATUS = """query($id:ID!, $field:String!, $cursor:String) {
   node(id:$id) { ... on Issue {
     id issueType {name} projectItems(first:100, after:$cursor) {
       totalCount pageInfo {hasNextPage endCursor} nodes {
         id isArchived project {id}
-        value:fieldValueByName(name:$field) { ... on ProjectV2ItemFieldSingleSelectValue {name} }
+        value:fieldValueByName(name:$field) { ... on ProjectV2ItemFieldSingleSelectValue {name creator{login}} }
       }
     }
   } }
@@ -59,6 +62,10 @@ class TrainTracker:
             variables["cursor"] = cursor
 
     def item(self, issue):
+        return self.detail(issue)[:3]
+
+    def detail(self, issue):
+        """(kind, status, project item id, login that wrote the status): one read."""
         matched = []
         kind = None
         for page_index, (node, rows) in enumerate(self.pages(issue,"projectItems",STATUS,field=self.field["name"])):
@@ -74,7 +81,8 @@ class TrainTracker:
         status = self.statuses.get(value)
         if value is not None and status is None:
             status = ("other",value)
-        return kind,status,row.get("id")
+        creator = ((row.get("value") or {}).get("creator") or {}).get("login")
+        return kind,status,row.get("id"),creator
 
     def read(self, issue):
         return self.item(issue)[:2]
@@ -101,9 +109,11 @@ class TrainTracker:
         self.request(REMOVE,source=source,target=target)
 
     def set_merged(self, issue, expected):
-        _, status, item = self.item(issue)
-        if status in {"Merged","Done"}:
+        _, status, item, creator = self.detail(issue)
+        if status == "Merged" or (status == "Done" and creator != PROJECT_AUTOMATION):
             return
+        if status == "Done":
+            expected = status  # the project's own workflow wrote it when the issue closed: it is not the owner's
         if not item or status != expected:
             raise Refused("rollup status changed before the update")
         self.run.tools.status_write.write_status(self.run.gh,self.project,item,self.field,self.run.config.merged)

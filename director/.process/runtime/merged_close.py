@@ -1,6 +1,6 @@
-"""A Task the train merged has its issue closed by the merge, and the board's own "Item closed" workflow then sets Done
-(the process itself never writes Done). A merged Task whose issue stays open is closed here with a comment naming the
-merge, which lets that workflow run; when the workflow itself is off, the one thing left is a single fault line."""
+"""A Task the train merged has its issue closed by the merge. A merged Task whose issue stays open is closed here with a
+comment naming the merge, and its status is written Merged (never Done: the project's "Item closed" workflow is off, and
+only the product owner sets Done)."""
 import subprocess
 import sys
 import time
@@ -9,12 +9,10 @@ from .dispatch import Refused
 
 EVERY = 300           # one batched read serves a pass; no oftener than this
 BOUND = 1800          # a merged Task's issue may stay open this long after it is first seen merged
-WORKFLOWS_EVERY = 3600
 BATCH = 40
-LAST, SEEN, SAID = {}, {}, {}
-WORKFLOW = "Item closed"
+LAST, SEEN, SAID, MEMORY = {}, {}, {}, {}
 COMMENT = ("Merged: this Task's change landed on the default branch with merge commit %s (pull request #%s). Its issue is "
-           "closed by the process so the board's \"%s\" workflow records it as finished.")
+           "closed by the process and its status is set to Merged.")
 
 
 def candidates(state):
@@ -49,29 +47,22 @@ def read_open(state, rows):
     return found_open
 
 
-def read_workflows(binding):
-    """{workflow name: enabled} of the project board."""
-    from .tracker import query
-    tracker = binding["project"]["tracker"]
-    kind = "organization" if str(tracker.get("ownerType", "User")).casefold().startswith("org") else "user"
-    reply = query(["api", "graphql", "-f", f"query=query($o:String!,$n:Int!){{ {kind}(login:$o){{ projectV2(number:$n){{ "
-                   "workflows(first:50){ nodes{ name enabled } } } } }",
-                   "-f", "o=" + tracker["owner"], "-F", "n=" + str(tracker["number"])])
-    nodes = reply["data"][kind]["projectV2"]["workflows"]["nodes"]
-    return {row["name"]: bool(row["enabled"]) for row in nodes}
-
-
 def close_issue(binding, issue, pr, merge):
     from .planning_filing import edit_issue
     from .pull_review import review_checkout
     with review_checkout(binding) as source:
-        edit_issue(source, "comment", issue, text=COMMENT % (merge[:12], pr, WORKFLOW))
+        edit_issue(source, "comment", issue, text=COMMENT % (merge[:12], pr))
         edit_issue(source, "close", issue)
 
 
-def sweep(channel, *, clock=time.time, out=None, read=read_open, workflows=read_workflows, close=close_issue, binding=None):
-    """Close the issue of each merged Task that is still open past BOUND, and say once when the board's "Item closed"
-    workflow is not enabled. An idle pass (nothing merged and open, workflow on) writes and prints nothing."""
+def settle_status(binding, state, issue, pr, say):
+    from .merged_status import settle_closed
+    settle_closed(binding, state, issue, pr, MEMORY, say)
+
+
+def sweep(channel, *, clock=time.time, out=None, read=read_open, close=close_issue, settle=None, binding=None):
+    """Close the issue of each merged Task that is still open past BOUND and write its status Merged. An idle pass
+    (nothing merged and open) writes and prints nothing."""
     if not channel.enabled():
         return []
     now = int(clock())
@@ -107,20 +98,12 @@ def sweep(channel, *, clock=time.time, out=None, read=read_open, workflows=read_
             continue
         SEEN.pop(issue, None)
         closed.append(issue)
-        say(f"Merged Task #{issue}: its issue stayed open {int((now - first) // 60)} min after the train merged it; "
-            "closed by the process so the board records it as finished")
-    if binding is not None and now - SAID.get(("workflows", key), -WORKFLOWS_EVERY) >= WORKFLOWS_EVERY:
-        SAID[("workflows", key)] = now
         try:
-            enabled = workflows(binding).get(WORKFLOW)
-        except (Refused, KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError):
-            enabled = None
-        if enabled is not True and SAID.get(("fault", key)) != enabled:
-            SAID[("fault", key)] = enabled
-            say(f"Board workflow \"{WORKFLOW}\" is {'not enabled' if enabled is False else 'not found'} on the project: "
-                "merged Tasks reach Merged, and nothing sets Done until it is enabled (the process never writes Done)")
-        elif enabled is True:
-            SAID.pop(("fault", key), None)
+            (settle or settle_status)(binding, state, issue, pr, say)
+        except (Refused, KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError) as error:
+            say(f"Status of merged Task #{issue} could not be set to Merged: {str(error)[:200]}")
+        say(f"Merged Task #{issue}: its issue stayed open {int((now - first) // 60)} min after the train merged it; "
+            "closed by the process")
     return closed
 
 
