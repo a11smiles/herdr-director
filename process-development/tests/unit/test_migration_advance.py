@@ -59,6 +59,20 @@ class MigrationAdvanceTests(unittest.TestCase):
     def entry(self):
         return self.store.state["migrationInventory"]["7"]
 
+    def test_a_pull_request_whose_checks_are_running_is_never_handed_to_a_lead_as_a_refused_verification(self):
+        self.pr["pendingChecks"] = ["verify"]
+        for _ in range(5):
+            said = self.advance(self.real_complete())
+            self.assertEqual(said, "")
+        self.assertNotIn("verificationRefusal", self.entry())
+
+    def test_a_measurement_of_another_revision_is_dropped_and_measured_again_before_it_is_counted(self):
+        self.task["criteria"][0]["text"] = "one, as the product owner now words it"
+        said = self.advance(self.real_complete())
+        self.assertIn("the old measurement is dropped", said)
+        self.assertNotIn("verifyCompletion", self.entry())
+        self.assertNotIn("verificationRefusal", self.entry())
+
     def test_unusable_entries_are_skipped_and_failed_gates_are_recorded_for_the_next_decision(self):
         never = Mock(side_effect=AssertionError("must not verify"))
         for change in (dict(verifyCompletion=False), dict(completionSource=self.digest)):
