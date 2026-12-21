@@ -69,7 +69,7 @@ def _storage(cfg):
 def automated(row):
     """Whether a comment is the repository's automated reviewer's, which a round limit may close. A delivery review's
     finding, a person's comment, and one whose author is unknown are never closed that way."""
-    return row.get("author") in AUTOMATED and not FINDING.search(row.get("body") or "")
+    return str(row.get("author") or "").removesuffix("[bot]") in AUTOMATED and not FINDING.search(row.get("body") or "")
 
 
 def unruled_count(task,decision):

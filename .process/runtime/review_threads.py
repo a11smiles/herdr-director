@@ -110,8 +110,13 @@ def observe(store,binding,snapshot,enabled,read_at,*,read=read_threads,clock=tim
         try:
             found=read(binding,pr)
         except FAILURES as error:
-            print(f"PR #{pr} review comments not read: {fault(error)}: {error}",file=out or sys.stderr,flush=True)
+            words=f"{fault(error)}: {error}"
+            if read_at.get(("said",pr))!=words:
+                # Said once for each distinct fault: the read is tried again every EVERY seconds without saying so.
+                read_at[("said",pr)]=words
+                print(f"PR #{pr} review comments not read: {words}",file=out or sys.stderr,flush=True)
             continue
+        read_at.pop(("said",pr),None)
         seen=(snapshot.get("reviewThreads") or {}).get(str(pr)) or {}
         threads=found["threads"] if found["state"]=="OPEN" else []
         if threads or found["state"]=="OPEN":

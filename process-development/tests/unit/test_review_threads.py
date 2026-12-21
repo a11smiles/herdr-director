@@ -75,6 +75,17 @@ class ReadingTests(unittest.TestCase):
         self.assertEqual(list(store.read()[1]["reviewThreads"]), ["440"])
         self.assertIn("PR #440 has 1 unresolved review comment (copilot-pull-request-reviewer 1)", out.getvalue())
 
+    def test_a_read_that_keeps_failing_says_so_once_and_the_reviewer_login_may_carry_bot(self):
+        store = store_of(tasks={"160": dict(stage="development", publication=dict(pr=586, head=HEAD))})
+        read, out, at, now = Mock(side_effect=review_threads.Refused("GitHub returned incomplete review threads")), io.StringIO(), {}, [1000]
+        for _ in range(4):
+            review_threads.observe(store, dict(slug="o/r"), store.read()[1], lambda: True, at, read=read, clock=lambda: now[0], out=out)
+            now[0] += review_threads.EVERY
+        self.assertEqual((read.call_count, out.getvalue().count("not read")), (4, 1))
+        from kit.runtime import comment_rounds
+        self.assertTrue(all(comment_rounds.automated(dict(author=name, body="x"))
+                            for name in ("copilot-pull-request-reviewer", "copilot-pull-request-reviewer[bot]")))
+
     def test_the_reader_pages_through_every_thread_and_marks_a_delivery_finding(self):
         def page(nodes, more, head=HEAD):
             return dict(data=dict(repository=dict(pullRequest=dict(headRefOid=head, state="OPEN", reviewThreads=dict(
