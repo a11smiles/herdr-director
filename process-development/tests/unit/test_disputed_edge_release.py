@@ -104,6 +104,18 @@ class DisputedEdgeTests(unittest.TestCase):
         self.assertEqual(store.read()[1]["tasks"]["3"]["stage"], "development")
         self.assertEqual(cyclic_edges(store.read()[1]), [])
 
+    def test_other_wordings_of_an_unsupported_dependency_are_found(self):
+        state = record()
+        state["tasks"] = {"342": parked([759, 760])}
+        state["slotLent"] = {}
+        state["taskRecovery"] = {"760": dict(admissionHold="Task #760 under Requirement #132 requires correct-requirement "
+                                                           "(#342 #342 has a native same-parent-peer dependency on #760, but #342's "
+                                                           "criterion uses none of it)")}
+        self.assertEqual(disputed_edges(state), [(342, 760)])
+        state["taskRecovery"]["760"]["admissionHold"] = ("Task #760 requires resolve-requirement-correction (#342 is registered as "
+                                                         "depending on #760, but no input of #760 is used by #342's delivery)")
+        self.assertEqual(disputed_edges(state), [(342, 760)])
+
 
 if __name__ == "__main__":
     unittest.main()

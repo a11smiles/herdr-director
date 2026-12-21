@@ -1110,7 +1110,9 @@ def disputed_edges(state):
             if not reason.startswith(DISPUTES) and not any(f"requires {name}" in reason for name in DISPUTES):
                 continue
             said=(re.search(rf"#{issue} (?:is )?(?:natively )?blocked by\b[^;]*?(?:\bbut\b|unsupported|no tracked)",reason,re.I)
-                  or re.search(rf"#{issue} lists [^.;]*as dependenc[^;]*?(?:no tracked|not|nothing)",reason,re.I))
+                  or re.search(rf"#{issue} lists [^.;]*as dependenc[^;]*?(?:no tracked|not|nothing)",reason,re.I)
+                  or re.search(rf"#{issue} (?:is registered as depending on|has a native [\w-]+ dependency on|depends on)[^;]*?"
+                               r"(?:\bbut\b|no input|no tracked|not used|unsupported)",reason,re.I))
             if said:
                 # The review names the whole group of edges it finds unsupported, so every one of them goes.
                 group={number,*(int(n) for n in re.findall(r"#(\d+)",said.group(0)))}
