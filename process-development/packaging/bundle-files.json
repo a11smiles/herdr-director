@@ -62,6 +62,7 @@
   "runtime/lane_default.py",
   "runtime/read_faults.py",
   "runtime/requirement_drive.py",
+  "runtime/seat_chain.py",
   "runtime/settings.py",
   "scripts/director-state",
   "scripts/director-state.py",
