@@ -592,6 +592,8 @@ class TaskPublication:
             host_refusal.return_stranded(self.cfg,self.store,binding,storage)
             host_refusal.sweep(self.cfg,self.store,binding,rerun=rerun,reopen=reopen,
                                member=lambda live,task:self._on_train(live,task))
+            from . import check_never_started
+            check_never_started.sweep(self.cfg,self.store,binding,storage,reopen=reopen)
         except (Refused,OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError,Conflict) as error:
             said=self.held.get("host-refusal")
             text=fault(error)+" "+" ".join(str(error).split())[:300]
