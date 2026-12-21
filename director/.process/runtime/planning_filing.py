@@ -126,7 +126,9 @@ def batch_scope(original,fresh,found,pending,repair=None,*,placed=False):
     if placed:
         # Tasks filed for criteria nobody owns are placed by the new-issue rules: one that the iteration has no room
         # for goes to the backlog, so capacity refuses nothing here. The ten-Task limit on adding Tasks still holds.
-        if len(live)+pending>TASK_LIMIT:
+        # What is left to file is bounded by the caller to what fits; nothing left to file adds no Task, so a Requirement that
+        # already holds more than the limit is not refused for it: its unfiled coverage is recorded for the architect.
+        if pending and len(live)+pending>TASK_LIMIT:
             raise Refused(f"Requirement #{fresh['requirement']['number']} would hold {len(live)+pending} Tasks: an agent files no more than {TASK_LIMIT}")
         if (not size["iteration"] or original["size"]["iteration"]!=size["iteration"]
                 or set(size["otherIteration"])-{repair}-set(found) or fresh.get("workload",{}).get("cycle")):
