@@ -332,6 +332,22 @@ class TrainPromoteTests(unittest.TestCase):
         self.assertEqual(self.fake.items["it101"], "Ready")
         self.assertIn("rerun: train-promote 30", out)
 
+    def test_a_member_whose_head_moved_after_the_train_was_built_does_not_keep_the_reconciliation_failing(self):
+        """A member pushed after the train was built: its old head is on main, its pull request is open at a newer head.
+        Rerunning cannot change that, so the run is a success (exit 0), the other members are settled, and nothing is
+        written for the moved member (it rides a later train). Before, it ended in exit 3 on every rerun."""
+        self.merged_train()
+        self.fake.issues.clear()
+        self.fake.closing(5, 101, status="Ready")
+        self.fake.closing(6, 102, status="Ready")
+        self.fake.merged[5] = False
+        self.fake.heads = {**self.heads, 5: "e" * 40}
+        code, out, _ = self.promote()
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.fake.items["it101"], "Ready")
+        self.assertEqual(self.fake.items["it102"], "Merged")
+        self.assertNotIn("left: ", out)
+
     def test_status_writes_that_fail_keep_their_outcome_and_end_the_run_without_hiding_later_ones(self):
         self.merged_train()
         self.fake.closing(5, 103)
