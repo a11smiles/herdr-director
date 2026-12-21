@@ -80,3 +80,30 @@ class SetStatusClosingTests(unittest.TestCase):
         answer["data"]["repository"]["pullRequests"]["totalCount"] = 6
         with self.patch_globals(gh=lambda *a, **k: answer), self.assertRaisesRegex(self.s["Failure"], "5 of 6"):
             open_prs()
+
+
+class RequirementDoneTests(unittest.TestCase):
+    def setUp(self):
+        self.s = load(project())
+
+    def test_done_is_written_only_for_an_open_requirement_whose_boxes_the_acceptance_review_ticked(self):
+        import runpy
+        from pathlib import Path
+        crit = runpy.run_path(str(Path(self.s["criteria"].__file__)))
+        body = "### Acceptance criteria\n\n- [ ] 1. a\n"
+        record = dict(number=7, state="open", body=body, type={"name": "Requirement"}, repository_url="x")
+        calls = []
+        patches = dict(issue=lambda n, timeout=None: record, issue_repository=lambda r: self.s["REPOSITORY"],
+                       type_name=lambda r, n: "Requirement", status_ids=lambda s: ("p", "f", "o"),
+                       project_item_id=lambda n: "i", read_back=lambda n, s: s,
+                       gh=lambda *a, **k: calls.append(a) or {})
+        with patch.dict(self.s["requirement_done"].__globals__, patches):
+            with self.assertRaisesRegex(self.s["Failure"], "isn't ticked"):
+                self.s["requirement_done"](7)
+            record["body"] = crit["accept"](body, dict(criteria=[dict(number=1, verdict="satisfied", citation="f.py")]))[0]
+            self.assertEqual(self.s["requirement_done"](7), 0)
+            record["body"] = crit["tick"](body, 1, "qa-analyst", "e")
+            with self.assertRaisesRegex(self.s["Failure"], "not by the acceptance review"):
+                self.s["requirement_done"](7)
+        self.assertEqual([c[:2] for c in calls], [("project", "item-edit"), ("issue", "close")])
+

@@ -354,6 +354,11 @@ def waiting(state, now, cap=None):
             continue
         if row:
             rows.append(row)
+    try:
+        from .requirement_acceptance import rows as acceptance_rows
+        rows.extend({k: v for k, v in row.items() if k != "status"} for row in acceptance_rows(state))
+    except Exception as error:
+        said_once("Wait view: the Requirement acceptance rows are left out: %s" % " ".join(str(error).split())[:200])
     return rows
 
 
@@ -419,6 +424,8 @@ def under_work(store, *, now=None, cfg=None):
         # Additive and read-only: the waits past their bound, for the control panel (wait_faults).
         from .wait_faults import faults
         reading["waitFaults"] = [{k: v for k, v in fault.items() if k not in ("text", "cleared")} for fault in faults(state, rows, now, cap)]
+        from .requirement_acceptance import faults as acceptance_faults
+        reading["waitFaults"] += acceptance_faults(state, now)
     except Exception:
         reading["waitFaults"] = []
     return reading

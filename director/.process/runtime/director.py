@@ -272,7 +272,7 @@ def claim(state, machine, terminal):
 # The analyst of a Question sweep reads the owner's answer to a Question, whose number is no Task's: the answer is
 # applied while every slot is in use, and the Task it frees is what then asks for a slot.
 BESIDE_TEAMS=frozenset({"delivery-review","backlog-filing","principal-review","train-provenance","promotion-provenance",
-                        "governor","question-sweep","requirement-review"})
+                        "governor","question-sweep","requirement-review","requirement-acceptance"})
 
 
 def teamed_issues(state):

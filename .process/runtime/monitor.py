@@ -312,7 +312,7 @@ def end_silent_analyst(cfg,store,receipt,enabled,memory,*,read=None,clock=time.t
     def out(live):
         action=live["actions"][receipt]
         return (enabled() and owner.get("machine")==cfg["machine"] and live["owner"]==owner and live["epoch"]==action["epoch"]
-                and not live.get("retirement") and action["stage"]=="question-sweep"
+                and not live.get("retirement") and action["stage"] in ("question-sweep","requirement-acceptance")
                 and action["status"] in {"launched","acknowledged"} and action.get("terminal"))
     area=action_area(cfg,receipt)
     if not out(state) or (area/"outbox/settle.json").exists() or (area/"received-settle").exists():
@@ -520,11 +520,11 @@ class DeliveryWatch:
                                   "the stage is free for its next turn",file=sys.stderr,flush=True)
                     except (ValueError,RuntimeError,OSError,subprocess.SubprocessError) as error:
                         print("Reviewer readback pending",key,fault(error),file=sys.stderr,flush=True)
-                if row["stage"]=="question-sweep" and row["status"] in {"launched","acknowledged"}:
+                if row["stage"] in ("question-sweep","requirement-acceptance") and row["status"] in {"launched","acknowledged"}:
                     try:
                         if end_silent_analyst(self.cfg,self.store,key,self.enabled,self.gone_reviews):
-                            print(f"Question assessment of #{row['issue']} ended without a result ({key[:12]}): its analyst stopped "
-                                  "without settling; the assessment is given again once",file=sys.stderr,flush=True)
+                            print(f"{'Requirement acceptance' if row['stage']=='requirement-acceptance' else 'Question assessment'} of #{row['issue']} ended without a result ({key[:12]}): its analyst stopped "
+                                  "without settling; it is given again within its bound",file=sys.stderr,flush=True)
                     except (ValueError,RuntimeError,OSError,subprocess.SubprocessError) as error:
                         print("Question analyst readback pending",key,fault(error),file=sys.stderr,flush=True)
                 if row["status"]=="reserved" and row.get("transport") in ("send-claimed","not-sent") and not row.get("terminal"):

@@ -1,5 +1,6 @@
 """Create a typed Task and its parent link in one GitHub mutation after reserving capacity."""
 import hashlib
+import re
 import json
 import secrets
 import subprocess
@@ -174,12 +175,38 @@ def complete_create(cfg, store, binding, parent, enabled, observe=observed):
     raise Conflict("Task creation readback needs journal reconciliation")
 
 
+def gap_valid(gap):
+    """Whether `gap` is absent or names the acceptance review and criterion a gap Task is filed for."""
+    return gap is None or (isinstance(gap, dict) and set(gap) == {"identity", "criterion"}
+                           and isinstance(gap["identity"], str) and re.fullmatch("[a-f0-9]{64}", gap["identity"]) is not None
+                           and type(gap["criterion"]) is int and gap["criterion"] > 0)
+
+
+def gap_exempt(state, parent, gap):
+    """Whether `gap` is the acceptance step's own finding on this Requirement now: its record holds that identity and names
+    the criterion as unsatisfied. Only then is the Task the owner's exception to the agent Task limit."""
+    rec = (state.get("acceptance") or {}).get(str(parent)) or {}
+    return bool(gap) and rec.get("identity") == gap["identity"] and gap["criterion"] in (rec.get("gaps") or [])
+
+
+def note_gap(store, tip, state, parent, gap, digest, why):
+    """Record the exemption for this Task (once) in the journal state about to be written, and say it in one log line."""
+    rows = state.setdefault("acceptanceGapTasks", {}).setdefault(str(parent), [])
+    if not any(r["digest"] == digest for r in rows):
+        rows.append(dict(digest=digest, identity=gap["identity"], criterion=gap["criterion"], cause="acceptance-gap"))
+        if why:
+            import sys
+            print(f"Requirement #{parent}: Task for acceptance gap, criterion {gap['criterion']}, is placed in its iteration although "
+                  f"{why}; the Requirement completes in its iteration", file=sys.stderr, flush=True)
+
+
 def create_task(cfg, store, binding, parent, spec, enabled, *, measure=requirement_size,
                 prepare=creation_inputs, send=create_remote, observe=observed, clock=None):
     import time
     clock = clock or time.time
     if (type(parent) != int or parent < 1 or not isinstance(spec, dict)
-            or set(spec)-{"expectedIteration"} != {"title", "body", "labels", "milestone", "blockers"}
+            or set(spec)-{"expectedIteration","acceptanceGap"} != {"title", "body", "labels", "milestone", "blockers"}
+            or not gap_valid(spec.get("acceptanceGap"))
             or any(not isinstance(spec[k], str) or not spec[k].strip() for k in ("title", "body", "milestone"))
             or not isinstance(spec["labels"], list) or not spec["labels"]
             or any(not isinstance(label, str) or not label for label in spec["labels"])
@@ -190,6 +217,7 @@ def create_task(cfg, store, binding, parent, spec, enabled, *, measure=requireme
     identity = dict(spec, labels=sorted(set(spec["labels"])), blockers=sorted(set(spec["blockers"])),
                     body=spec["body"].replace("\r\n", "\n").strip())
     identity.pop("expectedIteration",None)
+    gap = spec.get("acceptanceGap")
     raw = json.dumps([binding["slug"], parent, identity], sort_keys=True, separators=(",", ":")).encode()
     digest = hashlib.sha256(raw).hexdigest()
     with requirement_lock(cfg, parent):
@@ -200,7 +228,9 @@ def create_task(cfg, store, binding, parent, spec, enabled, *, measure=requireme
                 size=measure(binding,parent,adding="new")
                 if "expectedIteration" in spec and size["iteration"]!=spec["expectedIteration"]:
                     raise Refused("direct parent iteration changed before native Task placement")
-                if "currentParentCriteria" in size:
+                if gap and not gap_exempt(state, parent, gap):
+                    raise Refused("the acceptance gap is not the one its review recorded for this Requirement")
+                if "currentParentCriteria" in size and not gap:
                     verify_current_task(cfg,state,binding["slug"],parent,spec,size["currentParentCriteria"])
             if released:
                 if observe(binding, parent, released) != released["number"]:
@@ -212,7 +242,13 @@ def create_task(cfg, store, binding, parent, spec, enabled, *, measure=requireme
             if key in state.get("pendingTaskLinks", {}):
                 raise Refused("reconcile the outstanding Task attachment before creation")
             require_parent_room(cfg,store,state,size)
-            if size["overLimit"] or size["otherIteration"]:
+            if gap:
+                # The owner's exception: a gap Task found by the acceptance review is never refused for the Task limit or the
+                # iteration's room. It takes its Requirement's iteration, which the Requirement completes in.
+                why = ("it holds the most Tasks an agent files" if size["overLimit"] else
+                       "its iteration is at its limit" if size.get("ready") is False else "")
+                note_gap(store, tip, state, parent, gap, digest, why)
+            elif size["overLimit"] or size["otherIteration"]:
                 raise Refused(f"split Requirement #{parent} or align its Tasks before creating another Task")
             author, fields = prepare(binding, parent, spec)
             token = secrets.token_hex(24)

@@ -97,6 +97,32 @@ against the task's acceptance criteria and nothing more.
    ([definition-of-done.md](definition-of-done.md), condition 1), never at
    Complete.
 
+8. **A Requirement's own criteria are verified after its Tasks land.** A
+   Requirement's boxes are never ticked by QA or by hand. When every direct
+   Task of a Requirement has merged, its acceptance review (stage
+   `requirement-acceptance`, the business analyst, beside the teams) judges
+   each written criterion from the merged default branch and the Tasks'
+   recorded evidence, and the process ticks the satisfied ones from that
+   signed verdict with `criteria accept` (ledger role `requirement-acceptance`;
+   `criteria.requirement_problems` is the check). The review runs at most twice
+   for one state of the Requirement and its Tasks and again when a Task lands
+   or a criterion changes.
+9. **A criterion that is not satisfied gets a Task, in the current iteration.**
+   For each not-satisfied or cannot-verify criterion the business analyst files
+   one atomic Task under the Requirement (criterion, gap, citation, one
+   verifiable criterion). The ten-Task limit on Tasks agents create under one
+   Requirement does not apply to these Tasks and only to these: each is marked
+   `acceptance-gap` in the record with the acceptance identity and criterion.
+   The Requirement completes in its current iteration, so each gap Task takes
+   the Requirement's iteration, never the standard placement of a new issue and
+   never the backlog, even when the iteration's limits would refuse it; the
+   process says so in one log line.
+10. **An accepted Requirement is marked Done by the business analyst.** When
+   every criterion is ticked, the business analyst's confirming turn (at most
+   two) is followed by the process marking the Requirement Done and closing it
+   (`set-status.sh --requirement-done`); the record keeps who and when
+   ([definition-of-done.md](definition-of-done.md) condition 2).
+
 ## Sources
 
 - Complete before the train, the merge cited at Done (rule 7): an item must

@@ -21,7 +21,7 @@ Set project-specific assignments in `.process/project.json` under `stageTargets`
 }
 ```
 
-The other assignment names are `refinement`, `plan`, `conformance`, `qa`, `completion`, `backlog-filing`, `question-sweep`, `coaching`, `iteration-conflict-review`, `requirement-review`, `prior-work-review`, `delivery-review`, `principal-review`, and `governor`. The two provenance stages inherit the delivery reviewer unless overridden. Project selections take precedence over machine defaults. Re-register after changing project assignments, then restart the project broker to load the refreshed registration for new work. Security reviews still require an independent model.
+The other assignment names are `refinement`, `plan`, `conformance`, `qa`, `completion`, `backlog-filing`, `question-sweep`, `coaching`, `iteration-conflict-review`, `requirement-review`, `requirement-acceptance`, `prior-work-review`, `delivery-review`, `principal-review`, and `governor`. The two provenance stages inherit the delivery reviewer unless overridden. Project selections take precedence over machine defaults. Re-register after changing project assignments, then restart the project broker to load the refreshed registration for new work. Security reviews still require an independent model.
 
 For a hosted model, the registered harness uses its existing login on the controller. Its project commands run in the assigned network-disconnected container. The broker mounts the scoped checkout, grant, and outbox there. The hosted worker submits the same signed receipts as a local worker. A registered local inference target uses its action-scoped model server. Verify the selected model through the project's registered launch before activating delivery.
 

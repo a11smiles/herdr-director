@@ -305,6 +305,7 @@ STAGES = frozenset(
         "backlog-filing",
         "question-sweep",
         "requirement-review",
+        "requirement-acceptance",
         "prior-work-review",
         "iteration-conflict-review",
     )
@@ -392,7 +393,7 @@ def worker_task(state, issue, receipt):
 
 
 REOPENING_REVIEWS = frozenset(("security","delivery-review","train-provenance","promotion-provenance","principal-review",
-                               "question-sweep","requirement-review","prior-work-review","iteration-conflict-review"))
+                               "question-sweep","requirement-review","requirement-acceptance","prior-work-review","iteration-conflict-review"))
 
 
 def check_request(state, issue, stage, cause, backlog):

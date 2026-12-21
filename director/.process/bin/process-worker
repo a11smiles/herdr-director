@@ -146,7 +146,7 @@ try {
       throw Error("the risk verdict is not accepted: " + shape);
     }
   }
-  const assessing = existingQa || planResolution || assignedProof || riskVerdict || ["security","delivery-review","train-provenance","promotion-provenance","principal-review","backlog-filing","question-sweep","coaching","coaching-qa","coaching-metadata","native-review","requirement-review","prior-work-review","iteration-conflict-review"].includes(assignment.stage)
+  const assessing = existingQa || planResolution || assignedProof || riskVerdict || ["security","delivery-review","train-provenance","promotion-provenance","principal-review","backlog-filing","question-sweep","coaching","coaching-qa","coaching-metadata","native-review","requirement-review","requirement-acceptance","prior-work-review","iteration-conflict-review"].includes(assignment.stage)
     || (["refinement","qa","completion"].includes(assignment.stage) && outcome === "approved");
   if (findingPath && outcome !== "revision-required" && !assessing) {
     throw Error("unexpected settlement file");
