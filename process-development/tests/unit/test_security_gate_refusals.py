@@ -62,6 +62,21 @@ class SecurityCorrectionRouteTests(unittest.TestCase):
         with self.assertRaisesRegex(Refused, "already has a completed handoff"):
             security_correction(state, 7, self.root, self.root)
 
+    def test_stages_given_turns_are_not_spent_and_the_finding_goes_to_development_as_task_367_needed(self):
+        # Task #367: development, conformance, QA and completion had used 10, 9, 7 and 6 turns of 5, and the Task had been
+        # given more (4 each, and turns lost to process faults). Counted bare they read as spent; counted as every turn is admitted they have one left.
+        state = self.state([FINDING])
+        state["actions"]["r"] = dict(issue=7, stage="development", status="settled", disposition="approved", head=HEAD)
+        for stage, used, given in (("development", 10, 6), ("conformance", 9, 5), ("qa", 7, 3), ("completion", 6, 2)):
+            state["stages"][f"7/{stage}"] = ["r"] * used
+            state["tasks"]["7"].setdefault("ownerTurns", {})[stage] = given
+        state["tasks"]["7"]["historyBaseline"] = dict(remaining={stage: 5 for stage in ("development", "conformance", "qa", "completion", "security")})
+        routed = security_correction(state, 7, self.root, self.root)
+        self.assertEqual((routed["stage"], routed["gateCorrection"]["head"]), ("development", HEAD))
+        state["tasks"]["7"]["ownerTurns"]["qa"] = 0
+        spent = security_correction(state, 7, self.root, self.root)
+        self.assertEqual((spent["stage"], spent["gateDecision"]["exhausted"]), ("adjudicate-delivery-gate", ["qa"]))
+
 
 class SecurityAdmissionRefusalTests(unittest.TestCase):
     packet = dict(issue=7, pr=77, head=HEAD, base="c" * 40, blockAtLevel="R3")
