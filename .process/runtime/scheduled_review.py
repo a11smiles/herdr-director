@@ -217,7 +217,9 @@ class ScheduledReview:
                      if isinstance(error,ReviewTargetChanged) else None)
             self.record(state,slot,job,issue,fresh,prepared)
             return True
-        except (OSError,ValueError,RuntimeError,subprocess.SubprocessError):
+        except Exception:
+            # Whatever it was (a missing key in a stored packet as much as a refusal), this candidate waits and the
+            # ones after it are served on the next pass.
             self.retry[key] = time.monotonic()+300
             raise
 
@@ -236,7 +238,9 @@ class ScheduledReview:
         except ReviewTargetChanged:
             self.record(state,slot,job,issue,dict(next="superseded",pr=row["pr"],head=row["head"]),prepared)
             return True
-        except (OSError,ValueError,RuntimeError,subprocess.SubprocessError):
+        except Exception:
+            # Whatever it was (a missing key in a stored packet as much as a refusal), this candidate waits and the
+            # ones after it are served on the next pass.
             self.retry[key] = time.monotonic()+300
             raise
         self.retry[key] = time.monotonic()+300

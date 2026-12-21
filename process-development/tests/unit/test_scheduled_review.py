@@ -245,6 +245,7 @@ class ScheduledReviewTests(unittest.TestCase):
             ("budget exhausted",BudgetExhausted("limit"),None,lambda:(self.assertEqual(self.prepared()["next"],"review-limit"),
                                                                        self.assertEqual(self.prepared()["last"],"1"))),
             ("unreadable",OSError("down"),OSError,None),
+            ("a stored packet without a field",KeyError("pull"),KeyError,None),
             ("declined",False,None,None),
         )
         for label,outcome,raises,check in cases:
