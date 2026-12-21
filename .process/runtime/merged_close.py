@@ -17,27 +17,35 @@ COMMENT = ("Merged: this Task's change landed on the default branch with merge c
            "closed by the process so the board's \"%s\" workflow records it as finished.")
 
 
-def merged(state):
-    """{issue: (pull request, merge commit)} for each Task the process landed through a train merge."""
+def candidates(state):
+    """{issue: pull request} for each Task the process finished and published and the owner has not closed: its change is
+    on a train or already merged. (The train does not record a landed receipt; a merged Task simply stays `complete`.)"""
+    landed = state.get("landedTasks", {})
     rows = {}
-    for key, row in state.get("landedTasks", {}).items():
-        record = row.get("record") or {}
-        if record.get("merge") and str(key).isdigit():
-            rows[int(key)] = (record.get("pr"), record["merge"])
+    for key, task in state.get("tasks", {}).items():
+        pr = (task.get("publication") or {}).get("pr") if isinstance(task.get("publication"), dict) else None
+        if str(key).isdigit() and task.get("stage") == "complete" and type(pr) is int and key not in landed:
+            rows[int(key)] = pr
     return rows
 
 
-def read_open(state, issues):
-    """The issues among `issues` that are still open, one read for each batch."""
+def read_open(state, rows):
+    """{issue: (pull request, merge commit)} for the issues that are still open although their pull request is merged,
+    one read for each batch."""
     from .tracker import query
     owner, _, name = str(state["project"]).partition("/")
-    found_open = []
+    found_open = {}
+    issues = sorted(rows)
     for at in range(0, len(issues), BATCH):
         chunk = issues[at:at + BATCH]
-        fields = " ".join(f"i{n}: issue(number:{n}){{ state }}" for n in chunk)
+        fields = " ".join(f"i{n}: issue(number:{n}){{ state }} p{n}: pullRequest(number:{rows[n]}){{ merged mergeCommit{{ oid }} }}"
+                          for n in chunk)
         found = query(["api", "graphql", "-f", f"query=query($o:String!,$r:String!){{ repository(owner:$o,name:$r){{ {fields} }} }}",
                        "-f", f"o={owner}", "-f", f"r={name}"])["data"]["repository"]
-        found_open += [n for n in chunk if (found.get(f"i{n}") or {}).get("state") == "OPEN"]
+        for n in chunk:
+            pr, issue = found.get(f"p{n}") or {}, found.get(f"i{n}") or {}
+            if issue.get("state") == "OPEN" and pr.get("merged") and (pr.get("mergeCommit") or {}).get("oid"):
+                found_open[n] = (rows[n], pr["mergeCommit"]["oid"])
     return found_open
 
 
@@ -69,7 +77,7 @@ def sweep(channel, *, clock=time.time, out=None, read=read_open, workflows=read_
     now = int(clock())
     _, state = channel.store.read()
     key = state.get("project")
-    rows = merged(state)
+    rows = candidates(state)
     if not rows or now - LAST.get(key, 0) < EVERY:
         return []
     LAST[key] = now
@@ -80,18 +88,18 @@ def sweep(channel, *, clock=time.time, out=None, read=read_open, workflows=read_
         except (Refused, OSError, KeyError, ValueError, subprocess.SubprocessError):
             binding = None
     try:
-        opened = read(state, sorted(rows))
+        opened = read(state, rows)
     except (Refused, KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError):
         return []
     for issue in list(SEEN):
         if issue not in opened:
             SEEN.pop(issue)
     closed = []
-    for issue in opened:
+    for issue in sorted(opened):
         first = SEEN.setdefault(issue, now)
         if now - first < BOUND or binding is None:
             continue
-        pr, merge = rows[issue]
+        pr, merge = opened[issue]
         try:
             close(binding, issue, pr, merge)
         except (Refused, OSError, subprocess.SubprocessError) as error:

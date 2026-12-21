@@ -14,14 +14,15 @@ class MergedCloseTests(unittest.TestCase):
     def setUp(self):
         for table in (merged_close.LAST, merged_close.SEEN, merged_close.SAID):
             table.clear()
-        self.state = dict(project="o/r", landedTasks={
-            "7": dict(record=dict(pr=70, merge="a" * 40), status="Merged"),
-            "8": dict(record=dict(closedByOwner=1), status="closed-by-owner")})
+        self.state = dict(project="o/r", landedTasks={"8": dict(record=dict(closedByOwner=1), status="closed-by-owner")},
+                          tasks={"7": dict(stage="complete", publication=dict(pr=70, merged=False)),
+                                 "8": dict(stage="done", publication=dict(pr=80)),
+                                 "9": dict(stage="development", publication=dict(pr=90))})
         self.said, self.closed = [], []
 
     def run_at(self, now, *, open_issues=(7,), workflows=None):
         return merged_close.sweep(channel(self.state), clock=lambda: now, out=self.said.append, binding=dict(),
-                                  read=lambda state, issues: [n for n in issues if n in open_issues],
+                                  read=lambda state, rows: {n: (rows[n], "a" * 40) for n in rows if n in open_issues},
                                   workflows=lambda b: {"Item closed": True} if workflows is None else workflows,
                                   close=lambda *a: self.closed.append(a))
 
