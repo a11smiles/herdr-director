@@ -528,7 +528,17 @@ class Broker:
             else:
                 self._settle_action(state, action, request, shape)
             try:
-                self.store.append(tip, state)
+                from .dispatch import transient
+                for again in range(3):
+                    try:
+                        self.store.append(tip, state)
+                        break
+                    except Conflict:
+                        raise
+                    except Exception as error:
+                        # The write failed, so nothing is recorded: the same write is made again at once.
+                        if again == 2 or not transient(error):
+                            raise
             except Conflict:
                 tip, state = self.store.read()
                 continue
