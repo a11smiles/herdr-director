@@ -72,7 +72,7 @@ class TaskReviewHoldTests(unittest.TestCase):
                        gaps=[dict(issue=7, criterion=1, reason="#342 has a native dependency on #7 with no source", conflict="dependency-conflict", affected=[7, 342])])
         # registered and nothing more: its criteria can still be corrected, so the review holds it
         self.store.state["tasks"] = {"7": dict(stage="plan", criteria=["Do it."])}
-        self.held("requires", review=Mock(return_value=dict(verdict)))
+        self.held("requires", review=Mock(return_value=dict(verdict, gaps=[dict(issue=7, criterion=1, reason="Criterion 1 is vague.")])))
         # past its plan: nothing can correct it, so nothing holds it, and its registered scope is still checked
         self.store.state["tasks"] = {"7": dict(stage="qa", approvedPlan="p", criteria=["Do it."])}
         for next_ in analyst.REQUIREMENT_HOLDS:

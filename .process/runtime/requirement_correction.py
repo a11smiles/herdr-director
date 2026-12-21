@@ -554,6 +554,8 @@ def advance(cfg,store,binding,requirement,enabled,result=None,*,read=query,revie
                   "is tried again when its items change",file=out,flush=True)
             update(cfg,store,binding,enabled,requirement,lambda r:r.update(
                 faulted=key,faultItems=[[i,reason] for i,reason in clerical_pairs(result,items)]))
+            from .correction_release import release
+            release(cfg,store,binding,enabled,requirement,anchor,items,[g for g in result.get("gaps",[]) if not g.get("conflict")],problem)
     if row.get("turns",0)>=ATTEMPTS:
         wait=BACKOFF*2**min(row["turns"]-ATTEMPTS,6)
         if problem==row.get("items") or clock()-row.get("at",0)<wait:

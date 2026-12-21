@@ -165,7 +165,7 @@ def add_budget(body):
 
 
 def record_budgets(cfg,store,binding,enabled,context,*,read=query,write=None,head=None,out=None):
-    """Record "Budget: unmeasured" on each Task of the Requirement that no team has taken up and whose description holds
+    """Record "Budget: unmeasured" on each open Task of the Requirement whose description holds
     no Budget line, before the Requirement is reviewed. Returns the Tasks written."""
     if write is None:
         from .scope_reconciliation import edit_body as write
@@ -174,7 +174,9 @@ def record_budgets(cfg,store,binding,enabled,context,*,read=query,write=None,hea
     _,state=owned_state(cfg,store,binding,enabled)
     prefix=f"repos/{binding['slug']}/issues/"
     done=[]
-    for number in unstarted_tasks(state,context):
+    # A Budget line is no criterion: a Task a team has taken up needs it as much as one no team has.
+    taken=set(state.get("migrationInventory",{}))|set(state.get("landedTasks",{}))
+    for number in sorted(r["number"] for r in context["tasks"] if r["state"]=="open" and str(r["number"]) not in taken):
         row=next((r for r in context["tasks"] if r["number"]==number),{})
         if (row.get("budget") or {}).get("status")!="missing":
             continue
@@ -552,6 +554,8 @@ def advance(cfg,store,binding,requirement,enabled,result=None,*,read=query,revie
                   "is tried again when its items change",file=out,flush=True)
             update(cfg,store,binding,enabled,requirement,lambda r:r.update(
                 faulted=key,faultItems=[[i,reason] for i,reason in clerical_pairs(result,items)]))
+            from .correction_release import release
+            release(cfg,store,binding,enabled,requirement,anchor,items,[g for g in result.get("gaps",[]) if not g.get("conflict")],problem)
     if row.get("turns",0)>=ATTEMPTS:
         wait=BACKOFF*2**min(row["turns"]-ATTEMPTS,6)
         if problem==row.get("items") or clock()-row.get("at",0)<wait:
@@ -640,6 +644,14 @@ def file_conflicts(cfg,store,binding,enabled,requirement,issue,verdict,*,raise_q
     return unanswered
 
 
+def answered_wording(gap,result):
+    """A gap about the wording of a criterion against an owner's answer to a Question that is now closed and resolved:
+    the answer is recorded and applied, so what is left is clerical and holds no Task."""
+    reason=str(gap.get("reason",""))
+    return bool(re.search(r"\bowner(?:'s)? (?:answer|ruling|decision|response)",reason,re.I)
+                and any(f"#{n}" in reason for n in result.get("resolvedQuestions",[])))
+
+
 def blocking(result,issue,tasks,clerical=()):
     """The verdict as it holds this Task. A Task is held for what is wrong with itself, with the Requirement
     criteria it delivers, with a Question that governs them, and by a Requirement that has no usable criteria at
@@ -653,7 +665,8 @@ def blocking(result,issue,tasks,clerical=()):
     def holds(gap):
         number=gap.get("issue")
         # A clerical gap (a missing budget, wording the correction could not land) is carried and holds no Task.
-        if str(gap.get("reason","")).startswith(BUDGET_GAP) or (number,gap.get("reason")) in clerical:
+        if (str(gap.get("reason","")).startswith(BUDGET_GAP) or (number,gap.get("reason")) in clerical or gap.get("clerical")
+                or answered_wording(gap,result)):
             return False
         if number==issue or issue in gap.get("affected",()):
             return True
