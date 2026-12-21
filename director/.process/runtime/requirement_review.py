@@ -1,5 +1,6 @@
 """Check a business analyst's criterion mappings against the measured native hierarchy."""
 from pathlib import PurePosixPath
+import json
 import re
 import subprocess
 from .dispatch import Refused
@@ -172,7 +173,11 @@ def criterion_delivery_gaps(number, index, row, tasks, retired, verify_existing)
                     why=f"#{task} is not a direct Task; the direct Tasks are "+", ".join(f"#{t}" for t in sorted(tasks))
                 elif type(criterion) is not int or not 1<=criterion<=len(tasks[task]["criteria"]):
                     count=len(tasks[task]["criteria"])
-                    why=(f"Task #{task} has {count} numbered written criteria, so criterion must be 1 to {count}" if count
+                    given=(f"; you gave {json.dumps(criterion)[:80]}, and a criterion is cited by its number, never its text"
+                           if type(criterion) is not int else f"; you gave {criterion}")
+                    choices="; ".join(f"{n}: {text[:100]}" for n,text in enumerate(tasks[task]["criteria"],1))
+                    why=(f"Task #{task} has {count} numbered written criteria, so criterion must be a whole number 1 to {count}{given}. "
+                         f"They are, in order: {choices}" if count
                          else f"Task #{task} has no numbered written criterion to cite")
                 else:
                     why=f"Task #{task} criterion {criterion} is named twice"
@@ -402,3 +407,10 @@ def question_routes(native,assessment,criteria,feature,owner,root=None):
             routes.append(dict(issue=n,parent=q["parent"],criteria=applies,role="business-analyst",answerComment=answer["comment"],
                                next="incorporate-answer-in-written-criteria"))
     return routes,failures
+
+
+def numbered_criteria(context):
+    """Each direct Task's written criteria as the validator counts them: {"852": [{"criterion": 1, "text": ...}]}. A
+    result cites a Task criterion by that number, never by its text."""
+    return {str(row["number"]):[dict(criterion=n,text=text) for n,text in enumerate(row["criteria"],1)]
+            for row in context.get("tasks",[])}

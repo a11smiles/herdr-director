@@ -395,6 +395,10 @@ def waiting_row(state, key, now, cap):
             detail = queue_reason(state, record, detail, cap, int(key), now)
         if place == "unseated" and stage in PROCESS_STAGES:
             detail = "the process takes its %s step itself" % stage
+        elif place == "unseated" and task and not task.get("active") and type(cap) is int and cap >= 1 and seats_taken(state) >= cap:
+            # Every seat is taken: selection seats it when one is free, and a Requirement review or hold that is out passes it over.
+            detail = ("waits for a free seat (%d of %d taken): selection seats it when one is free, and passes it over while its "
+                      "Requirement's review or correction is out" % (seats_taken(state), cap))
     if place == "claimant-wait":
         who = "Task #" + detail.split("#")[1].split(",")[0]
     if task and place not in ("parked", "claimant-wait") and stage == "development" and not task.get("active"):
