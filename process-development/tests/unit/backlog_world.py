@@ -91,6 +91,22 @@ class GH:
     def gh(self, argv, now):
         text = " ".join(argv)
         shape = text if len(text) < 90 else text[:90]
+        if argv[:2] == ["api", "graphql"] and "statusCheckRollup" in text and "$reviewer" in text:
+            number = int(next(a for a in argv if a.startswith("number=")).split("=")[1])
+            pr = self.prs.get(number)
+            if not pr:
+                return dict(data=dict(repository=dict(nameWithOwner="o/r", pullRequest=None)))
+            state = self.checks_state(pr, now)
+            rollup = dict(state={"pass": "SUCCESS", "pending": "PENDING"}.get(state, "FAILURE"),
+                          contexts=dict(totalCount=0, pageInfo=dict(hasNextPage=False, endCursor=None), nodes=[]))
+            nodes = [dict(id=t["id"], isResolved=t["resolved"], path=t["path"], line=3, originalLine=3) for t in pr["threads"]]
+            return dict(data=dict(repository=dict(nameWithOwner="o/r", pullRequest=dict(
+                id="PR%d" % number, number=number, state="MERGED" if pr["merged"] else "OPEN", isDraft=False, baseRefName="main",
+                baseRef=dict(target=dict(oid=self.main)), headRefOid=pr["head"], mergeable="MERGEABLE" if pr["base"] == self.main else "CONFLICTING",
+                updatedAt="2026-12-20T00:00:00Z", body="PR body",
+                reviews=dict(nodes=[dict(id="rv", submittedAt="2026-12-20T00:00:00Z", commit=dict(oid=pr["head"]))] if pr["reviewed"] else []),
+                commits=dict(nodes=[dict(commit=dict(oid=pr["head"], statusCheckRollup=rollup))]),
+                reviewThreads=dict(totalCount=len(nodes), pageInfo=dict(hasNextPage=False, endCursor=None), nodes=nodes)))))
         if argv[:2] == ["api", "graphql"] and "reviewThreads" in text:
             number = int(next(a for a in argv if a.startswith("number=")).split("=")[1]) if any(a.startswith("number=") for a in argv) else 0
             pr = self.prs.get(number)
@@ -274,6 +290,7 @@ class BacklogWorld(lw.World):
     def binding(self, cwd=None):
         found = super().binding(cwd)
         found["project"]["tracker"] = dict(statusField="Status", owner="o", number=1)
+        found["project"]["review"] = dict(codeReviewer="copilot-pull-request-reviewer")
         return found
 
     def capacity(self):
