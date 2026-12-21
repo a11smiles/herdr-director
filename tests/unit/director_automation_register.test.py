@@ -58,7 +58,7 @@ class CloneAndHookTests(Base):
     def test_the_start_hook_is_installed_once_and_other_hooks_are_kept(self):
         m = self.m
         settings = self.clone / ".claude/settings.local.json"
-        command = '"${HERDR_APP_HOME:-$HOME/.config/herdr-app}/director/bin/director-start" --claude-prompt'
+        command = 'python3 -B "${HERDR_APP_HOME:-$HOME/.config/herdr-app}/director/bin/director-start" --claude-prompt'
         hook = {"type": "command", "command": command, "timeout": 180}
         other = {"type": "command", "command": "other"}
         m.install_start_hook(str(self.clone))

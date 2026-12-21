@@ -222,12 +222,19 @@ def task_option(args):
     return args[:4] + args[6:], int(args[5])
 
 
+def argv_for(folder, *parts):
+    """[interpreter..., path, *args] for a script of the kit (launch_argv.py in `folder`): a `#!` file is never exec'd, so
+    the process started is not one with a shebang history (a macOS kernel leak)."""
+    import runpy
+    return runpy.run_path(os.path.join(folder, "launch_argv.py"))["argv_for"](*parts)
+
+
 def set_in_progress(number):
     """Set the task and each open ancestor to In Progress as start-task.sh does (only from Todo, Planned or no
     Status; any other Status is kept), through start_task.main, which prints its own lines. Its exit 2 (the task is
     closed or Done) is Refused; any other failure is a Failure. start_task is imported only here, so a copy of
     state.py without it still runs every other command."""
-    code = subprocess.run([os.path.join(scripts, "set-status.sh"), "--start-task", str(number)],
+    code = subprocess.run(argv_for(scripts, os.path.join(scripts, "set-status.sh"), "--start-task", str(number)),
                           cwd=project_dir()).returncode
     if code == 2:
         raise Refused("#%d wasn't started; no Running agents row was added" % number)

@@ -10,6 +10,7 @@ import subprocess
 import time
 
 from .dispatch import Refused, Unreadable
+from .launch_argv import argv_for
 
 
 def label(value):
@@ -59,7 +60,7 @@ def start_director(installed_home, cwd, name, worker, *, receipt=None):
     if receipt is not None and not re.fullmatch(r"[0-9a-f]{64}", receipt):
         raise Refused("invalid Director launch receipt")
     return [
-        str(Path(installed_home) / "director/bin/director-session"),
+        *argv_for(str(Path(installed_home) / "director/bin/director-session")),
         "--cwd",
         str(cwd),
         "--name",
@@ -161,7 +162,7 @@ def ask(installed_home, parent, qid, title, question, options, *, receipt=None, 
         "--name",
         name,
         "--",
-        str(Path(installed_home) / "director/bin/director-ask"),
+        *argv_for(str(Path(installed_home) / "director/bin/director-ask")),
         *(["--log",str(log)] if receipt else []),
         qid,
         # Herdr drops a question whose title or text spans lines; it then never shows in the Alerts view.

@@ -31,6 +31,7 @@ from .task_source import materialize_source
 from .incidental import retain_worker_report
 from .update import export_worker_payload
 from .seat_yield import fault
+from .launch_argv import argv_for
 
 
 def action_area(cfg, action):
@@ -642,7 +643,7 @@ def share_agent_notes(cfg, repo, fence):
         git(tmp,"fetch","--no-tags",repo,"refs/notes/agent:refs/notes/agent")
         fence()
         helper = Path(__file__).resolve().parents[1]/"scripts/agent-note"
-        shared = subprocess.run([helper,"push-notes","origin"],cwd=tmp,capture_output=True,timeout=110)
+        shared = subprocess.run([*argv_for(helper),"push-notes","origin"],cwd=tmp,capture_output=True,timeout=110)
         if shared.returncode or shared.stderr:
             raise Refused("repair attribution needs confirmed publication")
 

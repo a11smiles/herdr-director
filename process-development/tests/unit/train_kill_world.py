@@ -342,6 +342,10 @@ class Hosted:
     # ---- the programs that write to the hosted project
     def command(self, argv, **options):
         argv = [str(item) for item in argv]
+        if argv[0].rsplit("/", 1)[-1] in ("bash", "sh", "node") or argv[0].rsplit("/", 1)[-1].startswith("python"):
+            argv = argv[1:]  # a script of the kit is started by naming its interpreter
+            while argv[0].startswith("-"):
+                argv = argv[1:]
         train = self.train
         if argv[:3] == ["gh", "pr", "ready"]:
             if "--undo" in argv:

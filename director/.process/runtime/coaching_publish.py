@@ -15,6 +15,7 @@ from .plans import read_plan
 from .pull_review import review_checkout
 from .tracker import query
 from .train_source import git
+from .launch_argv import argv_for
 
 
 def prepare_publication(slot,job,writer,report,read):
@@ -46,7 +47,7 @@ def open_project_review(source, head, intent, fence):
         body = Path(directory)/"pr.md"
         body.write_text(intent["body"])
         fence()
-        result = subprocess.run([opener,"--review",intent["title"],body],cwd=checkout,
+        result = subprocess.run([*argv_for(opener),"--review",intent["title"],body],cwd=checkout,
                                 env=dict(os.environ,PROCESS_PROJECT_ROOT=str(root)),
                                 capture_output=True,stdin=subprocess.DEVNULL,timeout=180)
         if result.returncode:

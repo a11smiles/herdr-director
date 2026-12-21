@@ -16,6 +16,7 @@ from .plans import read_plan,save_bytes
 from .pull_review import review_checkout
 from .train_source import git
 from .tracker import query
+from .launch_argv import argv_for
 
 
 class Stale(Refused):
@@ -90,7 +91,7 @@ def publish_empty(binding,saved,storage,at,lock):
         directory = Path(tmp)
         path = directory/"record.json"
         path.write_bytes(canonical(record))
-        args = [tool,path,"--repo",source["root"],"--run",assembly["run"],"--empty-drops-only","--json",
+        args = [*argv_for(tool),path,"--repo",source["root"],"--run",assembly["run"],"--empty-drops-only","--json",
                 *drop_arguments(saved,storage,directory)]
         result = subprocess.run(args,cwd=source["root"],env=dict(os.environ,PROCESS_PROJECT_ROOT=source["root"],TMPDIR=tmp),
                                 pass_fds=(lock,),stdin=subprocess.DEVNULL,capture_output=True,text=True,timeout=900)
@@ -132,7 +133,7 @@ def train_metadata(binding,published,storage,lock,*,read=query,run=subprocess.ru
     parser = runpy.run_path(str(tool.with_suffix(".py")))
     with review_checkout(binding) as source,tempfile.TemporaryDirectory(dir=storage) as tmp:
         root = source["root"]
-        args = [tool,"--train",str(number),"--notes-only","--expected-head",head]
+        args = [*argv_for(tool),"--train",str(number),"--notes-only","--expected-head",head]
         if findings is not None:
             path = Path(tmp)/"security-findings.json"
             path.write_bytes(canonical(findings))
@@ -224,7 +225,7 @@ def publish_build(binding,packet,storage,saved,slot,lock,*,read=query):
         if promotion and number!=promotion["pr"]:
             raise Refused("promotion rebuild changed the train PR identity")
         read_draft(binding,number,branch,record["head"],read,require_draft=not promotion)
-        hosted = json.loads(call([scripts/"train-record","read",str(number),"--json"]))
+        hosted = json.loads(call([*argv_for(scripts/"train-record"),"read",str(number),"--json"]))
         if any(hosted[k]!=record[k] for k in ("train","base","head","included","dropped")) or hosted["runs"][-1]!=record["runs"][-1]:
             raise Refused("hosted train record does not match the verified build")
         return dict(pr=number,branch=branch,head=record["head"],record=save_bytes(storage,canonical(hosted)))

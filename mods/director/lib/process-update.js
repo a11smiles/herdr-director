@@ -2,9 +2,9 @@ import { exec } from "herdr";
 
 const runtime = `set -eu
 case "$1" in
-  install) apphome=\${HERDR_APP_HOME:-$HOME/.config/herdr-app}; "$apphome/director/bin/director-process-update" ;;
+  install) apphome=\${HERDR_APP_HOME:-$HOME/.config/herdr-app}; python3 -B "$apphome/director/bin/director-process-update" ;;
   check) if [ -f "$HOME/.process/release-manifest.json" ]; then
-    "$HOME/.process/bin/process" verify | python3 -c 'import json, sys; print(json.load(sys.stdin)["release"])'
+    python3 -B "$HOME/.process/bin/process" verify | python3 -c 'import json, sys; print(json.load(sys.stdin)["release"])'
   fi ;;
   *) exit 2 ;;
 esac`;

@@ -87,7 +87,7 @@ class ManagedRegistrationTests(unittest.TestCase):
             command = Mock(return_value=(0,json.dumps(expected),""))
             with self.subTest(terminal=terminal), patch.dict(window.__globals__,process_clone=lambda _: "/project",sh=command):
                 self.assertEqual(window("example/glory"),expected)
-                self.assertEqual(command.call_args.args[0][1:],["automation-status","--project","/project"])
+                self.assertEqual(command.call_args.args[0][-3:],["automation-status","--project","/project"])
 
     def test_stopped_project_has_no_automation_window(self):
         window = runpy.run_path(str(PROGRAM))["director_window"]

@@ -3,6 +3,7 @@ import contextlib
 import io
 import json
 import os
+import re
 from pathlib import Path
 import runpy
 import sys
@@ -105,7 +106,8 @@ class StartStatusSessionTests(unittest.TestCase):
             shown=self.module["open_status_session"](Path(scratch),Path(scratch)/"log",123)
             self.assertEqual(shown,"t8")
             argv=self.module["open_status_session"].__globals__["subprocess"].run.call_args.args[0]
-            self.assertTrue(argv[0].endswith("director-session"))
+            self.assertEqual(argv[0], "/bin/sh")  # the helper is a `#!/bin/sh` file: it is started by naming its interpreter
+            self.assertTrue(str(argv[1]).endswith("director-session"))
             self.assertEqual(argv[-3:],["--follow",str(Path(scratch)/"log"),"123"])
 
     def test_a_session_that_cannot_open_is_reported_not_hidden(self):
@@ -171,7 +173,8 @@ class StartRoutingTests(unittest.TestCase):
         self.assertEqual(self.route(self.root,"t2"),
                          "Director org/test in t2. Task #413 requires an owner decision (stage limit reached).")
         invoke.assert_called_once()
-        self.assertEqual(invoke.call_args.args[0],[self.root/".process/bin/process-director","start"])
+        argv=invoke.call_args.args[0]
+        self.assertEqual((os.path.basename(argv[0]),argv[1:]),("node",[self.root/".process/bin/process-director","start"]))
         self.assertEqual(invoke.call_args.kwargs["env"]["PROCESS_DIRECTOR_REQUESTS"],str(box/"requests"))
         self.assertFalse(any(call.args[0][:2]==["hc","send"] for call in self.command.call_args_list))
 
@@ -188,7 +191,7 @@ class StartRoutingTests(unittest.TestCase):
         self.assertIn("asked to recover the stalled work",message)
         sent=self.command.call_args_list[-1].args[0]
         self.assertEqual(sent[:3],["hc","send","t2"])
-        self.assertIn(str(self.root/".process/bin/process-director")+" resume",sent[3])
+        self.assertRegex(sent[3],r"/node "+re.escape(str(self.root/".process/bin/process-director"))+" resume")
         self.assertIn("Stalled: #413.",sent[3])
         self.assertNotEqual(sent[3].strip().casefold(),"start")
 

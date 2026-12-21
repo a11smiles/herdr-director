@@ -206,7 +206,9 @@ def machine_load():
 
 
 def sql_free():
-    done = subprocess.run([os.path.join(HERE, "sql-lease"), "free"], capture_output=True,
+    import runpy
+    argv_for = runpy.run_path(os.path.join(HERE, "launch_argv.py"))["argv_for"]
+    done = subprocess.run(argv_for(os.path.join(HERE, "sql-lease"), "free"), capture_output=True,
                           text=True, timeout=TIMEOUT, cwd=ROOT)
     if done.returncode == 3:
         return 0, None

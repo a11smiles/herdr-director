@@ -10,6 +10,7 @@ from .issue_ownership import check_ownership
 from .requirement_context import native
 from .task_links import owned_state,requirement_lock
 from .seat_yield import fault
+from .launch_argv import argv_for
 
 
 # The most Tasks an agent files under one Requirement: read only here.
@@ -183,7 +184,7 @@ def edit_issue(source,verb,issue,value=None,*,text=None,run=None):
     import subprocess
     from .config import registered_program
     root=Path(source["root"])
-    result=(run or subprocess.run)([registered_program(source,"editIssue"),verb,str(issue),*([value if text is None else "-"] if value is not None or text is not None else [])],cwd=root,
+    result=(run or subprocess.run)([*argv_for(registered_program(source,"editIssue")),verb,str(issue),*([value if text is None else "-"] if value is not None or text is not None else [])],cwd=root,
                                    **(dict(input=text) if text is not None else dict(stdin=subprocess.DEVNULL)),
                                    capture_output=True,text=True,timeout=300,env=dict(os.environ,PROCESS_PROJECT_ROOT=str(root)))
     if result.returncode:

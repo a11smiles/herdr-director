@@ -35,6 +35,7 @@ from .dispatch import Refused
 from .journal import Conflict
 from .plans import read_plan,save_bytes
 from .task_links import owned_state
+from .launch_argv import argv_for
 
 STAGE="requirement-acceptance"
 ARCHIVE=".acceptance-evidence"
@@ -316,7 +317,7 @@ def mark_done(binding,number,*,run=subprocess.run):
     from .pull_review import review_checkout
     with review_checkout(binding) as source:
         root=Path(source["root"])
-        done=run([str(registered_program(source,"setStatus")),"--requirement-done",str(number),"--by","business-analyst"],cwd=root,
+        done=run([*argv_for(str(registered_program(source,"setStatus"))),"--requirement-done",str(number),"--by","business-analyst"],cwd=root,
                  capture_output=True,text=True,timeout=300,stdin=subprocess.DEVNULL,env=dict(os.environ,PROCESS_PROJECT_ROOT=str(root)))
     if done.returncode:
         raise Refused(f"Requirement #{number} was not marked Done: "+" ".join((done.stderr or "").split())[:300])

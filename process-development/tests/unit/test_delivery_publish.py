@@ -112,7 +112,7 @@ class DeliveryPublishTests(unittest.TestCase):
             seen = {}
             real_run = subprocess.run
             def fake(args,**kw):
-                if Path(str(args[0])).name!="set-verdict":
+                if "set-verdict" not in {Path(str(part)).name for part in args[:3]}:
                     return real_run(args,**kw)
                 seen["args"] = args
                 if "--comment-file" in args:

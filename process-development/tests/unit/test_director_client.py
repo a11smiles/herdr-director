@@ -14,8 +14,8 @@ class DirectorClientTests(unittest.TestCase):
         with patch.object(director_client.subprocess, "run", return_value=reply) as launch:
             self.assertEqual(director_client.request("session", "receipt"), receipt)
         command = launch.call_args.args[0]
-        self.assertEqual(command[0].name, "process-director")
-        self.assertEqual(command[1:], ["session", "receipt"])
+        self.assertEqual(command[-3].name, "process-director")  # after the interpreter: a `#!` file is never exec'd
+        self.assertEqual(command[-2:], ["session", "receipt"])
 
     def test_refused_request_surfaces_the_broker_reason_without_publishing_a_receipt(self):
         for stderr, stdout, expected in [

@@ -49,7 +49,7 @@ const DEFAULTS = {
   editor: ["micro"],
   answerKeys: {"copilot": {"once": "y", "session": "!", "deny": "n", "labels": {"once": "Allow once", "session": "Allow for this session", "deny": "Deny"}}, "claude": {"once": "1", "session": "2", "deny": "esc", "labels": {"once": "Yes", "session": "Yes, don't ask again", "deny": "No"}}, "codex": {"once": "y", "session": "a", "deny": "n", "labels": {"once": "Yes", "session": "Always", "deny": "No"}}},
   resume: { claude: ["claude", "--continue"], codex: ["codex", "resume", "--last"], copilot: ["copilot", "--continue"] },
-  usage: [{"name": "Copilot", "provider": "github-copilot-billing", "_budget": "Optional. Director reads your Copilot budget from your GitHub orgs and enterprises. Set \"budget\": <dollars> here only to override it."}, {"name": "Claude", "provider": "command", "command": ["sh", "-c", "cat ~/.config/herdr-app/director/usage/claude.json 2>/dev/null"], "hint": "Waiting for Claude Code. Set director/bin/claude-statusline as its status line; numbers appear after the next reply (Pro and Max plans)."}, {"name": "Codex", "provider": "command", "command": ["sh", "-c", "~/.config/herdr-app/director/bin/codex-usage"], "hint": "No Codex session found yet. Numbers appear after your next Codex reply."}],
+  usage: [{"name": "Copilot", "provider": "github-copilot-billing", "_budget": "Optional. Director reads your Copilot budget from your GitHub orgs and enterprises. Set \"budget\": <dollars> here only to override it."}, {"name": "Claude", "provider": "command", "command": ["sh", "-c", "cat ~/.config/herdr-app/director/usage/claude.json 2>/dev/null"], "hint": "Waiting for Claude Code. Set director/bin/claude-statusline as its status line; numbers appear after the next reply (Pro and Max plans)."}, {"name": "Codex", "provider": "command", "command": ["sh", "-c", "python3 -B ~/.config/herdr-app/director/bin/codex-usage"], "hint": "No Codex session found yet. Numbers appear after your next Codex reply."}],
   refreshSeconds: { github: 120, machines: 15, usage: 300 },
   projectsFolder: {},
   machineAliases: {},
@@ -339,8 +339,12 @@ export async function addIdentity(name, configDir) {
   return setupIdentity({ name, configDir });
 }
 
-const STATUSLINE = "~/.config/herdr-app/director/bin/claude-statusline";
-const PLAN_HOOK = "~/.config/herdr-app/director/bin/director-plan claude-todos";
+// Both name their interpreter: on macOS the kernel leaks 1 KiB every time a `#!` file is started from a process that was
+// itself started from a `#!` file, so Claude (and the hooks it runs) must never exec the helper by its bare path.
+const STATUSLINE = "python3 -B ~/.config/herdr-app/director/bin/claude-statusline";
+const PLAN_HOOK = "python3 -B ~/.config/herdr-app/director/bin/director-plan claude-todos";
+/** A command that runs one of Director's helpers by its bare path (what an earlier setup wrote). */
+const bareHelper = (command, name) => typeof command === "string" && new RegExp(`^\\s*\\S*director/bin/${name}(\\s|$)`).test(command);
 
 /** Sets an identity's Claude settings up for Director: the status line (its usage on the dashboard)
  *  and the TodoWrite hook (Claude's todo list as the session's plan). Merges into
@@ -358,11 +362,17 @@ export async function setupIdentity(i) {
   const did = [], notes = [];
 
   const cur = obj.statusLine?.command;
-  if (typeof cur === "string" && cur.includes("claude-statusline")) { /* already set */ }
+  if (bareHelper(cur, "claude-statusline")) { obj.statusLine = { ...obj.statusLine, command: STATUSLINE }; did.push("status line interpreter"); }
+  else if (typeof cur === "string" && cur.includes("claude-statusline")) { /* already set */ }
   else if (obj.statusLine) notes.push(`it already has a different statusLine, left as is (point it at ${STATUSLINE} to get usage)`);
   else { obj.statusLine = { type: "command", command: STATUSLINE }; did.push("status line"); }
 
   const post = obj.hooks?.PostToolUse;
+  for (const h of Array.isArray(post) ? post : []) {
+    for (const x of Array.isArray(h?.hooks) ? h.hooks : []) {
+      if (bareHelper(x?.command, "director-plan")) { x.command = `python3 -B ${x.command.trim()}`; did.push("plan hook interpreter"); }
+    }
+  }
   if (post !== undefined && !Array.isArray(post)) notes.push("hooks.PostToolUse isn't a list, so the plan hook was not added");
   else if (!(post ?? []).some((h) => (h?.hooks ?? []).some((x) => String(x?.command ?? "").includes("director-plan")))) {
     obj.hooks = obj.hooks && typeof obj.hooks === "object" ? obj.hooks : {};
@@ -446,7 +456,7 @@ export async function expandPath(machine, path) {
 
 export async function installProjectConfig(machine, clone, repo) {
   const folder = await expandPath(machine, clone);
-  const command = 'result=$("$HOME/.process/bin/process" init-project --project "$1" --repo "$2") || exit $?; "${HERDR_APP_HOME:-$HOME/.config/herdr-app}/director/bin/director-automation" onboard-process "$2" "$1" >&2 || exit $?; printf "%s\\n" "$result"';
+  const command = 'result=$(python3 -B "$HOME/.process/bin/process" init-project --project "$1" --repo "$2") || exit $?; python3 -B "${HERDR_APP_HOME:-$HOME/.config/herdr-app}/director/bin/director-automation" onboard-process "$2" "$1" >&2 || exit $?; printf "%s\\n" "$result"';
   const result = await exec("sh", ["-c", command, "director-project", folder, repo], { on: machine ?? undefined, timeout: 60000 });
   if (result.code !== 0) throw new Error((result.stderr || "Project setup failed").trim());
   return JSON.parse(result.stdout);
@@ -1095,7 +1105,7 @@ async function harnessContext() {
   for (const m of machines()) {
     if (m.layout === "unavailable") continue;
     try {
-      const r = await exec("sh", ["-c", '"$HOME/.config/herdr-app/director/bin/agent-context"'], { on: m.name, timeout: 15000 });
+      const r = await exec("sh", ["-c", 'python3 -B "$HOME/.config/herdr-app/director/bin/agent-context"'], { on: m.name, timeout: 15000 });
       if (r.code === 0) Object.assign(out, JSON.parse(r.stdout.trim() || "{}"));
     } catch { /* helper missing on that machine */ }
   }
@@ -1235,8 +1245,8 @@ async function copilotBudget() {
 async function claudeDiagnosis(u = {}) {
   let hb = null;
   try { hb = JSON.parse((await readTextFile(`${dirHome()}/usage/claude-statusline${u.identity ? `-${u.identity}` : ""}.json`)) ?? "null"); } catch { /* none */ }
-  if (!hb && u.identity) return `Claude hasn't run Director's status line for this identity yet. Press "Set up Claude" for it in Director settings (or add statusLine to ${u.configDir}/settings.json, pointing at ~/.config/herdr-app/director/bin/claude-statusline), then start a session for one of its repositories and send a message.`;
-  if (!hb) return "Claude Code hasn't run Director's status line yet. Point statusLine in ~/.claude/settings.json at ~/.config/herdr-app/director/bin/claude-statusline, start a new Claude session and send a message.";
+  if (!hb && u.identity) return `Claude hasn't run Director's status line for this identity yet. Press "Set up Claude" for it in Director settings (or add statusLine to ${u.configDir}/settings.json, pointing at python3 -B ~/.config/herdr-app/director/bin/claude-statusline), then start a session for one of its repositories and send a message.`;
+  if (!hb) return "Claude Code hasn't run Director's status line yet. Point statusLine in ~/.claude/settings.json at python3 -B ~/.config/herdr-app/director/bin/claude-statusline, start a new Claude session and send a message.";
   const d = new Date(hb.at), when = `${d.toDateString().slice(4, 10)} at ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
   if (hb.error) return `The status line failed on its last run (${when}): ${hb.error}`;
   if (!hb.rate_limits) return `Claude Code last ran the status line ${when}${hb.version ? ` (v${hb.version})` : ""} but sent no plan usage. It only sends it for claude.ai Pro and Max sign-ins, after the first reply in a session; not for API keys or enterprise gateways.`;
@@ -1329,7 +1339,7 @@ scutil --get ComputerName 2>/dev/null || hostname -s
 g=; ga=; gm=
 h="$HOME/.config/herdr-app/director/bin/gpu-usage"
 if [ -x "$h" ] && command -v python3 >/dev/null 2>&1; then
-  j=$("$h" 400 2>/dev/null)
+  j=$(python3 -B "$h" 400 2>/dev/null)
   g=$(printf '%s' "$j" | sed -n 's/.*"usage": *\\([0-9.]*\\).*/\\1/p'); ga=$(printf '%s' "$j" | sed -n 's/.*"active": *\\([0-9.]*\\).*/\\1/p'); gm=$(printf '%s' "$j" | sed -n 's/.*"mhz": *\\([0-9]*\\).*/\\1/p')
 fi
 if [ -z "$g" ] && command -v macmon >/dev/null 2>&1; then

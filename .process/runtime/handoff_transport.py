@@ -77,7 +77,7 @@ def restore_retirement(cfg,state,record,*,home=None):
         peer=cfg.get("handoffPeers",{}).get(old,old)
         if not isinstance(peer,str) or not re.fullmatch(r"(?:[\w.][\w.-]*@)?[\w.][\w.-]*",peer,re.ASCII):
             raise Refused("no SSH destination for the retiring project owner")
-        remote=f'~/.process/bin/process handoff-send --project-id {project} --sha256 {digest}'
+        remote=f'python3 -B ~/.process/bin/process handoff-send --project-id {project} --sha256 {digest}'
         cmd=["ssh","-o","BatchMode=yes","-o","StrictHostKeyChecking=yes","-o","ConnectTimeout=10",
              "-o","ServerAliveInterval=15","-o","ServerAliveCountMax=3","--",peer,remote]
         with tempfile.TemporaryFile(dir=local.parent) as copy:

@@ -15,6 +15,7 @@ from .train_bisect import estimate,next_probe,train_prefixes
 from .promotion_record import row_timings
 from .tracker import query
 from .pull_review import ReviewTargetChanged,review_checkout
+from .launch_argv import argv_for
 
 
 def restore_reports(folder,config,result,storage):
@@ -201,7 +202,7 @@ def file_baseline_bugs(binding,train,report,matches,storage,journal,lock):
         detail = dict(train_head=train["head"],main_sha=head,main_evidence=str(evidence),rows=rows)
         request,receipt = directory/"input.json",directory/"filed.json"
         request.write_bytes(canonical(detail))
-        result = subprocess.run([command,"--detail",request,"--json",receipt],cwd=source["root"],pass_fds=(lock,),
+        result = subprocess.run([*argv_for(command),"--detail",request,"--json",receipt],cwd=source["root"],pass_fds=(lock,),
                                 env=dict(os.environ,PROCESS_PROJECT_ROOT=source["root"],TMPDIR=str(journal)),
                                 stdin=subprocess.DEVNULL,capture_output=True,timeout=900)
         log = save_bytes(storage,result.stdout+b"\n"+result.stderr)

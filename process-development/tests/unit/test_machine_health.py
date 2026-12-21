@@ -125,6 +125,21 @@ class Guard(unittest.TestCase):
         text = [x for x in seen if "--name" in x][0]
         self.assertIn("Only a restart of the machine clears it", text)
         self.assertIn("stops launching new workers at 85%", text)
+        self.assertIn("a `#!` script started from a `#!`-started process leaks 1 KiB of kernel memory per start on this macOS", text)
+
+    def test_a_broker_launchd_started_by_exec_of_a_shebang_file_is_said_once_with_one_alert(self):
+        from kit.runtime import broker_launch
+        broker_launch.LAUNCH.update(explicit=False, first="/h/.process/bin/process-broker", label="local.herdr.process-broker.p")
+        self.addCleanup(broker_launch.LAUNCH.clear)
+        machine = Machine()
+        for _ in range(3):
+            self.go(machine)
+        faults = [x for x in self.said if x.startswith("Machine health: local.herdr.process-broker.p was started by exec'ing")]
+        self.assertEqual(len(faults), 1)
+        self.assertEqual(machine.alerts, ["ask-broker-launch-shebang"])
+        broker_launch.LAUNCH.clear()
+        self.go(Machine())
+        self.assertEqual(len([x for x in self.said if "exec'ing" in x]), 1)
 
     def test_scheduled_flush_every_ten_minutes_above_the_floor_logs_only_big_releases(self):
         machine = Machine(files=(40_000, 10_000_000))

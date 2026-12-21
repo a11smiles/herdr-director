@@ -20,6 +20,7 @@ from .owner_stop import OwnerStops
 from .plans import read_plan
 from .seat_yield import fault
 from .tracker import query,status_queue
+from .launch_argv import argv_for
 
 PREFIX="question-ask/"
 SECTION=re.compile(r"^### +{name}[ \t]*\n(.*?)(?=^### |\Z)",re.S|re.M)
@@ -147,7 +148,7 @@ def set_answered(binding,number,*,read=query,queue=status_queue,write=None):
         from .pull_review import review_checkout
         with review_checkout(binding) as source:
             root=Path(source["root"])
-            subprocess.run([registered_program(source,"setStatus"),str(number),"Answered"],cwd=root,check=True,
+            subprocess.run([*argv_for(registered_program(source,"setStatus")),str(number),"Answered"],cwd=root,check=True,
                            capture_output=True,env=dict(os.environ,PROCESS_PROJECT_ROOT=str(root)),timeout=300)
     if not any(item["issue"]==number for item in queue(binding,"Answered",read=read)["items"]):
         raise Refused("Question status awaits readback")

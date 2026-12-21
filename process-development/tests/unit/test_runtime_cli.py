@@ -55,8 +55,8 @@ class BrokerTransportTests(unittest.TestCase):
                 patch.object(cli.subprocess, "run", return_value=reply) as runner:
             self.assertEqual(cli.broker_request("slug", "state", b"raw", flags=["--x", "1"], timeout=9), {"a": 1})
         command = runner.call_args.args[0]
-        self.assertEqual(command[0].name, "process-broker")
-        self.assertEqual(command[1:], ["state", "--config", Path("/c/b.json"), "--x", "1"])
+        self.assertEqual(command[-6].name, "process-broker")
+        self.assertEqual(command[-5:], ["state", "--config", Path("/c/b.json"), "--x", "1"])
         self.assertEqual((runner.call_args.kwargs["input"], runner.call_args.kwargs["timeout"]), (b"raw", 9))
         for stderr, message in ((b" bad thing \n", "bad thing"), (b"", "broker refused request"), (b"\xff", "�")):
             reply = Mock(returncode=3, stdout=b"", stderr=stderr)

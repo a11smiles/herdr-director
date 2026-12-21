@@ -191,7 +191,7 @@ class Run:
             digest, updated = comment.snapshot
             options = ["--comment", comment.url, "--sha256", digest, "--updated", updated]
             options.extend(value for link in comment.links for value in ("--link", link))
-        done = subprocess.run([os.path.join(HERE, "exemption-wiki-check.sh"), str(self.pr), *options],
+        done = subprocess.run(set_status.argv_for(os.path.join(HERE, "exemption-wiki-check.sh"), str(self.pr), *options),
                               capture_output=True, text=True, errors="replace")
         return done.returncode, done.stdout.splitlines(), last_line(done.stderr or done.stdout)
 
@@ -1008,7 +1008,7 @@ def file_question(verdict, task, record):
         path = os.path.join(folder, "question.md")
         with open(path, "w", encoding="utf-8", newline="") as f:
             f.write(question_body(verdict, task))
-        command = [os.path.join(HERE, "new-issue.sh"), title, path, "Asked", "--kind", QUESTION_KIND, "--parent",
+        command = [*set_status.argv_for(os.path.join(HERE, "new-issue.sh")), title, path, "Asked", "--kind", QUESTION_KIND, "--parent",
                    str(parent), "--milestone", milestone["title"]]
         for label in labels:
             command += ["--label", label]

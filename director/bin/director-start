@@ -1,14 +1,59 @@
 #!/usr/bin/env python3
 """Route a Herdr user's plain start prompt to the broker-owned project Director."""
+import functools
 import json
 import fcntl
 import hashlib
 import os
 from pathlib import Path
 import re
+import shlex
+import shutil
 import subprocess
 import sys
 import time
+
+
+# --- argv_for: a copy of .process/runtime/launch_argv.py (tests/unit/no_shebang_launch.test.py keeps them equal) ---
+
+
+@functools.lru_cache(maxsize=512)
+def _interpreter(path, stamp):
+    try:
+        with open(path, "rb") as handle:
+            first = handle.readline(256)
+    except OSError:
+        return None
+    if not first.startswith(b"#!"):
+        return None
+    words = first[2:].decode("utf-8", "replace").split()
+    if not words:
+        return None
+    program, rest = words[0], words[1:]
+    if os.path.basename(program) == "env":
+        rest = [word for word in rest if not word.startswith("-")]
+        if not rest:
+            return None
+        program, rest = rest[0], rest[1:]
+        if "/" not in program:
+            program = shutil.which(program) or program
+    name = os.path.basename(program)
+    if name.startswith("python"):
+        return (sys.executable or program, "-B", *rest)
+    return (program, *rest)
+
+
+def argv_for(path, *args):
+    """`[interpreter..., path, *args]` for a `#!` file, `[path, *args]` for anything else (a binary, a missing file)."""
+    name = os.fspath(path)
+    if os.sep not in name:
+        return [path, *args]  # a bare name is looked up on PATH: a real program, or the gateway's shim
+    try:
+        stamp = os.stat(name).st_mtime_ns
+    except OSError:
+        return [path, *args]
+    return [*(_interpreter(name, stamp) or ()), path, *args]
+# --- end argv_for ---
 
 
 def command(argv, **kwargs):
@@ -35,7 +80,7 @@ def route(cwd, source, *, mailbox_only=False):
     if Path(cfg["worktree"]).resolve() != Path(root["root"]).resolve():
         raise ValueError("Start requires the registered checkout")
     def broker(operation, *args, **kwargs):
-        return json.loads(command([kit/"bin/process-broker",operation,"--config",config,*args],**kwargs))
+        return json.loads(command(argv_for(kit/"bin/process-broker",operation,"--config",config,*args),**kwargs))
     snapshot = broker("state")
     state = snapshot["state"]
     owner = state.get("owner")
@@ -83,7 +128,7 @@ def route(cwd, source, *, mailbox_only=False):
     if launch.get("caller"):
         area = mailbox(cfg,launch["id"])
         env = dict(os.environ,PROCESS_DIRECTOR_REQUESTS=str(area/"requests"),PROCESS_DIRECTOR_REPLIES=str(area/"replies"))
-        response=subprocess.run([kit/"bin/process-director","start"],env=env,capture_output=True,timeout=1805)
+        response=subprocess.run(argv_for(kit/"bin/process-director","start"),env=env,capture_output=True,timeout=1805)
         if response.returncode:
             reason=response.stderr.decode(errors="replace").strip().splitlines()
             raise ValueError("the Director refused start"+(": "+reason[-1] if reason else " (exit %d)"%response.returncode))
@@ -102,16 +147,17 @@ def route(cwd, source, *, mailbox_only=False):
             # Hand it the work only that agent can do: recovering the stalled or absent workers.
             # The attached Director has no process-director on its PATH; name the installed one.
             director=kit/"bin/process-director"
+            started=shlex.join(str(word) for word in argv_for(director))
             stalled=sorted({row["issue"] for row in (json.loads(response.stdout).get("brief") or {}).get("stalled_workers",[])
                             if isinstance(row.get("issue"),int)})
             named=" Stalled: "+", ".join(f"#{n}" for n in stalled)+"." if stalled else ""
             try:
                 command(["hc","send",terminal,f"Director start result: {result}{named} As the project Director, run "
-                         f"`{director} resume`, recover each stalled or absent worker it lists "
-                         f"(for example `{director} dispatch <issue>`), and report what you did."])
+                         f"`{started} resume`, recover each stalled or absent worker it lists "
+                         f"(for example `{started} dispatch <issue>`), and report what you did."])
                 result+=" The Director agent was asked to recover the stalled work."
             except (OSError,subprocess.SubprocessError):
-                result+=" The Director agent could not be notified; ask it to run "+str(kit/"bin/process-director")+" resume."
+                result+=" The Director agent could not be notified; ask it to run "+started+" resume."
         return result
     if terminal == source:
         raise ValueError("Use process-director start inside the managed Director")
@@ -147,7 +193,7 @@ def open_status_session(project,log,pid):
     slug=re.sub(r"[^a-z0-9_-]+","-",project.name.casefold()).strip("-")[:24] or "project"
     try:
         helper=Path(__file__).resolve().with_name("director-session")
-        output=subprocess.run([str(helper),"--cwd",str(project),"--name","start-"+slug,"--",
+        output=subprocess.run([*argv_for(str(helper)),"--cwd",str(project),"--name","start-"+slug,"--",
                                sys.executable,str(Path(__file__).resolve()),"--follow",str(log),str(pid)],
                               capture_output=True,text=True,timeout=30,check=True).stdout
         opened=json.loads(output)

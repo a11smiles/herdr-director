@@ -17,7 +17,7 @@ if [ -n "${PROCESS_GITHUB_GATEWAY:-}" ] && [ -z "${PROCESS_GITHUB_GATEWAY_INSIDE
     case $word in
       -c|-C|--git-dir|--work-tree|--namespace|--super-prefix|--config-env|--attr-source) skip=1 ;;
       -*) ;;
-      ls-remote|fetch|clone|push|pull) exec "$here/github-git" "$@" ;;
+      ls-remote|fetch|clone|push|pull) exec python3 -B "$here/github-git" "$@" ;;
       *) break ;;
     esac
   done

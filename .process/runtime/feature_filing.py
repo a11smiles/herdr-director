@@ -15,6 +15,7 @@ from .pull_review import review_checkout
 from .requirement_context import requirement_context
 from .task_create import creation_inputs,create_remote
 from .task_links import owned_state,requirement_lock
+from .launch_argv import argv_for
 
 
 class FeatureScopeChanged(Refused):
@@ -44,7 +45,7 @@ def native_placement(binding,spec):
         writer=registered_program(source, "newIssue")
         body=Path(tmp)/"requirement.md"
         body.write_text(spec["body"])
-        args=[writer,"--check-requirement-placement",spec["title"],body,"Todo","--kind","Requirement",
+        args=[*argv_for(writer),"--check-requirement-placement",spec["title"],body,"Todo","--kind","Requirement",
               "--milestone",spec["milestone"],"--parent",str(spec["feature"]),"--tasks",str(spec["tasks"])]
         for label in spec["labels"]:
             args.extend(["--label",label])

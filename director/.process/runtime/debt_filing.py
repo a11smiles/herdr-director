@@ -23,6 +23,7 @@ from .journal import Conflict
 from .product_questions import advance_question_filing
 from .herdr import launch_info, worker_launch_parent
 from .seat_yield import fault
+from .launch_argv import argv_for
 
 
 def reporting_task(state,issue):
@@ -430,10 +431,11 @@ def file_native(binding,identity,spec,kind,parent,row,*,check_only=False,plannin
         body=Path(tmp)/"body.md"
         body.write_text(with_ticking(with_lane(row["body"])) if kind=="Task" and not planning else
                         with_lane(row["body"]) if kind=="Task" else row["body"])
-        args=[writer,row["title"],body,"Asked" if kind=="Question" else "Todo","--kind",kind,
+        launcher=argv_for(writer)
+        args=[*launcher,row["title"],body,"Asked" if kind=="Question" else "Todo","--kind",kind,
               "--milestone",spec["milestone"],"--parent",str(parent)]
         if check_only:
-            args.insert(1,"--check-only")
+            args.insert(len(launcher),"--check-only")
         if kind=="Question":
             args[1:1]=["--product-question",identity]
         for label in spec["labels"]:

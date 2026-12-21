@@ -60,7 +60,7 @@ class DraftProvenanceTests(unittest.TestCase):
             run(["/x/provenance-check", "--pr", str(number)], cwd="/c")
             return dict(required=True, exit=0, manual=[], counts={})
         def run(argv, **options):
-            if Path(argv[0]).name == "provenance-locate":
+            if "provenance-locate" in {Path(str(part)).name for part in argv[:3]}:
                 return self.locator(argv, **options)
             return subprocess.CompletedProcess(argv, 0, "ok", "")
         checkout = Mock()

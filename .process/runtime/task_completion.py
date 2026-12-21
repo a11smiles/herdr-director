@@ -18,6 +18,7 @@ from .tracker import query
 from .train_source import git
 from .task_security import prior_security_findings
 from .security_threads import resolve_verified
+from .launch_argv import argv_for
 
 
 def task_status(binding,issue):
@@ -115,7 +116,7 @@ def write_qa(binding,issue,raw):
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp)/"qa.json"
         path.write_bytes(raw)
-        result = subprocess.run([command,"apply-qa",str(issue),path,"--by","qa-analyst"],cwd=binding["root"],capture_output=True,
+        result = subprocess.run([*argv_for(command),"apply-qa",str(issue),path,"--by","qa-analyst"],cwd=binding["root"],capture_output=True,
                                 stdin=subprocess.DEVNULL,env=dict(os.environ,PROCESS_PROJECT_ROOT=binding["root"]),timeout=180)
         if result.returncode:
             raise Refused(f"QA ledger update needs readback (exit {result.returncode})")
@@ -141,7 +142,7 @@ def run_status_writer(root,command,issue,status,head,fence,recorded=()):
         git(root,"worktree","add","--detach",worktree,head)
         try:
             fence()
-            return subprocess.run([command,str(issue),status],cwd=worktree,capture_output=True,stdin=subprocess.DEVNULL,
+            return subprocess.run([*argv_for(command),str(issue),status],cwd=worktree,capture_output=True,stdin=subprocess.DEVNULL,
                                   env=dict(os.environ,PROCESS_PROJECT_ROOT=str(root),
                                            PROCESS_DELIVERY_RECORDS="tolerate",
                                            PROCESS_RECORDED_IDS=",".join(sorted(recorded))),timeout=900)

@@ -19,6 +19,7 @@ from .worker import worker_argv
 from .update import export_worker_payload
 from .train_source import git
 from .tracker import query
+from .launch_argv import argv_for
 
 
 START = """
@@ -97,20 +98,31 @@ print(int(bool(set(selected).intersection(fixture_rows))))
         fi
     fi
 fi
+# A script is started by naming its interpreter: a `#!` file started from a `#!`-started process leaks kernel memory on macOS.
+run_script() {
+    script=$1; shift
+    case "$(head -n 1 "$script" 2>/dev/null)" in
+        "#!"*python*) python3 -B "$script" "$@" ;;
+        "#!"*node*) node "$script" "$@" ;;
+        "#!"*bash*) bash "$script" "$@" ;;
+        "#!"*) sh "$script" "$@" ;;
+        *) "$script" "$@" ;;
+    esac
+}
 measure_matrix() {
     if [ -z "$lease" ]; then
-        "$kit/scripts/qa-matrix.sh" "$@"
+        bash "$kit/scripts/qa-matrix.sh" "$@"
         return
     fi
     # Let the project clean up a measured failure. Preserve its original matrix
     # status separately because the lease wrapper maps failed commands to its own exits.
-    "$lease" daily-merge --task "$pr" sh -c '
+    run_script "$lease" daily-merge --task "$pr" sh -c '
         record=$1
         shift
         rc=0
         "$@" || rc=$?
         case "$rc" in 0|1) echo "$rc" > "$record" ;; *) exit "$rc" ;; esac
-    ' measure "$job/matrix-status" "$kit/scripts/qa-matrix.sh" "$@" || return 2
+    ' measure "$job/matrix-status" bash "$kit/scripts/qa-matrix.sh" "$@" || return 2
     rc=$(cat "$job/matrix-status") || return 2
     case "$rc" in 0|1) return "$rc" ;; *) return 2 ;; esac
 }
@@ -386,7 +398,7 @@ def run_native_matrix(job, executor, policy, args):
                        PATH=tool_path("/usr/local/bin", dotnet=False), PROCESS_PROJECT_ROOT=str(registration))
     if os.environ.get("DOCKER_HOST"):
         environment["DOCKER_HOST"] = os.environ["DOCKER_HOST"]
-    command = [kit / "scripts/test-slot", "--same-group", sys.executable, "-IB", "-c", bootstrap,
+    command = [*argv_for(kit / "scripts/test-slot"), "--same-group", sys.executable, "-IB", "-c", bootstrap,
                job, *executor, *args]
     with tempfile.TemporaryFile() as log, subprocess.Popen(
             command, cwd=registration, env=environment, stdin=subprocess.DEVNULL, stdout=log,
