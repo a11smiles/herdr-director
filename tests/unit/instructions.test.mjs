@@ -15,7 +15,7 @@ await test("it still tells agents how to start a session in Herdr", () => {
 });
 await test("it tells agents to ask the person through Alerts with director-ask", () => {
   assert.match(T, /## Herdr: asking the person/);
-  assert.match(T, /hc run --bg --outlive-parent --name ask-<short-id> -- \\\n\s+~\/\.config\/herdr-app\/director\/bin\/director-ask <short-id>/);
+  assert.match(T, /hc run --bg --outlive-parent --name ask-<short-id> -- \\\n\s+python3 -B ~\/\.config\/herdr-app\/director\/bin\/director-ask <short-id>/);
   assert.match(T, /ANSWER <short-id>: <answer> \(received by HH:MM:SS\)/);
   assert.match(T, /hc rm ask-<short-id>/);
   assert.match(T, /Direct human questions through Herdr Alerts/);

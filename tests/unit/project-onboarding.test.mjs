@@ -19,8 +19,8 @@ beforeEach(() => {
   const mod = join(root, "herdr/director/bin");
   mkdirSync(kit, { recursive: true });
   mkdirSync(mod, { recursive: true });
-  writeFileSync(join(kit, "process"), '#!/bin/sh\nprintf "%s\\n" "$@" >> "$HOME/calls"\necho \'{"configured":true}\'\nexit "$SETUP_EXIT"\n', { mode: 0o700 });
-  writeFileSync(join(mod, "director-automation"), '#!/bin/sh\nprintf "%s\\n" "$@" >> "$HOME/calls"\necho "schedule setup" >&2\nexit "$SCHEDULER_EXIT"\n', { mode: 0o700 });
+  writeFileSync(join(kit, "process"), 'import os, sys\nopen(os.path.expanduser("~/calls"), "a").write("".join(a + "\\n" for a in sys.argv[1:]))\nprint(\'{"configured":true}\')\nsys.exit(int(os.environ["SETUP_EXIT"]))\n', { mode: 0o700 });
+  writeFileSync(join(mod, "director-automation"), 'import os, sys\nopen(os.path.expanduser("~/calls"), "a").write("".join(a + "\\n" for a in sys.argv[1:]))\nprint("schedule setup", file=sys.stderr)\nsys.exit(int(os.environ["SCHEDULER_EXIT"]))\n', { mode: 0o700 });
   globalThis.__exec = async (program, args, options) => {
     assert.equal(options.on, "selected-machine");
     const child = spawnSync(program, args, { encoding: "utf8", env: {
