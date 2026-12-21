@@ -1,4 +1,5 @@
 """Report recorded tracker dependencies through read-only API calls."""
+import hashlib
 from pathlib import Path
 import re
 import runpy
@@ -136,6 +137,35 @@ def unrecorded_blockers(binding,issue,body,*,report=blocker_report,read=query):
                 and (read(["api",f"repos/{binding['slug']}/issues/{n}"]) or {}).get("state")=="open"]
     except (Refused,OSError,KeyError,TypeError,ValueError,subprocess.SubprocessError):
         return []
+
+
+TRIED=set()
+
+
+def judge_stated_blockers(binding,issue,body,*,report=blocker_report,read=query,edit=None,out=None):
+    """The step selection takes for a Task whose description names blockers the tracker lacks: the process records them right
+    then (once for each body revision of the Task, with the same checks and readback as before a review) and judges what
+    is left. Returns dict(recorded=[blockers written now], waits=[open named blockers still unrecorded]): a Task with
+    `recorded` is judged on its tracker dependencies in the next pass; one with `waits` waits while those issues are open,
+    as for a native dependency, and starts when they are closed. Nothing waits for a number that is no open issue."""
+    missing=unrecorded_blockers(binding,issue,body,report=report,read=read)
+    if not missing:
+        return dict(recorded=[],waits=[])
+    key=(binding["slug"],issue,hashlib.sha256((body or "").encode()).hexdigest())
+    done=[]
+    if key not in TRIED:
+        TRIED.add(key)
+        try:
+            recorded={edge["number"] for edge in report(binding,issue)["relationships"]}
+        except (Refused,OSError,KeyError,TypeError,ValueError,subprocess.SubprocessError):
+            return dict(recorded=[],waits=missing)
+        row=dict(number=issue,state="open",decisionContext=[body or ""],dependencies=[dict(number=n) for n in sorted(recorded)])
+        done=[blocker for _,blocker in record_stated_blockers(binding,dict(tasks=[row]),report=report,read=read,edit=edit,out=out)]
+        missing=unrecorded_blockers(binding,issue,body,report=report,read=read)
+    for blocker in missing:
+        say((binding["slug"],issue,blocker,"waits"),f"Task #{issue} waits for Task #{blocker} named in its description: the tracker "
+            "does not record the dependency, so it is judged by the description while #%d is open" % blocker,out)
+    return dict(recorded=done,waits=missing)
 
 
 def record_stated_blockers(binding,context,*,report=blocker_report,read=query,edit=None,out=None):

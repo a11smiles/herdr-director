@@ -29,7 +29,7 @@ from .iteration import selected_iteration
 from .admission import LaunchHeld
 from .skills import herdr_guidance
 from .scope_intake import register_selected, open_blockers
-from .blockers import unrecorded_blockers
+from .blockers import judge_stated_blockers
 from .governor import read_case
 from .bootstrap import continue_queue,first_action,launched_issue,released_hold,still_at_capacity
 from .seat_yield import fault
@@ -812,7 +812,7 @@ class DirectorChannel:
             options={"origin":origin} if origin else {}
             if eligible is None and required_status is None:
                 options["blockers"]=open_blockers
-                options["stated"]=unrecorded_blockers
+                options["stated"]=judge_stated_blockers
             from .description_rewrite import repairer
             options["repair"]=repairer(self.cfg,self.store,enabled,self.broker.capacity)
             if start_group and origin and eligible is None and required_status is None and self.broker.capacity is not None:

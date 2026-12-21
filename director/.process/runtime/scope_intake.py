@@ -654,11 +654,14 @@ def consider_row(ctx,row):
             return None
     if ctx.stated:
         # The tracker's dependencies are what orders the work: a Task whose description names blockers the tracker does not
-        # record starts after the process records them, never ahead of them.
-        missing=ctx.stated(ctx.binding,issue,task.get("body") or "")
-        if missing:
-            ctx.passes(issue,"its description says Blocked by "+", ".join(f"#{n}" for n in missing)
-                       +" but the tracker records no such dependency; held until the process records it")
+        # record has them recorded by the process at once; one it cannot record waits for the named blockers that are open.
+        found=ctx.stated(ctx.binding,issue,task.get("body") or "")
+        if found["recorded"]:
+            ctx.passes(issue,"the process recorded its stated dependencies on "+", ".join(f"#{n}" for n in found["recorded"])
+                       +" on the tracker; it is judged on them in the next pass")
+            return None
+        if found["waits"]:
+            ctx.passes(issue,"waits for "+", ".join(f"Task #{n}" for n in found["waits"])+" named in its description")
             return None
     latest=ctx.observe(ctx.binding,row)
     if latest!=(task,criteria):

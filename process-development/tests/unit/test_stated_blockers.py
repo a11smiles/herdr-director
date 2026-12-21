@@ -4,7 +4,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from kit.runtime.blockers import record_stated_blockers, stated_blockers, unrecorded_blockers
+from kit.runtime import blockers
+from kit.runtime.blockers import judge_stated_blockers, record_stated_blockers, stated_blockers, unrecorded_blockers
 from kit.runtime.dispatch import Refused, new_state
 from kit.runtime.scope_intake import _select_next, passed_over
 from test_effects import MemoryStore
@@ -77,9 +78,48 @@ class StatedBlockerTests(unittest.TestCase):
             result = _select_next(dict(machine="host", witness=root + "/head"), store, binding,
                                        dict(issues=[dict(issue=818, parent=9, status="Todo")], iteration="week"), [], 1, lambda: True,
                                        observe=observe, ready=lambda *_: True, coverage=lambda issue: dict(ready=True),
-                                       blockers=lambda *_: [], stated=lambda b, issue, body: [345, 346, 347])
+                                       blockers=lambda *_: [], stated=lambda b, issue, body: dict(recorded=[], waits=[345, 346, 347]))
         self.assertNotEqual((result or {}).get("issue"), 818)
-        self.assertIn("Blocked by #345, #346, #347 but the tracker records no such dependency", passed_over(binding)[818])
+        self.assertEqual(passed_over(binding)[818], "waits for Task #345, Task #346, Task #347 named in its description")
+
+    def test_selection_records_the_stated_dependencies_at_once_and_judges_by_the_description_when_it_cannot(self):
+        blockers.TRIED.clear()
+        blockers.SAID.clear()
+        judge = lambda body=CONTEXT_818, edit=None: judge_stated_blockers(BINDING, 818, body, report=self.report, read=self.read,
+                                                                          edit=edit or self.edit, out=self.out)
+        self.assertEqual(judge(), dict(recorded=[345, 346, 347], waits=[]))
+        self.assertEqual(self.written, [("blocked-by", 818, n) for n in (345, 346, 347)])
+        self.assertEqual(judge(), dict(recorded=[], waits=[]))  # recorded: judged on the tracker's dependencies from now on
+        # refused: tried once for this body revision, said once, and the Task waits for the open blockers its description names
+        self.recorded[818] = []
+        self.written.clear()
+        def refuse(binding, verb, number, blocker):
+            raise Refused("issue editor refused blocked-by: boundary")
+        body = "- Blocked by: #345, #346"
+        self.assertEqual(judge(body, refuse), dict(recorded=[], waits=[345, 346]))
+        self.assertEqual(judge(body), dict(recorded=[], waits=[345, 346]))
+        self.assertEqual(self.written, [])
+        self.assertEqual(self.out.getvalue().count("dependency on #345 was not recorded"), 1)
+        self.assertIn("Task #818 waits for Task #345 named in its description", self.out.getvalue())
+        # a named blocker that is closed or no issue holds nothing: the Task starts
+        closed = lambda args: dict(number=int(args[1].rsplit("/", 1)[1]), state="closed")
+        self.assertEqual(judge_stated_blockers(BINDING, 818, "- Blocked by: #345, #999", report=self.report, read=closed, edit=self.edit,
+                                               out=self.out), dict(recorded=[], waits=[]))
+
+    def test_the_issue_editor_accepts_a_task_blocker_under_the_same_requirement_and_refuses_one_under_another(self):
+        from pathlib import Path
+        import runpy
+        root = Path(__file__).resolve().parents[2]
+        kit = root / "kit" if (root / "kit").is_dir() else root.parent / ".process"
+        writer = runpy.run_path(str(kit / "scripts/new_issue.py"))
+        parent, task = writer["Parent"], writer["Parent"]
+        requirement = parent(134, "Requirement", "MVP1", 24)
+        same = task(345, "Task", "MVP1", 134)
+        other = task(900, "Task", "MVP1", 135)
+        parents = {134: requirement, 135: parent(135, "Requirement", "MVP1", 24)}
+        self.assertEqual(writer["boundary"]("Task", requirement, [same], parents, 818), ([345], [], None))
+        refusal = writer["boundary"]("Task", requirement, [other], parents, 818)[2]
+        self.assertIn("a Task is blocked only by a Task under the same Requirement (#134): remove --blocked-by 900", refusal)
 
 
 if __name__ == "__main__":
