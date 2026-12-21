@@ -572,7 +572,7 @@ class DebtService:
                                       self.session_enabled,self.capacity)
                         waits.pop(slot,None)
                         retries.pop(slot,None)
-                    except (OSError,ValueError,KeyError,RuntimeError,subprocess.SubprocessError) as error:
+                    except Exception as error:  # one malformed item never stops the others served in this pass
                         from .question_sweep import waits_on
                         failed=retries.get(slot,(0,0))[0]+1
                         retries[slot]=(failed,time.time()+min(600,15*2**min(failed,6)))
@@ -607,7 +607,7 @@ class DebtService:
                 with review_checkout(binding) as source:
                     advance_question_filing(self.cfg,self.store,source,identity,self.enabled,file_native)
                 refused.pop(identity,None)
-            except (OSError,ValueError,KeyError,RuntimeError,subprocess.SubprocessError) as error:
+            except Exception as error:  # one malformed item never stops the others served in this pass
                 if getattr(error,"arguments",False):
                     # Said once for each reason, and tried again later: a kit or tracker change can lift it.
                     if refused.get(identity,("",0))[0]!=str(error):
@@ -636,7 +636,7 @@ class DebtService:
                         advance_filing(self.cfg,self.store,source,identity,self.enabled)
                 elif item["status"]=="awaiting-architect":
                     assign_filing(self.cfg,self.store,binding,identity,self.enabled,self.capacity)
-            except (OSError,ValueError,KeyError,RuntimeError,subprocess.SubprocessError) as error:
+            except Exception as error:  # one malformed item never stops the others served in this pass
                 from .task_create import say_changed
                 say_changed(("filing",identity)," ".join(["Backlog filing pending",identity,fault(error),
                                                           *([str(error)] if isinstance(error,Refused) else [])]))
