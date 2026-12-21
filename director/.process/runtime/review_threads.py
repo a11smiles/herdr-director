@@ -21,6 +21,7 @@ from .seat_yield import fault
 
 
 EVERY=120
+TRIES=3
 REVIEW_WAIT=1200
 FAILURES=(Refused,OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError)
 # A delivery review's finding, posted under the repository owner's login.
@@ -285,6 +286,7 @@ def close_registered(binding,state,issue,task,storage,fence,live_head,*,answers=
     from .security_threads import developer_answers,resolve_answered
     published=task.get("publication") or {}
     done=list(task.get("threadsResolved",[]))
+    tried=dict(task.get("threadsTried") or {})
     closed=[]
     for digest,packet,action in answering_actions(state,issue,task,storage):
         if not contains(binding,action["head"],live_head,read=read) or not on_train(binding,action["head"],packet["threads"],read=read):
@@ -294,12 +296,24 @@ def close_registered(binding,state,issue,task,storage,fence,live_head,*,answers=
             # A correction sent before answer lines were asked for answered every comment with its one commit.
             said={number:"corrected - the developer's correction "+action["head"][:12]
                   for number in range(1,len(packet["threads"])+1)}
-        closed+=(resolve or resolve_answered)(binding,published["pr"],live_head,packet["threads"],said,fence,
-                                             confirmed=confirmed_head(state,issue,action["head"]))
+        confirmed=confirmed_head(state,issue,action["head"])
+        now=(resolve or resolve_answered)(binding,published["pr"],live_head,packet["threads"],said,fence,confirmed=confirmed)
+        closed+=now
+        # A comment with an answer that the resolve passed over (the pull request moved under it, or its thread could
+        # not be read) is tried again on the next passes, TRIES times; then the next read owes it as a new round.
+        missed=[row["thread"] for number,row in enumerate(packet["threads"],1)
+                if row["thread"] not in now and answer_case(said.get(number)) in (("corrected","reasoned") if confirmed else ("corrected",))]
+        if missed and tried.get(digest,0)<TRIES:
+            tried[digest]=tried.get(digest,0)+1
+            continue
+        tried.pop(digest,None)
         done.append(digest)
-    if done==list(task.get("threadsResolved",[])):
+    if done==list(task.get("threadsResolved",[])) and tried==dict(task.get("threadsTried") or {}):
         return None
-    return dict(threadsResolved=done,closedThreads=closed)
+    result=dict(threadsResolved=done,closedThreads=closed)
+    if tried or task.get("threadsTried"):
+        result["threadsTried"]=tried or None
+    return result
 
 
 REVIEW_ASKS=3

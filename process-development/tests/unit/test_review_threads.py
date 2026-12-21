@@ -302,6 +302,23 @@ class RegisteredTaskTests(unittest.TestCase):
         self.assertTrue(all(review_threads.answer_case(text) == "corrected" for text in resolve.call_args.args[4].values()))
 
 
+    def test_a_comment_the_resolve_passed_over_is_tried_again_and_not_marked_done(self):
+        state, digest = self.answered()
+        task = state["tasks"]["160"]
+        answers = {1: "corrected - redacted", 2: "not an issue - the value is public"}
+        resolve = Mock(return_value=["T1"])                      # T2 left the head the resolve expected
+        def close():
+            return review_threads.close_registered(dict(slug="o/r"), state, 160, task, self.storage, Mock(), "c" * 40,
+                                                   answers=Mock(return_value=answers), resolve=resolve,
+                                                   read=Mock(return_value=dict(status="ahead")))
+        for tries in (1, 2, 3):
+            change = close()
+            self.assertEqual((digest in change["threadsResolved"], change["threadsTried"]), (False, {digest: tries}))
+            task["threadsTried"] = change["threadsTried"]
+        change = close()                                         # the bound: the next read owes it as a new round
+        self.assertEqual((change["threadsResolved"], change["threadsTried"]), ([digest], None))
+
+
 class ReviewRequestTests(unittest.TestCase):
     def test_the_review_is_requested_only_after_the_ruleset_had_its_time_then_every_wait_and_then_recorded_unanswered(self):
         said, request = [], Mock(return_value="copilot")
