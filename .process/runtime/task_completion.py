@@ -1,5 +1,6 @@
 """Apply independent QA evidence and confirm the project's Complete writer at the published head."""
 import json
+import sys
 import hashlib
 import os
 import runpy
@@ -160,6 +161,21 @@ def confirm_status_reply(reply,issue,status,pr=None):
         raise Refused(f"project Complete writer needs readback (exit {reply.returncode})"+(": "+said if said else ""))
 
 
+def ready_given_on(state,issue,head):
+    """None when a delivery review approved this head. Otherwise the head the last approved review was of ("" when
+    none was): a Ready on the board was given to that head, and the hourly review lists only Complete."""
+    rows=[state["actions"][r] for r in state.get("stages",{}).get(f"{issue}/delivery-review",[]) if r in state["actions"]]
+    approved=[row for row in rows if row.get("disposition")=="approved" and row.get("head")]
+    if any(row["head"]==head for row in approved):
+        return None
+    return approved[-1]["head"] if approved else ""
+
+
+def say_returned(pr,old,head):
+    print(f"PR #{pr} returned to Complete: Ready was given on {(old or 'an earlier head')[:12]}, the head is now {head[:12]}",
+          file=sys.stderr,flush=True)
+
+
 def write_status(binding,issue,status,pr,head,fence,recorded=()):
     from .config import registered_program
     root = Path(binding["root"]).resolve(strict=True)
@@ -231,7 +247,10 @@ def complete_task(binding,state,issue,storage,qa_storage,fence,*,inspect=inspect
     if not handoff_unchanged(pull,binding,qa):
         raise Refused("PR changed after the architect handoff")
     already_written = starting in binding["project"]["tracker"]["completion"]["finished"]
-    if not already_written and starting not in binding["project"]["tracker"].get("openStatuses",[]):
+    old=ready_given_on(state,issue,head) if starting=="Ready" else None
+    if old is not None:
+        already_written=False
+    if not already_written and old is None and starting not in binding["project"]["tracker"].get("openStatuses",[]):
         return dict(next="reconcile-task-status",head=head,status=starting)
     task_source = evidence(binding,issue,pr,head)
     if [r["text"] for r in task_source["criteria"]]!=[r["criterion"] for r in qa["criteria"]]:
@@ -345,6 +364,8 @@ def complete_task(binding,state,issue,storage,qa_storage,fence,*,inspect=inspect
             write(trusted,issue,status,pr,head,fence,ids) if ids else write(trusted,issue,status,pr,head,fence)
         except DeliveryCheckFailed as refusal:
             return dict(next="resolve-task-gates",pr=pr,head=head,failed=["delivery-check"],problems=refusal.gaps)
+        if old is not None:
+            say_returned(pr,old,head)
     if current_status(binding,issue)!=status or inspect(binding,pr,head)["head"]!=head:
         raise Refused("Complete was not confirmed on the verified task head")
     return dict(next="complete",pr=pr,head=head,status=status)

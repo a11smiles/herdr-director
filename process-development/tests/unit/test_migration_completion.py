@@ -52,6 +52,19 @@ class MigrationCompletionTests(unittest.TestCase):
         self.assertEqual(self.advance()["failed"],["threads"])
         self.writer.assert_called_once()
 
+    def test_ready_given_to_an_earlier_head_returns_to_complete_and_ready_on_this_head_stands(self):
+        self.pull["readyGivenOn"]="c"*40
+        self.current="Ready"
+        with contextlib.redirect_stderr(io.StringIO()) as said:
+            self.assertEqual(self.advance()["status"],"Complete")
+        self.writer.assert_called_once()
+        self.assertIn("PR #8 returned to Complete: Ready was given on "+"c"*12,said.getvalue())
+        self.current="Ready"
+        self.pull["readyGivenOn"]=None
+        self.writer.reset_mock()
+        self.assertEqual(self.advance()["status"],"Ready")
+        self.writer.assert_not_called()
+
     def test_a_draft_with_every_other_gate_met_is_marked_ready_and_a_refused_write_carries_its_reason(self):
         self.packet["pull"] = dict(self.pr, draft=True)
         marked, fence = [], Mock()
@@ -112,6 +125,23 @@ class MigrationCompletionTests(unittest.TestCase):
         self.assertEqual(store.state["migrationInventory"]["7"]["completionCheck"]["status"],"Complete")
         self.assertFalse(store.state["actions"])
         complete.assert_called_once()
+
+    def test_a_ready_pr_whose_head_moved_is_measured_again_for_its_return_and_one_reviewed_on_its_head_is_left(self):
+        witness=self.root/"head"
+        digest=save_bytes(witness.with_suffix(".scope-evidence"), canonical(dict(inventory=dict(issue=7,pulls=[self.pull]))))
+        def run(approved):
+            store=MemoryStore()
+            store.state["owner"]=dict(machine="m",terminal="director")
+            store.state["actions"]={"r":dict(head=approved,disposition="approved")}
+            store.state["stages"]={"7/delivery-review":["r"]}
+            store.state["migrationInventory"]={"7":dict(pr=8,head=self.head,verifyCompletion=True,evidence=digest,completionSource=digest,
+                completionCheck=dict(next="complete",head=self.head,status="Ready",pr=8))}
+            seen=[]
+            complete=Mock(side_effect=lambda binding,issue,pull,archive,fence:seen.append(pull["readyGivenOn"]) or dict(next="complete",pr=8,head=self.head,status="Complete"))
+            advance_migrations(dict(machine="m",witness=str(witness)),store,self.config,store.read()[1],lambda:True,complete=complete)
+            return seen
+        self.assertEqual(run("c"*40),["c"*40])
+        self.assertEqual(run(self.head),[])
 
     def test_unavailable_open_pr_does_not_prevent_another_adopted_task_from_completing(self):
         store=MemoryStore()

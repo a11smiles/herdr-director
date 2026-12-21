@@ -203,7 +203,14 @@ class TaskCompletionTests(unittest.TestCase):
             self.assertEqual(advance()["status"],"Complete")
             packet["pull"]=pull
             status.return_value="Ready"
+            self.assertEqual(advance()["status"],"Complete")
+            self.assertEqual(write.call_count,2)
+            state["actions"]["review"]=dict(stage="delivery-review",disposition="approved",head=head)
+            state["stages"]=dict({"7/delivery-review":["review"]})
+            status.return_value="Ready"
             self.assertEqual(advance()["status"],"Ready")
+            self.assertEqual(write.call_count,2)
+            write.call_count=1
             pull["unresolved"]=["late-thread"]
             self.assertEqual(advance()["failed"],["threads"])
             write.assert_called_once()

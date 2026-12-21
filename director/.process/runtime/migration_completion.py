@@ -12,7 +12,7 @@ from .journal import Conflict
 from .plans import read_plan, save_bytes
 from .pull_review import inspect_pull, review_checkout, review_packet, task_evidence
 from .review_coverage import covered as covered_by_principal, from_evidence
-from .task_completion import DeliveryCheckFailed, failed_completion_gates, task_status, write_status
+from .task_completion import DeliveryCheckFailed, failed_completion_gates, task_status, write_status, ready_given_on
 from .seat_yield import fault
 
 
@@ -206,12 +206,17 @@ def complete_existing(binding, issue, pull, storage, fence, *, measure=review_pa
         if (inspect(trusted,number,head,include_body=True)!=pr or evidence(trusted,issue,number,head)!=task
                 or status(trusted,issue)!=starting):
             raise Refused("existing handoff changed before completion")
-        if starting not in completion["finished"]:
+        # Ready was set by a delivery review of an earlier head: the hourly review lists only Complete, so a head no
+        # review approved goes back to Complete to be reviewed, and the train takes it again only with that review.
+        if starting not in completion["finished"] or (starting=="Ready" and pull.get("readyGivenOn") is not None):
             try:
                 write(trusted,issue,completion["status"],number,head,fence)
             except DeliveryCheckFailed as refusal:
                 return dict(next="resolve-existing-pr-gates",pr=number,head=head,failed=["delivery-check"],
                             problems=refusal.gaps,evidence=receipt)
+            if pull.get("readyGivenOn") is not None and starting=="Ready":
+                from .task_completion import say_returned
+                say_returned(number,pull["readyGivenOn"],head)
             starting=completion["status"]
     if status(binding,issue)!=starting or inspect(binding,number,head)["head"]!=head:
         raise Refused("existing completion requires tracker and PR readback")
@@ -504,7 +509,10 @@ def advance_migrations(cfg,store,binding,snapshot,enabled,*,complete=complete_ex
         # A review that passed every criterion and still said Not Ready named a delivery gate. The completion is
         # measured and written once more, so the next review sees the gates as they now stand.
         returned=returned_gate(snapshot,key,entry)
-        if entry.get("completionSource")==entry["evidence"] and not stale and not retry and not returned:
+        # Ready was given to an earlier head: the hourly review lists only Complete, so it is measured and returned.
+        unreviewed=(check.get("next"),check.get("head"),check.get("status"))==("complete",entry.get("head"),"Ready") and (
+            ready_given_on(snapshot,key,entry["head"]) is not None)
+        if entry.get("completionSource")==entry["evidence"] and not stale and not retry and not returned and not unreviewed:
             continue
         def fence():
             tip,state=store.read()
@@ -547,6 +555,7 @@ def advance_migrations(cfg,store,binding,snapshot,enabled,*,complete=complete_ex
                 break
             if entry.get("securityReview"):
                 pull["securityReview"]=entry["securityReview"]
+            pull["readyGivenOn"]=ready_given_on(snapshot,key,entry["head"])
             outcome=complete(binding,int(key),pull,archive,fence)
             asked=None
             if outcome.get("next")=="resolve-existing-pr-gates" and "reviewed" in outcome.get("failed",[]):
