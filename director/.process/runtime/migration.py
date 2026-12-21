@@ -1,6 +1,6 @@
 """Determine conservative starting budgets from known history before dispatch is enabled."""
 
-from .dispatch import STAGES, Refused
+from .dispatch import STAGES, Refused, Unreadable
 from .config import registered_program
 import hashlib
 import json
@@ -202,11 +202,15 @@ def linked_pull_inventory(binding,issue,*,read=query):
     identity=cursor=None
     while True:
         result=read(args+(["-f","cursor="+cursor] if cursor else []))
+        if not isinstance(result,dict):
+            raise Unreadable("GitHub returned an unusable Task inventory")
         repository=(result.get("data") or {}).get("repository") or {}
         task=repository.get("issue") or {}
         if (result.get("errors") or repository.get("nameWithOwner","").casefold()!=slug.casefold()
                 or (repository.get("defaultBranchRef") or {}).get("name")!=binding["branch"]
                 or task.get("number")!=issue or (task.get("issueType") or {}).get("name")!="Task" or not task.get("id")):
+            if not result.get("errors") and (not repository.get("nameWithOwner") or not task):
+                raise Unreadable("migration could not read the registered Task")
             raise Refused("migration could not confirm the registered Task")
         # The host can answer with a field missing or null while a PR is changing: that is an incomplete read,
         # refused and read again, never a fault of the reader.
@@ -237,9 +241,9 @@ def linked_pull_inventory(binding,issue,*,read=query):
             cursors.add(cursor)
         except (KeyError,TypeError,AttributeError) as error:
             from .seat_yield import fault
-            raise Refused("incomplete migration PR inventory: the host left out "+fault(error)) from error
+            raise Unreadable("incomplete migration PR inventory: the host left out "+fault(error)) from error
     if len(pulls)!=identity[2]:
-        raise Refused("missing migration PRs")
+        raise Unreadable("missing migration PRs")
     return dict(project=slug,issue=issue,node=identity[0],state=identity[1],
                 pulls=[pulls[n] for n in sorted(pulls)])
 

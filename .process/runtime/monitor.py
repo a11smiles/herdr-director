@@ -378,9 +378,14 @@ def release_absent_qa(cfg,store,receipt,pending,awaiting,clock):
     raise Conflict("QA terminal readback changed")
 
 
-def release_lost_send(cfg,store,receipt,*,find=find_launch,clock=time.time,grace=300):
+UNSENT_GRACE=600
+
+
+def release_lost_send(cfg,store,receipt,*,find=find_launch,clock=time.time,grace=300,unsent=UNSENT_GRACE):
     """Close a launch that was claimed but never reached Herdr, so it is sent again. A send that failed with anything
-    but a refused executable leaves its row reserved with the send claimed and no terminal: nothing else ends that."""
+    but a refused executable leaves its row reserved with the send claimed and no terminal: nothing else ends that.
+    A turn recorded as reserved and not sent whose broker ended before its send is closed the same way once `unsent`
+    seconds have passed with no terminal for it: no turn is counted and the stage is given again."""
     from .effects import SENDING,fail_launch
     from .herdr import terminal_identity
     if receipt in SENDING:
@@ -389,16 +394,18 @@ def release_lost_send(cfg,store,receipt,*,find=find_launch,clock=time.time,grace
     for _ in turns(store, 8):
         tip,state=store.read()
         action=state["actions"].get(receipt,{})
-        if (action.get("status")!="reserved" or action.get("transport")!="send-claimed" or action.get("terminal")
+        claimed=action.get("transport")=="send-claimed"
+        if (action.get("status")!="reserved" or action.get("transport") not in ("send-claimed","not-sent") or action.get("terminal")
                 or action.get("epoch")!=state["epoch"] or type(action.get("issue")) is not int
-                or action.get("stage")=="governor"
-                or clock()<action.get("sendClaimedAt",0)+grace):
+                or action.get("stage")=="governor" or (action.get("stage")=="issue-team" and not claimed)
+                or clock()<(action.get("sendClaimedAt",0)+grace if claimed else action.get("reservedAt") or clock())+(0 if claimed else unsent)):
             return False
         # A stage the lead runs itself is attached in the lead's own terminal; every other worker has its own.
         attached=(not action.get("architectRequest",{}).get("selfStage") or (action_area(cfg,receipt)/"attached-in-lead").is_file())
         if attached and find(*terminal_identity(state,receipt),cfg["worktree"]) is not None:
             return False
-        fail_launch(state,action,"the launch was claimed and no worker terminal exists after %d seconds"%grace)
+        fail_launch(state,action,"the launch was claimed and no worker terminal exists after %d seconds"%grace if claimed
+                    else "the launch was recorded and never sent, and no worker terminal exists after %d seconds"%unsent)
         try:
             store.append(tip,state)
             return True
@@ -493,7 +500,7 @@ class DeliveryWatch:
                                   "without settling; the assessment is given again once",file=sys.stderr,flush=True)
                     except (ValueError,RuntimeError,OSError,subprocess.SubprocessError) as error:
                         print("Question analyst readback pending",key,fault(error),file=sys.stderr,flush=True)
-                if row["status"]=="reserved" and row.get("transport")=="send-claimed" and not row.get("terminal"):
+                if row["status"]=="reserved" and row.get("transport") in ("send-claimed","not-sent") and not row.get("terminal"):
                     try:
                         if release_lost_send(self.cfg,self.store,key):
                             print(f"Lost launch of {row['stage']} for #{row['issue']} released ({key[:12]}): no worker terminal exists; "

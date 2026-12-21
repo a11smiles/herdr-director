@@ -606,7 +606,7 @@ class TaskPublication:
                                member=lambda live,task:self._on_train(live,task))
             from . import check_never_started
             check_never_started.sweep(self.cfg,self.store,binding,storage,reopen=reopen)
-        except (Refused,OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError,Conflict) as error:
+        except Exception as error:
             said=self.held.get("host-refusal")
             text=fault(error)+" "+" ".join(str(error).split())[:300]
             if not said or said[0]!=text or time.monotonic()-said[1]>=300:
