@@ -34,7 +34,7 @@ class ReviewServiceTests(unittest.TestCase):
     def test_one_pass_delivers_reviews_adjudicates_and_advances_pending_alerts_last(self):
         mocks = self.patches()
         with patch("kit.runtime.config.project_binding", return_value=dict(slug="o/r")), \
-                patch("kit.runtime.plan_limit.stopped", return_value=None), patch("kit.runtime.plan_limit.liftable", return_value=False):
+                patch("kit.runtime.plan_limit.owed", return_value=None), patch("kit.runtime.plan_limit.liftable", return_value=False):
             self.run_service(mocks)
         order = [name for name, _ in self.calls]
         self.assertEqual(order, ["deliver_review_assignment", "overdue_review"] * 2 +
@@ -50,7 +50,7 @@ class ReviewServiceTests(unittest.TestCase):
         publish = Mock(side_effect=[None, RuntimeError("down")])
         mocks = self.patches()
         with patch("kit.runtime.config.project_binding", return_value=dict(slug="o/r")), \
-                patch("kit.runtime.plan_limit.stopped", return_value=dict(stopped=1)), \
+                patch("kit.runtime.plan_limit.owed", return_value=dict(stopped=1)), \
                 patch("kit.runtime.plan_limit.publish_limit", publish), patch.object(adj.sys, "stderr") as err:
             self.store.state["planLimitHandoffs"] = {}
             self.run_service(mocks)
@@ -62,6 +62,17 @@ class ReviewServiceTests(unittest.TestCase):
             self.run_service(failing, cfg=dict(self.cfg, worktree=None))
         self.assertEqual(failing["advance_question"].call_count, 2)
         self.assertIn("Owner Alert pending", "".join(c.args[0] for c in err.write.call_args_list))
+
+    def test_a_dirty_plan_history_row_cannot_abort_the_plan_handoff_pass(self):
+        publish = Mock()
+        mocks = self.patches()
+        with patch("kit.runtime.config.project_binding", return_value=dict(slug="o/r")), \
+                patch("kit.runtime.plan_limit.owed", side_effect=[TypeError("dirty row"), dict(stopped=1)]), \
+                patch("kit.runtime.plan_limit.publish_limit", publish), patch.object(adj.sys, "stderr") as err:
+            self.store.state["planLimitHandoffs"] = {}
+            self.run_service(mocks)
+        self.assertEqual([c.args[3] for c in publish.call_args_list], [8])
+        self.assertIn("Plan review handoff check pending", "".join(c.args[0] for c in err.write.call_args_list))
 
     def test_polling_waits_for_the_signing_key_and_interval_and_reports_failures_once(self):
         service = adj.ReviewService(dict(self.cfg), self.store, "auth", lambda: True)
