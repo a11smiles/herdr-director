@@ -249,8 +249,9 @@ class TrainTests(unittest.TestCase):
         reply = Mock(returncode=1, stdout=json.dumps(rows))
         with patch.object(pr, "host_refused", return_value=True):
             self.assertFalse(pr.current_train_checks(dict(slug="o/r", project={}), train, Mock(return_value=reply)))
+        spent = lambda args: dict(status="completed", run_attempt=pr.VALIDATION_RERUNS + 1)
         with patch.object(pr, "host_refused", return_value=False), self.assertRaises(pr.TrainRejected):
-            pr.current_train_checks(dict(slug="o/r", project={}), train, Mock(return_value=reply))
+            pr.current_train_checks(dict(slug="o/r", project={}), train, Mock(return_value=reply), read=spent)
 
     def test_the_hosted_train_validation_waits_for_the_host_instead_of_being_rejected_after_its_reruns(self):
         run = dict(id=9, run_number=3, run_attempt=4, status="completed", conclusion="failure", created_at="2026-12-20T00:00:00Z",

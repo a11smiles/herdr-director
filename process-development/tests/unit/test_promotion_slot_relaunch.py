@@ -2,7 +2,7 @@ import unittest
 from datetime import datetime
 from unittest.mock import Mock, patch
 
-from kit.runtime.job_cli import collect_due
+from kit.runtime.job_cli import _collect_due
 from test_effects import MemoryStore
 
 
@@ -22,13 +22,13 @@ class PromotionSlotSurvivesDirectorRelaunch(unittest.TestCase):
         binding = dict(slug="r", project=dict(train=dict(readyStatus="Ready")))
         with patch("kit.runtime.job_cli.project_binding", return_value=binding), \
                 patch("kit.runtime.job_cli.schedules", return_value=policy):
-            rows = collect_due(cfg, store, now, Mock(), since=now.replace(minute=44), observe=observe,
+            rows = _collect_due(cfg, store, now, Mock(), None, job_name=None, read_questions=None, read_progress=Mock(return_value={}), read_riders=None, since=now.replace(minute=44), observe=observe,
                                director_window=lambda *_: dict(terminal="t1", sinceMs=started))
         self.assertEqual([r["slot"] for r in rows], [slot])
         observe.assert_called_once()
         with patch("kit.runtime.job_cli.project_binding", return_value=binding), \
                 patch("kit.runtime.job_cli.schedules", return_value=policy):
-            again = collect_due(cfg, store, now.replace(minute=46), Mock(), since=now, observe=observe,
+            again = _collect_due(cfg, store, now.replace(minute=46), Mock(), None, job_name=None, read_questions=None, read_progress=Mock(return_value={}), read_riders=None, since=now, observe=observe,
                                 director_window=lambda *_: dict(terminal="t1", sinceMs=started))
         self.assertEqual(observe.call_count, 1)  # complete slot is not observed again
         self.assertEqual([r["state"] for r in again], ["complete"] if again else [])
