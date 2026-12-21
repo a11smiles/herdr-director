@@ -319,6 +319,11 @@ def destination(config,store,stage):
                 brief += ruling(task,action["gateEvidence"])
             else:
                 brief += "\nAddress only the measured delivery gate in /run/process-grant/correction.json within the approved scope."
+                from .check_report import ROUTE,names
+                if names(correction) is not None:
+                    brief += " "+ROUTE
+            if action.get("lastRefusal") and action.get("stage")=="development":
+                brief += "\nYour earlier handoff of this turn was refused: "+action["lastRefusal"]
         if "reviewReceipt" in action:
             if "measurement" in action:
                 correction = json.loads(read_plan(Path(config["witness"]).with_suffix(".measurements"),action["measurement"]))

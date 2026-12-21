@@ -637,9 +637,10 @@ def finish_stage(state,issue,action_id,epoch,outcome):
     settle(state,action_id,epoch,outcome)
     action=state["actions"][action_id]
     task["active"]=None
-    from . import comment_rounds
-    if comment_rounds.confirm(task,action):
-        # Every review comment was answered with a reason and no code changed: the Governor confirms the reasons, and
+    from . import check_report,comment_rounds
+    if comment_rounds.confirm(task,action) or check_report.confirm(task,action):
+        # Every review comment was answered with a reason, or every failed hosted check was reported as needing no code
+        # change, and no code changed: the Governor confirms the reasons, or the process measures the checks and acts, and
         # no review of the unchanged head is made again.
         pass
     elif action["disposition"]=="approved":

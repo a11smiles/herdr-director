@@ -592,8 +592,8 @@ class Broker:
         if self.verify_head is None or action["status"] != "acknowledged":
             raise Refused("verified developer artifact required")
         if (action.get("gateEvidence") and request["head"]==action.get("inputHead") and not action.get("answersOnly")
-                and not refreshed(state,action)):
-            # A turn that answers every review comment with a reason changes no code (comment_rounds.note_answers). The head
+                and not action.get("checkReport") and not refreshed(state,action)):
+            # A turn that answers every review comment with a reason changes no code (comment_rounds.note_answers, check_report.note_report). The head
             # of the process's own base refresh is the new commit, however little the developer changed (refreshed_handoff).
             owed=None
             if self.premise_config is not None:

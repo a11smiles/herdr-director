@@ -1013,7 +1013,8 @@ def remember_refusal(store, action_id, reason):
     for _ in range(4):
         tip, state = store.read()
         action = (state or {}).get("actions", {}).get(action_id)
-        if not action or (action.get("stage") != "requirement-review" and not action.get("planningSubject")):
+        if not action or (action.get("stage") != "requirement-review" and not action.get("planningSubject")
+                          and not (action.get("stage") == "development" and action.get("gateEvidence"))):
             return
         action["lastRefusal"] = " ".join(reason.split())[:600]
         try:
@@ -1113,6 +1114,9 @@ def receive(cfg, store, action_id, *, enabled=None):
             # A turn that answers every review comment with a reason settles on its unchanged head.
             from .comment_rounds import note_answers
             note_answers(cfg,store,state,action,packet["request"])
+            # A turn opened by failed hosted checks that need no code change reports them and settles on its unchanged head.
+            from .check_report import note_report
+            note_report(cfg,store,state,action,packet["request"])
             # A turn that asks for network facts it cannot fetch is dispatched again with the answers.
             from .network_facts import note_requests
             note_requests(cfg,store,state,action)

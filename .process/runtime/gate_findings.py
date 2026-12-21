@@ -16,6 +16,7 @@ from .dispatch import Refused
 from .plans import read_plan,save_bytes
 from .seat_yield import fault
 from . import host_refusal
+from .check_report import ROUTE as CHECK_ROUTE
 
 
 STAGES=("development","conformance","qa","completion")
@@ -390,7 +391,8 @@ def instruction(checks,threads,branch):
                      +". The failing lines of each log are under checks in correction.json. Reproduce the failure "
                      "with the project's own command, fix its cause in the code or its tests, and run the project's "
                      "full checks before you commit. There is one way to finish this: a new commit on top of your head that fixes "
-                     "what the log lines name; the same head cannot be handed off again.")
+                     "what the log lines name; the same head cannot be handed off again."
+                     +("" if threads else " "+CHECK_ROUTE))
         silent=[row["name"] for row in checks if not told(row)]
         if silent:
             parts.append(f"{', '.join(silent)} failed with no failure text on GitHub: nothing in them says what to change, "
@@ -467,6 +469,12 @@ def route(binding,state,issue,storage,result,*,measure=failed_checks,rerun=rerun
         changed=files(binding,published.get("pr")) if any(row["real"] for row in rows) else None
         for row in rows:
             row["outside"]=bool(row["real"] and outside_diff(row,changed))
+        # A developer reported these checks as needing no code change: the process runs them again, or files the fault.
+        from . import check_report
+        reported=check_report.act(binding,state,issue,task,head,published,rows,result,rerun=rerun,unretriable=Unretriable,
+                                  now=int(time.time() if now is None else now))
+        if reported is not None:
+            return reported
         # A run GitHub will not run again is no wait: it is a finding for the Task's team, whatever its log says.
         refused={row["run"] for row in rows if reran is not None and ("refused",row.get("run")) in reran}
         again=[row for row in rows if (not row["real"] or row["outside"]) and row.get("run") not in refused and row.get("run")
