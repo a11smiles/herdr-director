@@ -1756,6 +1756,13 @@ def compliance_failures(get, computed, settings, train=False):
                      "or a person (no agent note names their commits)" % total)
     elif get("attribution.contributionBand") == "unknown" and now not in (None, "unknown"):
         lines.append("attribution.contributionBand is unknown: the notes at this head give %s" % now)
+    # Enforced attribution: a train member's recorded band is one the rubric names, never missing, null or another type.
+    recorded = get("attribution.contributionBand")
+    if train and settings["enforceAttribution"] and not (isinstance(recorded, str) and recorded in BANDS):
+        lines.append("attribution.contributionBand is %s, not one of %s"
+                     % ("missing" if recorded is MISSING else json.dumps(recorded), ", ".join(BANDS)))
+    elif train and settings["enforceAttribution"] and recorded not in ("unknown", now):
+        lines.append("attribution.contributionBand %s differs from the computed %s" % (json.dumps(recorded), now))
     return lines
 
 
