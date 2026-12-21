@@ -107,6 +107,21 @@ class BuildTests(unittest.TestCase):
             self.assertFalse(job_cli.keep_train_open(dict(excluded=[])))
 
 
+class WhereTests(unittest.TestCase):
+    def test_the_fault_line_says_where_a_comment_owed_for_a_member_is_on_its_trains_pull_request(self):
+        from kit.runtime import train_fault, train_threads
+        rows = train_threads.assign(
+            BINDING, 930, [dict(pr=707)], files=lambda b, pr, read=None: {"a.sh"},
+            read=Mock(return_value=dict(data=dict(repository=dict(pullRequest=dict(reviewThreads=dict(
+                pageInfo=dict(hasNextPage=False), nodes=[dict(
+                    id="PRRT_1", isResolved=False, path="a.sh", line=3, originalLine=3,
+                    first=dict(nodes=[dict(fullDatabaseId=1, url="https://x/930#r1", body="b", author=dict(login="copilot"))]),
+                    last=dict(nodes=[dict(body="b", author=dict(login="copilot"))]))])))))))[707]
+        self.assertEqual(rows[0]["url"], "https://x/930#r1")
+        line = train_fault.where(707, rows)
+        self.assertEqual(line, "PR #930 thread PRRT_1 by copilot on a.sh https://x/930#r1")
+
+
 class SweepOrderTests(unittest.TestCase):
     def test_the_trains_and_their_members_are_read_before_the_rest_and_all_in_one_cycle(self):
         rows = [dict(number=n, headRefOid="h%d" % n, headRefName="issue-%d" % n, baseRefName="main",

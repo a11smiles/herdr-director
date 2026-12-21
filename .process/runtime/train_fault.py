@@ -40,6 +40,13 @@ def current_head(state,key):
     return (task.get("publication") or {}).get("head") or (state.get("migrationInventory",{}).get(key) or {}).get("head")
 
 
+def where(pr,rows):
+    """Where each owed comment is: its pull request (a draft train's, for a member's), thread, author and file."""
+    return "; ".join("PR #%s thread %s by %s%s%s"%((row.get("train") or {}).get("pr",pr),row.get("thread"),row.get("author"),
+                                                  " on "+row["path"] if row.get("path") else "",
+                                                  " "+row["url"] if row.get("url") else "") for row in rows)
+
+
 def say(state,now,*,out=None):
     """One line for each Task that owes comments and waits with nobody working it, once for each state it is in."""
     from .review_threads import owned
@@ -63,4 +70,4 @@ def say(state,now,*,out=None):
             SAID[key]=mark
             kind="Train" if any(row.get("train") for row in rows) else "Review"
             print(f"{kind} comment fault: Task #{key} owes {len(rows)} review comment{'' if len(rows)==1 else 's'} on PR #{pr} "
-                  f"and nobody works them ({why})",file=out or sys.stderr,flush=True)
+                  f"and nobody works them ({why}); where: {where(pr,rows)}",file=out or sys.stderr,flush=True)
