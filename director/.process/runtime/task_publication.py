@@ -518,7 +518,11 @@ class TaskPublication:
                 # pull request's metadata no longer counts that review, so its completion is measured once more.
                 moved = (not starting and not dropped and key not in state.get("landedTasks",{})
                          and self._review_base_moved(binding,task,base))
-                returned = returned or moved
+                # The review made again on the current base has settled and was never recorded on the Task: it is
+                # recorded now, so the hosted validator counts it.
+                repeat = (not starting and not dropped and not moved and key not in state.get("landedTasks",{})
+                          and self._repeat_unrecorded(binding,state,key,task,base))
+                returned = returned or moved or repeat
                 if (not starting and not dropped and not parked and not returned and key not in state.get("landedTasks",{})
                         and review_threads.before_security(task) and review_threads.owed_registered(state,key,task)):
                     # Unresolved comments on the head whose security review is owed: answered first, by its developer.
@@ -537,7 +541,7 @@ class TaskPublication:
                 if self.metadata:
                     self.metadata.flagged.discard(key)
                 turn = _Turn(binding=binding,state=state,key=key,task=task,issue=int(key),witness=witness,starting=starting,
-                             parked=parked,returned=returned,moved=moved,
+                             parked=parked,returned=returned,moved=moved,repeat=repeat,
                              funcs=funcs,fence=self._fence(state,key,task),measured_tip=None)
                 if dropped:
                     # A train left this finished Task out for a conflict: once its head conflicts with the default
@@ -1052,6 +1056,8 @@ class TaskPublication:
             return self._start_changes(turn)
         if getattr(turn,"parked",False):
             return self._parked_changes(turn)
+        if getattr(turn,"repeat",False):
+            return self.security(turn.binding,turn.state,turn.issue,turn.witness.with_suffix(".pr-evidence"),turn.fence) or None
         if getattr(turn,"returned",False):
             changes = self._completion_changes(turn)
             verdict = returned_gate(turn.state,turn.key,turn.task)
@@ -1071,6 +1077,26 @@ class TaskPublication:
         if turn.task["stage"]=="verify-task-completion":
             return self._completion_changes(turn)
         return self._publish_changes(turn)
+
+    def _repeat_unrecorded(self,binding,state,key,task,seen):
+        """Whether a finished Task has an approved security review of its unchanged head on the default branch's
+        current head that its record does not yet hold: the review that was repeated settled and was not recorded."""
+        passed,published = task.get("securityReview") or {},task.get("publication") or {}
+        if (task.get("stage")!="complete" or task.get("active") or not self.security or passed.get("verdict")!="pass"
+                or not published.get("head") or passed.get("head")!=published["head"] or not passed.get("base")):
+            return False
+        if "head" not in seen:
+            from .migration_completion import base_head
+            try:
+                seen["head"] = base_head(binding)
+            except (Refused,OSError,ValueError,RuntimeError,subprocess.SubprocessError):
+                seen["head"] = None
+        live = seen["head"]
+        if not live or live==passed["base"]:
+            return False
+        return any(row.get("head")==published["head"] and row.get("reviewBase")==live and row.get("status")=="settled"
+                   and row.get("disposition")=="approved" and row.get("assessment")
+                   for row in (state["actions"].get(name,{}) for name in state.get("stages",{}).get(f"{key}/security",[])))
 
     def _review_base_moved(self,binding,task,seen):
         """The default branch's head, when this finished Task's passed security review was made on an earlier one and

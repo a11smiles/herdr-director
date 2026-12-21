@@ -353,7 +353,7 @@ def close_answered(cfg,store,binding,snapshot,enabled,key,entry,*,answers=None,r
 
 
 def record_security(cfg,store,binding,snapshot,enabled,*,review=None,resolve=None,inspect=inspect_pull,advise=None,
-                    answered=close_answered):
+                    answered=close_answered,live=base_head):
     """Publish each settled security verdict of an existing PR and let its completion be measured again."""
     if review is None:
         from .reviewer_launch import run_task_security as review
@@ -361,12 +361,31 @@ def record_security(cfg,store,binding,snapshot,enabled,*,review=None,resolve=Non
         from .security_threads import resolve_verified as resolve
     storage=Path(cfg["witness"]).with_suffix(".pr-evidence")
     changed=False
+    seen={}
     for key,entry in snapshot.get("migrationInventory",{}).items():
         issue=int(key)
         settled=[snapshot["actions"][r] for r in snapshot.get("stages",{}).get(f"{key}/security",[])
                  if snapshot["actions"][r].get("head")==entry.get("head") and snapshot["actions"][r]["status"]=="settled"]
         changed=close_advisory(store,binding,snapshot,enabled,key,entry,inspect=inspect,advise=advise) or changed
         changed=answered(cfg,store,binding,snapshot,enabled,key,entry) or changed
+        passed=entry.get("securityReview") or {}
+        if owed_security(entry) and key not in snapshot.get("tasks",{}) and passed.get("base") and passed.get("verdict")=="pass":
+            # The pass was made on an earlier base: its review on the current one is sent by the process when no lead
+            # is seated or on its way to send it (and is out already when one was sent).
+            try:
+                if "base" not in seen:
+                    seen["base"]=live(binding)
+                if passed["base"]!=seen["base"]:
+                    def guard():
+                        tip,state=store.read()
+                        check_epoch(state,snapshot["epoch"])
+                        if not enabled() or state["owner"]!=snapshot["owner"] or state["migrationInventory"].get(key)!=entry:
+                            raise Refused("existing PR security lost its owner or observed handoff")
+                        return tip,state
+                    review(cfg,store,None,enabled,binding,snapshot,issue,storage,guard,adopted=entry)
+            except (Refused,OSError,KeyError,TypeError,ValueError,RuntimeError,subprocess.SubprocessError) as error:
+                print(f"Existing Task #{key} security on the current base pending: {fault(error)}: {str(error)[:200]}",
+                      file=sys.stderr,flush=True)
         if (not owed_security(entry) or key in snapshot.get("tasks",{}) or not settled
                 or ((entry.get("securityReview") or {}).get("action")==settled[-1]["id"]
                     and (entry["securityReview"].get("verdict")!="fail" or entry.get("securityFindings")))):

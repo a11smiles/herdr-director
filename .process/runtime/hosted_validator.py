@@ -122,13 +122,32 @@ def unverifiable(binding, rows, *, journal=None, capable=reads_adopted, standing
                 found[row["pr"]] = (f"the hosted validator on {binding['branch']} counts its security review only on the "
                                     "default branch head it was made on")
     for number, why in sorted(found.items()):
-        head = next(row["head"] for row in rows if row["pr"] == number)
-        if _SAID.get(number) != (head, why):
-            _SAID[number] = (head, why)
+        row = next(row for row in rows if row["pr"] == number)
+        head = row["head"]
+        doing = ("a review does not clear it: only the kit's validator on the default branch does" if "cannot verify" in why
+                 else repeat_status(state or {}, row, live, binding["branch"]))
+        if _SAID.get(number) != (head, why, doing):
+            _SAID[number] = (head, why, doing)
             (out or (lambda line: print(line, file=sys.stderr, flush=True)))(
-                f"PR #{number} is held out of the train at {head[:12]}: {why}; it joins a train once {binding['branch']} "
-                "carries the kit's validator")
+                f"PR #{number} is held out of the train at {head[:12]}: {why}; {doing}; it joins a train once "
+                f"{binding['branch']} carries the kit's validator")
     return found
+
+
+def repeat_status(state, row, live, branch):
+    """What is being done about a pull request held for its security review's base: the review on the current default
+    branch head is out, has settled and awaits its record, or is not out and the process sends it."""
+    mark = live[:12] if live else "its head"
+    for issue in row.get("issues", ()):
+        for name in reversed((state.get("stages") or {}).get(f"{issue}/security", [])):
+            action = (state.get("actions") or {}).get(name) or {}
+            if action.get("head") != row["head"] or (live and action.get("reviewBase") != live):
+                continue
+            if action.get("status") != "settled":
+                return f"its security review on {branch} {mark} is out, action {name[:12]}"
+            if action.get("disposition") == "approved":
+                return f"its security review on {branch} {mark} settled, action {name[:12]}, and is being recorded"
+    return f"no security review on {branch} {mark} is out for it: the process sends it"
 
 
 def text(slug, branch, names, pr=None):
@@ -138,9 +157,37 @@ def text(slug, branch, names, pr=None):
             f"until it is updated {how}")
 
 
-def default_head(binding, *, run=subprocess.run):
-    return run(["git", "-C", str(binding["root"]), "rev-parse", "--verify", "-q", "refs/remotes/origin/" + binding["branch"]],
-               capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=30).stdout.strip()
+_HEADS = {}
+HEAD_AGE = 60
+
+
+def default_head(binding, *, run=None, remote=None, clock=time.monotonic):
+    """The default branch's head on the remote, the head every security review is made on (base_merge.default_head) and
+    the one the hosted validator is read at. The checkout's remote-tracking ref is brought to it first: nothing else
+    fetches it, and a ref left at an earlier head made every review made on the real head look like one made on another
+    base. A remote that cannot be read leaves the checkout's own ref."""
+    run = run or subprocess.run
+    ref = "refs/remotes/origin/" + binding["branch"]
+    key = (str(binding["root"]), binding["branch"])
+    if key in _HEADS and clock() - _HEADS[key][0] < HEAD_AGE:
+        return _HEADS[key][1]
+    def local():
+        return run(["git", "-C", str(binding["root"]), "rev-parse", "--verify", "-q", ref],
+                   capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=30).stdout.strip()
+    try:
+        if remote is None:
+            from .base_merge import default_head as remote
+        head = remote(binding)
+    except (Refused, OSError, subprocess.SubprocessError):
+        return local()
+    if local() != head:
+        try:
+            run(["git", "-C", str(binding["root"]), "fetch", "-q", "origin", f"+refs/heads/{binding['branch']}:{ref}"],
+                capture_output=True, stdin=subprocess.DEVNULL, timeout=120)
+        except (OSError, subprocess.SubprocessError):
+            pass
+    _HEADS[key] = (clock(), head)
+    return head
 
 
 def check(cfg, binding, seen, *, release=None, find=older, tip=default_head, clock=time.time, out=None):

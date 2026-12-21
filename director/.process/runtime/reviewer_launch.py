@@ -555,7 +555,7 @@ def run_task_security(cfg,store,capacity,enabled,binding,state,issue,storage,fen
         review = publish_security(binding,existing,report,model,fresh,harness=spec["harness"])
         return dict(securityReview=dict(action=existing["id"],head=head,base=existing.get("reviewBase") or reviewed_base,issue=issue,verdict=report["verdict"],review=review,
                                         assessor=spec["harness"]+":"+model))
-    if coaching_slot is None and not security_launch_allowed(state,issue) and not (not adopted and no_lead_to_dispatch(state,issue)):
+    if coaching_slot is None and not security_launch_allowed(state,issue) and not no_lead_to_dispatch(state,issue):
         return {}
     with review_checkout(binding) as source:
         base = git(source["root"],"rev-parse","HEAD")
