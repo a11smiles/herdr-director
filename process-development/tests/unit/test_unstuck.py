@@ -1,12 +1,14 @@
-"""The last-resort resolver (unstuck): every wait of the process's own past its bound is acted on by a bounded ladder, and no
-rung ever returns a Task to plan, drops a hold, resumes a stop the owner, a Question or the Governor holds, or touches a Task
-that waits for its train or whose seat is not owed to it. The passes are the broker's: one a minute, over simulated hours, on
+"""The last-resort resolver (unstuck) does three things only: re-examine a stop the process or the Governor holds, say that a
+blocker cannot start, and raise a Question's Alert again. It never resumes a stop, stands a team down, writes a yield, drops a
+hold, stamps a queue place or returns a Task to plan, and never touches a seat, a queue head, a hold or a Task that waits for its train. The passes are the broker's: one a minute, over simulated hours, on
 the kit's own fixtures (the refused handoff of test_refused_handoff, the recorded states of the liveness world); only the
 terminals and the tracker are faked."""
 import runtime_loaded  # noqa: F401  (before anything here replaces a runtime name)
+import ast
 import copy
+import inspect
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 from kit.runtime import foresee, unstuck
 from kit.runtime.dispatch import new_state
@@ -84,6 +86,7 @@ class Rig:
         self.cfg = dict(machine="m", worktree="/w", witness="/w/head")
         self.alerts = []
         getattr(unstuck, "TOLD", set()).clear()
+        getattr(unstuck, "TRIED", {}).clear()
 
     def state(self):
         return self.store.state
@@ -134,7 +137,14 @@ def returns(rig):
     return again
 
 
-class ProcessLadder(unittest.TestCase):
+
+def examines(state, issue, record, now, entry=False, declares=None):
+    """A re-examination that changes the record, as stop_rulings.reexamine does when the kit release moved."""
+    record["examined"] = record.get("examined", 0) + 1
+    return "the kit release changed"
+
+
+class ReExamine(unittest.TestCase):
     def test_a_governor_stop_is_only_re_examined_and_never_resumed_over_hours(self):
         rig = Rig(parked_state())
         with patch("kit.runtime.owner_stop.resume") as resume:
@@ -143,100 +153,83 @@ class ProcessLadder(unittest.TestCase):
         task = rig.task()
         self.assertEqual(task["stage"], "owner-decision")
         self.assertTrue(task["ownerDecision"].get("governor"))
-        self.assertTrue([line for line in rig.lines if "fresh-worker" in line or "fresh-team" in line] == [])
+        self.assertEqual(rig.lines, [])
 
-    def test_a_process_stop_goes_through_three_rungs_and_never_back_to_plan(self):
-        rig = Rig(process_stop())
-        rig.world = returns(rig)
-        rig.run_minutes(10 * 60)
-        names = [line.split()[3] for line in rig.said()]
-        self.assertEqual(names[:3], ["fresh-worker:", "fresh-team:", "fresh-worker:"])   # a re-examination that changes nothing is not said
-        self.assertNotIn("restart-at-plan:", names)
-        task = rig.task()
-        self.assertNotEqual(task["stage"], "plan")
-        self.assertEqual(task["approvedPlan"], "planhash")
-        self.assertNotIn("planReturn", task)
-
-    def test_no_task_with_an_approved_plan_ever_returns_to_plan_in_two_days(self):
-        rig = Rig(process_stop())
-        rig.world = returns(rig)
-        stages = set()
-        for _ in range(48 * 60):
-            rig.pass_(1)
-            stages.add(rig.task()["stage"])
-        self.assertNotIn("plan", stages)
-        self.assertEqual(rig.task()["approvedPlan"], "planhash")
-
-    def test_the_refusal_text_is_the_note_a_fresh_lead_is_given(self):
-        rig = Rig(process_stop())
-        rig.pass_(31)
-        rig.pass_(31)
-        brief = brief_of(rig.state(), 432)
-        self.assertIn(parked_state()["tasks"]["432"]["ownerDecision"]["stopped"], brief)
-        self.assertIsNone(rig.task().get("ownerDecision"))
-        self.assertIn(432, queued(rig.state(), rig.now))
-
-    def test_no_rung_deletes_a_yield_or_a_replacement_count(self):
+    def test_a_process_stop_is_never_resumed_stood_down_or_sent_to_plan_over_two_days(self):
         state = process_stop()
-        task = state["tasks"]["432"]
-        task["seatYields"] = [dict(at=T0 - 9000, step="s", mark=None, lead="x", kind="held", reason="r")]
-        task["idleReplacements"] = {"qa": 2}
+        state["tasks"]["432"]["seatYields"] = [dict(at=T0 - 9000, step="s", mark=None, lead="x", kind="held", reason="r")]
+        state["tasks"]["432"]["idleReplacements"] = {"qa": 2}
+        before = copy.deepcopy(state["tasks"]["432"])
         rig = Rig(state)
-        rig.world = returns(rig)
-        rig.run_minutes(4 * 60)
-        self.assertIn("fresh-team", " ".join(rig.lines))
-        self.assertEqual(rig.task()["idleReplacements"], {"qa": 2})
-        self.assertEqual(rig.task()["seatYields"][0]["reason"], "r")
+        with patch("kit.runtime.owner_stop.resume") as resume, patch("kit.runtime.owner_park.resume_turns") as turns, \
+                patch("kit.runtime.seat_yield.give_up") as give:
+            rig.run_minutes(48 * 60)
+        for mock in (resume, turns, give):
+            mock.assert_not_called()
+        self.assertEqual((rig.task(), rig.lines, rig.store.writes), (before, [], 0))
 
-    def test_a_task_with_a_publication_or_a_completion_check_is_never_given_a_fresh_team(self):
-        for name in ("publication", "completionCheck"):
-            state = process_stop()
-            state["tasks"]["432"][name] = dict(pr=621, head="h", next="complete")
-            rig = Rig(state)
-            rig.world = returns(rig)
-            rig.run_minutes(10 * 60)
-            self.assertEqual(rig.task()["approvedPlan"], "planhash", name)
-            self.assertFalse([line for line in rig.lines if "fresh-team" in line], name)
-            self.assertNotEqual(rig.task()["stage"], "plan", name)
+    def test_an_existing_pull_request_with_a_process_stop_is_never_resumed(self):
+        state = new_state("o/r")
+        state["epoch"], state["owner"] = 1, dict(machine="m", terminal="t")
+        entry = dict(next="resume-existing-pr", pr=9, head="h" * 40, ownerDecision=dict(
+            process=True, at=T0 - 3 * 3600, reason="the process holds it", stage="verify-existing-pr", resume="verify-existing-pr", receipt="x"))
+        state.setdefault("migrationInventory", {})["413"] = copy.deepcopy(entry)
+        rig = Rig(state)
+        with patch("kit.runtime.owner_park.resume_turns") as turns:
+            rig.run_minutes(5 * 60)
+        turns.assert_not_called()
+        self.assertEqual(rig.state()["migrationInventory"]["413"], entry)
 
-    def test_at_the_daily_cap_nothing_is_done_and_it_is_said_once_never_an_alert_or_a_restart(self):
-        rig = Rig(process_stop())
-        rig.world = returns(rig)
-        rig.run_minutes(23 * 60)
-        acted = rig.said()
-        self.assertLessEqual(len([line for line in acted if "nothing more is done" not in line]), unstuck.CAP)
-        self.assertEqual(len([line for line in acted if "nothing more is done" in line]), 1)
-        self.assertEqual(rig.alerts, [])
-        self.assertEqual(rig.task()["approvedPlan"], "planhash")
-
-    def test_a_rung_that_changes_nothing_is_not_counted_nor_said(self):
+    def test_a_re_examination_that_changes_the_record_is_said_once_per_bound_and_counted(self):
         rig = Rig(parked_state())
-        rig.run_minutes(4 * 60)
-        self.assertEqual(rig.said(), [])
-        self.assertEqual(rig.state().get("unstuck", {}).get("432", {}).get("spent"), [])
+        with patch("kit.runtime.stop_rulings.reexamine", side_effect=examines):
+            rig.run_minutes(3 * 60)
+        self.assertEqual(len(rig.said()), 3)
+        self.assertEqual(len(rig.state()["unstuck"]["432"]["spent"]), 3)
+
+    def test_a_re_examination_that_changes_nothing_writes_nothing_and_says_nothing(self):
+        rig = Rig(parked_state())
+        with patch("kit.runtime.stop_rulings.reexamine", return_value=None) as examine:
+            rig.run_minutes(8 * 60)
+        self.assertEqual((rig.lines, rig.store.writes), ([], 0))
+        self.assertLessEqual(examine.call_count, 9)
+
+    def test_at_the_daily_cap_nothing_is_done_and_it_is_said_once_never_an_alert(self):
+        rig = Rig(parked_state())
+        with patch("kit.runtime.stop_rulings.reexamine", side_effect=examines):
+            rig.run_minutes(23 * 60)
+        self.assertEqual(len([line for line in rig.lines if "capped" in line]), 1)
+        self.assertLessEqual(len([line for line in rig.said() if "reexamine" in line]), unstuck.CAP)
+        self.assertEqual(rig.alerts, [])
 
     def test_the_same_pass_twice_and_a_restart_do_not_act_twice(self):
-        rig = Rig(process_stop())
-        rig.pass_(31)
-        writes, lines = rig.store.writes, list(rig.lines)
-        self.assertGreater(writes, 0)
-        rig.pass_(0)
-        again = Rig(rig.state())
-        again.now, again.seen = rig.now, rig.seen
-        again.pass_(0)
+        rig = Rig(parked_state())
+        with patch("kit.runtime.stop_rulings.reexamine", side_effect=examines):
+            rig.pass_(181)
+            writes, lines = rig.store.writes, list(rig.lines)
+            self.assertGreater(writes, 0)
+            rig.pass_(0)
+            again = Rig(rig.state())
+            again.now, again.seen = rig.now, rig.seen
+            again.pass_(0)
         self.assertEqual((rig.store.writes, rig.lines[:len(lines)]), (writes, lines))
         self.assertEqual(again.store.writes, 0)
 
-    def test_an_existing_pull_request_with_a_process_stop_is_resumed_never_sent_to_plan(self):
-        state = new_state("o/r")
-        state["epoch"], state["owner"] = 1, dict(machine="m", terminal="t")
-        state.setdefault("migrationInventory", {})["413"] = dict(next="resume-existing-pr", pr=9, head="h" * 40, ownerDecision=dict(
-            process=True, at=T0 - 3 * 3600, reason="the process holds it", stage="verify-existing-pr", resume="verify-existing-pr", receipt="x"))
-        rig = Rig(state)
-        rig.run_minutes(5 * 60)
-        entry = rig.state()["migrationInventory"]["413"]
-        self.assertNotIn("ownerDecision", entry)
-        self.assertNotIn("413", rig.state().get("tasks", {}))
+    def test_a_stop_another_path_moved_this_pass_is_not_re_examined(self):
+        rig = Rig(parked_state())
+        real = unstuck.live_row
+        with patch.object(unstuck, "live_row", side_effect=lambda state, issue, now: dict(real(state, issue, now), place="queued")), \
+                patch("kit.runtime.stop_rulings.reexamine", side_effect=examines):
+            rig.pass_(181)
+        self.assertEqual((rig.lines, rig.store.writes), ([], 0))
+
+    def test_no_code_in_unstuck_resumes_stands_down_or_writes_a_yield_a_hold_or_a_plan(self):
+        tree = ast.parse(inspect.getsource(unstuck))
+        tree.body[0].value.value = ""        # the module's own description
+        text = ast.dump(tree)
+        for word in ("resume", "resume_turns", "give_up", "seatYields", "idleReplacements", "slotWait", "approvedPlan",
+                     "planReturn", "recall_team", "release", "owner_stop"):
+            self.assertNotIn(word, text, word)
 
 
 class Waits(unittest.TestCase):
@@ -277,34 +270,34 @@ class Waits(unittest.TestCase):
             state["actions"]["%064x" % number].update(status="reserved")
         rig = Rig(state, observe=WORKING)
         rig.run_minutes(3 * 60)
-        self.assertEqual(rig.said(), [])
-        self.assertNotIn("432", rig.state().get("unstuck", {}))
+        self.assertEqual((rig.lines, rig.store.writes), ([], 0))
 
-    def test_a_queued_head_with_free_seats_is_timed_from_the_first_pass_that_saw_them_and_never_moved(self):
+    def test_a_queued_head_with_free_seats_is_never_touched_over_hours(self):
         state = queued_state(wait=600)
         for number, stage in ((433, "qa"), (434, "conformance")):
             state["tasks"][str(number)] = dict(copy.deepcopy(state["tasks"]["432"]), stage=stage, slotWait=T0 - 500 + number)
         rig = Rig(state)
+        before = copy.deepcopy(state["tasks"])
         rig.run_minutes(5 * 60)
-        self.assertEqual([rig.task(n)["slotWait"] for n in (432, 433, 434)], [T0 - 600, T0 - 500 + 433, T0 - 500 + 434])
-        self.assertEqual([task["stage"] for task in rig.state()["tasks"].values()], ["qa", "qa", "conformance"])
-        self.assertEqual(rig.lines, [])
-        self.assertEqual(rig.state()["unstuck"]["432"]["free"], T0 + 60)
-        self.assertNotIn("433", rig.state()["unstuck"])
+        self.assertEqual((rig.state()["tasks"], rig.lines, rig.store.writes), (before, [], 0))
 
-    def test_the_free_seat_clock_starts_again_when_a_seat_is_taken_inside_the_bound(self):
-        state = queued_state()
-        lead = seat_three(state)
-        state["actions"][lead]["status"] = "settled"
-        del state["issueTeams"]["501"]
-        state["tasks"]["501"]["stage"] = "owner-decision"
-        rig = Rig(state)
-        rig.run_minutes(9)
-        self.assertEqual(rig.state()["unstuck"]["432"]["free"], T0 + 60)
-        state = rig.state()
-        state["tasks"]["501"]["stage"] = "development"
-        rig.pass_(1)
-        self.assertNotIn("free", rig.state().get("unstuck", {}).get("432", {}))
+    def test_a_task_whose_lead_is_reserved_or_launched_is_never_stamped_into_the_queue(self):
+        state = parked_state("development")
+        task = state["tasks"]["432"]
+        task.pop("ownerDecision")
+        lead = "%064x" % 1
+        state["actions"][lead] = dict(id=lead, issue=432, stage="issue-team", status="launched", epoch=state["epoch"], terminal="tl",
+                                      reservedAt=T0 - 30, sendClaimedAt=T0 - 20, transport="send-claimed")
+        state["issueTeams"]["432"] = lead
+        task.update(stage="development", active=None, approvedPlan="p", slotEpoch=state["epoch"])
+        for action in list(state["actions"].values()):
+            if action.get("issue") == 432 and action["id"] != lead:
+                action.update(status="settled", settledAt=T0 - 9000, acknowledgedAt=T0 - 9100, reservedAt=T0 - 9100, sendClaimedAt=T0 - 9100)
+                action.pop("receiptRefusal", None)
+        rig = Rig(state, observe=WORKING)
+        rig.run_minutes(3 * 60)
+        self.assertNotIn("slotWait", rig.task())
+        self.assertEqual((rig.lines, rig.store.writes), ([], 0))
 
     def test_a_hold_the_broker_keeps_writing_is_never_dropped_and_the_task_never_queued(self):
         state = parked_state("qa")
@@ -338,6 +331,7 @@ class Waits(unittest.TestCase):
         self.assertEqual(rig.task()["slotWait"], T0 - 7200)
         self.assertEqual(rig.task()["slotYielded"], T0 - 7200)
         self.assertEqual(len(rig.task()["seatYields"]), 1)
+        self.assertEqual(rig.store.writes, 0)
 
 
 class OwnerQuestionAndBlockers(unittest.TestCase):
@@ -359,27 +353,16 @@ class OwnerQuestionAndBlockers(unittest.TestCase):
         self.assertTrue(rig.task()["ownerDecision"])
         self.assertEqual(rig.lines, [])
 
-    def test_an_answered_question_is_released_by_question_hold_only(self):
+    def test_an_answered_question_is_left_to_the_kit_and_nothing_is_released(self):
         state = self.owner_state(waitsOn=[900], resume="development")
         state["productQuestions"] = {"q": dict(number=900, status="answered")}
         rig = Rig(state)
-        with patch("kit.runtime.owner_stop.resume") as resume, patch("kit.runtime.stop_rulings.reexamine") as examine:
-            rig.run_minutes(60)
-        resume.assert_not_called()
-        examine.assert_not_called()
-        self.assertNotIn("ownerDecision", rig.task())
-        self.assertEqual(len(rig.said()), 1)
-
-    def test_a_release_that_raises_is_retried_the_next_pass(self):
-        state = self.owner_state(waitsOn=[900], resume="development")
-        state["productQuestions"] = {"q": dict(number=900, status="answered")}
-        rig = Rig(state)
-        with patch("kit.runtime.question_hold.release", side_effect=OSError("busy")):
-            rig.run_minutes(20)
-        self.assertTrue(rig.task().get("ownerDecision"))
-        self.assertNotIn("episode", rig.state().get("unstuck", {}).get("432", {}))
-        rig.run_minutes(2)
-        self.assertNotIn("ownerDecision", rig.task())
+        with patch("kit.runtime.owner_stop.resume") as resume, patch("kit.runtime.question_hold.release") as release, \
+                patch("kit.runtime.stop_rulings.reexamine") as examine:
+            rig.run_minutes(3 * 60)
+        for mock in (resume, release, examine):
+            mock.assert_not_called()
+        self.assertEqual((rig.lines, rig.store.writes), ([], 0))
 
     def test_a_question_whose_alert_is_open_is_left_alone_and_one_without_is_asked_again_once(self):
         state = self.owner_state(waitsOn=[900], resume="development", question="alertkey")
@@ -447,89 +430,46 @@ class OwnerQuestionAndBlockers(unittest.TestCase):
 
 
 class Seated(unittest.TestCase):
-    def build(self):
+    def build(self, worker=True):
         state = parked_state("development")
         task = state["tasks"]["432"]
         task.pop("ownerDecision")
         lead, work = "%064x" % 1, "%064x" % 2
         state["actions"][lead] = dict(id=lead, issue=432, stage="issue-team", status="acknowledged", epoch=state["epoch"], terminal="tl", acknowledgedAt=T0 - 9000)
-        state["actions"][work] = dict(id=work, issue=432, stage="development", status="acknowledged", epoch=state["epoch"], terminal="tw",
-                                      reservedAt=T0 - 60, sendClaimedAt=T0 - 50, acknowledgedAt=T0 - 40)
         state["issueTeams"]["432"] = lead
-        task.update(stage="development", active=work, approvedPlan="p", slotEpoch=state["epoch"])
+        task.update(stage="development", active=None, approvedPlan="p", slotEpoch=state["epoch"])
+        if worker:
+            state["actions"][work] = dict(id=work, issue=432, stage="development", status="acknowledged", epoch=state["epoch"], terminal="tw",
+                                          reservedAt=T0 - 60, sendClaimedAt=T0 - 50, acknowledgedAt=T0 - 40)
+            task["active"] = work
         for action in list(state["actions"].values()):
             if action.get("issue") == 432 and action["id"] not in (lead, work):
-                action.update(status="settled", settledAt=T0 - 9000, acknowledgedAt=T0 - 9100, reservedAt=T0 - 9100, sendClaimedAt=T0 - 9100)
-                (action.get("receiptRefusal") or {}).update(at=T0 - 9000)
-        return state, lead, work
+                action.update(status="settled", settledAt=T0 - 3660, acknowledgedAt=T0 - 9100, reservedAt=T0 - 9100, sendClaimedAt=T0 - 9100)
+                action.pop("receiptRefusal", None)
+        return state
 
-    def observer(self, box, lead, fail=()):
-        def observe(action):
-            minute = int((box[0].now - T0) // 60)
-            if action["id"] == lead:
-                return IDLE(dict(terminal="tl"))
-            if minute in fail:
-                raise TimeoutError("hc get timed out")
-            return WORKING(dict(terminal="tw"))
-        return observe
-
-    def test_a_lead_whose_worker_works_is_never_touched_even_when_one_read_fails(self):
-        for fail in ((), (61, 121)):
-            state, lead, work = self.build()
-            box = [None]
-            rig = Rig(state, observe=self.observer(box, lead, fail))
-            box[0] = rig
-            rig.run_minutes(130)
-            self.assertTrue(holds_lead(rig.state(), 432), fail)
-            self.assertEqual(rig.state()["actions"][work]["status"], "acknowledged", fail)
-            self.assertEqual(rig.lines, [], fail)
-
-    def test_a_turn_the_broker_records_between_the_read_and_the_write_stops_the_rung(self):
-        state, lead, work = self.build()
-        box = [None]
-
-        def observe(action):
-            rig = box[0]
-            minute = int((rig.now - T0) // 60)
-            if action["id"] == lead or minute < 61:
-                return IDLE(dict(terminal="tl" if action["id"] == lead else "tw"))
-            live = rig.store.state
-            following = "%064x" % 3
-            if following not in live["actions"]:
-                live["actions"][work].update(status="settled", settledAt=rig.now, disposition="approved")
-                live["actions"][following] = dict(id=following, issue=432, stage="conformance", status="reserved", epoch=live["epoch"], reservedAt=rig.now)
-                live["tasks"]["432"].update(active=following)
-            return IDLE(dict(terminal="tw"))
-        rig = Rig(state, observe=observe)
-        box[0] = rig
-        for _ in range(125):
-            rig.pass_(1)
-            if rig.said():
-                break
-        self.assertTrue(holds_lead(rig.state(), 432))
-        self.assertEqual(rig.said(), [])
-
-    def test_a_lead_that_does_not_work_past_the_bound_is_stood_down_and_the_task_queued(self):
-        state, lead, work = self.build()
-        state["actions"][work].update(status="settled", settledAt=T0 - 9000)
-        state["tasks"]["432"]["active"] = None
-        rig = Rig(state, observe=IDLE)
-        rig.run_minutes(3 * 60)
-        self.assertIsNone(holds_lead(rig.state(), 432))
-        self.assertTrue([line for line in rig.lines if "fresh-worker" in line])
+    def test_a_seat_is_never_touched_whatever_its_lead_or_worker_reads_for_days(self):
+        for worker in (True, False):
+            for observe in (IDLE, WORKING, lambda action: None):
+                rig = Rig(self.build(worker), observe=observe)
+                before = copy.deepcopy(rig.state())
+                rig.run_minutes(3 * 60)
+                self.assertTrue(holds_lead(rig.state(), 432), (worker, observe))
+                self.assertEqual((rig.state()["actions"], rig.task(), rig.lines, rig.store.writes), (before["actions"], before["tasks"]["432"], [], 0))
 
 
 class Safety(unittest.TestCase):
-    def test_no_rung_seats_a_task_so_the_cap_cannot_be_passed(self):
+    def test_no_pass_seats_a_task_so_the_cap_cannot_be_passed(self):
         state = process_stop()
         seat_three(state)
-        rig = Rig(state, world=returns(Rig(process_stop())))
+        rig = Rig(state)
         seated = lambda s: sum(1 for number in range(1, 600) if holds_lead(s, number))
         before = seated(state)
-        for _ in range(8 * 60):
-            rig.pass_(1)
-            self.assertEqual(seated(rig.state()), before)
-            self.assertIsNone(holds_lead(rig.state(), 432))
+        with patch("kit.runtime.stop_rulings.reexamine", side_effect=examines):
+            for _ in range(8 * 60):
+                rig.pass_(1)
+                self.assertEqual(seated(rig.state()), before)
+                self.assertIsNone(holds_lead(rig.state(), 432))
 
     def test_an_idle_pass_with_no_faults_writes_nothing_and_says_nothing(self):
         state = parked_state()
@@ -538,37 +478,32 @@ class Safety(unittest.TestCase):
         rig.run_minutes(20)
         self.assertEqual((rig.store.writes, rig.lines), (0, []))
 
-    def test_a_task_another_path_moved_this_pass_is_not_acted_on(self):
-        rig = Rig(process_stop())
-        real = unstuck.live_row
-        with patch.object(unstuck, "live_row", side_effect=lambda state, issue, now: dict(real(state, issue, now), place="queued")):
-            rig.pass_(31)
-        self.assertEqual(rig.task()["stage"], "owner-decision")
-        self.assertEqual(rig.state().get("unstuck", {}).get("432", {}).get("spent", []), [])
-
-    def test_a_rung_that_raises_is_logged_once_counts_as_tried_and_other_tasks_are_served(self):
-        state = process_stop()
+    def test_a_re_examination_that_raises_is_said_once_and_other_tasks_are_served(self):
+        state = parked_state()
         state["tasks"]["433"] = copy.deepcopy(state["tasks"]["432"])
         rig = Rig(state)
-        with patch.dict(unstuck.DO, {"reexamine": lambda ctx: (_ for _ in ()).throw(KeyError("receipt"))}):
-            rig.pass_(31)
+        with patch("kit.runtime.stop_rulings.reexamine", side_effect=KeyError("receipt")):
+            rig.run_minutes(3 * 60)
         self.assertEqual(len([line for line in rig.lines if line.startswith("Unstuck failed: Task #")]), 2)
-        self.assertEqual(rig.state()["unstuck"]["432"]["rung"], 1)
-        rig.pass_(31)
-        self.assertTrue([line for line in rig.lines if line.startswith("Unstuck: Task #432 fresh-worker")])
 
     def test_one_task_with_dirty_data_never_stops_the_others(self):
         for name, dirty in (("candidates None", lambda st: st.update(jobs={"j": dict(job="train-build", candidates=None, issues=None)})),
                             ("at a string", lambda st: st.update(unstuck={"432": dict(episode="x", rung=1, at="x", spent=["y"])})),
                             ("book a list", lambda st: st.update(unstuck=[1])),
                             ("slotWait a string", lambda st: st["tasks"]["433"].update(stage="qa", slotWait="soon", approvedPlan="p", slotEpoch=3)),
+                            ("ownerDecision a string", lambda st: st["tasks"]["433"].update(ownerDecision="x")),
                             ("stale spent row", lambda st: st.update(unstuck={"432": dict(spent=[T0 - 3 * 86400])}))):
-            state = process_stop()
+            state = parked_state()
+            own = state["tasks"]["432"]["ownerDecision"]
+            for key in ("governor", "defect", "stopped", "question"):
+                own.pop(key, None)
+            own.update(waitsOn=[900], resume="development", at=T0)
+            state["productQuestions"] = {"q": dict(number=900, status="asked")}
             state["tasks"]["433"] = dict(stage="development", criteria=[])
             dirty(state)
             rig = Rig(state)
-            rig.run_minutes(65)
-            self.assertTrue([line for line in rig.said() if "reexamine" in line or "fresh-worker" in line], name)
+            rig.run_minutes(10)
+            self.assertEqual(len(rig.alerts), 1, name)
             self.assertNotEqual(rig.state().get("unstuck", {}).get("432", {}).get("spent", [])[:1], [T0 - 3 * 86400], name)
 
     def test_a_stale_spent_row_expires_after_a_day(self):
@@ -578,6 +513,17 @@ class Safety(unittest.TestCase):
         rig = Rig(state)
         rig.pass_(1)
         self.assertEqual(list(rig.state()["unstuck"]), ["9"])
+
+    def test_a_task_with_nothing_moving_costs_at_most_one_append_per_distinct_state_in_eight_hours(self):
+        state = parked_state()
+        own = state["tasks"]["432"]["ownerDecision"]
+        for key in ("governor", "defect", "stopped", "question"):
+            own.pop(key, None)
+        own.update(waitsOnTasks=[501], at=T0 - 3 * 3600)
+        rig = Rig(state)
+        rig.run_minutes(8 * 60)
+        self.assertEqual(rig.store.writes, 1)
+        self.assertEqual(len(rig.said()), 1)
 
 
 class Units(unittest.TestCase):
@@ -590,20 +536,10 @@ class Units(unittest.TestCase):
         self.assertEqual([unstuck.nearness(state, n) for n in (12, 11, 10)], [0, 1, 4])
 
     def test_tidy_clears_what_moved_on_and_drops_what_is_stale(self):
-        state = dict(unstuck={"1": dict(episode="a", rung=1, at=T0, spent=[T0 - 5]), "2": dict(spent=[T0 - 3 * 86400]), "3": 5,
-                              "4": dict(free=T0 - 9, spent=[])})
-        unstuck.tidy(state, T0, {"1": "b"}, {"4"})
-        self.assertEqual(state["unstuck"], {"1": dict(spent=[T0 - 5]), "4": dict(free=T0 - 9, spent=[])})
-        self.assertFalse(unstuck.tidy(state, T0, {"1": "b"}, {"4"}))
-
-    def test_a_terminal_that_cannot_be_read_is_unknown_never_dead(self):
-        lead = dict(id="l", terminal="t1")
-
-        def broken(_):
-            raise TimeoutError("hc")
-        self.assertIsNone(unstuck.live({}, {}, lead, broken))
-        self.assertIs(unstuck.live({}, {}, lead, IDLE), False)
-        self.assertIs(unstuck.live({}, {}, lead, WORKING), True)
+        state = dict(unstuck={"1": dict(episode="a", rung=1, at=T0, spent=[T0 - 5]), "2": dict(spent=[T0 - 3 * 86400]), "3": 5})
+        unstuck.tidy(state, T0, {"1": "b"})
+        self.assertEqual(state["unstuck"], {"1": dict(spent=[T0 - 5])})
+        self.assertFalse(unstuck.tidy(state, T0, {"1": "b"}))
 
     def test_due_rows_skip_a_task_that_waits_for_its_train_and_a_stage_the_process_takes(self):
         state = process_stop()
@@ -614,9 +550,8 @@ class Units(unittest.TestCase):
 
 
 class DryRunShape(unittest.TestCase):
-    def test_every_ladder_name_is_a_function_and_none_restarts_at_plan(self):
-        self.assertEqual(set(unstuck.RUNGS), set(unstuck.DO))
-        self.assertNotIn("restart-at-plan", unstuck.RUNGS)
+    def test_the_only_rung_is_a_re_examination(self):
+        self.assertEqual((unstuck.RUNGS, set(unstuck.DO)), (("reexamine",), {"reexamine"}))
 
 
 if __name__ == "__main__":
