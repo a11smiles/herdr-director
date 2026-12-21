@@ -287,6 +287,7 @@
   "runtime/jobs.py",
   "runtime/build_checks.py",
   "runtime/train_candidates.py",
+  "runtime/train_fault.py",
   "runtime/train_source.py",
   "runtime/journal.py",
   "runtime/kit_refresh.py",
