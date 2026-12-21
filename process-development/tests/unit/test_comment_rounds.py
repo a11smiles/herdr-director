@@ -273,7 +273,7 @@ class RoundLimitTests(GovernorCaseTests):
             self.assertIsNone(cr.ending(self.task, decision, rows, cr.LIMIT + 1))
         self.assertIsNone(cr.ending(self.task, decision, [bot], 3, forced=True))
         self.task["commentCases"] = [dict(digest="d", head=HEAD, unruled=True, round=3)]
-        self.assertTrue(cr.ending(self.task, dict(decision, answers={}), [bot], 3, forced=True)["bound"])
+        self.assertIsNone(cr.ending(self.task, dict(decision, answers={}), [bot], 3, forced=True))
         self.assertEqual(cr.ending(self.task, dict(decision, answers={"1": "not an issue - x"}), [bot], 3, forced=True)["choice"], cr.ANSWER)
         self.assertEqual(cr.ending(self.task, dict(decision, answers={"1": "not an issue - x"}), [finding], 3, forced=True)["final"], True)
 
@@ -332,32 +332,29 @@ class RoundLimitTests(GovernorCaseTests):
 
 
 class UnrulableRoundTests(RoundLimitTests):
-    def test_automated_threads_the_governor_never_ruled_on_end_by_the_bound_with_no_developer_answer(self):
-        # Live shape: Task #793, two Copilot threads, unruled cases, the developer's handoff refused, parked for repair.
+    def test_automated_threads_seen_before_on_the_same_head_are_still_opened_for_the_round_limit_to_end_them(self):
+        # Live shape: Task #793, two Copilot threads, the same digest and head in every round, the developer's handoff
+        # refused until the Task was stopped: past the limit the round must still reach the process's bound.
         digest = self.authored((self.BOT, "Harden.", {}), (self.BOT, "Rename.", {}))
-        self.task["commentCases"] = [dict(digest=digest, head=HEAD, unruled=True, round=1)]
-        decide, closing, said = self.decide(digest, passes=adj.GATE_CASES, round=2)
-        self.assertEqual((self.task["stage"], self.task.get("correction"), "gateDecision" in self.task, len(closing.call_args_list)),
-                         ("verify-task-completion", None, False, 2))
-        self.assertIn("recorded reason", closing.call_args.kwargs["body"])
-        self.assertTrue(self.task["commentCases"][-1]["bound"])
-        # And once three such cases stand, the next round is closed before any Governor turn.
+        for n in (1, 2, 3):
+            self.turn(f"t{n}", gateEvidence=digest, head=HEAD)
+        self.turn("t4", gateEvidence=digest, head=HEAD)
+        self.turn("t5", gateEvidence=digest, head=HEAD)
         self.task["commentCases"] = [dict(digest=digest, head=HEAD, unruled=True, round=n) for n in (1, 2, 3)]
-        decide, closing, _ = self.decide(digest, round=4)
+        packet = dict(head=HEAD, threads=[dict(author=self.BOT, body="x")] * 2)
+        self.assertIsNone(cr.owed(self.state, 1, self.task, dict(packet, threads=[dict(author="someone", body="x")]), digest, self.storage))
+        change = cr.owed(self.state, 1, self.task, packet, digest, self.storage)
+        self.assertEqual((change["stage"], change["gateDecision"]["round"]), ("adjudicate-delivery-gate", cr.LIMIT + 1))
+        self.task.update(change)
+        decide, closing, _ = self.decide(digest, round=cr.LIMIT + 1)
         self.assertEqual((decide.called, len(closing.call_args_list), self.task["stage"]), (False, 2, "verify-task-completion"))
 
-    def test_a_delivery_review_finding_past_the_limit_is_closed_by_the_process_when_the_governor_gives_no_ruling(self):
-        # Live shape: Task #433, one finding under the owner's login, case after case with no ruling.
-        digest = self.authored(("a11smiles", "[R2] Harden.", {}))
-        self.task["commentCases"] = [dict(digest=digest, head=HEAD, unruled=True, round=n) for n in (6, 7)]
-        decide, closing, _ = self.decide(digest, passes=adj.GATE_CASES, round=cr.LIMIT + 3)
-        self.assertEqual((self.task["stage"], closing.called, self.task.get("correction")), ("verify-task-completion", True, None))
-        # A person's comment is never closed that way: it is a final correction in code.
+    def test_a_governor_ruling_to_correct_after_the_limit_is_final_and_before_it_is_not(self):
         digest = self.authored(("someone", "Harden.", {}))
-        self.task["commentCases"] = [dict(digest=digest, head=HEAD, unruled=True, round=n) for n in (6, 7)]
-        self.task["stage"] = "x"
-        self.decide(digest, passes=adj.GATE_CASES, round=cr.LIMIT + 3)
-        self.assertEqual((self.task["stage"], cr.final(self.task, digest)), ("development", True))
+        for count, final in ((cr.LIMIT, False), (cr.LIMIT + 1, True)):
+            row = cr.record(self.task, dict(digest=digest, head=HEAD), dict(route="implement", choice=cr.CORRECT, closure="Do x."), count, 1)
+            self.assertEqual(bool(row.get("final")), final)
+        self.assertIn("The process settled these comments", cr.ruling(self.task, digest))
 
     def test_thirty_pushes_that_each_draw_new_copilot_comments_end_with_every_thread_resolved_and_nobody_parked(self):
         resolved, stages = [], set()
@@ -367,7 +364,7 @@ class UnrulableRoundTests(RoundLimitTests):
             digest = self.authored((self.BOT, f"Comment of push {push}.", {}))
             _, state = self.store.read()
             count = cr.rounds(state, 1, self.task, self.storage)
-            if cr.owed(state, 1, self.task, dict(head=HEAD, threads=[1], checks=[]), digest, self.storage) is None:
+            if cr.owed(state, 1, self.task, dict(head=HEAD, threads=[dict(author=self.BOT, body="x")], checks=[]), digest, self.storage) is None:
                 self.turn(f"t{push}", gateEvidence=digest, head=HEAD)  # a developer turn answers it
                 continue
             self.task.update(stage="adjudicate-delivery-gate", gateDecision=dict(
