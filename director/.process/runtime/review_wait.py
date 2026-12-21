@@ -6,6 +6,8 @@ and the team service seats a replacement lead through the normal admission.
 """
 import time
 
+from . import blocked_seat, spend_brake
+
 STOOD_DOWN = "awaits-delivery-review"
 # Stages the process itself carries: no lead is called back for them.
 PROCESS_STAGES = ("complete", "done", "owner-decision", "verify-task-completion", "publish-task-pr")
@@ -164,6 +166,7 @@ def sweep(store, snapshot, enabled, *, write=None, clock=time.time, out=None, se
         from .owner_stop import _write as write
     say = out or (lambda text: print(text, file=sys.stderr, flush=True))
     changed = False
+    blocked_seat.said_rings(snapshot, say)
     for key, task in snapshot.get("tasks", {}).items():
         if waits_for_review(snapshot, key, task):
             if write(store, snapshot, enabled, key, task,
@@ -175,6 +178,24 @@ def sweep(store, snapshot, enabled, *, write=None, clock=time.time, out=None, se
                      lambda state, live, key=key: process_holds_lead(state, key, live) and release_process_lead(state, key)):
                 say(f"Task #{key} waits at {task['stage']} for a step the process runs itself: its lead is stood down and its seat "
                     "is free")
+                changed = True
+        elif spend_brake.holds(snapshot, key, task):
+            said = []
+            def brake(state, live, key=key):
+                if spend_brake.holds(state, key, live):
+                    from .review_wait import team_lead
+                    lead = team_lead(state, key)
+                    if lead.get("status") in ("reserved", "launched", "acknowledged"):
+                        lead.update(status="settled", disposition="owner-decision")
+                    said.append(spend_brake.apply(state, key, int(clock())))
+            if write(store, snapshot, enabled, key, task, brake) and said:
+                say(said[-1] + ": it is parked with its cause for the process's repair; no owner is asked and no Governor turn is spent")
+                changed = True
+        elif blocked_seat.holds_seat(snapshot, key, task):
+            if write(store, snapshot, enabled, key, task,
+                     lambda state, live, key=key: blocked_seat.holds_seat(state, key, live) and blocked_seat.release(state, key) is None):
+                say(f"Task #{key} waits for Task #{', #'.join(map(str, blocked_seat.blockers(snapshot, key)))}, which must be delivered "
+                    "first: its lead is stood down and its seat is free; it goes on by itself when they are delivered")
                 changed = True
         elif returned_to_work(snapshot, key, task):
             if write(store, snapshot, enabled, key, task,

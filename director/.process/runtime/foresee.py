@@ -112,10 +112,12 @@ def standing(state, issue, now, seated):
         return "queued", "position %d of %d in the slot queue%s%s" % (queue.index(issue) + 1, len(queue), ": " + said(chain) if chain else "",
                                                                   "; its lead is refused (%s) and the Task behind it takes the free seat" % refused if refused else "")
     from .seat_chain import claim_wait, count, said
-    waits = claim_wait(state, issue, queue) if task and task.get("stage") == "development" else None
+    waits = claim_wait(state, issue, queue) if task and task.get("stage") in ("development", "recover-development") else None
     if waits:
+        from .seat_chain import claim_edges
         chain = count(state, issue)
-        return "claimant-wait", "waits for Task #%d, which claimed the same files first%s" % (waits[0], "; " + said(chain) if chain else "")
+        how = "claimed the same files first" if waits[0] in claim_edges(state).get(int(issue), ()) else "blocks it"
+        return "claimant-wait", "waits for Task #%d, which %s%s" % (waits[0], how, "; " + said(chain) if chain else "")
     owned = task and task.get("stage") == "verify-task-completion" and no_team_reason(state, issue, now)
     if owned:
         return "process", owned
