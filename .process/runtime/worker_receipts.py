@@ -1116,6 +1116,9 @@ def receive(cfg, store, action_id, *, enabled=None):
             # A turn that asks for network facts it cannot fetch is dispatched again with the answers.
             from .network_facts import note_requests
             note_requests(cfg,store,state,action)
+            # A development referral that waits on open Tasks keeps their numbers on the turn.
+            from .dependency_wait import note_waiting
+            note_waiting(cfg,store,state,action,packet["request"])
         action = broker.apply(packet["request"],packet["signature"])
     if action["status"] == "settled":
         if action.get("repairPr") and action["disposition"]=="approved" and action.get("repairPublication")!="superseded":

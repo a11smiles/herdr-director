@@ -46,6 +46,33 @@ def referred(state, issue, task):
     return last
 
 
+def note_waiting(cfg, store, state, action, request, *, read=None):
+    """Keep the Tasks a development referral waits on on the turn itself as it settles, while its outbox exists: a
+    cleaned worker area can no longer lose the dependency wait."""
+    from .journal import Conflict
+    from .referral import written
+    if (action.get("stage") != "development" or request.get("target") != "referred-to-owner"
+            or action.get("status") != "acknowledged" or action.get("waitingOn")):
+        return
+    try:
+        numbers = [n for n in named((read or written)(cfg, action["id"])) if n != action.get("issue")]
+    except (KeyError, TypeError, ValueError, OSError):
+        return
+    if not numbers:
+        return
+    for _ in range(8):
+        tip, live = store.read()
+        turn = live.get("actions", {}).get(action["id"]) or {}
+        if turn.get("status") != "acknowledged":
+            return
+        turn["waitingOn"] = numbers
+        try:
+            store.append(tip, live)
+            return
+        except Conflict:
+            continue
+
+
 def owed(cfg, state, issue, task, is_open, *, read=None):
     """(turn, open Tasks) when this Task is stopped on a referral that waits on open Tasks of the project, else None."""
     from .referral import written
@@ -56,8 +83,9 @@ def owed(cfg, state, issue, task, is_open, *, read=None):
         said = (read or written)(cfg, last["id"])
     except (KeyError, TypeError):
         # A project record that cannot name its worker's area has no referral to read: the stop is what it was.
-        return None
-    numbers = [number for number in named(said) if number != issue]
+        said = None
+    # The turn carries what its referral named when it settled: a cleaned outbox reads as nothing.
+    numbers = [number for number in (named(said) or last.get("waitingOn") or []) if number != issue]
     found = []
     for number in numbers:
         other = state.get("tasks", {}).get(str(number)) or {}
