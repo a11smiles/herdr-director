@@ -190,6 +190,11 @@ def gate_owed(cfg,action,*,load=read_plan,settled=False):
     packet=_packet(_storage(cfg),action.get("gateEvidence"),load)
     checks,threads=packet.get("checks") or [],packet.get("threads") or []
     head=str(action.get("inputHead"))[:12]
+    from .check_report import FILE as CHECKS,ROUTE,SHAPE,names
+    if names(packet) is not None and not checks:
+        # A delivery-gate decision that stood on failed hosted checks: the packet lists none of them.
+        return dict(said=f"the head {head} is unchanged and no {CHECKS} is in your outbox: commit the fix for the failed "
+                         f"hosted checks as a new commit on top of {head} and hand off that head. "+ROUTE)
     if not checks and not threads:
         return None
     if checks and not threads and not any(told(row) for row in checks):
@@ -203,7 +208,8 @@ def gate_owed(cfg,action,*,load=read_plan,settled=False):
         return dict(said=f"the head {head} is unchanged, and the failing hosted checks "
                          f"({', '.join(row['name'] for row in checks if told(row))}) are not fixed: commit the fix for the "
                          f"failures named under checks in correction.json as a new commit on top of {head} and hand off "
-                         "that head; a head that is not new cannot be verified, and answers.json answers review comments only")
+                         "that head; a head that is not new cannot be verified, and answers.json answers review comments only"
+                         +("" if threads else ". "+ROUTE))
     return dict(said=f"the head {head} is unchanged and no answers.json is in your outbox with a reason for each of the "
                      f"{len(threads)} review comments: write {FILE} as "+'{"1": "not an issue - <why>", ...}'+f" with one entry "
                      f"for each of the numbers 1 to {len(threads)}, or commit the fix for the comments that are right as a new "

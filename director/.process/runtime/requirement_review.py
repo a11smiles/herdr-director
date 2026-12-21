@@ -295,6 +295,7 @@ def evaluate(context,report,verify_existing,*,split_sources=(),reviewed=None):
     return dict(requirement=number,digest=context["digest"],ready=not failures,gaps=failures,
                 **({"delivers":{task:sorted(found) for task,found in sorted(delivers.items())}} if delivers and failures else {}),
                 **({"findings":list(gaps)} if gaps else {}),**({"notes":notes} if notes else {}),
+                **({"resolvedQuestions":sorted(q["number"] for q in context["questions"] if q["resolved"])} if failures else {}),
                 **({"requirementSplit":partition} if partition else {}),
                 **({"taskProposals":len(proposals)} if may_file and not gaps else {}),
                 **({"proposedTasks":len(proposals)} if proposals else {}),
@@ -317,6 +318,9 @@ def question_routes(native,assessment,criteria,feature,owner):
             continue
         answer=row["answer"]
         comments={r["id"]:r["body"] for r in q["ownerComments"]}
+        if isinstance(answer,dict) and isinstance(answer.get("comment"),str) and answer["comment"].strip().isdigit():
+            # A comment id written as digits is the same id: a typing slip of the reviewer is no missing answer.
+            answer=dict(answer,comment=int(answer["comment"]))
         cited=(isinstance(answer,dict) and set(answer)-{"incorporated"}=={"comment","quote"}
                and type(answer["comment"])==int and description(answer["quote"])
                and answer["quote"] in comments.get(answer["comment"],"")
@@ -337,7 +341,9 @@ def question_routes(native,assessment,criteria,feature,owner):
                     or c["criterion"] not in applies or not description(c["quote"])
                     or c["quote"] not in criteria[c["criterion"]-1] for c in citations)
                 or {c["criterion"] for c in citations}!=set(applies)):
-            failures.append(dict(issue=n,reason="owner answer needs a current written criterion citation for each affected outcome"))
+            # The Question is answered and resolved: only the wording of the criteria is left, which holds no Task.
+            failures.append(dict(issue=n,reason="owner answer needs a current written criterion citation for each affected outcome",
+                                 clerical=True))
             routes.append(dict(issue=n,parent=q["parent"],criteria=applies,role="business-analyst",answerComment=answer["comment"],
                                next="incorporate-answer-in-written-criteria"))
     return routes,failures

@@ -1219,6 +1219,8 @@ class TaskPublication:
         park_exhausted(self.cfg,self.store,binding,self.store.read()[1],self.enabled)
         from .carried_checks import record_delivered
         record_delivered(self.cfg,self.store,binding,self.store.read()[1],self.enabled)
+        from .check_report import file_faults
+        file_faults(self.cfg,self.store,self.store.read()[1],self.enabled)
         if self.metadata is not None:
             try:
                 self.metadata.run(binding,self.store.read()[1])
