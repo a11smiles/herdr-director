@@ -67,8 +67,9 @@ class ContentionTests(unittest.TestCase):
             for _ in range(20):
                 self.assertEqual(self.serving.read(), first)
             self.assertEqual(observed.call_count, 1)
-            # a witness that cannot be read ends the share: the journal is observed, and the witness refuses it
-            (self.root / "head").write_text("not json")
+            # a witness the journal does not belong to ends the share: the journal is observed, and the witness refuses it
+            # (a torn witness is no longer refused: receipts.ObservedHead pins it again, audit/handoff)
+            (self.root / "head").write_text('{"project": "another/project", "head": null}')
             with self.assertRaises(ValueError):
                 self.serving.read()
             self.assertEqual(observed.call_count, 2)

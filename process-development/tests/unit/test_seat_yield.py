@@ -113,13 +113,13 @@ class SeatYieldTests(unittest.TestCase):
         said = []
         run = lambda now: seat_yield.yield_idle_seat(self.channel, self.area, state, lead, clock=lambda: now, observe=lambda *a: IDLE,
                                                      close=lambda *a: None, waiting=lambda area: False, out=said.append)
-        with patch.object(issue_team, "owed_step", side_effect=FileNotFoundError("report")), \
+        with patch.object(issue_team, "owed_step", side_effect=KeyError("report")), \
                 patch("kit.runtime.herdr.worker_launch_parent", return_value=None):
             early, done = run(NOW - 800), run(NOW + 900)
         task = self.store.state["tasks"]["7"]
         own = task["ownerDecision"]
         self.assertEqual((early, done, task["stage"], own["defect"]), (False, True, "owner-decision", True))
-        self.assertRegex(own["reason"], r"fails on the minute check of this seat with FileNotFoundError at \w+\.py:\d+")
+        self.assertRegex(own["reason"], r"fails on the minute check of this seat with KeyError 'report' at \w+\.py:\d+")
         self.assertIn("examined", own)
         self.assertIn("held as a process defect and its seat is free", said[0])
         self.assertEqual(self.store.state["actions"]["lead"]["disposition"], "owner-decision")
