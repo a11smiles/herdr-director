@@ -12,7 +12,9 @@ from .journal import Conflict
 
 REMIND_AFTER=300
 ATTEMPTS=2
-IDLE=frozenset(("idle","done"))
+# A harness that waits on a dialog ("blocked") or has failed ("error") has stopped as surely as one at its prompt: nothing
+# in the worker moves until it is told, and no one else is looking at it.
+IDLE=frozenset(("idle","done","blocked","error"))
 OWN_RECOVERY=frozenset(("issue-team","backlog-filing"))
 REVIEWS=frozenset(("plan","conformance","qa"))
 # Every review whose turn the process ends when its worker stops without a verdict: the stage is then free for its

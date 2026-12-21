@@ -327,6 +327,10 @@ class Refused(ValueError):
     pass
 
 
+class NoSeat(Refused):
+    """The pull request or Task has no team step owed: no lead is seated for it, and nothing is wrong."""
+
+
 class LaunchWaits(Refused):
     """The stage's last launches failed before a worker started; the next one waits."""
 

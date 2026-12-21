@@ -290,7 +290,7 @@ WORKING={}      # project -> the day its earliest open iteration starts, from th
 BOARD={}        # project -> {issue: the day its iteration starts}, from the last board read
 OFFERED={}      # project -> when its own selection last ran to its end
 ASKED={}        # (project, issue) -> since when a free seat has been there for this queued Task of a later iteration
-OFFER_WAIT=180
+OFFER_WAIT=20
 
 
 def wait_order(record,since,issue):
