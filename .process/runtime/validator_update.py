@@ -215,6 +215,13 @@ def open_updates(binding, read, account):
                    and (row.get("user") or {}).get("login") == account.get("login")), key=lambda row: row["number"])
 
 
+def stamp(body, head):
+    """The description with the `Head:` line every process pull request carries, set to the commit it is delivered at."""
+    first, _, rest = body.partition("\n")
+    rest = re.sub(r"\AHead: [0-9a-f]{40,64}\n", "", rest)
+    return f"{first}\nHead: {head}\n{rest}" if first.startswith("Lane: ") else f"Head: {head}\n\n{body}"
+
+
 def publish(binding, root, made, *, read, fence, build=commit, git=None):
     """Make the host hold one open update pull request that delivers the plan. An open one of the process's own that
     already delivers it is left exactly as it is, whatever kit release opened it. Otherwise the open one of other
@@ -246,17 +253,22 @@ def publish(binding, root, made, *, read, fence, build=commit, git=None):
                 raise Refused("the validator update branch differs from the commit the process made")
         if target:
             fence()
-            read(["api", "--method", "PATCH", f"{endpoint}/{target['number']}", "-f", "title=" + made["title"], "-f", "body=" + made["body"]])
+            read(["api", "--method", "PATCH", f"{endpoint}/{target['number']}", "-f", "title=" + made["title"], "-f", "body=" + stamp(made["body"], head)])
             updated = True
         else:
             fence()
             read(["api", "--method", "POST", endpoint, "-f", "head=" + branch, "-f", "base=" + binding["branch"],
-                  "-f", "title=" + made["title"], "-f", "body=" + made["body"]])
+                  "-f", "title=" + made["title"], "-f", "body=" + stamp(made["body"], head)])
             opened = True
         found = ours()
         keep = next((row for row in found if row["head"]["ref"] == branch), None)
         if not keep or keep["head"]["sha"] != head or type(keep.get("number")) is not int:
             raise Refused("the validator update pull request differs from the commit the process made")
+    # A pull request an earlier release opened without the Head line (or at another head) is brought to this form.
+    if not (opened or updated) and f"\nHead: {keep['head']['sha']}\n" not in "\n" + (keep.get("body") or ""):
+        fence()
+        read(["api", "--method", "PATCH", f"{endpoint}/{keep['number']}", "-f", "body=" + stamp(made["body"], keep["head"]["sha"])])
+        updated = True
     closed = []
     for row in found:
         if row["number"] == keep["number"]:
