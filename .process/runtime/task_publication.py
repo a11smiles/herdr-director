@@ -910,7 +910,9 @@ class TaskPublication:
                     return True
                 decision,said = apply(live,issue,found,int(time.time()),read_plan_text=lambda digest:read_plan(plans,digest).decode(),
                                       machine=self.cfg["machine"])
-            except Refused:
+            except Exception:
+                # Refused, or a plan archive or record that cannot be read: the start is stopped for the Governor
+                # after its bound, and the other Tasks of this pass go on.
                 return False
             try:
                 self.store.append(tip,live)

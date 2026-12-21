@@ -5,6 +5,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 from kit.runtime import criteria_replan, native_plan_record
@@ -69,3 +70,16 @@ class StartRefusalTests(unittest.TestCase):
         self.assertEqual((code, out["changedCriteria"]), (2, ["Return the result.", "Match it."]))
         self.assertTrue(native_plan_record.same_criteria(["Return the result."], ["1. Return the  result."]))
         self.assertFalse(native_plan_record.same_criteria(OLD, NEW))
+
+
+class ReplanTotal(unittest.TestCase):
+    def test_an_unreadable_plan_archive_leaves_the_start_to_its_bound_and_never_aborts_the_pass(self):
+        from types import SimpleNamespace
+        from kit.runtime.task_publication import TaskPublication
+        live = state()
+        turn = SimpleNamespace(key="123", issue=123, task=live["tasks"]["123"], witness=Path("/nowhere/w"),
+                               fence=lambda: (1, live))
+        service = SimpleNamespace(cfg=dict(machine="m"), store=None)
+        import kit.runtime.task_publication as module
+        with unittest.mock.patch.object(module, "read_plan", side_effect=OSError("archive gone")):
+            self.assertFalse(TaskPublication._replan_criteria(service, turn, NEW))
