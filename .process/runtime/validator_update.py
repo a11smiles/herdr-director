@@ -204,6 +204,17 @@ def delivers(root, made, row, git):
     return True
 
 
+def open_updates(binding, read, account):
+    """The open update pull requests of the process's own account on the default branch, oldest first."""
+    rows = read(["api", "--method", "GET", f"repos/{binding['slug']}/pulls", "-f", "state=open", "-f", "base=" + binding["branch"],
+                 "-f", "per_page=100"])
+    if not isinstance(rows, list):
+        raise Refused("invalid validator update readback")
+    return sorted((row for row in rows if str(row["head"]["ref"]).startswith(PREFIX)
+                   and ((row["head"].get("repo") or {}).get("full_name") or "").casefold() == binding["slug"].casefold()
+                   and (row.get("user") or {}).get("login") == account.get("login")), key=lambda row: row["number"])
+
+
 def publish(binding, root, made, *, read, fence, build=commit, git=None):
     """Make the host hold one open update pull request that delivers the plan. An open one of the process's own that
     already delivers it is left exactly as it is, whatever kit release opened it. Otherwise the open one of other
@@ -216,12 +227,7 @@ def publish(binding, root, made, *, read, fence, build=commit, git=None):
     endpoint = f"repos/{slug}/pulls"
 
     def ours():
-        rows = read(["api", "--method", "GET", endpoint, "-f", "state=open", "-f", "base=" + binding["branch"], "-f", "per_page=100"])
-        if not isinstance(rows, list):
-            raise Refused("invalid validator update readback")
-        return sorted((row for row in rows if str(row["head"]["ref"]).startswith(PREFIX)
-                       and ((row["head"].get("repo") or {}).get("full_name") or "").casefold() == slug.casefold()
-                       and (row.get("user") or {}).get("login") == account.get("login")), key=lambda row: row["number"])
+        return open_updates(binding, read, account)
 
     found = ours()
     keep = next((row for row in found if row["head"]["ref"] == made["branch"]), None) or next(
@@ -303,7 +309,8 @@ def advance(cfg, binding, seen, *, release=None, read=None, checkout=None, fence
         try:
             record = json.loads(name.read_text())
             if record.get("names"):
-                record["text"] = hosted_validator.text(binding["slug"], binding["branch"], record["names"], result["pr"])
+                record["text"] = hosted_validator.text(binding["slug"], binding["branch"], record["names"], result["pr"],
+                                                       seen.get("answering") or 0)
                 name.write_text(json.dumps(record))
         except (OSError, ValueError):
             pass

@@ -150,11 +150,34 @@ def repeat_status(state, row, live, branch):
     return f"no security review on {branch} {mark} is out for it: the process sends it"
 
 
-def text(slug, branch, names, pr=None):
-    how = (f"(pull request #{pr} opened by the process, merged by the project's own review)" if pr else
-           "(process-broker init-project in a checkout, delivered as a pull request)")
+def text(slug, branch, names, pr=None, answering=0):
+    """What the place audit says of an older hosted validator. While its pull request still has unresolved review
+    comments it is not presented as waiting for the owner: the process is answering them."""
+    if pr and answering:
+        how = (f"(pull request #{pr} opened by the process; {answering} review comment{'s are' if answering != 1 else ' is'} "
+               "being answered)")
+    else:
+        how = (f"(pull request #{pr} opened by the process, merged by the project's own review)" if pr else
+               "(process-broker init-project in a checkout, delivered as a pull request)")
     return (f"Hosted validator on {slug} {branch} is older than the kit: {', '.join(names)}; trains may need re-runs "
             f"until it is updated {how}")
+
+
+def retext(cfg, binding, pr, answering):
+    """Rewrite the words of the recorded older-validator condition for the open update pull request `pr` and the
+    number of its review comments still unresolved. Returns whether the record changed."""
+    from .defects import folder
+    name = folder(cfg) / (KEY + ".json")
+    try:
+        record = json.loads(name.read_text())
+        words = text(binding["slug"], binding["branch"], record["names"], pr, answering)
+        if record.get("text") == words:
+            return False
+        record["text"] = words
+        name.write_text(json.dumps(record))
+        return True
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
 
 
 _HEADS = {}
@@ -211,7 +234,7 @@ def check(cfg, binding, seen, *, release=None, find=older, tip=default_head, clo
     if not names:
         record.unlink(missing_ok=True)
         return names
-    words = text(binding["slug"], binding["branch"], names, (seen.get("pr") or {}).get(release))
+    words = text(binding["slug"], binding["branch"], names, (seen.get("pr") or {}).get(release), seen.get("answering") or 0)
     try:
         before = json.loads(record.read_text())
     except (OSError, ValueError):
