@@ -118,6 +118,8 @@ def _collect_due(cfg, store, now, read_queue, read_reviews, *, job_name, since, 
     plan = schedules(binding)
     options = dict(schedules=plan,train_enabled=train,session_timers=session)
     jobs = (latest_due(cfg["project"],since,now,**options) if since is not None else due(cfg["project"],now,**options))
+    if train:
+        jobs = jobs + revived_promotions(cfg["project"],store.read()[1],now,jobs,options)
     work = [(job,slot) for job,slot in jobs if job in MANAGED_JOBS and (job_name is None or job == job_name)]
     if not work:
         return []
@@ -140,6 +142,31 @@ def _collect_due(cfg, store, now, read_queue, read_reviews, *, job_name, since, 
     if failed is not None:
         raise failed
     return results
+
+
+def revived_promotions(project,state,now,jobs,options):
+    """A Director relaunch archives every unfinished slot, and its automation window starts after the slot instant, so a
+    promotion slot that was open when the Director was relaunched would never be collected again and its train would wait
+    for the next slot. The latest promotion slot since the earliest such archived slot (within the one-day catch-up) is
+    collected again: its train is observed afresh, and a train already merged is only reconciled."""
+    held = state.get("jobs",{}) if state else {}
+    stopped = [slot for slot,row in (state or {}).get("stoppedJobs",{}).items()
+               if row.get("job") == "train-promotion" and slot not in held]
+    instants = []
+    for slot in stopped:
+        try:
+            instants.append(datetime.datetime.fromisoformat(slot.rsplit("/",1)[-1]))
+        except ValueError:
+            continue
+    if not instants:
+        return []
+    earliest = min(instants)
+    if earliest < now-datetime.timedelta(days=1):
+        earliest = now-datetime.timedelta(days=1)
+    found = [(job,slot) for job,slot in latest_due(project,earliest-datetime.timedelta(minutes=1),now,**options)
+             if job == "train-promotion" and (job,slot) not in jobs
+             and held.get(slot,{}).get("state") != "complete"]
+    return found
 
 
 def riding_trains(binding,state):

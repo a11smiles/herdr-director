@@ -536,6 +536,8 @@ class DeliveryWatch:
             self.step("Dispatch holds",lambda:dispatch_waits(self.director))
             from .owner_closed import sweep as owner_closed
             self.step("Owner closed",lambda:owner_closed(self.director))
+            from .merged_close import sweep as merged_close
+            self.step("Merged closed",lambda:merged_close(self.director))
             self.step("Task recovery",lambda:reconcile_task_actions(self.director))
             from .tracker_mirror import sweep as tracker_criteria
             self.step("Tracker criteria",lambda:tracker_criteria(self.director))

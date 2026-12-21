@@ -79,6 +79,8 @@ def merge_stage(stage):
     try:
         result = stage.merge(binding,observation,candidate,storage,stage.lock)
     except TrainRejected as error:
+        import sys
+        print(f"Train PR #{observation['train']['pr']} rejected at merge-verified-train: {error}",file=sys.stderr,flush=True)
         rejection = save_bytes(storage,canonical(dict(train=observation,reason=str(error))))
         return observation,dict(candidate,next="reject-train",rejection=rejection),None
     if result is None:

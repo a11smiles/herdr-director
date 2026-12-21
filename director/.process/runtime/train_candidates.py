@@ -159,7 +159,7 @@ def _quiet(validate,number,head):
         return None
 
 
-def train_inventory(binding,ready,*,read=query,comments=open_comments,metadata=security_owed,hosted=None):
+def train_inventory(binding,ready,*,read=query,comments=open_comments,metadata=security_owed,hosted=None,on_trains=None):
     board = status_queue(binding,ready,read=read)
     items = board["items"]
     prs,excluded,commented = {},[],{}
@@ -221,6 +221,27 @@ def train_inventory(binding,ready,*,read=query,comments=open_comments,metadata=s
                         saved.setdefault("inferredIssues",[]).append(issue)
             if not found:
                 excluded.append(dict(issue=issue,reason="no-open-nondraft-pr-against-default"))
+    # A pull request that owes a review comment of a draft train joins no train until it is resolved: the train that
+    # carries it no longer matches the inventory and is rebuilt without it, so the others are not held for it.
+    held = {}
+    try:
+        if on_trains is None:
+            from .train_threads import owed_on_trains as on_trains
+        held = on_trains(binding,set(prs),read=read) if prs else {}
+    except (Refused,OSError,KeyError,TypeError,ValueError,subprocess.SubprocessError) as error:
+        print(f"Draft train review comments not read for the inventory: {error}",file=sys.stderr,flush=True)
+    for number,rows in sorted(held.items()):
+        row = prs.pop(number,None)
+        if row is None:
+            continue
+        excluded.extend(dict(issue=issue,pr=number,head=row["head"],reason="unresolved-review-comments",comments=len(rows),
+                             train=sorted({item["train"]["pr"] for item in rows})) for issue in row["issues"])
+        if OWED_SAID.get(("threads",number))!=(row["head"],len(rows)):
+            OWED_SAID[("threads",number)] = (row["head"],len(rows))
+            print(f"PR #{number} is held out of the train at {row['head'][:12]}: {len(rows)} review comment"
+                  f"{'' if len(rows)==1 else 's'} on draft train #{rows[0]['train']['pr']} are its Task's to answer; the "
+                  "train is assembled again without it",file=sys.stderr,flush=True)
+
     def order(row):
         created = row["created"]
         # GitHub returns UTC timestamps ending in Z. macOS system Python needs the offset.
