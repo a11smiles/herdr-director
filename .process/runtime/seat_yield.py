@@ -195,12 +195,25 @@ def gates_measured(state, issue):
         # No completion check of the published head yet (none, or one of an older head): the process measures it on its
         # own pass (task_publication, the process lane) and takes no seat for that. What the check then says decides.
         return f"the process measures the completion of PR #{published['pr']} on {str(published.get('head'))[:12]}, which needs no team"
+    if check.get("next") == "review-task-security" and security_in_hand(state, issue, published.get("head")):
+        return (f"the security review of PR #{published['pr']} on {str(published.get('head'))[:12]} is out or settled and the "
+                "process publishes and records it, which needs no team")
     if check.get("next") not in OWNED:
         return None
     what = ("fails " + ", ".join(check.get("failed") or []) if check.get("next") == "resolve-task-gates"
             else "waits for its hosted checks" if check.get("next") == "await-task-checks" else "answers " + check["next"])
     return (f"PR #{published['pr']} is published on {str(published.get('head'))[:12]} and its completion {what}: the "
             "process owns that, which needs no team")
+
+
+def security_in_hand(state, issue, head):
+    """Whether a security review of this published head was assigned and is not yet recorded for it: the process reads
+    its answer and records it itself, so a lead seated now would be asked to dispatch a review that is already out."""
+    recorded = ((state.get("tasks", {}).get(str(issue)) or {}).get("securityReview") or {})
+    if recorded.get("head") == head:
+        return False
+    return any((state.get("actions", {}).get(key) or {}).get("head") == head
+               for key in state.get("stages", {}).get(f"{issue}/security", []))
 
 
 def no_team_reason(state, issue, now=None, *, asking=False):
