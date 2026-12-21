@@ -935,7 +935,7 @@ class QuestionHolds(OwnerStops):
         if not self.enabled():
             return
         _,state=self.store.read()
-        if state and (state.get("owner") or {}).get("machine")==self.cfg["machine"] and disputed_edges(state):
+        if state and (state.get("owner") or {}).get("machine")==self.cfg["machine"] and (disputed_edges(state) or cyclic_edges(state)):
             from .config import project_binding as _binding
             release_disputed(self.store,state,self.enabled,_binding(self.cfg["worktree"]))
             _,state=self.store.read()
@@ -1121,12 +1121,37 @@ def disputed_edges(state):
     return found
 
 
+def cyclic_edges(state):
+    """[(Task, blocker)]: Tasks parked on each other in a ring can never be delivered by waiting. The edge of the Task
+    parked last, to the blocker that closes the ring, is the one the process ends (when it linked it itself)."""
+    waits={}
+    for key,task in state.get("tasks",{}).items():
+        if blocked(task) and key not in state.get("landedTasks",{}):
+            waits[int(key)]=[n for n in task["ownerDecision"].get("waitsOnTasks") or []]
+    found=[]
+    def reach(start,goal,seen):
+        for nxt in waits.get(start,[]):
+            if nxt==goal or (nxt not in seen and not seen.add(nxt) and reach(nxt,goal,seen)):
+                return True
+        return False
+    for issue in sorted(waits):
+        for number in waits[issue]:
+            task=state["tasks"][str(issue)]
+            if number in task.get("answerBlockers",[]) and (number==issue or reach(number,issue,{number})):
+                found.append((issue,number))
+    if not found:
+        return []
+    # One edge for each ring: the Task parked last gives its edge up first; the rest are measured again next pass.
+    last=max({issue for issue,_ in found},key=lambda n:(state["tasks"][str(n)]["ownerDecision"].get("at",0),n))
+    return [(issue,number) for issue,number in found if issue==last]
+
+
 def release_disputed(store,snapshot,enabled,binding,*,write=None,clock=time.time):
     """Unlink each disputed edge on the tracker, then drop it from the Task's record; a Task left with no blocker
     returns to delivery in the same pass. True when the journal changed."""
     write=write or edit
     changed=False
-    for issue,number in disputed_edges(snapshot):
+    for issue,number in [*disputed_edges(snapshot),*(e for e in cyclic_edges(snapshot) if e not in disputed_edges(snapshot))]:
         try:
             write(binding,"unblock",issue,number)
         except Refused as error:
@@ -1150,7 +1175,7 @@ def release_disputed(store,snapshot,enabled,binding,*,write=None,clock=time.time
             return True
         if change(store,snapshot,enabled,drop):
             changed=True
-            print(f"Task #{issue} no longer waits on Task #{number}: its Requirement review found the dependency unsupported "
-                  "(the criterion uses nothing it delivers), so the process removed the link; no owner is asked",
+            print(f"Task #{issue} no longer waits on Task #{number}: the link is unsupported or closes a ring of Tasks waiting on each other, "
+                  "so the process removed it; no owner is asked",
                   file=sys.stderr,flush=True)
     return changed

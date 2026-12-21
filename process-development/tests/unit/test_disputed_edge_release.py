@@ -86,6 +86,24 @@ class DisputedEdgeTests(unittest.TestCase):
         self.assertEqual(word, "parked")
         self.assertIn("[#794 waits on await-requirement-correction", detail)
 
+    def test_tasks_parked_on_each_other_in_a_ring_are_broken_at_the_task_parked_last(self):
+        from kit.runtime.question_hold import cyclic_edges
+        store = MemoryStore()
+        state = record()
+        state["slotLent"] = {}
+        state["taskRecovery"] = {}
+        state["tasks"] = {"1": parked([2]), "2": parked([3]), "3": parked([1]), "4": parked([1])}
+        for number, at in (("1", 10), ("2", 20), ("3", 30), ("4", 40)):
+            state["tasks"][number]["ownerDecision"]["at"] = at
+        self.assertEqual(cyclic_edges(state), [(3, 1)])      # 4 waits on the ring but is not in it
+        store.state.update(state)
+        unlinked = []
+        with patch("sys.stderr", io.StringIO()):
+            release_disputed(store, store.read()[1], lambda: True, dict(slug="r"), write=lambda b, v, t, o: unlinked.append((t, o)))
+        self.assertEqual(unlinked, [(3, 1)])
+        self.assertEqual(store.read()[1]["tasks"]["3"]["stage"], "development")
+        self.assertEqual(cyclic_edges(store.read()[1]), [])
+
 
 if __name__ == "__main__":
     unittest.main()
