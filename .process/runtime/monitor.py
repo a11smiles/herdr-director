@@ -391,7 +391,7 @@ def release_lost_send(cfg,store,receipt,*,find=find_launch,clock=time.time,grace
         action=state["actions"].get(receipt,{})
         if (action.get("status")!="reserved" or action.get("transport")!="send-claimed" or action.get("terminal")
                 or action.get("epoch")!=state["epoch"] or type(action.get("issue")) is not int
-                or action.get("stage") in {"governor","issue-team"}
+                or action.get("stage")=="governor"
                 or clock()<action.get("sendClaimedAt",0)+grace):
             return False
         # A stage the lead runs itself is attached in the lead's own terminal; every other worker has its own.
@@ -463,49 +463,54 @@ class DeliveryWatch:
             except (ValueError,RuntimeError,OSError,subprocess.SubprocessError) as error:
                 print("Worker cleanup pending",fault(error),file=sys.stderr,flush=True)
         for key,row in state["actions"].items():
-            if row.get("rateHolds") and row["status"] == "acknowledged":
-                release_rate_holds(self.cfg,self.store,key,self.enabled,int(time.time()))
-                if any(hold["wakeAt"] > time.time() for hold in row["rateHolds"].values()):
-                    continue
-            if row["stage"]=="qa" and row["status"]=="settled" and (row.get("missingVerdict") or {}).get("exitedTest"):
-                from .qa_progress import release_stalled_qa
-                try:
-                    release_stalled_qa(self.cfg,self.store,key,self.enabled)
-                except (OSError,RuntimeError,ValueError,subprocess.SubprocessError) as error:
-                    print("QA worker retirement pending",key,fault(error),file=sys.stderr,flush=True)
-            if row["stage"] in {"plan","conformance","qa"} and row["status"] in {"launched","acknowledged"}:
-                try:
-                    observe_missing_verdict(self.cfg,self.store,key,self.enabled)
-                except (ValueError,RuntimeError,OSError,subprocess.SubprocessError) as error:
-                    print("Reviewer readback pending",key,fault(error),file=sys.stderr,flush=True)
-            if row["stage"] in GONE_REVIEWS and row["status"] in {"launched","acknowledged"}:
-                try:
-                    if end_gone_review(self.cfg,self.store,key,self.enabled,self.gone_reviews):
-                        print(f"{row['stage']} of #{row['issue']} ended without a verdict ({key[:12]}): its worker terminal is gone; "
-                              "the stage is free for its next turn",file=sys.stderr,flush=True)
-                except (ValueError,RuntimeError,OSError,subprocess.SubprocessError) as error:
-                    print("Reviewer readback pending",key,fault(error),file=sys.stderr,flush=True)
-            if row["stage"]=="question-sweep" and row["status"] in {"launched","acknowledged"}:
-                try:
-                    if end_silent_analyst(self.cfg,self.store,key,self.enabled,self.gone_reviews):
-                        print(f"Question assessment of #{row['issue']} ended without a result ({key[:12]}): its analyst stopped "
-                              "without settling; the assessment is given again once",file=sys.stderr,flush=True)
-                except (ValueError,RuntimeError,OSError,subprocess.SubprocessError) as error:
-                    print("Question analyst readback pending",key,fault(error),file=sys.stderr,flush=True)
-            if row["status"]=="reserved" and row.get("transport")=="send-claimed" and not row.get("terminal"):
-                try:
-                    if release_lost_send(self.cfg,self.store,key):
-                        print(f"Lost launch of {row['stage']} for #{row['issue']} released ({key[:12]}): no worker terminal exists; "
-                              "no turn is counted and it is sent again",file=sys.stderr,flush=True)
-                except (ValueError,RuntimeError,OSError,subprocess.SubprocessError) as error:
-                    print("Lost launch readback pending",key,fault(error),file=sys.stderr,flush=True)
-            started=row.get("reservedAt",row.get("firstObservedAt"))
-            if (self.cfg.get("acknowledgmentDeadlineSeconds") and row["epoch"]==state["epoch"] and row["stage"]!="governor" and row["status"] in {"reserved","launched"} and
-                    (started is None or time.time()>=started+self.cfg["acknowledgmentDeadlineSeconds"])):
-                try:
-                    reconcile_ack(self.cfg,self.store,key,self.enabled,self.send)
-                except (ValueError,RuntimeError,OSError,subprocess.SubprocessError) as error:
-                    print("Worker acknowledgment reconciliation pending",key,fault(error),file=sys.stderr,flush=True)
+            try:
+                if row.get("rateHolds") and row["status"] == "acknowledged":
+                    release_rate_holds(self.cfg,self.store,key,self.enabled,int(time.time()))
+                    if any(hold["wakeAt"] > time.time() for hold in row["rateHolds"].values()):
+                        continue
+                if row["stage"]=="qa" and row["status"]=="settled" and (row.get("missingVerdict") or {}).get("exitedTest"):
+                    from .qa_progress import release_stalled_qa
+                    try:
+                        release_stalled_qa(self.cfg,self.store,key,self.enabled)
+                    except (OSError,RuntimeError,ValueError,subprocess.SubprocessError) as error:
+                        print("QA worker retirement pending",key,fault(error),file=sys.stderr,flush=True)
+                if row["stage"] in {"plan","conformance","qa"} and row["status"] in {"launched","acknowledged"}:
+                    try:
+                        observe_missing_verdict(self.cfg,self.store,key,self.enabled)
+                    except (ValueError,RuntimeError,OSError,subprocess.SubprocessError) as error:
+                        print("Reviewer readback pending",key,fault(error),file=sys.stderr,flush=True)
+                if row["stage"] in GONE_REVIEWS and row["status"] in {"launched","acknowledged"}:
+                    try:
+                        if end_gone_review(self.cfg,self.store,key,self.enabled,self.gone_reviews):
+                            print(f"{row['stage']} of #{row['issue']} ended without a verdict ({key[:12]}): its worker terminal is gone; "
+                                  "the stage is free for its next turn",file=sys.stderr,flush=True)
+                    except (ValueError,RuntimeError,OSError,subprocess.SubprocessError) as error:
+                        print("Reviewer readback pending",key,fault(error),file=sys.stderr,flush=True)
+                if row["stage"]=="question-sweep" and row["status"] in {"launched","acknowledged"}:
+                    try:
+                        if end_silent_analyst(self.cfg,self.store,key,self.enabled,self.gone_reviews):
+                            print(f"Question assessment of #{row['issue']} ended without a result ({key[:12]}): its analyst stopped "
+                                  "without settling; the assessment is given again once",file=sys.stderr,flush=True)
+                    except (ValueError,RuntimeError,OSError,subprocess.SubprocessError) as error:
+                        print("Question analyst readback pending",key,fault(error),file=sys.stderr,flush=True)
+                if row["status"]=="reserved" and row.get("transport")=="send-claimed" and not row.get("terminal"):
+                    try:
+                        if release_lost_send(self.cfg,self.store,key):
+                            print(f"Lost launch of {row['stage']} for #{row['issue']} released ({key[:12]}): no worker terminal exists; "
+                                  "no turn is counted and it is sent again",file=sys.stderr,flush=True)
+                    except (ValueError,RuntimeError,OSError,subprocess.SubprocessError) as error:
+                        print("Lost launch readback pending",key,fault(error),file=sys.stderr,flush=True)
+                started=row.get("reservedAt",row.get("firstObservedAt"))
+                if (self.cfg.get("acknowledgmentDeadlineSeconds") and row["epoch"]==state["epoch"] and row["stage"]!="governor" and row["status"] in {"reserved","launched"} and
+                        (started is None or time.time()>=started+self.cfg["acknowledgmentDeadlineSeconds"])):
+                    try:
+                        reconcile_ack(self.cfg,self.store,key,self.enabled,self.send)
+                    except (ValueError,RuntimeError,OSError,subprocess.SubprocessError) as error:
+                        print("Worker acknowledgment reconciliation pending",key,fault(error),file=sys.stderr,flush=True)
+            except Exception as error:
+                # One odd action row ends its own inspection only: the rows and steps after it still run.
+                from .director_channel import where
+                print("Action inspection pending",key[:12],fault(error),where(error),file=sys.stderr,flush=True)
         if self.director is not None and self.enabled():
             from .refill import check_dependency_wait,dependency_waits,needs_exit_observation,observe_release,refill
             from .director_channel import mailbox
