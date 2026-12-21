@@ -5,7 +5,7 @@ import { h_flex, v_flex, InputState, TextareaState, Textarea } from "gpui-base";
 import { theme, run, exec } from "herdr";
 import { glyph, chip, pill, button, panel, page, empty, muted, ago, duration, clock, shortDate } from "../lib/ui.js";
 import { repoEntries, repoPaths, identityFor, identityArgv, sessionList, toastError } from "../lib/store.js";
-import { A, automations, automation, runsOf, liveRun, onceDone, lastFailed, saveAutomation, setActive, deleteAutomation, runNow, markSeen, ensureScheduler } from "../lib/automations.js";
+import { A, automations, automation, runsOf, liveRun, onceDone, lastFailed, saveAutomation, setActive, deleteAutomation, runNow, inFlight, markSeen, ensureScheduler } from "../lib/automations.js";
 import { PRESETS, DAYS, toSchedule, fromSchedule, describe, nextCron } from "../lib/cron.js";
 import { pick, setPick, go, openSession, openRepos } from "../lib/nav.js";
 import { label, choice, field } from "./dialogs.js";
@@ -218,7 +218,7 @@ export const automationsView = {
         .child(div().flex_1().text_size(11).font_semibold().text_color(t.muted).child(`RUN · ${when(r.started)}`))
         .when(r.state === "live", (el) => el.child(button("ar-open", "Open its session", (e, cx) => this.resume(a, r)(e, cx), "primary", { h: 26, disabled: !sess })))
         .when(r.state !== "live" && Boolean(r.worktree), (el) => el.child(button("ar-resume", r.kind === "script" ? "Open its worktree" : "Resume where it left off", this.resume(a, r), "primary", { h: 26 }))),
-      muted([r.state === "failed" ? (r.exit != null ? `failed · exit ${r.exit}` : "failed") : r.state === "live" ? "running" : `done${r.exit != null ? ` · exit ${r.exit}` : ""}`,
+      muted([r.state === "failed" ? (r.exit != null ? `failed · exit ${r.exit}` : "failed") : r.state === "live" ? "running" : r.state === "refused" ? "not started" : `done${r.exit != null ? ` · exit ${r.exit}` : ""}`,
         ran ? `ran ${ran}` : null, r.branch, r.kept ? "worktree kept (it has changes)" : r.worktree && r.state !== "live" ? "worktree removed, branch kept" : null,
         r.schedulerRecovered ? `scheduler recovered ${when(r.schedulerRecovered)}` : null,
         r.manual ? "started by hand" : null].filter(Boolean).join(" · ")),
@@ -259,7 +259,7 @@ export const automationsView = {
         .child(pill(st, color, true))
         .child(chip(a.repo.split("/")[1], { mono: true })),
       h_flex().gap(8).flex_wrap()
-        .child(button("au-run", "Run now", act(() => runNow(a.id), "Couldn't start it"), "primary", { disabled: !repoPaths(a.repo, null) || directorStopped(a) }))
+        .child(button("au-run", inFlight(a) ? "Running…" : "Run now", act(() => runNow(a.id), "Couldn't start it"), "primary", { disabled: !repoPaths(a.repo, null) || directorStopped(a) || inFlight(a) }))
         .child(a.active
           ? button("au-pause", "Pause", act(() => setActive(a.id, false), "Couldn't pause it"))
           : button("au-resume", "Resume", act(() => setActive(a.id, true), "Couldn't resume it"), null, { disabled: !repoPaths(a.repo, null) }))
@@ -283,13 +283,14 @@ export const automationsView = {
         box(a.kind === "script" ? a.script : a.prompt, a.kind === "script")),
       panel("au-runs", `Runs (${runs.length})`,
         runs.length ? v_flex().gap(2).children(runs.map((x) => {
-          const on = r?.id === x.id, skip = x.state === "skipped";
+          const on = r?.id === x.id, skip = x.state === "skipped", refused = x.state === "refused";
           return h_flex().id(`ar-${x.id}`).gap(10).items_center().px(8).py(6).rounded(7).text_size(12.5)
             .bg(on ? t.selected : t.surface).when(!skip, (el) => el.cursor_pointer().hover((s) => s.bg(on ? t.selected : t.hover)).on_click(() => setPick("auto.run", x.id)))
             .child(skip ? div().size(8).flex_none().rounded_full().border(1).border_color(t.dim) : glyph(x.state === "live" ? "working" : x.state === "failed" ? "blocked" : "idle", 9))
             .child(div().w(150).flex_none().font_family("JetBrains Mono").text_color(t.dim).child(when(x.started ?? x.at)))
             .child(div().flex_1().min_w(0).truncate().text_color(skip ? t.dim : x.state === "failed" ? "#F7A69B" : t.foreground).child(
               skip ? `Skipped${x.count > 1 ? ` ${x.count} times` : ""}: the previous run was still going (last ${ago(x.at)})`
+                : refused ? `Not started: ${x.reason}${x.count > 1 ? ` (${x.count} times)` : ""}`
                 : x.state === "live" ? "Running" : x.state === "failed" ? (x.error ? `Failed: ${x.error}` : `Failed · exit ${x.exit ?? "?"}`) : "Done"))
             .child(div().text_size(11.5).text_color(t.dim).when(Boolean(x.started && x.ended), (el) => el.child(took(x.ended - x.started))))
             .when(!A.seen[x.id] && x.state === "failed", (el) => el.child(pill("new", "RED", true)));

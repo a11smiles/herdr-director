@@ -344,6 +344,79 @@ class SchedulerTests(Base):
         runs = m.load_runs(aid)
         self.assertEqual([r["schedulerError"] for r in runs], ["down"])
 
+    def managed(self, job="train-build"):
+        m = self.m
+        repo = "o/r"
+        auto = {"id": m.process_job_id(repo, job), "repo": repo, "processJob": job, "active": True, "script": "exit 3"}
+        m.write_json(os.path.join(m.DIR, "automations.json"), {"items": [auto]})
+        return auto, f"{repo}/{job}/2026-12-07T19:17:42+00:00"
+
+    def run_now_with(self, auto, rows):
+        m = self.m
+        out = io.StringIO()
+        with patch.object(m, "director_window", return_value={"terminal": "t1", "sinceMs": 5}), \
+                patch.object(m, "process_now", return_value=rows), patch.object(m, "start") as start, \
+                patch.object(m, "sh", side_effect=AssertionError("ran a script")), contextlib.redirect_stdout(out):
+            m.run_now(auto["id"])
+        start.assert_not_called()
+        return json.loads(out.getvalue())
+
+    def test_run_now_of_a_managed_job_records_a_running_run_that_the_slot_then_completes(self):
+        m = self.m
+        auto, slot = self.managed()
+        row = dict(job="train-build", slot=slot, state="reserved", manual=True, started=True,
+                   summary="started: the job is running")
+        answer = self.run_now_with(auto, [row])
+        self.assertEqual((answer["started"], answer["run"], answer["state"]), (True, slot, "live"))
+        run, = m.load_runs(auto["id"])
+        self.assertEqual((run["id"], run["state"], run["manual"], run["processSlot"]), (slot, "live", True, slot))
+        self.assertEqual(run["screen"], f"Run now: started: the job is running\n{slot}")
+        # the tick's receipt for the same slot is no second run; the run is finished when the slot is
+        with patch.object(m, "process_slot", return_value=[dict(row, state="complete", summary="nothing is eligible")]):
+            self.assertTrue(m.follow_slots(auto))
+        run, = m.load_runs(auto["id"])
+        self.assertEqual((run["state"], run["exit"], run["screen"]), ("done", 0, f"Run now: nothing is eligible\n{slot}"))
+        runs = m.load_runs(auto["id"])
+        self.assertFalse(m.record_receipt(runs, auto, dict(row, state="complete"), 1))
+        self.assertEqual(len(runs), 1)
+
+    def test_a_later_scheduled_receipt_finishes_the_run_that_follows_its_slot(self):
+        m = self.m
+        auto, slot = self.managed()
+        runs = []
+        m.record_receipt(runs, auto, dict(job="train-build", slot=slot, state="reserved"), 5)
+        self.assertEqual([r["state"] for r in runs], ["live"])
+        self.assertTrue(m.record_receipt(runs, auto, dict(job="train-build", slot=slot, state="complete"), 9))
+        self.assertEqual([(r["id"], r["state"]) for r in runs], [(slot, "done")])
+
+    def test_run_now_of_a_managed_job_that_cannot_start_is_recorded_and_returned_in_words(self):
+        m = self.m
+        auto, slot = self.managed()
+        row = dict(job="train-build", slot=slot, state="reserved", manual=True, started=False,
+                   reason="already running: train-build 19:17 (reserved)")
+        for _ in range(2):
+            answer = self.run_now_with(auto, [row])
+        self.assertEqual((answer["refused"], answer["reason"]), (True, row["reason"]))
+        run, = m.load_runs(auto["id"])
+        self.assertEqual((run["state"], run["reason"], run["count"], run["screen"]),
+                         ("refused", row["reason"], 2, "Run now: " + row["reason"]))
+
+    def test_the_process_call_checks_every_row_it_is_given(self):
+        m = self.m
+        auto, slot = self.managed()
+        good = dict(job="train-build", slot=slot, state="reserved")
+        for rows, ok in (([good], True), ([dict(good, slot="o/other/x")], False),
+                         ([dict(job="train-build", slot=None, state=None, started=False)], False),
+                         ([dict(job="train-build", slot=None, state=None, started=False, reason="paused")], True)):
+            with self.subTest(rows=rows), patch.object(m, "process_clone", return_value="/p"), \
+                    patch.object(m, "sh", return_value=(0, json.dumps(rows), "")) as sh:
+                if ok:
+                    self.assertEqual(m.process_call(auto, "--now"), rows)
+                    self.assertEqual(sh.call_args.args[0][-3:], ["--job", "train-build", "--now"])
+                else:
+                    with self.assertRaises(ValueError):
+                        m.process_call(auto, "--now")
+
     def test_run_now_starts_a_manual_run_or_reports_a_skip(self):
         m = self.m
         auto = {"id": "a1", "repo": "o/r", "active": True}

@@ -59,16 +59,22 @@ class ManagedRegistrationTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "scheduled broker receipt"):
                     dispatch(config, 100)
 
-    def test_manual_train_request_uses_the_scheduled_job_after_director_start(self):
+    def test_manual_train_request_asks_the_process_for_one_manual_slot_and_never_runs_the_placeholder(self):
         run_now = runpy.run_path(str(PROGRAM))["run_now"]
-        job = dict(id="process-train", repo="owner/project", processJob="train-promotion", active=True)
-        tick = Mock(return_value={"state":"complete"})
+        job = dict(id="process-train", repo="owner/project", processJob="train-promotion", active=True, script="exit 3")
+        row = dict(job="train-promotion", slot="owner/project/train-promotion/x", state="complete", summary="merged",
+                   manual=True, started=True)
+        now, since, recorded = Mock(return_value=[row]), Mock(), Mock()
         with patch.dict(run_now.__globals__, automations=lambda: [job],
-                        director_window=lambda repo: {"sinceMs":90000}, now_ms=lambda: 100000,
-                        process_tick=tick, start=Mock(side_effect=AssertionError("started a terminal"))), patch("builtins.print") as output:
+                        director_window=lambda repo: {"sinceMs":90000}, process_now=now, process_tick=since,
+                        follow_slots=Mock(), load_runs=lambda aid: [], save_runs=recorded,
+                        start=Mock(side_effect=AssertionError("started a terminal")),
+                        sh=Mock(side_effect=AssertionError("ran a script"))), patch("builtins.print") as output:
             run_now(job["id"])
-        tick.assert_called_once_with(job, 90000)
-        self.assertEqual(json.loads(output.call_args.args[0]), {"state":"complete"})
+        now.assert_called_once_with(job)
+        since.assert_not_called()
+        self.assertEqual(json.loads(output.call_args.args[0])["state"], "done")
+        self.assertEqual(recorded.call_args.args[1][0]["screen"], "Run now: merged\nowner/project/train-promotion/x")
 
     def test_manual_train_request_honors_a_paused_schedule(self):
         run_now = runpy.run_path(str(PROGRAM))["run_now"]

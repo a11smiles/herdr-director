@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { T } from "./stubs/stub-herdr.mjs";
-import { A, automationOfSpace, deleteAutomation, ensureScheduler, failures, lastFailed, loadAutomations, markSeen, onceDone, runNow, saveAutomation } from "../../mods/director/lib/automations.js";
+import { A, automationOfSpace, deleteAutomation, ensureScheduler, failures, lastFailed, loadAutomations, markSeen, onceDone, runNow, inFlight, saveAutomation } from "../../mods/director/lib/automations.js";
 
 test("saving a new schedule without activation persists it paused without invoking the scheduler", async () => {
   T.files = {};
@@ -267,4 +267,37 @@ test("refreshing archives a run whose terminal ended once, leaves a failing arch
   await refreshAutomations();
   assert.deepEqual(ops, [], "an archive already under way is not started twice, and the job is known");
   A.busy = false; T.terminals = [];
+});
+
+test("Run now of a managed job selects the run the runner started and reloads the run list", async () => {
+  const ROOTDIR = "/home/test/.config/herdr-app/director";
+  const id = "process-1";
+  const slot = "o/r/train-build/2026-12-07T19:17:42+00:00";
+  T.shared = new Map();
+  T.files = { [ROOTDIR + "/automations.json"]: JSON.stringify({ items: [{ id, active: true, processJob: "train-build", repo: "o/r" }] }) };
+  T.exec = async () => {
+    T.files[ROOTDIR + `/automations/runs/${id}.json`] = JSON.stringify({ runs: [{ id: slot, state: "live", manual: true, processSlot: slot }] });
+    return { code: 0, stdout: JSON.stringify({ started: true, run: slot, state: "live" }) + "\n" };
+  };
+  const answer = await runNow(id);
+  assert.equal(answer.run, slot);
+  assert.equal(T.shared.get("director.auto.run"), slot);
+  assert.deepEqual(A.runs[id].map((r) => r.id), [slot]);
+  assert.equal(inFlight(A.items[0]), true);
+  assert.equal(inFlight({ id: "x", processJob: "train-build" }), false);
+  assert.equal(inFlight({ id, active: true }), false);
+});
+
+test("Run now of a managed job that started nothing throws the runner's words and shows the recorded refusal", async () => {
+  const ROOTDIR = "/home/test/.config/herdr-app/director";
+  const id = "process-2";
+  T.shared = new Map();
+  T.files = { [ROOTDIR + "/automations.json"]: JSON.stringify({ items: [{ id, active: true, processJob: "train-build", repo: "o/r" }] }) };
+  T.exec = async () => {
+    T.files[ROOTDIR + `/automations/runs/${id}.json`] = JSON.stringify({ runs: [{ id: "refused-1", state: "refused", reason: "already running: train-build 19:17 (reserved)" }] });
+    return { code: 0, stdout: JSON.stringify({ refused: true, reason: "already running: train-build 19:17 (reserved)", run: "refused-1" }) };
+  };
+  await assert.rejects(runNow(id), { message: "already running: train-build 19:17 (reserved)" });
+  assert.equal(T.shared.get("director.auto.run"), "refused-1");
+  assert.equal(A.runs[id][0].state, "refused");
 });
