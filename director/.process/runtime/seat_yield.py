@@ -207,13 +207,22 @@ def gates_measured(state, issue):
 
 
 def security_in_hand(state, issue, head):
-    """Whether a security review of this published head was assigned and is not yet recorded for it: the process reads
-    its answer and records it itself, so a lead seated now would be asked to dispatch a review that is already out."""
+    """Whether a security review of this published head is out, or settled with a verdict, and is not yet recorded for
+    it: the process reads its answer and records it itself, so a lead seated now would be asked to dispatch a review that
+    is already out. Only a review the process can advance counts."""
     recorded = ((state.get("tasks", {}).get(str(issue)) or {}).get("securityReview") or {})
     if recorded.get("head") == head:
         return False
-    return any((state.get("actions", {}).get(key) or {}).get("head") == head
-               for key in state.get("stages", {}).get(f"{issue}/security", []))
+    from .dispatch import unstarted
+    for key in state.get("stages", {}).get(f"{issue}/security", []):
+        row = state.get("actions", {}).get(key) or {}
+        if row.get("head") != head or unstarted(row) or row.get("disposition") in ("not-delivered", "interrupted"):
+            # A launch that never started a worker, or a turn that ended without a verdict, leaves nothing for the
+            # process to read or record: the review is owed again, and the dispatch is a team's step.
+            continue
+        if row.get("status") in ("reserved", "launched", "acknowledged") or (row.get("status") == "settled" and row.get("assessment")):
+            return True
+    return False
 
 
 def no_team_reason(state, issue, now=None, *, asking=False):

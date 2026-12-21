@@ -540,7 +540,7 @@ def same_written(first,second):
 
 def reserve(state, issue, stage, cause, epoch, *, approved_correction=False, new_governor_measurement=False,
             verified_delivery_head=False,iteration_key=None,existing_qa=False,train_repair=False,repair_worker=None,qa_repair=False,
-            existing_security=False,process_case=False,base_move=None,owed_again=False,reassessment=False):
+            existing_security=False,process_case=False,base_move=None,owed_again=False,reassessment=False,relaunch=False):
     check_epoch(state, epoch)
     finding=state.get("incidentalFindings",{}).get(cause) if stage=="backlog-filing" and isinstance(cause,str) else None
     backlog=bool(finding and finding["issue"]==issue and finding["status"]=="awaiting-architect")
@@ -567,7 +567,11 @@ def reserve(state, issue, stage, cause, epoch, *, approved_correction=False, new
         # is a new turn, whatever the turn ended with (a ruling that asks for the correction in code, an interruption
         # nothing recorded). The count of the stage's turns bounds it.
         settled_again=bool(owed_again and held and held.get("status")=="settled" and not unstarted(held))
-        if not (idle_closed(held) or resumed_past(state,issue,held) or settled_again or (held and follower in state["actions"])):
+        # A launch that never started a worker is no turn (`unstarted`). A caller that owes the same request again
+        # (`relaunch`: the security review of one head and base, whose cause is fixed by its evidence) is given a new
+        # launch after the wait of launch_wait, not the failed one back for ever.
+        dead=bool(relaunch and held and unstarted(held))
+        if not (idle_closed(held) or resumed_past(state,issue,held) or settled_again or dead or (held and follower in state["actions"])):
             break
         identity_fields.append(action_id)
         action_id=follower

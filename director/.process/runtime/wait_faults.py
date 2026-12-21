@@ -19,6 +19,7 @@ BOUNDS={
     "hosted-checks":45,    # hosted checks or the train are pending
     "owner-no-alert":5,    # waits for the owner and no live Alert is recorded for it
     "answer-unapplied":15, # a Question is answered or closed and its answer is not applied
+    "lead-unmoved":30,     # a lead is seated for a team step the Task owes, and no turn has come out of it
     "unknown":60,
 }
 RULED_AT=3          # rulings of the Governor on one stop receipt that are one too many
@@ -45,12 +46,22 @@ def question_done(state,own):
     return bool(rows) and all(row.get("status") in ("answered","closed") or row.get("applied") for row in rows)
 
 
+def lead_unmoved(row,record,state):
+    """Whether a seated lead holds a Task at its completion step, owed a team step, with no turn out and none begun."""
+    from .seat_yield import no_team_reason
+    issue=row["issue"]
+    if record.get("stage")!="verify-task-completion" or record.get("active") or no_team_reason(state,issue):
+        return False
+    return not any(a.get("issue")==issue and a.get("stage")!="issue-team" and a.get("status") in ("reserved","launched","acknowledged")
+                   for a in state.get("actions",{}).values())
+
+
 def classify(row,record,state,seated,cap):
     """(kind, bound in minutes) of the wait a row stands in, or None for a wait that is legitimate and has no bound."""
     who,place,low=str(row.get("who") or ""),row.get("place"),str(row.get("reason") or "").lower()
     own=record.get("ownerDecision") or {}
     if place=="seated" or who=="lead" or who.startswith("Task"):
-        return None
+        return ("lead-unmoved",BOUNDS["lead-unmoved"]) if place=="seated" and lead_unmoved(row,record,state) else None
     if who.startswith("Question"):
         return ("answer-unapplied",BOUNDS["answer-unapplied"]) if question_done(state,own) else None
     if who=="owner":
@@ -137,6 +148,9 @@ def row_faults(state,row,now,cap,seen,seated,free):
     since=row.get("since") if row.get("since") is not None else seen.get(seen_key(row))
     if kind and kind[0]=="queued":
         since=free.get(issue)
+    if kind and kind[0]=="lead-unmoved":
+        from .seat_yield import last_change
+        since=last_change(state,issue) or None
     if kind and since is not None:
         minutes=int((now-since)//60)
         if minutes>=kind[1]:

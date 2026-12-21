@@ -79,7 +79,7 @@ def admit_security(state,issue,stage,cause,epoch,*,packet,evidence):
         raise Refused("security assignment differs from the published Task")
     if any(record["cause"]!=cause for record in assigned(state,issue,head,packet["base"])):
         raise Refused("the published head already has a security assignment")
-    action = reserve(state,issue,stage,cause,epoch,verified_delivery_head=True,
+    action = reserve(state,issue,stage,cause,epoch,verified_delivery_head=True,relaunch=True,
                      base_move=passed_before(state,issue,head,packet["base"]))
     if "evidence" not in action:
         action.update(pr=pr,head=head,evidence=evidence,reviewBase=packet["base"])
