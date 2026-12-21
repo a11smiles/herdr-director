@@ -155,6 +155,11 @@ def adjudicate_gate(cfg,store,state,issue,authority,evaluate,*,repair=repair_pub
         options=["retain-delivery-hold"]
     elif metadata and not exhausted:
         options=["remeasure-published-metadata","retain-delivery-hold"]
+    ended=None
+    if comments:
+        # A round the Task's limit or an unchanged head has already answered is closed here, with no Governor turn.
+        ended=comment_rounds.ending(task,decision,comment_rounds._packet(storage,decision["digest"]).get("threads",[]),
+                                    decision.get("round") or count+1)
     cases=decision.get("cases",0)
     if cases:
         # A case the Governor returned without a ruling is followed by a new one, never by a question to the owner.
@@ -190,7 +195,9 @@ def adjudicate_gate(cfg,store,state,issue,authority,evaluate,*,repair=repair_pub
                   "under an earlier kit release, and nobody is asked or sent on that measurement",file=sys.stderr,flush=True)
             return
         raise Conflict("delivery gate adjudication needs reconciliation")
-    if exhausted:
+    if ended:
+        result=ended
+    elif exhausted:
         result=dict(route="hold",reason=GATE_HELD[0] if decision["exhausted"] else gate_cause(task,decision))
     elif process_remeasures(decision):
         # A published-metadata finding the architect's fields cannot correct is the process's own to measure again.
@@ -222,9 +229,13 @@ def adjudicate_gate(cfg,store,state,issue,authority,evaluate,*,repair=repair_pub
             # The Governor could not be reached or could not decide: the correction within the approved scope is the
             # forward default, and its own turn budget bounds it.
             result=dict(route="implement",choice="correct-within-approved-scope")
+            if comments:
+                result=comment_rounds.ending(task,decision,comment_rounds._packet(storage,decision["digest"]).get("threads",[]),
+                                             decision.get("round") or count+1,forced=True,cases=GATE_CASES) or result
     closed=None
     if comments and not again and result["route"]=="implement" and result.get("choice")==comment_rounds.ANSWER:
-        closed=comment_rounds.answer(cfg,(binding or comment_rounds.binding_of)(cfg),task,decision," ".join(str(result["closure"]).split()))
+        closed=comment_rounds.answer(cfg,(binding or comment_rounds.binding_of)(cfg),task,decision," ".join(str(result["closure"]).split()),
+                                   bound=bool(result.get("bound")))
         if closed is None:
             print(f"Task #{issue} review comments wait: a comment of the round is not on PR head {decision['head'][:12]} "
                   "any more, so the reason is posted once the pull request is read again",file=sys.stderr,flush=True)

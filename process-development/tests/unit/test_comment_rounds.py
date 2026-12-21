@@ -230,5 +230,94 @@ class GovernorCaseTests(CommentRoundFixture):
             self.assertIn("the Governor returned no ruling", said.call_args.args[0])
 
 
+class RoundLimitTests(GovernorCaseTests):
+    BOT = "copilot-pull-request-reviewer"
+
+    def authored(self, *rows):
+        return save_bytes(self.storage, json.dumps(dict(gate="threads", pr=7, head=HEAD, checks=[], numbered=True, threads=[
+            dict(thread=f"T{index}", path="a.ts", line=index, body=body, number=index, author=author, **extra)
+            for index, (author, body, extra) in enumerate(rows, 1)])).encode())
+
+    def decide(self, digest, *, passes=1, **fields):
+        self.task.update(stage="adjudicate-delivery-gate", gateDecision=dict(
+            gate="threads", head=HEAD, digest=digest, receipt="pr1", exhausted=[], reason=cr.REASON, **fields))
+        closing = Mock(return_value=True)
+        now = [1000]
+        with patch.object(adj, "decide_case", return_value=dict(route="owner", reason="governor invocation failed")) as decide, \
+                patch("kit.runtime.stop_rulings.close_comment", closing), patch("builtins.print") as said:
+            for _ in range(passes):
+                _, state = self.store.read()
+                adj.adjudicate_gate(self.cfg, self.store, state, 1, Mock(), Mock(), clock=lambda: now[0], binding=lambda cfg: BINDING)
+                now[0] += 1000
+        return decide, closing, said
+
+    def test_only_an_automated_reviewers_comment_is_ended_by_the_limit_and_only_when_a_reason_stands(self):
+        bot, person, finding = dict(author=self.BOT, body="Harden."), dict(author="someone", body="Harden."), dict(author=self.BOT, body="[R1] Harden.")
+        decision = dict(digest="d", head=HEAD)
+        self.assertEqual([cr.automated(row) for row in (bot, person, finding, dict(body="x"))], [True, False, False, False])
+        self.assertIsNone(cr.ending(self.task, decision, [bot], cr.LIMIT))
+        self.assertTrue(cr.ending(self.task, decision, [bot, bot], cr.LIMIT + 1)["bound"])
+        for rows in ([bot, person], [finding]):
+            self.assertIsNone(cr.ending(self.task, decision, rows, cr.LIMIT + 1))
+        self.assertIsNone(cr.ending(self.task, decision, [bot], 3, forced=True))
+        self.task["commentCases"] = [dict(digest="d", head=HEAD, unruled=True, round=3)]
+        self.assertIsNone(cr.ending(self.task, dict(decision, answers={}), [bot], 3, forced=True))
+        self.assertEqual(cr.ending(self.task, dict(decision, answers={"1": "not an issue - x"}), [bot], 3, forced=True)["choice"], cr.ANSWER)
+        self.assertEqual(cr.ending(self.task, dict(decision, answers={"1": "not an issue - x"}), [finding], 3, forced=True)["final"], True)
+
+    def test_the_round_after_the_limit_answers_an_automated_reviewers_threads_on_the_train_too_and_asks_nobody(self):
+        digest = self.authored((self.BOT, "Harden.", {}), (self.BOT, "Rename.", dict(train=dict(pr=9))))
+        decide, closing, said = self.decide(digest, round=cr.LIMIT + 1)
+        self.assertFalse(decide.called)
+        self.assertEqual([(call.args[:4], "recorded reason" in call.kwargs["body"]) for call in closing.call_args_list],
+                         [((BINDING, 7, HEAD, "T1"), True), ((BINDING, 9, None, "T2"), True)])
+        case = self.task["commentCases"][-1]
+        self.assertEqual((self.task["stage"], case["choice"], case["bound"], case["closed"], "gateDecision" in self.task),
+                         ("verify-task-completion", cr.ANSWER, True, ["T1", "T2"], False))
+        self.assertIn("the round limit ended it: 2 comments answered with a recorded reason and resolved on PR #7", said.call_args.args[0])
+
+    def test_the_same_threads_on_the_same_head_are_not_sent_to_a_developer_again_after_the_governor_gave_no_ruling(self):
+        reasons = {"1": "not an issue - a preference"}
+        with self.subTest("the live shape: an automated reviewer's comment, a round of passes with no ruling, the reason stands"):
+            digest = self.authored((self.BOT, "Harden.", {}))
+            self.task["commentCases"] = [dict(digest=digest, head=HEAD, unruled=True, round=3)]
+            decide, closing, _ = self.decide(digest, passes=adj.GATE_CASES, answers=reasons)
+            self.assertEqual((decide.call_count, self.task["stage"], len(self.task["commentCases"]), self.task.get("correction")),
+                             (adj.GATE_CASES, "verify-task-completion", 2, None))
+            self.assertEqual(closing.call_args.kwargs["body"].split(": ")[0], f"Answered with a reason at {HEAD[:12]}")
+        with self.subTest("a delivery review's finding is settled as a correction in code: nobody is parked, no answer is taken again"):
+            digest = self.authored(("a11smiles", "[R2] Harden.", {}))
+            self.task["commentCases"] = [dict(digest=digest, head=HEAD, unruled=True, round=3)]
+            decide, closing, _ = self.decide(digest, passes=adj.GATE_CASES, answers=reasons)
+            self.assertEqual((self.task["stage"], closing.called, self.task["correction"], cr.final(self.task, digest)),
+                             ("development", False, digest, True))
+            self.assertIn("The process settled these comments", cr.ruling(self.task, digest))
+            turn = dict(id="now", issue=1, stage="development", status="acknowledged", inputHead=HEAD, gateEvidence=digest)
+            self.state["actions"]["now"] = turn
+            self.state["stages"]["1/development"].append("now")
+            self.task.update(active="now", publication=dict(pr=7, head=HEAD))
+            cr.note_answers(self.cfg, self.store, self.state, turn, dict(target="approved", head=HEAD),
+                            read=lambda cfg, key: {1: "not an issue - a preference"})
+            self.assertNotIn("answersOnly", self.state["actions"]["now"])
+            said = cr.gate_owed(self.cfg, turn, settled=True)["said"]
+            self.assertIn("an answers-only result is refused", said)
+            from kit.runtime.broker import Broker
+            from kit.runtime.governor import Refused
+            broker = Mock(verify_head=Mock(), premise_config=self.cfg)
+            with self.assertRaisesRegex(Refused, "answers-only result is refused"):
+                Broker._verify_developer_head(broker, self.state, turn, dict(head=HEAD))
+            self.task["commentCases"].append(dict(digest=digest, head=HEAD, unruled=True, round=4))
+            self.assertIsNone(cr.owed(self.state, 1, self.task, dict(head=HEAD, threads=[1]), digest, self.storage))
+        with self.subTest("a round already ruled on the same head is not opened as another one"):
+            self.task.update(active=None)
+            self.task.pop("gateDecision", None)
+            self.task["commentCases"] = [dict(digest="d", head=HEAD, round=3, choice=cr.CORRECT, statement="x")]
+            self.task["resolved"] = []
+            self.turn("r1", gateEvidence=self.packet("a"), head="b" * 40)
+            self.turn("r2", gateEvidence=self.packet("b"), head="c" * 40)
+            self.assertIsNone(cr.owed(self.state, 1, self.task, dict(head=HEAD, threads=[1]), "d", self.storage))
+            self.assertTrue(cr.owed(self.state, 1, self.task, dict(head=HEAD, threads=[1]), "e", self.storage))
+
+
 if __name__ == "__main__":
     unittest.main()

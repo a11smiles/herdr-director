@@ -594,7 +594,9 @@ class Broker:
             if self.premise_config is not None:
                 from .comment_rounds import gate_owed
                 try:
-                    owed=gate_owed(self.premise_config,action)
+                    from .comment_rounds import final
+                    owed=gate_owed(self.premise_config,action,settled=final(
+                        state["tasks"].get(str(action.get("issue")),{}),action["gateEvidence"]))
                 except (OSError,ValueError,TypeError,KeyError,AttributeError):
                     owed=None
             # A correction that names nothing a developer can change is handed off unchanged: the process starts the
