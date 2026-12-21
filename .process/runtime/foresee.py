@@ -80,7 +80,7 @@ def standing(state, issue, now, seated):
     from .dispatch_wait import record_of, seated_lead, unseated
     from .owner_park import parked as entry_parked
     from .owner_stop import parked as task_parked
-    from .seat_yield import resting
+    from .seat_yield import no_team_reason, resting
     record = record_of(state, issue)
     task = state.get("tasks", {}).get(str(issue))
     own = record.get("ownerDecision") or {}
@@ -106,6 +106,9 @@ def standing(state, issue, now, seated):
     queue = slot_queue(state, now)
     if issue in queue:
         return "queued", "position %d of %d in the slot queue" % (queue.index(issue) + 1, len(queue))
+    owned = task and task.get("stage") == "verify-task-completion" and no_team_reason(state, issue, now)
+    if owned:
+        return "process", owned
     if resting(state, issue, now):
         return "resting", "yielded its seat; the queue and selection go first"
     return "unseated", "no lead and not in the slot queue: selection or the repair queue seats it"

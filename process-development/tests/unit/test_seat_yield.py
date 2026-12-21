@@ -297,10 +297,12 @@ class MeasuredTaskTests(unittest.TestCase):
         task = self.state["tasks"]["7"]
         self.state["tasks"]["7"] = dict(task, completionCheck=dict(next="await-task-checks", head="a" * 40))
         self.assertIn("waits for its hosted checks", self.wait()["step"])
-        for change in (dict(stage="development"), dict(active="turn"), dict(completionCheck=dict(next="resolve-task-gates", head="b" * 40)),
-                       dict(completionCheck=dict(next="correct-task-metadata", head="a" * 40))):
+        for change in (dict(stage="development"), dict(active="turn"), dict(completionCheck=dict(next="correct-task-metadata", head="a" * 40))):
             self.state["tasks"]["7"] = dict(task, **change)
             self.assertIsNone(seat_yield.gates_measured(self.state, 7), change)
+        # A check of an older head is not what the process measured: it measures the published head itself, with no seat.
+        self.state["tasks"]["7"] = dict(task, completionCheck=dict(next="resolve-task-gates", head="b" * 40))
+        self.assertIn("measures the completion of PR #656", seat_yield.gates_measured(self.state, 7))
 
 
 class FinishedExistingTests(unittest.TestCase):
@@ -458,12 +460,11 @@ class ProcessWaitTests(unittest.TestCase):
                 self.assertEqual(seat_yield.give_up(state, state["actions"].setdefault(name, dict(lead, id=name)), words, NOW, kind="process"), "yielded")
             self.assertEqual((task["stage"], len(task["seatYields"]), "ownerDecision" in task), ("verify-task-completion", 2, False))
             self.assertTrue(seat_yield.resting(state, 7, NOW + 10 * seat_yield.HELD_REST))
-            # its hosted checks finished and the check answers with the security review: with no lead seated, the
-            # process dispatches it, so the Task needs no team and rests where it is
+            # its hosted checks finished and the check answers with the security review: a team step is owed
             task.update(publication=dict(pr=700, head="5" * 40), completionCheck=dict(next="await-task-checks", head="5" * 40, checks=["verify"]))
             self.assertTrue(seat_yield.resting(state, 7, NOW + 10), "hosted checks are the process's wait")
             task["completionCheck"] = dict(next="review-task-security", head="5" * 40, pr=700)
-            self.assertTrue(seat_yield.resting(state, 7, NOW + 10), "the process dispatches the review: no lead is owed")
+            self.assertFalse(seat_yield.resting(state, 7, NOW + 10), "the review is a step a team owes: queued, not left resting")
             task.update(active="s1")
             self.assertTrue(seat_yield.resting(state, 7, NOW + 10), "the review is out")
             for name in ("publication", "completionCheck", "active"):

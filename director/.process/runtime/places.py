@@ -129,7 +129,7 @@ def task_place(state,issue,*,cap=None,seated=None):
     """(place, detail, position) of one Task's open pull request, or ("none", why, None)."""
     from .director import teamed_issues
     from .owner_park import parked
-    from .seat_yield import place_note,resting
+    from .seat_yield import no_team_reason,place_note,resting
     from .dispatch_wait import place_note as held_note,unseated
     key=str(issue)
     seated=teamed_issues(state) if seated is None else seated
@@ -155,6 +155,9 @@ def task_place(state,issue,*,cap=None,seated=None):
         if unseated(state,issue):
             return "held",held_note(task),None
         if resting(state,issue,time.time()):
+            owned=no_team_reason(state,issue)
+            if owned:
+                return "process",owned,None
             return "queued","waits its turn for a team slot"+place_note(task),None
         if stage in {"complete","done"}:
             sent=task.get("publication") if isinstance(task.get("publication"),dict) else {}

@@ -170,8 +170,15 @@ def gates_measured(state, issue):
     if task.get("stage") == "publish-task-pr" and not task.get("active"):
         # The process publishes the pull request itself; a refusal it cannot lift goes to the Governor (task_publication).
         return "the process publishes this Task's pull request, which needs no team"
-    if (task.get("stage") != "verify-task-completion" or task.get("active") or not published.get("pr")
-            or check.get("head") != published.get("head") or check.get("next") not in OWNED):
+    if task.get("stage") != "verify-task-completion" or task.get("active"):
+        return None
+    if not published.get("pr"):
+        return "the process takes this Task's completion check itself, which needs no team"
+    if check.get("head") != published.get("head"):
+        # No completion check of the published head yet (none, or one of an older head): the process measures it on its
+        # own pass (task_publication, the process lane) and takes no seat for that. What the check then says decides.
+        return f"the process measures the completion of PR #{published['pr']} on {str(published.get('head'))[:12]}, which needs no team"
+    if check.get("next") not in OWNED:
         return None
     what = ("fails " + ", ".join(check.get("failed") or []) if check.get("next") == "resolve-task-gates"
             else "waits for its hosted checks" if check.get("next") == "await-task-checks" else "answers " + check["next"])
@@ -603,7 +610,11 @@ def resting(state, issue, now):
         if last["kind"] == "process":
             from .review_wait import PROCESS_STAGES
             stage = str(record.get("stage") or "")
-            return mark(state, issue) == last.get("mark") or stage in PROCESS_STAGES or stage.startswith("adjudicate")
+            if stage in PROCESS_STAGES or stage.startswith("adjudicate"):
+                # Rests while the process owns the step; the moment the completion check says a team is owed
+                # (review-task-security, a gate to develop) the Task is in the queue.
+                return bool(record.get("active") or no_team_reason(state, issue, now))
+            return mark(state, issue) == last.get("mark")
         return mark(state, issue) == last.get("mark") and now - since < HELD_REST
     return now - since < REST
 

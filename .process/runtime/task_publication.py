@@ -1,6 +1,7 @@
 """Publish a verified worker commit through the registered project's PR opener."""
 import json
 import fcntl
+import threading
 import os
 import re
 import sys
@@ -35,6 +36,11 @@ from .seat_yield import fault
 
 # How long the project may refuse the start of an approved plan for one reason before the Task is stopped.
 START_BOUND=600
+# The stages whose step the process takes itself with no team: its own lane, so a start that waits on the host (a
+# project command can take minutes) never delays them, and they are served nearest to the merge first.
+PROCESS_LANE=("verify-task-completion","publish-task-pr")
+# One writer at a time on a pull request: the completion check and the metadata sweep both write its description.
+PR_WRITES=threading.Lock()
 SEAT=("seatYields","slotWait","slotYielded","slotResumed","dispatchWait")
 PUBLICATION_BOUND=1800
 # How old this pass's reading of the journal may be before a Task's step starts: the passes are long, and the record of a
@@ -419,8 +425,8 @@ def provenance_handoff(state,task,issue,result):
 
 
 class TaskPublication:
-    def __init__(self,cfg,store,enabled,security=None,admission=None,check_start=None,metadata=None):
-        self.cfg,self.store,self.enabled = cfg,store,enabled
+    def __init__(self,cfg,store,enabled,security=None,admission=None,check_start=None,metadata=None,lane="all"):
+        self.cfg,self.store,self.enabled,self.lane = cfg,store,enabled,lane
         # The sweep that keeps the block of every open Task PR and train PR valid; the running broker supplies it.
         self.metadata = metadata
         self.security = security
@@ -442,7 +448,8 @@ class TaskPublication:
         if not self.enabled():
             return
         witness = Path(self.cfg["witness"])
-        with witness.with_suffix(".publication-lock").open("a+b") as lock:
+        suffix = ".publication-steps-lock" if self.lane=="steps" else ".publication-lock"
+        with witness.with_suffix(suffix).open("a+b") as lock:
             try:
                 fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
             except BlockingIOError:
@@ -466,6 +473,8 @@ class TaskPublication:
             STOP=object()
             def serve(key,task):
                 nonlocal state,read_at
+                if self.lane!="all" and (task.get("stage") in PROCESS_LANE)!=(self.lane=="steps"):
+                    return None
                 if time.monotonic()-read_at>FRESH_AFTER:
                     # An earlier Task's step took long: this Task is taken from the journal as it is now, so the fence
                     # of its step compares against what the step read.
@@ -580,9 +589,15 @@ class TaskPublication:
                                         and self._stop_start(turn,said,stage=task["stage"])):
                                     return None
                     self._record(turn,changes)
-            for key,task in list(state.get("tasks",{}).items()):
+            order = list(state.get("tasks",{}).items())
+            if self.lane=="steps":
+                # Nearest to the merge first: a published Task's completion check before a pull request to publish.
+                order.sort(key=lambda row:(0 if row[1].get("stage")=="verify-task-completion" else 1,int(row[0])))
+            for key,task in order:
                 try:
-                    if serve(key,task) is STOP:
+                    with (PR_WRITES if self.lane=="steps" else nullcontext()):
+                        stop = serve(key,task) is STOP
+                    if stop:
                         return
                     from .read_faults import clear
                     clear(self,"Publication step",key)
@@ -590,6 +605,8 @@ class TaskPublication:
                     # One Task whose step fails (a read, a write of the journal, a host answer) is tried again next pass
                     # and the Tasks after it are served as usual.
                     self._task_fault(key,error)
+            if self.lane=="steps":
+                return
             self._host_refusal(binding,state)
             self._follow_up(binding,state)
 
@@ -1317,7 +1334,8 @@ class TaskPublication:
         file_faults(self.cfg,self.store,self.store.read()[1],self.enabled)
         if self.metadata is not None:
             try:
-                self.metadata.run(binding,self.store.read()[1])
+                with PR_WRITES:
+                    self.metadata.run(binding,self.store.read()[1])
             except Exception as error:  # A sweep that cannot run never holds publication back.
                 print("PR metadata sweep:",fault(error),str(error)[:200],file=sys.stderr,flush=True)
         for parent,child in state.get("pendingTaskLinks",{}).items():

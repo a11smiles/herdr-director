@@ -523,7 +523,9 @@ class MainServeTests(unittest.TestCase):
                              ("DeliveryWatch", "close"), ("TaskPublication", "close"), ("DebtService", "close"),
                              ("AssemblyService", "close"), ("DirectorChannel", "close"), ("ReviewService", "close"),
                              ("PromotionService", "close"), ("ScheduledReview", "close")):
-            getattr(active[name].return_value, method).assert_called_once_with()
+            # The process lane is a second TaskPublication, so its polls and closes are counted with the main lane's.
+            getattr(active[name].return_value, method).assert_called_with()
+            self.assertEqual(getattr(active[name].return_value, method).call_count, 2 if name == "TaskPublication" else 1)
 
     def test_serve_gates_follow_the_live_configuration_flags(self):
         cfg = make_cfg(targets={}, agentSocket="/s", trainEnabled=True, sessionTimersEnabled=True)
@@ -602,9 +604,9 @@ class ServeServicesTests(unittest.TestCase):
         for each in threaded:
             each.return_value.poll.assert_called_once_with()
         self.assertEqual(calls, [("poll", name) for name in (
-            "ReleaseWatch", "ReceiptCollector", "DeliveryWatch", "DirectorChannel", "TaskPublication", "DebtService", "ReviewService",
+            "ReleaseWatch", "ReceiptCollector", "DeliveryWatch", "DirectorChannel", "TaskPublication", "TaskPublication", "DebtService", "ReviewService",
             "PromotionService", "AssemblyService", "ScheduledReview", "ContextMeter")] + [("close", name) for name in (
-            "DeliveryWatch", "TaskPublication", "DebtService", "AssemblyService", "DirectorChannel", "ReviewService",
+            "DeliveryWatch", "TaskPublication", "TaskPublication", "DebtService", "AssemblyService", "DirectorChannel", "ReviewService",
             "PromotionService", "ScheduledReview")])
 
 
