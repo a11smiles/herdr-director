@@ -420,12 +420,43 @@ def with_ticking(body):
     return "\n".join([*lines[:start+1],"","\n\n".join(closed),"",*lines[end:]])
 
 
+LANE_LINE=re.compile(r"^[ \t]*(?:[-*][ \t]+)?Lane:[ \t]*([A-Za-z]+)")
+DEFAULT_LANE="Standard"
+
+
+def with_lane(body):
+    """The Task body with exactly one valid Lane line. The writer refuses a Task without one and the same filing is refused
+    on every pass, so a missing, repeated or unrecognised lane is set by the process to the default, Standard, on the
+    Context section's own line after Parent; a lane that is already one of the three is kept."""
+    lines=body.split("\n")
+    found=[(n,m.group(1)) for n,line in enumerate(lines) for m in [LANE_LINE.match(line)] if m]
+    if len(found)==1 and found[0][1] in ("Trivial","Standard","High"):
+        return body
+    keep=next((name for _,name in found if name in ("Trivial","Standard","High")),DEFAULT_LANE)
+    lines=[line for line in lines if not LANE_LINE.match(line)]
+    context=next((n for n,line in enumerate(lines) if line.strip()=="### Context"),None)
+    if context is None:
+        return body
+    at=context+1
+    for n in range(context+1,len(lines)):
+        if lines[n].startswith("### "):
+            break
+        if re.match(r"^[ \t]*[-*][ \t]+Parent:",lines[n]):
+            at=n+1
+            break
+    else:
+        at=next((n for n in range(context+1,len(lines)) if lines[n].strip()),context+1)
+    lines.insert(at,f"- Lane: {keep}")
+    return "\n".join(lines)
+
+
 def file_native(binding,identity,spec,kind,parent,row,*,check_only=False,planning=False,recover=False):
     root=Path(binding["root"]).resolve(strict=True)
     writer=registered_program(binding, "newIssue")
     with tempfile.TemporaryDirectory() as tmp:
         body=Path(tmp)/"body.md"
-        body.write_text(with_ticking(row["body"]) if kind=="Task" and not planning else row["body"])
+        body.write_text(with_ticking(with_lane(row["body"])) if kind=="Task" and not planning else
+                        with_lane(row["body"]) if kind=="Task" else row["body"])
         args=[writer,row["title"],body,"Asked" if kind=="Question" else "Todo","--kind",kind,
               "--milestone",spec["milestone"],"--parent",str(parent)]
         if check_only:
