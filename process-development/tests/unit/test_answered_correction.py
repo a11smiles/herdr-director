@@ -11,6 +11,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from kit.runtime.dispatch import Refused
 from kit.runtime import answered_correction, convergence, lead_calls, seat_yield, workflow
 from kit.runtime.stop_rulings import reopen as reopen_hold
 from kit.runtime.task_recovery import assignment
@@ -60,6 +61,8 @@ class AnsweredCorrectionTests(unittest.TestCase):
         state = live("owner-decision")
         task = state["tasks"]["759"]
         store = SimpleNamespace(read=lambda: (0, state), append=lambda tip, new: None)
+        self.assertFalse(reopen_hold(store, 1, "759", 400, False), "a rejection about no text is the Governor's, never lifted")
+        task.update(textCorrection=dict(receipt="conf1", status="settled", textDigest="d" * 64), textDigest="d" * 64)
         self.assertTrue(reopen_hold(store, 1, "759", 400, False))
         task = state["tasks"]["759"]
         self.assertEqual((task["stage"], task["ownerReopened"], task["answeredLift"], "ownerDecision" in task),
@@ -78,6 +81,7 @@ class AnsweredCorrectionTests(unittest.TestCase):
         task["ownerDecision"]["productQuestion"] = True
         self.assertIsNone(answered_correction.lift(state, 759, task, 400))
         task["ownerDecision"].pop("productQuestion")
+        task.update(textCorrection=dict(receipt="conf1", status="settled"))
         task["correctionReceipts"] = {}
         self.assertIsNone(answered_correction.lift(state, 759, task, 400), "a correction nobody answered is not this stop")
 
@@ -90,7 +94,7 @@ class LeadCallTests(unittest.TestCase):
         (self.area / "outbox").mkdir()
 
     def test_a_refused_call_and_a_call_answered_with_no_turn_are_recorded_and_a_turn_is_not_one(self):
-        lead_calls.record(self.area, dict(operation="dispatch-role", role="developer"), error=ValueError("stage has a recorded stop"),
+        lead_calls.record(self.area, dict(operation="dispatch-role", role="developer"), error=Refused("stage has a recorded stop"),
                           clock=lambda: 500)
         row = lead_calls.unanswered(self.area, 400)
         self.assertEqual((row["refused"], row["answer"], row["role"]), (True, "stage has a recorded stop", "developer"))
@@ -120,7 +124,7 @@ class LeadCallTests(unittest.TestCase):
             area = Path(scratch.name)
             (area / "outbox").mkdir()
             if name == "refused":
-                lead_calls.record(area, dict(operation="dispatch-role", role="developer"), error=ValueError("answered with a settled turn"),
+                lead_calls.record(area, dict(operation="dispatch-role", role="developer"), error=Refused("answered with a settled turn"),
                                   clock=lambda: NOW - 2000)
             with patch.object(seat_yield, "idle_step", return_value=STEP), patch("kit.runtime.issue_team.owed_step", return_value=STEP), \
                     patch("kit.runtime.herdr.worker_launch_parent", return_value=None):

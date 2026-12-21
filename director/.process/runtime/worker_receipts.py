@@ -392,6 +392,9 @@ def assess_requirement(env):
     if env.action.get("planningSubject")=="description":
         from .description_rewrite import verify_rewrite
         return env.receive(".requirement-evidence",verify_rewrite)
+    if env.action.get("planningSubject")=="text":
+        from .text_correction import verify_text
+        return env.receive(".requirement-evidence",verify_text)
     if env.action.get("planningSubject")=="correction":
         from .requirement_correction import verify_correction
         return env.receive(".requirement-evidence",verify_correction)

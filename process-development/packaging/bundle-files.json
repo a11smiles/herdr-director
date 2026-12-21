@@ -226,6 +226,7 @@
   "runtime/ancestor_blockers.py",
   "runtime/analyst.py",
   "runtime/answered_correction.py",
+  "runtime/text_correction.py",
   "runtime/alerts.py",
   "runtime/artifacts.py",
   "runtime/authority.py",

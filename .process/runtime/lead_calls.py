@@ -15,7 +15,11 @@ def record(area, packet, *, error=None, result=None, clock=time.time):
     if area is None:
         return
     if error is not None:
-        answer=" ".join(str(error).split())[:300] or type(error).__name__
+        from .dispatch import Refused
+        from .journal import Conflict
+        from .seat_yield import fault
+        # A refusal is the process's own answer, in its own words; any other error is named by fault, never by its bare type.
+        answer=" ".join((str(error) if isinstance(error,(Refused,Conflict)) else fault(error)).split())[:300] or "refused"
         turn=False
     else:
         answer=" ".join(str((result or {}).get("next") or "no next step").split())[:300]
