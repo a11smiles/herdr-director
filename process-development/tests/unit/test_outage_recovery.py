@@ -13,7 +13,8 @@ from scenarios_fi import Fresh, Outage
 
 BOUND = 25
 WINDOWS = [(4, 6), (10, 8), (15, 8), (17, 10), (19, 12), (26, 8)]
-OWNER = re.compile(r"owner Alert|Alert for the owner|asks the owner|raised an alert|Alert", re.I)
+OWNER = re.compile(r"Alert asks the owner|Alert for the owner|raised an Alert|Alert to the owner", re.I)
+BILLING = re.compile(r"GitHub Actions is not starting jobs.*Alert asks the owner")
 PARK = re.compile(r"defect in the process|Governor|process repair|parked|stopped for|gave up|giving up|yielded", re.I)
 
 
@@ -44,9 +45,17 @@ def judge(window, run, control, outage):
     if spent > 0:
         out.append("%d developer turn(s) were spent during the outage" % spent)
     fresh = [line for line in run.log if line not in set(control.log)]
-    alerts = [line for line in fresh if OWNER.search(line)]
-    if alerts:
-        out.append("the owner was told: %s" % " ".join(alerts[0].split())[:200])
+    # The one owner Alert an outage may raise is the Actions-billing Alert: exactly one per outage, withdrawn on recovery.
+    said = [line for line in run.log if BILLING.search(line)]
+    if len(said) > 1:
+        out.append("%d Actions-billing Alerts were raised in one outage (exactly one expected)" % len(said))
+    other = [line for line in fresh if OWNER.search(line) and not BILLING.search(line)]
+    if other:
+        out.append("an owner Alert other than the Actions-billing one: %s" % " ".join(other[0].split())[:200])
+    if said:
+        cond = state.get("hostRefused") or {}
+        if not cond.get("clearedAt") or not any("Alert is withdrawn" in line for line in run.log):
+            out.append("the Actions-billing Alert was not withdrawn after recovery (hostRefused: %s)" % str(cond)[:160])
     parks = [line for line in fresh if PARK.search(line)]
     if parks:
         out.append("the process parked or stopped: %s" % " ".join(parks[0].split())[:200])
