@@ -192,3 +192,13 @@ class QuestionAlertTests(unittest.TestCase):
         self.sweep()
         self.assertTrue(self.rows()[pointer]["withdrawn"])
         self.assertEqual(len([r for r in self.rows().values() if not r.get("withdrawn")]), 1)
+
+
+class AssessmentShapeTests(unittest.TestCase):
+    def test_a_route_that_is_not_a_string_is_refused_not_raised(self):
+        from kit.runtime.dispatch import Refused
+        from kit.runtime.question_sweep import verify_answer
+        packet = dict(issue=5, answer=dict(id=9, body="yes"))
+        for route in (["resolve"], {"a": 1}, 3, None):
+            with self.subTest(route=route), self.assertRaisesRegex(Refused, "route must be resolve or follow-up"):
+                verify_answer(packet, dict(issue=5), dict(issue=5, answer=9, route=route, text="t", evidence="yes"), "approved")

@@ -264,7 +264,7 @@ def verify_answer(packet,action,report,outcome):
         raise Refused(f"Question assessment issue must be {packet['issue']}")
     if report["answer"]!=answer["id"]:
         raise Refused(f"Question assessment answer must be the owner's latest comment ID {answer['id']}")
-    if report["route"] not in {"resolve","follow-up"}:
+    if not isinstance(report["route"],str) or report["route"] not in ("resolve","follow-up"):
         raise Refused("Question assessment route must be resolve or follow-up")
     if not isinstance(report["text"],str) or not 0<len(report["text"].strip())<=4000:
         raise Refused("Question assessment text must be 1 to 4000 characters")
