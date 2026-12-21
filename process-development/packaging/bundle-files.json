@@ -58,6 +58,7 @@
   "templates/test-support/claude-hook-tests/run_times.py.fixture",
   "runtime/correction_release.py",
   "runtime/governor_continue.py",
+  "runtime/kept_seat.py",
   "runtime/lane_default.py",
   "runtime/requirement_drive.py",
   "runtime/settings.py",
