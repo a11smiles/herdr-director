@@ -17,6 +17,9 @@ DAY = datetime.date(2026, 12, 9)
 CREATE_TASK_TOKEN = "a" * 48
 
 
+from launched import past_interpreter  # noqa: E402
+
+
 class Tracker:
     """A fake GitHub project behind set_status.gh/graphql/run: issues by number, read back from what was written."""
     def __init__(self, case):
@@ -184,7 +187,7 @@ class NewIssueFlowTests(NewIssueFlowCase):
         requirement = self.tracker.add(70, "Requirement", "MVP3", 5)
         spec = self.spec("Task", labels=["area"], parent=requirement)
         def broker(argv, **kwargs):
-            self.assertEqual(argv[1:2], ["create-task"])
+            self.assertEqual(past_interpreter(argv)[1:2], ["create-task"])
             self.assertEqual(json.loads(kwargs["input"])["expectedIteration"], "I3")
             number = self.tracker.add(80, "Task", None, requirement, ["area"], status=None, on_project=False)
             self.tracker.issues[80]["body"] = "<!-- process-task:%s -->\n\n%s" % (CREATE_TASK_TOKEN, spec.body)

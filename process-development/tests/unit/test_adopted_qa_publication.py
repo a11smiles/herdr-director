@@ -7,6 +7,9 @@ from kit.runtime.pull_review import ReviewTargetChanged
 from kit.runtime.reviewer_launch import publish_existing_qa
 
 
+from launched import past_interpreter  # noqa: E402
+
+
 class AdoptedQAPublicationTests(unittest.TestCase):
     @patch("kit.runtime.task_completion.write_qa")
     def test_rejected_current_head_can_refresh_migration_without_writing_passing_qa(self,publish):
@@ -63,6 +66,7 @@ class QALedgerWriterTests(unittest.TestCase):
         from kit.runtime.task_completion import write_qa
         raw=b'{"head":"original bytes","criteria":[]}\n'
         def apply(argv,**options):
+            argv=past_interpreter(argv)
             self.assertEqual(argv[1:3],["apply-qa","413"])
             self.assertEqual(argv[4:],["--by","qa-analyst"])
             self.assertEqual(Path(argv[3]).read_bytes(),raw)

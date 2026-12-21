@@ -19,6 +19,9 @@ from kit.runtime.plans import save_bytes
 from test_effects import MemoryStore
 
 
+from launched import past_interpreter  # noqa: E402
+
+
 class RequirementReviewOfANewWrittenState(unittest.TestCase):
     """Requirement #32 as it stood: five answered reviews of five earlier written states, a Task delivered since,
     two Tasks the process filed in another iteration and no slot left for them. Passes with nobody acting."""
@@ -522,7 +525,7 @@ class DefaultBranchMovedUnderAPassedSecurityReview(unittest.TestCase):
         # the validator: exit 1 naming the owed review for #9, and a read that failed for #3 excludes nothing
         replies = {"9": subprocess.CompletedProcess([], 1, "Invalid:\n- "+reason+"\n", ""), "3": subprocess.CompletedProcess([], 3, "", "x")}
         owed = lambda binding, rows: train_candidates.security_owed(
-            binding, rows, run=lambda args, **kw: replies[args[1]], checkout=lambda binding: nullcontext(dict(root=".")))
+            binding, rows, run=lambda args, **kw: replies[past_interpreter(args)[1]], checkout=lambda binding: nullcontext(dict(root=".")))
         out = io.StringIO()
         train_candidates.OWED_SAID.clear()
         with unittest.mock.patch("kit.runtime.train_candidates.status_queue", return_value=board), unittest.mock.patch("sys.stderr", out):

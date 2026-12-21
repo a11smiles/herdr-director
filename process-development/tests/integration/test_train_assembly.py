@@ -8,6 +8,7 @@ import tempfile
 import unittest
 from unittest.mock import Mock,patch
 
+from tests.unit.launched import past_interpreter
 from kit.runtime.assembly_source import assembly_inputs
 from kit.runtime.assembly_worker import assemble_snapshot
 from kit.runtime.assembly_service import build_bundle,file_digest
@@ -86,7 +87,7 @@ class TrainAssemblyTests(unittest.TestCase):
                 self.assertEqual(confirmed["pr"],900)
                 block = {"train":record["train"],"prs":[{"pr":7,"head":head}]}
                 def notes(argv,**kwargs):
-                    self.assertEqual(argv[1:-1],["--train","900","--notes-only","--expected-head",record["head"]])
+                    self.assertEqual(past_interpreter(argv)[1:-1],["--train","900","--notes-only","--expected-head",record["head"]])
                     if argv[-1]=="--write":
                         host = json.loads(state.read_bytes())
                         host["prs"]["900"]["body"]+="\n<!-- train-metadata:\n"+json.dumps(block)+"\n-->\n"

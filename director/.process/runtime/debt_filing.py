@@ -437,7 +437,7 @@ def file_native(binding,identity,spec,kind,parent,row,*,check_only=False,plannin
         if check_only:
             args.insert(len(launcher),"--check-only")
         if kind=="Question":
-            args[1:1]=["--product-question",identity]
+            args[len(launcher):len(launcher)]=["--product-question",identity]
         for label in spec["labels"]:
             args.extend(["--label",label])
         if kind=="Requirement":
