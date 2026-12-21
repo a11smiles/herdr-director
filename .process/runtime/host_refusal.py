@@ -204,61 +204,107 @@ def sweep(cfg,store,binding,*,rerun,reopen,member,queue=None,read=None,clock=tim
     say(f"Task #{key}: PR #{published['pr']} is probed with its check run again to see whether GitHub starts jobs")
 
 
-def stranded(state,key,task,storage,slug,*,read=None,load=read_plan):
-    """The digest of a correction or delivery-gate decision this Task was sent for failed checks the host never started,
-    else None: every check of the packet is such a job and the packet has no review comment."""
-    digest=task.get("correction") if task.get("stage")=="development" and task.get("gateCorrection") else (
-        (task.get("gateDecision") or {}).get("digest") if task.get("stage")=="adjudicate-delivery-gate"
-        and (task.get("gateDecision") or {}).get("gate")=="checks" else None)
-    if not digest:
-        return None
-    try:
-        found=json.loads(load(storage,digest))
-    except (OSError,ValueError,TypeError,Refused):
-        return None
+def service_caused(found,slug,*,read=None):
+    """Whether this recorded gate finding exists only because the host did not do its job: hosted checks it never started
+    (no steps, a failure annotation, no log), or a delivery-gates finding of failed checks that names no failing check
+    to correct. Nothing in either is the code's."""
+    if not isinstance(found,dict):
+        return False
+    if found.get("gate")=="delivery-gates":
+        failed=set(found.get("failed") or [])
+        return "checks" in failed and failed<={"checks","provenance"} and not found.get("checks") and not found.get("threads")
     checks=found.get("checks") or []
     if found.get("gate")!="checks" or found.get("threads") or not checks or any(row.get("excerpt") or row.get("failing") for row in checks):
-        return None
+        return False
     for row in checks:
         job=str(row.get("url") or "").rsplit("/job/",1)
         if len(job)!=2 or not job[1].isdigit() or not refusal(slug,int(job[1]),read=read):
-            return None
-    return digest
+            return False
+    return True
+
+
+def charged(task,storage,slug,*,read=None,load=read_plan):
+    """(current, earlier): the digest of the correction or gate decision the Task stands at when the host's failure caused
+    it, else None; and the digests of the other findings the Task counted that the host's failure caused."""
+    current=task.get("correction") or (task.get("gateCorrection") or {}).get("digest") or (task.get("gateDecision") or {}).get("digest")
+    if task.get("stage") not in ("development","adjudicate-delivery-gate","owner-decision"):
+        current=None
+    own=[]
+    for digest in dict.fromkeys([current,*task.get("gateFindings",[]),*task.get("resolved",[])]):
+        if not digest:
+            continue
+        try:
+            found=json.loads(load(storage,digest))
+        except (OSError,ValueError,TypeError,Refused):
+            continue
+        if service_caused(found,slug,read=read):
+            own.append(digest)
+    return (current if current in own else None),[digest for digest in own if digest!=current]
+
+
+def stranded(state,key,task,storage,slug,*,read=None,load=read_plan):
+    """The digest of the correction or decision the Task stands at when the host's failure caused it, else None."""
+    return charged(task,storage,slug,read=read,load=load)[0]
+
+
+def credit_turns(state,issue,task,digest):
+    """The development turns that answered this finding are turns the process lost (dispatch.process_fault_turns)."""
+    ids=[key for key in state.get("stages",{}).get(f"{issue}/development",[])
+         if str(state["actions"][key].get("cause") or "")=="correction/"+digest[:7]
+         or state["actions"][key].get("gateEvidence")==digest]
+    return [key for key in ids if key not in task.get("processFaultTurns",[])]
 
 
 def return_stranded(cfg,store,binding,storage,*,read=None,clock=time.time,out=None):
-    """A Task sent to its developer or to the delivery-gate decision for such failed checks goes back to waiting for its
-    checks, and the turn it was given for them is credited as the process's own fault."""
+    """What the host's failure charged to a Task is lifted: the correction or decision it was sent for returns it to
+    waiting for its hosted checks (a stop or Governor hold made on it is dropped and its Governor cases are credited), the
+    findings it counted earlier are uncounted, and the turns that answered them are credited as the process's own fault.
+    Idempotent: a lifted finding is no longer recorded."""
     say=out or (lambda text:print(text,file=sys.stderr,flush=True))
     _,state=store.read()
     if not state or (state.get("owner") or {}).get("machine")!=cfg["machine"]:
         return
     from .gate_findings import STAGES
     for key,task in sorted(state.get("tasks",{}).items()):
-        digest=stranded(state,key,task,storage,binding["slug"],read=read)
-        if not digest:
+        if key in state.get("landedTasks",{}) or not task.get("publication") or (task.get("publication") or {}).get("merged"):
+            continue
+        current,earlier=charged(task,storage,binding["slug"],read=read)
+        if not current and not earlier:
             continue
         def back(live):
-            current=live["tasks"][key]
-            if stranded(live,key,current,storage,binding["slug"],read=read)!=digest:
+            task=live["tasks"][key]
+            now_current,now_earlier=charged(task,storage,binding["slug"],read=read)
+            if (now_current,now_earlier)!=(current,earlier):
                 return False
             now=int(clock())
-            credited=bool(current.get("gateCorrection"))
-            for row in live["actions"].values():
-                if row.get("issue")==int(key) and row.get("status") in ("reserved","launched","acknowledged"):
-                    row.update(status="settled",disposition="interrupted",settledAt=now)
-            if credited:
-                current["ownerTurns"]={name:max(0,count-1) if name in STAGES else count
-                                       for name,count in (current.get("ownerTurns") or {}).items()}
-            current["gateFindings"]=[item for item in current.get("gateFindings",[]) if item!=digest]
-            current["resolved"]=[item for item in current.get("resolved",[]) if item!=digest]
-            current["processFaultTurns"]=[*current.get("processFaultTurns",[]),dict(digest=digest,at=now,credited=credited)]
-            published=current.get("publication") or {}
-            for name in ("correction","gateCorrection","gateDecision","ownerDecision"):
-                current.pop(name,None)
-            current.update(stage="verify-task-completion",active=None,completionCheck=dict(
-                next="await-task-checks",head=published.get("head"),pr=published.get("pr"),failed=["checks"],checks=[],
-                evidence=None,outside=[]))
+            lost=[]
+            for digest in [*([current] if current else []),*earlier]:
+                lost+=credit_turns(live,int(key),task,digest)
+                task["gateFindings"]=[item for item in task.get("gateFindings",[]) if item!=digest]
+                task["resolved"]=[item for item in task.get("resolved",[]) if item!=digest]
+            if current:
+                credited=bool(task.get("gateCorrection")) and not lost
+                for row in live["actions"].values():
+                    if row.get("issue")==int(key) and row.get("status") in ("reserved","launched","acknowledged"):
+                        row.update(status="settled",disposition="interrupted",settledAt=now)
+                if credited:
+                    task["ownerTurns"]={name:max(0,count-1) if name in STAGES else count
+                                        for name,count in (task.get("ownerTurns") or {}).items()}
+                own=task.get("ownerDecision") or {}
+                # The Governor cases opened on a stop this failure caused are the process's own fault (dispatch).
+                lost+=[name for name in (own.get("asked"),own.get("receipt")) if isinstance(name,str) and name]
+                published=task.get("publication") or {}
+                for name in ("correction","gateCorrection","gateDecision","ownerDecision","spentStage","publicationError"):
+                    task.pop(name,None)
+                task.pop("slotResumed",None)
+                task.update(stage="verify-task-completion",active=None,completionCheck=dict(
+                    next="await-task-checks",head=published.get("head"),pr=published.get("pr"),failed=["checks"],checks=[],
+                    evidence=None,outside=[]))
+                lead=live["actions"].get(live.get("issueTeams",{}).get(key))
+                if lead and lead.get("epoch")==live["epoch"] and lead.get("status")!="settled":
+                    lead.update(status="settled",disposition="interrupted",settledAt=now)
+            task["processFaultTurns"]=[*task.get("processFaultTurns",[]),*[name for name in dict.fromkeys(lost) if name not in task.get("processFaultTurns",[])]]
         if _update(cfg,store,back):
-            say(f"Task #{key} returns to waiting for its hosted checks: they were never started by GitHub, which is no finding "
-                "for its developer or the delivery-gate decision; its turn for them is credited as the process's own fault")
+            say(f"Task #{key} is relieved of what GitHub's failure to start its hosted checks charged to it: "
+                f"{'its stop or correction for them is lifted and it waits for its checks; ' if current else ''}"
+                f"{len(earlier)} earlier finding(s) are uncounted and the turns they cost are credited as the process's own fault")

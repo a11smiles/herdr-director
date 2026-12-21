@@ -455,6 +455,12 @@ def route(binding,state,issue,storage,result,*,measure=failed_checks,rerun=rerun
     checks=[]
     if "checks" in failed:
         rows=measure(binding,head)
+        if not rows and not threads_failed(result):
+            # No hosted check of this head is failing now (the newest run of each is green or still running): the failed
+            # rollup is stale, as after a host outage that has ended. Nothing is left to correct; the completion check
+            # measures the head again next pass, and no developer, correction or delivery-gate decision is made of it.
+            return dict(completionCheck=dict(next="await-task-checks",head=head,pr=published.get("pr"),checks=[],
+                                             failed=result.get("failed",[]),evidence=result.get("evidence"),outside=[]))
         stuck=[row for row in rows if row.get("hostRefused") and host_refusal.held(state,row)]
         if stuck and len(stuck)==len(rows):
             # GitHub is not starting jobs: an account condition. The Task waits; no developer, re-run, reopen or decision.
@@ -576,6 +582,12 @@ def route(binding,state,issue,storage,result,*,measure=failed_checks,rerun=rerun
         turns[stage]=turns.get(stage,0)+1
     return dict(stage="development",correction=digest,gateCorrection=dict(head=head,digest=digest),ownerTurns=turns,
                 gateFindings=earlier+[digest],publicationError=None)
+
+
+def threads_failed(result):
+    """Whether the recorded completion check names a gate beside the hosted checks that has its own finding."""
+    return any(name in ("threads","provenance","mergeable","delivery-check","criteria","reviewed","security","metadata")
+               for name in result.get("failed",[]))
 
 
 def lead_step(cfg,task,issue,role,*,load=read_plan):
