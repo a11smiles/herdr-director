@@ -522,6 +522,29 @@ class AdvanceTests(unittest.TestCase):
         self.assertEqual(changes["securityFix"], 1)
         self.assertEqual(changes["completionCheck"]["failed"], ["security"])
 
+    def test_a_security_review_with_no_turn_left_parks_the_task_for_a_ruling_in_the_first_pass_and_says_so_once(self):
+        # Tasks #433 and #366: completion check next review-task-security, five security turns used, the review refused
+        # with BudgetExhausted every pass and only said as "publication held" until a 30-minute bound.
+        import contextlib
+        import io
+        from kit.runtime.dispatch import BudgetExhausted
+        from kit.runtime.stop_rulings import STOP, spent_stage
+        self.store.state.update(epoch=1, actions=dict(lead=dict(id="lead", issue=7, stage="issue-team", status="acknowledged", epoch=1)),
+                                issueTeams={"7": "lead"}, stages={})
+        check = dict(next="review-task-security", head=HEAD, pr=44)
+        self.task(stage="verify-task-completion", prReceipt="r", publication=dict(pr=44, head=HEAD, merged=False), completionCheck=check)
+        security = Mock(side_effect=BudgetExhausted("stage limit reached"))
+        job, heard = self.job(security=security), io.StringIO()
+        with contextlib.redirect_stderr(heard):
+            for _ in range(3):
+                job.advance(complete=Mock(return_value=check), materialize=Mock())
+        task = self.store.state["tasks"]["7"]
+        own = task["ownerDecision"]
+        self.assertEqual((security.call_count, task["stage"], own["governor"], own["resume"], spent_stage(own)),
+                         (1, "owner-decision", STOP, "verify-task-completion", "security"))
+        self.assertEqual(self.store.state["actions"]["lead"]["disposition"], "owner-decision")
+        self.assertEqual(heard.getvalue().count("stopped for a Governor ruling: its security stage has no turn left"), 1)
+
     def test_a_disabled_foreign_or_misregistered_publication_does_nothing_or_refuses(self):
         self.task(stage="verify-task-completion", prReceipt="r")
         tip = self.store.tip
