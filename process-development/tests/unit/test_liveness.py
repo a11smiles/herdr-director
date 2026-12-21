@@ -357,7 +357,9 @@ class EarliestIterationFirst(unittest.TestCase):
                     # until the earlier iteration was offered the seat, the blocker is refused it
                     self.assertIn("the earliest open iteration is offered the free team slot first", asks_seat(world, 601))
                     world.step(1)
-                    self.assertEqual(asks_seat(world, 601), "project issue cap reached" if ready else None)
+                    asked = asks_seat(world, 601)
+                    # a released blocker stands in the slot queue: it is refused in its place, like any queued Task
+                    self.assertTrue(asked.startswith("project issue cap reached") if ready else asked is None, asked)
                     world.step(3)
                     self.assertEqual((seated(world), list(world.store.read()[1]["issueTeams"])), ((1, {taken}), [str(taken)]))
 
