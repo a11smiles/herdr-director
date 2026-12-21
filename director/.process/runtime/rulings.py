@@ -14,7 +14,6 @@ from .journal import Conflict
 from .plans import read_plan
 from .tracker import query
 
-CRITERIA=re.compile(r"\bcriteri(?:on|a)\s+(\d+(?:\s*(?:,|and|&)\s*\d+)*)",re.I)
 NUMBER=re.compile(r"(?<![\w/&#])#([1-9][0-9]{0,6})\b")
 APPLY=("The product owner already ruled on this in Question #{number} ({title}): {text} The owner's words: \"{evidence}\". "
        "The ruling is decided: apply it to the written criteria and do not ask it again.")
@@ -25,10 +24,6 @@ class RulingCovers(Refused):
     def __init__(self,ruling):
         self.ruling=ruling
         super().__init__("Question #%d already decided this: %s"%(ruling["number"],APPLY.format(**ruling)))
-
-
-def cited(text):
-    return {int(n) for found in CRITERIA.findall(text or "") for n in re.findall(r"\d+",found)}
 
 
 def numbers(text):
@@ -68,23 +63,18 @@ def as_questions(rows,parent):
                                                   url=None)) for row in rows]
 
 
-def covering(rows,title,body,conflict=None,*,strict=False):
-    """The ruling that decides this Question, or None: the Question cites it, or is filed for its conflict, or (unless
-    strict) cites the same criteria of the same Requirement."""
-    text=f"{title}\n{body}"
-    cites,criteria=numbers(text),cited(text)
+def covering(rows,title,body,conflict=None):
+    """The ruling that decides this Question, or None: the Question cites the ruling's Question number, or is filed for
+    the same conflict key. Nothing else counts: an open product Question is never refused on a guess."""
+    cites=numbers(f"{title}\n{body}")
     for row in rows:
         if row["number"] in cites or (conflict and row.get("conflict")==conflict):
             return row
-        if not strict and criteria:
-            theirs=cited(f"{row['title']}\n{row['body']}")
-            if theirs and (criteria<=theirs or theirs<=criteria):
-                return row
     return None
 
 
-def covering_ruling(cfg,state,parent,title,body,conflict=None,*,strict=False):
-    return covering(ruling_rows(cfg,state,parent),title,body,conflict,strict=strict)
+def covering_ruling(cfg,state,parent,title,body,conflict=None):
+    return covering(ruling_rows(cfg,state,parent),title,body,conflict)
 
 
 def refused_by(state,key):
@@ -140,7 +130,7 @@ def close_duplicates(cfg,store,binding,enabled,*,read=query,queue=None,edit=None
         live=read(["api",f"repos/{binding['slug']}/issues/{number}"])
         if live.get("number")!=number or live.get("state")!="open":
             continue
-        ruling=covering(rows,live.get("title") or "",live.get("body") or "",row.get("conflict"),strict=True)
+        ruling=covering(rows,live.get("title") or "",live.get("body") or "",row.get("conflict"))
         if not ruling:
             continue
         edit=edit or _edit

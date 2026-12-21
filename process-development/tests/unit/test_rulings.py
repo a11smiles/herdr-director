@@ -48,13 +48,12 @@ class RulingTests(unittest.TestCase):
         self.assertEqual([(row["number"], row["evidence"], row["conflict"]) for row in rows], [(456, OWNER_WORDS, "k1")])
         self.assertEqual(set(rulings.public(rows)[0]), {"number", "title", "text", "evidence", "answer"})
         self.assertEqual(rulings.ruling_rows(self.cfg, self.store.state, 555), [])
-        for title, body, conflict, strict, covered in (("Ask again", "Questions #456 and #789 raised this.", None, True, True),
-                                                       ("Ask again", "Criterion 2 vs criterion 6.", None, False, True),
-                                                       ("Ask again", "Criterion 2 vs criterion 6.", None, True, False),
-                                                       ("Ask again", "Criterion 5 is vague.", None, False, False),
-                                                       ("Reworded", "Nothing cited.", "k1", True, True)):
-            with self.subTest(body=body, conflict=conflict, strict=strict):
-                self.assertEqual(bool(rulings.covering(rows, title, body, conflict, strict=strict)), covered)
+        for body, conflict, covered in (("Questions #456 and #789 raised this.", None, True),
+                                        ("Criterion 2 vs criterion 6.", None, False),
+                                        ("Criterion 5 is vague.", None, False),
+                                        ("Nothing cited.", "k1", True)):
+            with self.subTest(body=body, conflict=conflict):
+                self.assertEqual(bool(rulings.covering(rows, "Ask again", body, conflict)), covered)
 
     def test_a_question_a_ruling_decides_is_refused_with_the_ruling_and_the_next_packet_says_so(self):
         packet = dict(requirement=dict(number=123))
