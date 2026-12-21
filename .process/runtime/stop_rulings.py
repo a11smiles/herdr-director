@@ -205,7 +205,8 @@ def spent_stage(own):
 
 
 def owner_end(state,issue,task,kept,receipt,asked,stopped,now):
-    """The park of a stop the Governor has no turn left to rule on: its owner is asked, once, with the counts. The
+    """LEGACY: only the shape of the park that earlier releases wrote (task_stop and entry_stop no longer produce it; the
+    sweep migrates every one found to the Governor, owner_stop.restore_governor). The park of a stop the Governor has no turn left to rule on: its owner is asked, once, with the counts. The
     stage's turns and the Governor's are both spent, counted without the turns lost to a fault of the process, so
     nobody in the process can move it and nothing is a defect: more turns, or none, is the owner's to give."""
     from .dispatch import refunded_turns,turns_used
@@ -455,8 +456,6 @@ def task_stop(state,issue,task,own,now):
         # The scope a refused developer handoff asked for stays with its stop until it is decided.
         kept["scope"]=list(own.get("scope") or [])
     ruled=unmoved(state,issue,task,f"stop/task/{asked}/") or closed_case(task,f"stop/task/{asked}/")
-    if ruled and not ruled.get("choice") and ruled.get("reason")==NO_TURNS:
-        return owner_end(state,issue,task,kept,receipt,asked,own.get("stopped") or own["reason"],now)
     over=spent(task,f"stop/task/{asked}/") or bool(ruled)
     told={} if over or not own.get("noticed") else dict(noticed=True)
     return held(dict(kept,receipt=receipt,asked=asked,stopped=own.get("stopped") or own["reason"],at=now,ask=False,governor=STOP,
@@ -497,7 +496,7 @@ def closed_case(record,stop):
     if done and done[-1].get("choice")==HOLD and (record.get("gateDecision") or {}).get("held") and done[-1].get("kit")!=kit_release():
         # A held delivery gate the Governor held for process repair is ruled on again under another kit release.
         return None
-    return done[-1] if done and (done[-1].get("choice")==HOLD or done[-1].get("reason")==NO_TURNS or done[-1].get("closed")) else None
+    return done[-1] if done and (done[-1].get("choice")==HOLD or done[-1].get("closed")) else None
 
 
 def held(found,state,issue):
@@ -522,10 +521,6 @@ def entry_stop(state,issue,entry,own,now):
     kept={key:own[key] for key in ("pr","head","stage","rejection","asked") if key in own}
     stopped=own.get("stopped") or own["reason"]
     ruled=unmoved(state,issue,entry,entry_prefix(own)) or closed_case(entry,entry_prefix(own))
-    if ruled and not ruled.get("choice") and ruled.get("reason")==NO_TURNS:
-        # Nobody in the process can move it: its owner is asked once (owner_park), as for a registered Task.
-        end=owner_end(state,issue,entry,kept,None,own.get("asked"),stopped,now)
-        return {key:value for key,value in end.items() if key not in ("receipt","ask") and value is not None}
     over=spent(entry,entry_prefix(own)) or bool(ruled)
     told={} if over else {key:own[key] for key in ("noticed","quiet") if key in own}
     return held(dict(kept,stopped=stopped,at=now,governor=STOP,**told,**stop_reason(stopped,over,len(rows(entry)),ruled)),state,issue)
@@ -1039,7 +1034,8 @@ def decide(cfg,store,state,authority,evaluate,target,packet):
     run=lambda:decide_case(store,cfg["machine"],state["epoch"],packet,authority,cfg["governorEvidence"],evaluate,target=target)
     name=gate_name(packet)
     if name and not gate_allowed(store,state["epoch"],packet["issue"],name):
-        return dict(route="owner",reason=NO_TURNS,allowance=True)
+        from .governor_continue import default
+        return default(packet,RESUME_TURNS)
     try:
         return run()
     except BudgetExhausted:
@@ -1049,7 +1045,15 @@ def decide(cfg,store,state,authority,evaluate,target,packet):
                 return run()
             except BudgetExhausted:
                 pass
-        return dict(route="owner",reason=NO_TURNS,**({"allowance":True} if name else {}))
+        # The Governor's turns are used up: it is given a bounded further allowance (once per head and per day), and when
+        # that is spent the process takes the forward default. The owner is not asked about a budget.
+        from .governor_continue import default,extend
+        if extend(store,state["epoch"],packet["issue"]):
+            try:
+                return run()
+            except BudgetExhausted:
+                pass
+        return default(packet,RESUME_TURNS)
 
 
 def said(key,row):

@@ -510,11 +510,6 @@ def restop(state,issue,task,now,*,spent=False):
     from .owner_stop import stopping_action
     last=None if task.get("spentStage") else stopping_action(state,issue,task)
     own=ruling_stop(state,issue,task,last,now)
-    if own and spent and not own.get("defect"):
-        from .stop_rulings import owner_end
-        end=owner_end(state,issue,task,{key:own[key] for key in ("stage","resume")},own["receipt"],None,
-                      own["reason"].removesuffix(RULES),now)
-        own={key:value for key,value in end.items() if value is not None}
     if own:
         task["ownerDecision"]=own
 
@@ -636,7 +631,15 @@ def rule(cfg,store,authority,*,evaluate=None,clock=time.time,parent=None,packet=
             try:
                 result=decide_case(store,cfg["machine"],state["epoch"],case,authority,cfg["governorEvidence"],evaluate,target=target)
             except BudgetExhausted:
-                result=dict(route="owner",reason=SPENT)
+                # Its own turns are used up: a bounded further allowance, then the forward default. Nobody is asked.
+                from .governor_continue import default,extend
+                result=None
+                if extend(store,state["epoch"],issue):
+                    try:
+                        result=decide_case(store,cfg["machine"],state["epoch"],case,authority,cfg["governorEvidence"],evaluate,target=target)
+                    except BudgetExhausted:
+                        result=None
+                result=result or default(case,GRANT_TURNS)
             if result["route"]=="await-evidence":
                 continue
             above=None
@@ -648,8 +651,7 @@ def rule(cfg,store,authority,*,evaluate=None,clock=time.time,parent=None,packet=
             row=apply_ruling(cfg,store,state["epoch"],issue,case,result,int(clock()),load=load,parent=above)
             if row:
                 print(f"Task #{key} Governor ruling on its {row['stage']} finding: "
-                      +(row.get("choice") or "none, "+row["reason"])
-                      +(": its owner is asked" if row.get("reason")==SPENT else ""),file=sys.stderr,flush=True)
+                      +(row.get("choice") or "none, "+row["reason"]),file=sys.stderr,flush=True)
         except (OSError,KeyError,TypeError,ValueError,RuntimeError,subprocess.SubprocessError) as error:
             print(f"Task #{key} Governor ruling pending: {fault(error)}: {' '.join(str(error).split())[:300]}",
                   file=sys.stderr,flush=True)

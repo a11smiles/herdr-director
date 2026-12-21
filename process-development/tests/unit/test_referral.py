@@ -227,10 +227,10 @@ class UndecidedTests(unittest.TestCase):
         self.assertFalse(stop_rulings.grant_kind(store, 3, 451, "scope:d"), "three sets of files at most")
         self.assertFalse(stop_rulings.grant_kind(store, 3, 451, None))
         with patch("kit.runtime.governor.decide_case", side_effect=BudgetExhausted("stage limit reached")):
-            self.assertEqual(stop_rulings.decide(cfg, Store(journal()), journal(), None, None, None, self.packet()),
-                             dict(route="owner", reason=stop_rulings.NO_TURNS), "a plain stop keeps its bound")
+            plain = stop_rulings.decide(cfg, Store(journal()), journal(), None, None, None, self.packet())
             again = stop_rulings.decide(cfg, store, state, None, None, None, self.packet(scopeRequest=dict(files=API)))
-        self.assertEqual(again["reason"], stop_rulings.NO_TURNS)
+        # A Governor with no turn left gets one further allowance, then the process's forward default: nobody is asked.
+        self.assertEqual((plain["route"], plain["choice"], again["route"]), ("implement", stop_rulings.RESUME_TURNS, "implement"))
 
     def asked(self, result):
         state = journal(defect=False)

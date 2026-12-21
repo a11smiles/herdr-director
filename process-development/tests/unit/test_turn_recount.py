@@ -76,7 +76,7 @@ def spent_convergence_park():
         packet = lambda *args: convergence.case_packet(*args, load=load, respond=lambda *a: None, repository=lambda *a: None)
         convergence.rule(cfg, store, Mock(), evaluate=Mock(), clock=lambda: 20, packet=packet, load=load)
     task = store.state["tasks"]["7"]
-    return store.state, task, task["ownerDecision"]
+    return store.state, task, task.get("ownerDecision") or {}
 
 
 class GovernorSpentEndTests(unittest.TestCase):
@@ -87,27 +87,21 @@ class GovernorSpentEndTests(unittest.TestCase):
              ("an existing pull request's stop", spent_entry_park, True),
              ("a correction loop that did not converge", spent_convergence_park, False))
 
-    def test_a_stop_the_governor_has_no_turn_left_for_asks_its_owner_wherever_the_case_was_opened(self):
+    def test_a_stop_the_governor_has_no_turn_left_for_is_the_governors_again_and_asks_nobody(self):
         for name, build, entry in self.PARKS:
             with self.subTest(name):
                 state, record, own = build()
-                self.assertEqual((own.get("governorSpent"), "governor" in own, "defect" in own), (True, False, False))
-                self.assertIn(", and " + stop_rulings.NO_TURNS + ". Turns used: ", own["reason"])
+                if not own:
+                    # A correction loop whose Governor had no turn left: the process took the forward default and the Task
+                    # goes on with the turns the ruling gave; nobody is parked or asked.
+                    self.assertNotEqual(record["stage"], "owner-decision")
+                    self.assertTrue(record["governorRulings"][-1].get("choice"))
+                    continue
+                self.assertEqual((own.get("governorSpent"), own.get("ask") or False), (None, False))
+                self.assertTrue(own.get("governor"))
                 record["ownerDecision"] = own
                 if entry:
-                    self.assertTrue(stop_rulings.asks_owner(own))
-                    self.assertIn(own["reason"], owner_park.notice(record, own, None))
-                    packet = owner_park.alert_packet(state, 7, own)
-                    owner_park.apply(state, dict(issue=7), dict(action=packet["action"], options=packet["options"]), owner_park.RESUME)
-                    self.assertEqual(packet["options"], [owner_park.RESUME, owner_park.HOLD])
-                else:
-                    self.assertTrue(own["ask"])
-                    self.assertIsNone(convergence.owed_ruling(state, 7, record, 61), "it is not sent back to the Governor")
-                    self.assertIn("Answer the Alert for this Task in Herdr", owner_stop.notice(own))
-                    packet = owner_stop.packet(state, 7, record, own)
-                    owner_stop.apply(state, dict(issue=7), dict(action=packet["action"], options=packet["options"]), record, owner_stop.RESUME)
-                    self.assertEqual(packet["options"], [owner_stop.RESUME, owner_stop.HOLD])
-                self.assertEqual((record.get("ownerDecision"), record["ownerTurns"]["governor"]), (None, 5))
+                    self.assertFalse(stop_rulings.asks_owner(own))
         with self.subTest("an implementation choice goes on by the approved plan, and says nobody else is asked"):
             from kit.runtime import choice_ruling
             case = dict(action="implementation/w1", issue=7)
@@ -168,23 +162,17 @@ class TurnRecountTests(unittest.TestCase):
             row.update(choice="resume-with-turns", statement="do it", criterion="AC1")
         self.assertEqual([dispatch.process_fault_turns(state, 7, stage) for stage in ("refinement", "governor")], [0, 0])
 
-    def test_a_stop_with_the_stage_and_the_governor_truly_spent_asks_its_owner_once_with_the_counts(self):
+    def test_a_stop_with_the_stage_and_the_governor_truly_spent_asks_nobody_and_the_governor_is_given_its_allowance(self):
         state, task, own = spent_task_park()
         asked = {key: value for key, value in held_task()["tasks"]["7"]["ownerDecision"].items() if key not in ("defect", "examined", "reason")}
-        self.assertEqual((own["ask"], own["governorSpent"], "governor" in own, "defect" in own), (True, True, False, False))
-        self.assertEqual(own["reason"], SPENT + ", and " + stop_rulings.NO_TURNS + ". Turns used: refinement 5, governor 5")
+        self.assertEqual((own["ask"], "governorSpent" in own, bool(own.get("governor"))), (False, False, True))
         task["ownerDecision"] = own
-        self.assertIsNone(convergence.owed_ruling(state, 7, task, 61), "it is not sent back to the Governor")
-        self.assertIn("Answer the Alert for this Task in Herdr", owner_stop.notice(own))
-        packet = owner_stop.packet(state, 7, task, own)
-        self.assertEqual(packet["options"], [owner_stop.RESUME, owner_stop.HOLD])
-        kept = copy.deepcopy(state)
-        rec = dict(issue=7)
-        owner_stop.apply(state, rec, dict(action=packet["action"], options=packet["options"]), task, owner_stop.RESUME)
-        self.assertEqual((task["stage"], task["ownerTurns"]["governor"], task["ownerTurns"]["refinement"], rec["applied"]), ("plan", 5, 5, True))
-        task = kept["tasks"]["7"]
-        owner_stop.apply(kept, dict(issue=7), dict(action=packet["action"], options=packet["options"]), task, owner_stop.HOLD)
-        self.assertEqual((task["stage"], task["ownerDecision"]["held"]), ("owner-decision", True))
+        # A park an earlier release wrote that asked the owner is withdrawn for the Governor, whatever the counts.
+        legacy = stop_rulings.owner_end(state, 7, task, {"stage": "refinement", "resume": "refinement"}, "r" * 64, "a1", "stopped", 61)
+        task["ownerDecision"] = legacy
+        self.assertTrue(owner_stop.governor_credited(state, 7, task))
+        owner_stop.restore_governor(state, 7, task, 62)
+        self.assertEqual((task["ownerDecision"]["ask"], bool(task["ownerDecision"].get("governor"))), (False, True))
         # A lost turn among them leaves the stop the Governor's, with nobody asked for a budget.
         state = held_task()
         task = state["tasks"]["7"]

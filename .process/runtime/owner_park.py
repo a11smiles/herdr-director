@@ -132,10 +132,10 @@ def alert_action(own):
 def alert_packet(state,issue,own):
     """The Alert that asks the owner of a parked existing PR whether to resume it."""
     evidence=(f"PR #{own['pr']} for Task #{issue} stopped at {own['stage']} on head {own['head'][:12]}. {RESUME} gives every "
-              f"used-up stage five more turns and assigns a new team. {HOLD} leaves it parked with no team. Pushing a new "
+              f"used-up stage five more turns and assigns a new team. Pushing a new "
               "commit to the PR also resumes it.")
     return dict(project=state["project"],issue=issue,action=alert_action(own),category="implementation",
-                criteria=[],risk="unknown",options=[RESUME,HOLD],evidence=evidence,
+                criteria=[],risk="unknown",options=[RESUME],evidence=evidence,
                 measurement=hashlib.sha256(evidence.encode()).hexdigest())
 
 
@@ -305,7 +305,7 @@ def park_exhausted(cfg,store,binding,snapshot,enabled,*,post=post_notice,head=li
                                   f"({turns_used(snapshot,key+'/'+own['stage'])} used); a launch that never started is not a turn",
                                   file=sys.stderr,flush=True)
                     continue
-                if asks_owner(own) and not own.get("governorSpent"):
+                if asks_owner(own):
                     # Parked by a release that asked the owner to resume it: the question is withdrawn and the
                     # Governor decides how it goes on.
                     def withdraw(state,live):

@@ -219,13 +219,14 @@ def restore_faulted(state,issue,task,last):
 
 
 def governor_credited(state,issue,task):
-    """Whether this park asks the owner because the Governor's turns were spent, although counted without the turns
-    the process lost the Governor has one left: the ruling is the Governor's, not the owner's."""
+    """Whether this park asks the owner because the Governor's turns were spent: no park asks the owner about a budget.
+    The Governor is given its bounded further allowance (governor_continue) and rules."""
     own=task.get("ownerDecision") or {}
+    from .stop_rulings import gate_ruling_owed,replaceable
     return bool(own.get("ask") and own.get("governorSpent") and not own.get("governor") and not own.get("held")
-                and refunded_turns(state,issue,"governor") and not task.get("active")
-                and (own.get("asked") or own.get("resume") in ("conformance","qa"))
-                and not exhausted_stages(state,task,issue,["governor"]))
+                and not task.get("active") and (own.get("asked") or own.get("resume") in ("conformance","qa"))
+                # An idle lead is replaced first, and a held gate the Governor was closed out of is owed its ruling.
+                and not replaceable(task) and not gate_ruling_owed(task))
 
 
 def restore_governor(state,issue,task,now):
@@ -330,9 +331,9 @@ def notice(own):
 
 def packet(state,issue,task,own):
     evidence=(f"Task #{issue} stopped at {own['stage']} (receipt {own['receipt'][:12]}). {RESUME} gives every used-up stage "
-              f"five more turns and assigns a new team. {HOLD} leaves it parked with no team.")
+              f"five more turns and assigns a new team.")
     return dict(project=state["project"],issue=issue,action="owner-stop/"+own["receipt"],category="implementation",
-                criteria=task.get("criteria",[]),risk="unknown",options=[RESUME,HOLD],evidence=evidence,
+                criteria=task.get("criteria",[]),risk="unknown",options=[RESUME],evidence=evidence,
                 measurement=hashlib.sha256(evidence.encode()).hexdigest())
 
 
