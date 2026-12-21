@@ -10,6 +10,7 @@ import json
 
 from .dispatch import BudgetExhausted
 from .journal import Conflict
+from .process_text import citation
 
 OWNER="ask-the-owner-a-product-difference"
 KIND="choice"
@@ -131,5 +132,7 @@ def brief(task):
         return ""
     return ("\nThe Governor ruled on an implementation choice of this Task, and each ruling amends the approved plan: "
             "where a step of the plan differs, the ruling governs, and work that follows it conforms to the plan. "
+            +"To cite a ruling in a pull request description write \"Governor ruling <id>\" with the id named here: no other hash, "
+              "request number or digest is recorded for it. "
             +" ".join(f"For the criterion {json.dumps(row['criterion'])} the developer takes this option: "
-                       f"{json.dumps(row['choice'])}. {row['statement']}" for row in rows))
+                       f"{json.dumps(row['choice'])}. {row['statement']} (Governor ruling {citation(row.get('case'))})" for row in rows))

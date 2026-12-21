@@ -257,6 +257,12 @@ class DeliveryGitTests(DeliveryCheckCase):
         self.assertEqual(d["sha_problems"]("Both trees are %s; before it %s." % (own, earlier[:12]), self.head, self.m1), [])
         self.assertEqual(d["sha_problems"]("tree %s" % foreign, self.r1, self.m1),
                          ["the body names %s, which isn't a commit in this repository" % foreign])
+        # An id of a Governor ruling recorded for the Task is no commit and is no fault; another token still is.
+        with patch.dict(os.environ, {"PROCESS_RECORDED_IDS": "1494f61f05eb,8364a526e701"}):
+            self.assertEqual(d["sha_problems"]("ruling 1494f61f and 8364a526", self.head, self.m1), [])
+            self.assertEqual(d["sha_problems"]("ruling 1494f6", self.head, self.m1), [])  # six digits is no SHA at all
+            self.assertEqual(d["sha_problems"]("ruling 1494f61", self.head, self.m1), [])
+            self.assertEqual(len(d["sha_problems"]("ruling deadbee1", self.head, self.m1)), 1)
         own = d["own_commits"](self.head, self.m1)
         self.assertEqual([c["oid"] for c in own], [self.r1, self.g1, self.x, self.merge])
         self.assertTrue(own[0]["message"].startswith("red\n\nLane: Standard"))

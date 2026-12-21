@@ -1,4 +1,4 @@
-"""The description text the process itself writes is not judged by the provenance check.
+"""The description text the process itself writes, and the Governor ids it recorded, are not judged by the provenance check.
 
 Two forms are exempt, each only in the exact form its writer produces: the sentence a Governor ruling recorded for
 a head (convergence.limitation, kept in the Task's governorRulings) and the pr-metadata block (the one metadata_correction
@@ -43,6 +43,36 @@ def recorded_rationales(cfg,state,issue,head,evidence):
     return allowed
 
 
+RUN=re.compile(r"[0-9a-f]{7,64}")
+MINIMUM=7
+
+
+def ruling_ids(state,issue):
+    """Every id the journal recorded for a Governor ruling of this Task: the cases and receipts of its rulings and
+    binding, the cases of its ruled implementation choices, and the Governor cases of its own actions."""
+    task=(state.get("tasks") or {}).get(str(issue)) or (state.get("migrationInventory") or {}).get(str(issue)) or {}
+    texts=[]
+    for row in [*(task.get("governorRulings") or []),*(task.get("planAmendments") or []),task.get("governorBinding") or {}]:
+        if isinstance(row,dict):
+            texts+=[row.get("case"),row.get("receipt")]
+    texts+=list((task.get("choiceRuled") or {}))
+    for case,receipt in (state.get("governorCases") or {}).items():
+        if ((state.get("actions") or {}).get(receipt) or {}).get("issue")==issue:
+            texts+=[case,receipt]
+    return {run for text in texts if isinstance(text,str) for run in RUN.findall(text.lower())}
+
+
+def cites(token,ids):
+    """Whether a hex token of at least seven digits is an id, or the start of an id, recorded for the Task."""
+    return isinstance(token,str) and len(token)>=MINIMUM and any(known.startswith(token.lower()) for known in ids)
+
+
+def citation(case):
+    """The id a worker cites for a recorded ruling case: `Governor ruling <id>`."""
+    found=RUN.search(str(case).lower())
+    return found.group(0)[:8] if found else None
+
+
 def process_spans(body,limitations,rationales=None):
     """[(start,end)] of the process-written text in a body: each recorded ruling sentence, each valid metadata block."""
     spans=[]
@@ -70,10 +100,10 @@ def exempt_recorded(packet,state,issue,head,cfg=None):
     rationales=None
     if cfg is not None and isinstance(metadata,dict) and metadata.get("valid") and metadata.get("current"):
         rationales=recorded_rationales(cfg,state,issue,head,metadata.get("evidence") or {})
-    return exempt_process_text(packet,ruled_limitations(state,issue,head),rationales)
+    return exempt_process_text(packet,ruled_limitations(state,issue,head),rationales,ruling_ids(state,issue))
 
 
-def exempt_process_text(packet,limitations,rationales=None):
+def exempt_process_text(packet,limitations,rationales=None,ids=()):
     """The packet with every provenance claim inside process-written text counted VERIFIED, and its counts, manual
     list and exit recomputed. The packet itself when nothing is exempted."""
     report=packet.get("provenance")
@@ -84,9 +114,10 @@ def exempt_process_text(packet,limitations,rationales=None):
     claims=[]
     changed=False
     for row in report["claims"]:
-        inside=row.get("verdict")!="VERIFIED" and any(
-            isinstance(row.get("start"),int) and isinstance(row.get("end"),int) and start<=row["start"]<row["end"]<=end
-            for start,end in spans)
+        inside=row.get("verdict")!="VERIFIED" and (
+            (row.get("kind")=="sha" and cites(row.get("text"),ids)) or any(
+                isinstance(row.get("start"),int) and isinstance(row.get("end"),int) and start<=row["start"]<row["end"]<=end
+                for start,end in spans))
         changed=changed or inside
         claims.append(dict(row,verdict="VERIFIED",exempt="process-written text") if inside else row)
     if not changed:
