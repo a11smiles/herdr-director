@@ -566,7 +566,7 @@ def unready_gaps(ctx,issue):
     """Why the Task cannot start, in the words of its readiness check (read again only for the Tasks being reported)."""
     if issue in ctx.unreadable:
         return [dict(issue=issue,reason=ctx.unreadable[issue])]
-    if ctx.ready is not ready_in_checkout:
+    if getattr(ctx.ready,"__wrapped__",ctx.ready) is not ready_in_checkout:
         return [dict(issue=issue,reason="the Task's readiness check failed")]
     try:
         return task_readiness(ctx.binding["root"],issue,ancestors=True)["gaps"]
@@ -829,6 +829,7 @@ def _select_next(cfg,store,binding,queue,claimed,epoch,enabled,*,swept=None,obse
                 return step(*args,**kwargs)
             finally:
                 ctx.steps[name]=max(ctx.steps.get(name,0),clock()-begun)
+        run.__wrapped__=step   # what the step is stays readable (unready_gaps asks whether it is the checkout's own readiness check)
         return run
     for name in ("observe","ready","coverage","blockers"):
         if getattr(ctx,name,None):
