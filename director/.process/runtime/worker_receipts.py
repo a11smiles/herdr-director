@@ -720,6 +720,12 @@ def checked_assessment(cfg, area, state, action, digest, outcome):
         # A refused proof carries a valid submission for this action, for the worker that cannot see the rule.
         refusal.example=getattr(error,"example",None)
         raise refusal from error
+    except (TypeError,AttributeError,KeyError,ValueError) as error:
+        # A field of the wrong type or a missing one (a string where a number was expected) is no fault the worker can see:
+        # it is told, and corrects it, instead of the receipt being retried unanswered every thirty seconds.
+        raise SettlementRefused("a field of your submission is missing or of the wrong type or shape ("+fault(error)+
+                                "): write every field exactly as the accepted shape in your brief shows it, with numbers as "
+                                "numbers and lists as lists, and settle again") from error
 
 
 def refusal_text(reason,example):

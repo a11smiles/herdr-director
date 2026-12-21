@@ -157,6 +157,11 @@ class RefusedSettlementTests(unittest.TestCase):
         with patch.object(worker_receipts, "assess_report", side_effect=OSError("disk")):
             with self.assertRaises(OSError):
                 worker_receipts.checked_assessment({}, None, {}, {}, "d", "approved")
+        # a field of the wrong type or shape is the worker's to correct: it is told, never retried unanswered
+        for error in (TypeError("unhashable type: 'list'"), AttributeError("int has no strip"), KeyError("criterion")):
+            with patch.object(worker_receipts, "assess_report", side_effect=error):
+                with self.assertRaisesRegex(SettlementRefused, "missing or of the wrong type"):
+                    worker_receipts.checked_assessment({}, None, {}, {}, "d", "approved")
 
 
 if __name__ == "__main__":
