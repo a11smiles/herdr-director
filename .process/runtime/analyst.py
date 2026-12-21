@@ -319,7 +319,8 @@ def assess(cfg,store,binding,number,enabled,capacity,*,observe=requirement_conte
         send=send_reviewer
     _,state=owned_state(cfg,store,binding,enabled)
     owner,epoch=state["owner"],state["epoch"]
-    context=observe(binding,number)
+    from .requirement_context import recent_context
+    context=recent_context(binding,number) if observe is requirement_context else observe(binding,number)
     if fill is None and observe is requirement_context:
         from .requirement_correction import record_budgets as fill
     if fill is not None:

@@ -289,6 +289,7 @@ class EarliestIterationFirst(unittest.TestCase):
             self.addCleanup(lambda: (setattr(scope_intake, "select_next", select), swept.clear()))
             with world.installed():
                 world.step(60)
+                self.assertIn("candidates, slowest step ready 90 s; seat given to #451 meanwhile", world.heard.getvalue())
                 # the seat is filled in the pass that ran out of time, and the candidates it measured are kept
                 self.assertEqual(seated(world), (2, {451}))
                 self.assertTrue(swept["o/r"])

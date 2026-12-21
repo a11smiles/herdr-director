@@ -820,6 +820,19 @@ def _select_next(cfg,store,binding,queue,claimed,epoch,enabled,*,swept=None,obse
                 ready=ready,inspect=inspect,import_merge=import_merge,clock=clock,origin=origin,coverage=coverage,
                 repair_issue=repair_issue,capacity=capacity,refresh_pr=refresh_pr,blockers=blockers,repair=repair,cutoff=cutoff,legacy=[],pending=[],unready=[],lent=lent,
                 initial=initial,receipts=initial.get("migrationInventory",{}))
+    # How long each step of measuring a candidate takes at most in this pass, to name the slow one when the pass overruns.
+    ctx.steps={}
+    def timed(name,step):
+        def run(*args,**kwargs):
+            begun=clock()
+            try:
+                return step(*args,**kwargs)
+            finally:
+                ctx.steps[name]=max(ctx.steps.get(name,0),clock()-begun)
+        return run
+    for name in ("observe","ready","coverage","blockers"):
+        if getattr(ctx,name,None):
+            setattr(ctx,name,timed(name,getattr(ctx,name)))
     imported=import_finished_merge(ctx)
     if imported:
         return imported
@@ -951,7 +964,8 @@ def _select_next(cfg,store,binding,queue,claimed,epoch,enabled,*,swept=None,obse
         # the queued existing pull request that is known to start takes the seat now, and the next pass goes on.
         SWEPT[binding.get("slug")]=swept
         result=queued(True)
-        print(f"Selection pass ran {int(clock()-started)} s measuring {len(swept)} candidates; seat given to "
+        slow=max(ctx.steps.items(),key=lambda step:step[1],default=("none",0))
+        print(f"Selection pass ran {int(clock()-started)} s measuring {len(swept)} candidates, slowest step {slow[0]} {int(slow[1])} s; seat given to "
               +(f"#{result['issue']}" if result else "nobody (nothing known to start)")+" meanwhile",file=sys.stderr,flush=True)
         return selection_log(ctx,result or dict(next="no-eligible-task",iteration=queue["iteration"],reason="the selection pass ran out of time"))
     # Nothing of the earliest open iteration can start now: the later blockers come first among the later work, and
