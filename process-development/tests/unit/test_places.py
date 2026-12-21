@@ -175,6 +175,12 @@ class ReadyTests(unittest.TestCase):
         left = self.state(**{"13": dict(excluded=[dict(issue=412, pr=442, reason="unresolved-review-comments")])})
         self.assertEqual(places.ready_place(left, 412, 442, "h")[:2],
                          ("ready", "Ready: left out of the 13:17 UTC train build (unresolved-review-comments)"))
+        # A reason the completion check clears names the step the process takes; an existing pull request whose
+        # board status is Ready (not Complete) at its head is as delivered as one that is Complete.
+        moved = self.state(**{"13": dict(excluded=[dict(issue=412, pr=442, reason="head-moved")])})
+        moved["migrationInventory"]["412"]["completionCheck"]["status"] = "Ready"
+        self.assertEqual(places.ready_place(moved, 412, 442, "h")[1], "Ready: left out of the 13:17 UTC train build (head-moved); its head moved "
+                         "after Ready: the process returns it to Complete for its delivery review")
         taken = self.state(**{"13": dict(candidates=[dict(pr=442)], result="verified-draft")})
         self.assertEqual(places.ready_place(taken, 412, 442, "h")[1], "Ready: the 13:17 UTC train build took it (verified-draft)")
         reading = self.state(**{"13": dict(state="reserved")})

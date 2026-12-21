@@ -93,7 +93,9 @@ def ready_place(state,issue,pr,head):
     clock=at.strftime("%H:%M UTC")
     left=[row for row in job.get("excluded",[]) if row.get("pr")==pr or row.get("issue")==issue]
     if left:
-        return "ready","Ready: left out of the %s train build (%s)"%(clock,left[0].get("reason") or "no reason recorded"),None
+        from .ready_left_out import step
+        reason=left[0].get("reason") or "no reason recorded"
+        return "ready","Ready: left out of the %s train build (%s)%s"%(clock,reason,"; "+step(reason) if step(reason) else ""),None
     if any(row.get("pr")==pr for row in job.get("candidates",[])):
         ended=job.get("result") or job.get("next") or "is under way"
         return "ready","Ready: the %s train build took it (%s)"%(clock,ended),None
@@ -192,7 +194,8 @@ def task_place(state,issue,*,cap=None,seated=None):
         if issue in seated:
             return "seated","its team resumes the existing pull request",None
     done=(entry or {}).get("completionCheck") or {}
-    if entry and done.get("status")=="Complete" and (done.get("pr"),done.get("head"))==(entry.get("pr"),entry.get("head")):
+    # Ready is the status a delivery review gave this head: such an existing pull request is as delivered as a Complete one.
+    if entry and done.get("status") in ("Complete","Ready") and (done.get("pr"),done.get("head"))==(entry.get("pr"),entry.get("head")):
         return ready_place(state,issue,entry.get("pr"),entry.get("head")) or (
             "delivered","existing pull request complete at this head: waits for its delivery review",None)
     for route in waiting_routes(state):

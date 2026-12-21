@@ -131,7 +131,7 @@
   },
   "schedules": {
     "jobs": {
-      "completed-work-review": {"group": "train", "minutes": [0]},
+      "completed-work-review": {"group": "train", "minutes": [0, 30]},
       "train-build": {"group": "train", "minutes": [17]},
       "train-promotion": {"group": "train", "oncePerWallTime": true},
       "question-sweep": {"group": "session-timers", "minutes": [53]},
