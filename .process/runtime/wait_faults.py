@@ -13,7 +13,7 @@ from .seat_yield import fault
 
 # Bounds in minutes by kind of wait.
 BOUNDS={
-    "queued":10,           # queued for a seat while fewer Tasks hold seats than the cap
+    "queued":10,           # head of the slot queue while a seat has been free, continuously, for the whole bound
     "process-step":30,     # the process owns the step: publish, verify, adjudicate, criterion write, admission
     "process-repair":30,   # held for process repair, or waiting for the Governor on a process defect
     "hosted-checks":45,    # hosted checks or the train are pending
@@ -56,7 +56,7 @@ def classify(row,record,state,seated,cap):
     if who=="owner":
         return None if own.get("question") else ("owner-no-alert",BOUNDS["owner-no-alert"])
     if place=="queued":
-        return ("queued",BOUNDS["queued"]) if cap and seated<cap else None
+        return ("queued",BOUNDS["queued"]) if cap else None
     if "being applied by the process" in low:
         return "answer-unapplied",BOUNDS["answer-unapplied"]
     if "hosted check" in low or "hosted validation" in low or "train" in low:
@@ -81,33 +81,78 @@ def ruled_counts(task):
     return found
 
 
-def faults(state,rows,now,cap=None,seen=None):
-    """The waits past their bound: dicts with key, issue, kind, place, stage, minutes, bound, reason, text. Pure: it reads
-    `state` and `rows` and nothing else. `seen` gives the first time a row with no `since` was seen."""
+TOLD=set()
+
+
+def free_since(state,rows,now,cap,free):
+    """Keeps in `free` ({issue: the first pass that saw a free seat while the Task headed the queue}) and returns it. A seat
+    taken, or a Task that is not the head, ends the clock. Memory only: with no `free` no queued row is ever a fault."""
+    if free is None:
+        return {}
+    queued=[row["issue"] for row in rows if row.get("place")=="queued"]
+    head=None
+    open_seat=False
+    try:
+        if queued and type(cap) is int and cap>=1:
+            from .director import slot_queue
+            from .foresee import clean,seats_taken
+            tidy=clean(state)[0]
+            open_seat=seats_taken(tidy)<cap
+            line=[issue for issue in slot_queue(tidy,now) if issue in queued]
+            head=line[0] if line else None
+    except Exception:
+        head,open_seat=None,False
+    for issue in list(free):
+        if issue!=head or not open_seat:
+            free.pop(issue)
+    if head is not None and open_seat:
+        free.setdefault(head,now)
+    return free
+
+
+def faults(state,rows,now,cap=None,seen=None,free=None):
+    """The waits past their bound: dicts with key, issue, kind, place, stage, minutes, bound, reason, text. It reads `state`
+    and `rows`, and keeps `free` (see free_since) when it is given. `seen` gives the first time a row with no `since` was
+    seen. A row it cannot read is said once and left out."""
     seen=seen or {}
     seated=sum(1 for row in rows if row.get("place")=="seated")
+    free=free_since(state,rows,now,cap,free)
     found=[]
     for row in rows:
-        issue=row["issue"]
-        record=record_of(state,issue)
-        kind=classify(row,record,state,seated,cap)
-        since=row.get("since") if row.get("since") is not None else seen.get(seen_key(row))
-        if kind and since is not None:
-            minutes=int((now-since)//60)
-            if minutes>=kind[1]:
-                reason=one_line(row.get("reason"))
-                head="Task #%d %s at %s for %d min, past its %d-min bound: %s"%(issue,row.get("place"),row.get("stage") or "?",minutes,kind[1],reason)
-                found.append(dict(key="%d|%s"%(issue,kind[0]),issue=issue,kind=kind[0],place=row.get("place"),stage=row.get("stage"),
-                                  minutes=minutes,bound=kind[1],reason=reason,text="Wait fault: "+head,cleared="Wait fault cleared: "+head))
-        own=record.get("ownerDecision") or {}
-        current="stop/task/%s"%(own.get("asked") or own.get("receipt")) if row.get("place")=="parked" and own else None
-        for receipt,count in sorted(ruled_counts(record).items()):
-            # Only the stop the Task stands at now: an earlier stop that was settled and ruled on again is history.
-            if count>=RULED_AT and receipt==current:
-                found.append(dict(key="%d|ruled|%s"%(issue,receipt),issue=issue,kind="ruled",place=row.get("place"),stage=row.get("stage"),
-                                  minutes=0,bound=0,reason=receipt,count=count,
-                                  text="Wait fault: Task #%d has been ruled on %d times for the same stop"%(issue,count),
-                                  cleared="Wait fault cleared: Task #%d has been ruled on %d times for the same stop"%(issue,count)))
+        try:
+            found+=row_faults(state,row,now,cap,seen,seated,free)
+        except Exception as error:
+            text="Wait fault check: Task #%s is left out: %s"%(row.get("issue"),one_line("%s %s"%(fault(error),error),200))
+            if text not in TOLD:
+                TOLD.add(text)
+                say(text)
+    return found
+
+
+def row_faults(state,row,now,cap,seen,seated,free):
+    found=[]
+    issue=row["issue"]
+    record=record_of(state,issue)
+    kind=classify(row,record,state,seated,cap)
+    since=row.get("since") if row.get("since") is not None else seen.get(seen_key(row))
+    if kind and kind[0]=="queued":
+        since=free.get(issue)
+    if kind and since is not None:
+        minutes=int((now-since)//60)
+        if minutes>=kind[1]:
+            reason=one_line(row.get("reason"))
+            head="Task #%d %s at %s for %d min, past its %d-min bound: %s"%(issue,row.get("place"),row.get("stage") or "?",minutes,kind[1],reason)
+            found.append(dict(key="%d|%s"%(issue,kind[0]),issue=issue,kind=kind[0],place=row.get("place"),stage=row.get("stage"),
+                              minutes=minutes,bound=kind[1],reason=reason,text="Wait fault: "+head,cleared="Wait fault cleared: "+head))
+    own=record.get("ownerDecision") or {}
+    current="stop/task/%s"%(own.get("asked") or own.get("receipt")) if row.get("place")=="parked" and own else None
+    for receipt,count in sorted(ruled_counts(record).items()):
+        # Only the stop the Task stands at now: an earlier stop that was settled and ruled on again is history.
+        if count>=RULED_AT and receipt==current:
+            found.append(dict(key="%d|ruled|%s"%(issue,receipt),issue=issue,kind="ruled",place=row.get("place"),stage=row.get("stage"),
+                              minutes=0,bound=0,reason=receipt,count=count,
+                              text="Wait fault: Task #%d has been ruled on %d times for the same stop"%(issue,count),
+                              cleared="Wait fault cleared: Task #%d has been ruled on %d times for the same stop"%(issue,count)))
     return found
 
 
@@ -132,6 +177,7 @@ class WaitFaults(OwnerStops):
         super().__init__(cfg,store,enabled,clock=clock,work=work)
         self.wall,self.cap,self.out=wall,cap or (lambda:session_cap(cfg)),out or say
         self.said,self.seen,self.failed,self.loaded={},{},set(),False
+        self.free={}
         self.path=Path(cfg["witness"]).with_suffix(".wait-faults.json")
 
     def poll(self):
@@ -180,17 +226,17 @@ class WaitFaults(OwnerStops):
             return
         self.load()
         now=self.wall()
-        rows=waiting(state,int(now))
+        try:
+            cap=self.cap()
+        except Exception:
+            cap=None
+        rows=waiting(state,int(now),cap)
         keys={seen_key(row) for row in rows}
         self.seen={key:value for key,value in self.seen.items() if key in keys}
         for row in rows:
             if row.get("since") is None:
                 self.seen.setdefault(seen_key(row),now)
-        try:
-            cap=self.cap()
-        except Exception:
-            cap=None
-        current={fault["key"]:fault for fault in faults(state,rows,now,cap,self.seen)}
+        current={fault["key"]:fault for fault in faults(state,rows,now,cap,self.seen,self.free)}
         for key,fault in sorted(current.items()):
             if key not in self.said or now-self.said[key]["at"]>=REPEAT*60:
                 self.out(fault["text"])
