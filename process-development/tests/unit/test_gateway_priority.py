@@ -8,7 +8,9 @@ from kit.runtime import github_gateway as gateway
 class GatewayPriorityTests(unittest.TestCase):
     def shared(self):
         self.slept = []
-        return gateway.Shared(tempfile.mkdtemp(), clock=lambda: 1000.0, sleep=self.slept.append)
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        return gateway.Shared(folder.name, clock=lambda: 1000.0, sleep=self.slept.append)
 
     def test_a_hold_on_one_resource_does_not_delay_reads_of_another(self):
         shared = self.shared()
@@ -38,7 +40,9 @@ class GatewayPriorityTests(unittest.TestCase):
 class GatewayRetryAfterBoundTests(unittest.TestCase):
     def test_a_limit_that_keeps_naming_a_retry_after_is_returned_to_the_caller(self):
         slept = []
-        shared = gateway.Shared(tempfile.mkdtemp(), clock=lambda: 1000.0, sleep=slept.append, spacing=dict.fromkeys(gateway.SPACING, 0))
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        shared = gateway.Shared(folder.name, clock=lambda: 1000.0, sleep=slept.append, spacing=dict.fromkeys(gateway.SPACING, 0))
         refused = Mock(returncode=1, stderr=b"HTTP 403: API rate limit exceeded. retry-after: 1")
         run = Mock(return_value=refused)
         done = gateway.send(["gh", "pr", "list"], ("core", "read"), shared, None, run=run, sleep=slept.append, clock=lambda: 1000.0)
