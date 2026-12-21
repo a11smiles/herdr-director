@@ -96,7 +96,7 @@ class WriterTests(unittest.TestCase):
                         write_qa(dict(root=tmp), 7, b"{}")
                 else:
                     write_qa(dict(root=tmp), 7, b"{}")
-                self.assertEqual(run.call_args.args[0][1:3], ["apply-qa", "7"])
+                self.assertEqual(run.call_args.args[0][-5:-3], ["apply-qa", "7"])
 
     def test_the_status_writer_runs_at_the_reviewed_head_and_must_echo_the_new_status(self):
         head = "a" * 40

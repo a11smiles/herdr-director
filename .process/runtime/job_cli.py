@@ -24,6 +24,7 @@ from .promotion_matrix import matrix_image, snapshot_matrix
 from .train_source import train_source, confirm_train_refs
 from .tracker import query, selection_queue, status_queue
 from .seat_yield import fault
+from .launch_argv import argv_for
 
 
 def review_inventory(binding,archive=None):
@@ -31,7 +32,7 @@ def review_inventory(binding,archive=None):
     command = Path(__file__).resolve().parents[1] / "scripts/review-queue"
     with review_checkout(binding) as source:
         env = dict(os.environ, PROCESS_PROJECT_ROOT=source["root"])
-        reply = subprocess.run([command, "--json"], cwd=source["root"], env=env,
+        reply = subprocess.run([*argv_for(command), "--json"], cwd=source["root"], env=env,
                                capture_output=True, text=True, timeout=300)
     if reply.returncode not in (0, 2):
         raise Refused(f"review queue unavailable (exit {reply.returncode})")

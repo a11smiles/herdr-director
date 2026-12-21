@@ -19,6 +19,7 @@ from .tracker import query
 from .pull_review import inspect_pull, review_checkout
 from .train_source import git
 from .promotion_matrix import measured_rows
+from .launch_argv import argv_for
 
 
 def row_timings(text,rows):
@@ -429,7 +430,7 @@ def promote_verified(binding,observation,prepared,storage,lock,*,run=subprocess.
                 run(ready+["--undo"],**hosted)
                 reason = "no hosted validation ran for the train; it was returned to draft to start one"
             return waiting(reason)
-        reply = run([program,str(train["pr"]),"--json","--verified-body="+train["body"]],cwd=source["root"],
+        reply = run([*argv_for(program),str(train["pr"]),"--json","--verified-body="+train["body"]],cwd=source["root"],
                     env=dict(os.environ,PROCESS_PROJECT_ROOT=source["root"]),pass_fds=(lock,),stdin=subprocess.DEVNULL,
                     text=True,capture_output=True,timeout=900)
     return confirm_merge(reply,storage,train,observation)

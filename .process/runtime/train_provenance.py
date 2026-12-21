@@ -14,6 +14,7 @@ from .plans import read_plan, save_bytes
 from .pull_review import review_checkout, review_provenance, ReviewEvidenceChanged
 from .tracker import query
 from .train_source import git
+from .launch_argv import argv_for
 
 
 def admit_provenance(state,number,stage,cause,epoch,*,slot,evidence,packet):
@@ -105,6 +106,18 @@ def settle_history(report,record):
     return dict(report,claims=claims,counts=counts,exit=2 if counts["FAILED"] else 0)
 
 
+def script_name(argv):
+    """The kit script a command runs, by name: argv_for puts the script's interpreter in front of it."""
+    for word in argv[:4]:
+        try:
+            with open(word, "rb") as handle:
+                if handle.read(2) == b"#!":
+                    return Path(str(word)).name
+        except (OSError, TypeError):
+            continue
+    return Path(str(argv[0])).name
+
+
 def draft_provenance(binding, publication, metadata, storage, *, read=query, run=subprocess.run):
     number, branch, head = (publication[key] for key in ("pr", "branch", "head"))
     def body():
@@ -118,7 +131,7 @@ def draft_provenance(binding, publication, metadata, storage, *, read=query, run
     evidence = {}
     def capture(argv, **options):
         result = run(argv, **options)
-        evidence[Path(argv[0]).name] = {
+        evidence[script_name(argv)] = {
             "exit":result.returncode, "stdout":save_bytes(storage,result.stdout.encode()),
             "stderr":save_bytes(storage,result.stderr.encode())}
         return result
@@ -133,7 +146,7 @@ def draft_provenance(binding, publication, metadata, storage, *, read=query, run
                                 json.loads(read_plan(storage,publication["record"])))
         locator = Path(__file__).resolve().parents[1]/"scripts/provenance-locate"
         if os.environ.get("PROVENANCE_LLM_URL") and locator.is_file():
-            located = capture([locator,"--pr",str(number),"--json"],cwd=root,env=dict(os.environ,PROCESS_PROJECT_ROOT=root),
+            located = capture([*argv_for(locator),"--pr",str(number),"--json"],cwd=root,env=dict(os.environ,PROCESS_PROJECT_ROOT=root),
                     stdin=subprocess.DEVNULL,capture_output=True,text=True,timeout=600)
             if located.returncode==0:
                 report_data = json.loads(located.stdout)

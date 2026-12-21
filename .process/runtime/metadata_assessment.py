@@ -17,6 +17,7 @@ from pathlib import Path
 from .dispatch import Refused
 from .plans import read_plan
 from .seat_yield import fault
+from .launch_argv import argv_for
 
 
 LEVELS=("R0","R1","R2","R3")
@@ -300,7 +301,7 @@ def published_outside(body,evidence):
 
 def script(binding,number,head,*flags,run=subprocess.run):
     command=Path(__file__).resolve().parents[1]/"scripts/pr-metadata"
-    return run([command,str(number),"--notes-only","--expected-head",head,*flags],cwd=binding["root"],
+    return run([*argv_for(command),str(number),"--notes-only","--expected-head",head,*flags],cwd=binding["root"],
                env=dict(os.environ,PROCESS_PROJECT_ROOT=binding["root"]),capture_output=True,stdin=subprocess.DEVNULL,
                text=True,timeout=180)
 
@@ -655,7 +656,7 @@ def backfill_notes(cfg,state,binding,pr,head,issue,*,fence=lambda:None,run=subpr
         git("config","user.name","Process")
         git("config","user.email","process@localhost")
         fence()
-        shared=run([Path(__file__).resolve().parents[1]/"scripts/agent-note","push-notes","origin"],cwd=scratch,
+        shared=run([*argv_for(Path(__file__).resolve().parents[1]/"scripts/agent-note"),"push-notes","origin"],cwd=scratch,
                    capture_output=True,stdin=subprocess.DEVNULL,timeout=110)
         if shared.returncode or shared.stderr:
             raise Refused("attribution notes were recorded and could not be pushed")
@@ -740,7 +741,7 @@ def repair_train(binding,pr,head,*,run=subprocess.run,log=announce,fence=lambda:
     command=Path(__file__).resolve().parents[1]/"scripts/pr-metadata"
     options=dict(cwd=binding["root"],env=dict(os.environ,PROCESS_PROJECT_ROOT=binding["root"]),capture_output=True,
                  stdin=subprocess.DEVNULL,text=True,timeout=300)
-    args=[command,"--train",str(pr),"--notes-only","--expected-head",head]
+    args=[*argv_for(command),"--train",str(pr),"--notes-only","--expected-head",head]
     wanted=run([*args,"--json"],**options)
     if wanted.returncode:
         log("PR #%d metadata invalid: %s"%(pr,(wanted.stderr.strip().splitlines() or ["train metadata unreadable"])[-1]))

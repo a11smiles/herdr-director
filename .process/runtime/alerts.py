@@ -9,6 +9,7 @@ import time
 from .authority import canonical
 from .dispatch import Refused, check_epoch
 from .herdr import ask, find_launch, launched
+from .launch_argv import argv_for
 from .journal import Conflict, turns
 from .plans import save_bytes, read_plan
 from .reviews import candidate, current_assignment
@@ -373,8 +374,8 @@ def advance_question(cfg,store,key,run=subprocess.run):
             title,question = question_text(rec,details,root)
             cmd = ask(cfg["installedHerdr"],owner["terminal"],key[:20],title,question,details["options"],
                       receipt=key,cwd=cfg["worktree"],log=root/(key+".answer"))
-            check = run([str(Path(cfg["installedHerdr"])/"director/bin/director-ask"),"--check-disposition",
-                         key[:20],title,question,*details["options"]],cwd=cfg["worktree"],
+            check = run(argv_for(str(Path(cfg["installedHerdr"])/"director/bin/director-ask"),"--check-disposition",
+                         key[:20],title,question,*details["options"]),cwd=cfg["worktree"],
                         text=True,capture_output=True,timeout=15)
             if check.returncode == 5:
                 rec.update(state="superseded",released=True,reason="recorded project disposition")

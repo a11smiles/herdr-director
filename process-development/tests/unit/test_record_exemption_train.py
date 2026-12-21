@@ -92,7 +92,11 @@ class Train:
         return code
 
     def subprocess_run(self, command, *args, **kwargs):
-        name = Path(command[0]).name
+        # A script of the kit is started by naming its interpreter: look past it for the program.
+        launched = [Path(str(part)).name for part in command[:3]]
+        name = next((word for word in launched if word in ("exemption-wiki-check.sh", "new-issue.sh")), launched[0])
+        if name == "new-issue.sh":
+            command = command[launched.index(name):]
         if any(Path(part).name == "delivery_check.py" for part in command):
             name = "delivery_check.py"
         if name == "exemption-wiki-check.sh":

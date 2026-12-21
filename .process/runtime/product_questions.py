@@ -18,6 +18,7 @@ from .task_create import create_remote,creation_inputs
 from .task_links import owned_state,requirement_lock
 from .tracker import query
 from .pull_review import review_checkout
+from .launch_argv import argv_for
 
 
 # The sections the project's Question template requires, in its order (templates/question-issue.md), each with what
@@ -121,7 +122,7 @@ def check_placement(binding,spec):
         writer=registered_program(source, "newIssue")
         body=Path(tmp)/"question.md"
         body.write_text(spec["body"])
-        command=[writer,"--check-question-placement",spec["title"],body,"Asked","--kind","Question",
+        command=[*argv_for(writer),"--check-question-placement",spec["title"],body,"Asked","--kind","Question",
                  "--parent",str(spec["parent"]),"--milestone",spec["milestone"]]
         for label in spec["labels"]:
             command.extend(["--label",label])

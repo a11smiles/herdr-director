@@ -19,6 +19,7 @@ from .dispatch import Refused,check_epoch
 from .journal import Conflict
 from .owner_stop import OwnerStops,parked,recall_team
 from .seat_yield import fault
+from .launch_argv import argv_for
 
 OPTION="noted"
 SCOPE="question-answer"
@@ -879,7 +880,7 @@ def edit(binding,verb,task,question,*,text=None,answer=False,run=subprocess.run)
     from .pull_review import review_checkout
     with review_checkout(binding) as source:
         root=Path(source["root"])
-        result=run([registered_program(source,"editIssue"),verb,str(task),str(question)],cwd=root,
+        result=run([*argv_for(registered_program(source,"editIssue")),verb,str(task),str(question)],cwd=root,
                    **(dict(input=text) if text is not None else dict(stdin=subprocess.DEVNULL)),capture_output=True,text=True,timeout=300,
                    env=dict(os.environ,PROCESS_PROJECT_ROOT=str(root),
                             **({"PROCESS_ANSWER_BLOCKER":f"{task}:{question}"} if answer else {})))

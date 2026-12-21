@@ -308,6 +308,12 @@ CLOSING = re.compile(r"(?<![A-Za-z0-9_])(?a:close[sd]?|fix(?:e[sd])?|resolve[sd]
                      r"|https?://(?:www\.)?github\.com/(?P<url_repository>[^/\s]+/[^/\s]+)"
                      r"/issues/(?P<url_number>[0-9]+))", re.IGNORECASE)
 # The completion gate uses the delivery checker shipped alongside this status command.
+def argv_for(*parts):
+    """[interpreter..., path, *args] for a kit script (see launch_argv.py): a `#!` file is never exec'd, so the process
+    started is not one with a shebang history (a macOS kernel leak)."""
+    return runpy.run_path(os.path.join(HERE, "launch_argv.py"))["argv_for"](*parts)
+
+
 DELIVERY_CHECK = os.path.join(HERE, "delivery-check.sh")
 # A pushed head as gh gives it: a full commit SHA, 40 lowercase hex digits (pushed_head).
 COMMIT_SHA = re.compile(r"[0-9a-f]{40}")
@@ -347,7 +353,7 @@ def metadata_written(pr):
     """Whether `.process/scripts/pr-metadata <pr> --write` exited 0, so the PR's body now holds its pr-metadata block
     for the pushed head."""
     try:
-        done = subprocess.run([PR_METADATA, str(pr), "--write"], capture_output=True, text=True, errors="replace")
+        done = subprocess.run(argv_for(PR_METADATA, str(pr), "--write"), capture_output=True, text=True, errors="replace")
     except OSError:
         return False
     return done.returncode == 0
@@ -358,7 +364,7 @@ def metadata_failures(pr):
     risk and security rules all hold), or None when it couldn't check the PR (it can't run, exits other than 0 or 1,
     or exits 1 with no failure line), with its exit code: (lines or None, code)."""
     try:
-        done = subprocess.run([PR_METADATA, str(pr), "--validate"], capture_output=True, text=True, errors="replace")
+        done = subprocess.run(argv_for(PR_METADATA, str(pr), "--validate"), capture_output=True, text=True, errors="replace")
     except OSError:
         return None, None
     lines = [line for line in done.stdout.splitlines() if line.startswith("- ")]
@@ -901,7 +907,7 @@ def delivery_gaps(pr):
     pushed, local = pushed_head(checked_pr(pr)), local_head()
     gaps = [] if local == pushed else ["the local head %s isn't the pushed head %s" % (local, pushed)]
     try:
-        done = subprocess.run([DELIVERY_CHECK, str(pr)], capture_output=True, text=True, errors="replace")
+        done = subprocess.run(argv_for(DELIVERY_CHECK, str(pr)), capture_output=True, text=True, errors="replace")
     except OSError as error:
         raise Failure("can't run delivery-check: %s" % error)
     if done.returncode not in (0, 2):
@@ -1149,7 +1155,7 @@ def coverage_refusal(number,status):
         return None
     root=os.path.dirname(os.path.dirname(PROJECT_FILE))
     try:
-        checked=subprocess.run([os.path.expanduser("~/.process/bin/process"),*command,"--project",root],
+        checked=subprocess.run(argv_for(os.path.expanduser("~/.process/bin/process"),*command,"--project",root),
                                capture_output=True,text=True,stdin=subprocess.DEVNULL,timeout=600)
         if checked.returncode:
             return f"{kind} #{number} readiness: "+(checked.stdout.strip() or checked.stderr.strip())
@@ -1367,7 +1373,7 @@ def start_registered_task(number):
     if refusal:
         raise Failure(refusal)
     with timed("plan-review gate"):
-        checked = subprocess.run([os.path.join(HERE, "plan-review"), "gate", str(number), "--for-start"],
+        checked = subprocess.run(argv_for(os.path.join(HERE, "plan-review"), "gate", str(number), "--for-start"),
                                  capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=240)
     if checked.returncode:
         raise Failure("plan-review gate refused Task #%d: %s" % (number, checked.stderr.strip()))

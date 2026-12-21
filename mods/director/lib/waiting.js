@@ -5,7 +5,7 @@
 // per registered project, read by a shell because the broker's files are outside the roots a mod's `fs` may read.
 
 /** Prints each registered project's under-work JSON line; a broker that lacks the command prints nothing. */
-export const UNDER_WORK_SCRIPT = 'for f in "$HOME"/.process/brokers/*.json; do [ -f "$f" ] && "$HOME/.process/bin/process-broker" under-work --config "$f" 2>/dev/null; done; true';
+export const UNDER_WORK_SCRIPT = 'for f in "$HOME"/.process/brokers/*.json; do [ -f "$f" ] && python3 -B "$HOME/.process/bin/process-broker" under-work --config "$f" 2>/dev/null; done; true';
 
 /** The script's output as { "owner/repo": [row] }. A line that is no JSON or names no project is skipped. */
 export function parseUnderWork(stdout) {

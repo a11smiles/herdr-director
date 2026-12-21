@@ -23,8 +23,8 @@ class LedgerRefresh(unittest.TestCase):
             windows = []
 
             def collect(args, **_):
-                target = args[2]
-                windows.append(args[4])
+                target = args[3]  # after `bash collector --out-dir`
+                windows.append(args[5])
                 (target / ".index.json").write_text("{}")
                 (target / path.name).write_text(json.dumps(dict(row, session="recovered")) + "\n")
 

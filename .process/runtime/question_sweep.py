@@ -20,6 +20,7 @@ from .task_links import owned_state
 from .seat_yield import fault
 from .tracker import query,status_queue
 from .train_source import git
+from .launch_argv import argv_for
 
 
 EVIDENCE_BRIEF=(
@@ -362,7 +363,7 @@ def publish_answer(binding,packet,report,action,fence,claim,*,read=query,write_s
                 from .config import registered_program
                 program = registered_program(source, "setStatus")
                 fence()
-                subprocess.run([program,str(number),destination],cwd=root,check=True,capture_output=True,
+                subprocess.run([*argv_for(program),str(number),destination],cwd=root,check=True,capture_output=True,
                                env=dict(os.environ,PROCESS_PROJECT_ROOT=str(root)),timeout=300)
         if not any(row["issue"]==number for row in queue(binding,destination,read=read)["items"]):
             raise Refused("Question status awaits readback")

@@ -34,7 +34,7 @@ def refresh(collector, directory, first, today):
         index = directory / ".index.json"
         if index.is_file():
             os.link(index, staging / index.name)
-        subprocess.run([collector, "--out-dir", staging, "--since", since.isoformat(),
+        subprocess.run(["bash", collector, "--out-dir", staging, "--since", since.isoformat(),
                         "--until", today.isoformat()], check=True, stdout=subprocess.DEVNULL)
         for day in sorted(staging.glob("*.jsonl")):
             merge_day(day, directory / day.name)

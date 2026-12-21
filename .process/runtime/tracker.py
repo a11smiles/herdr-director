@@ -7,6 +7,7 @@ from datetime import date,timedelta
 from pathlib import Path
 
 from .dispatch import Refused, Unreadable
+from .launch_argv import argv_for
 
 
 ITEMS = """
@@ -420,7 +421,7 @@ def assign_default_lane(root,issue,*,run=subprocess.run,lane=DEFAULT_LANE):
 def task_readiness(root,issue,*,assign=assign_default_lane,ancestors=False,ancestor_reason=None):
     executable = Path(__file__).resolve().parents[1] / "scripts/ready-check"
     def measure():
-        return subprocess.run([executable, str(issue)], cwd=root,
+        return subprocess.run([*argv_for(executable), str(issue)], cwd=root,
                               env=dict(os.environ, PROCESS_PROJECT_ROOT=str(root)),
                               stdin=subprocess.DEVNULL, capture_output=True, timeout=180)
     result = measure()
