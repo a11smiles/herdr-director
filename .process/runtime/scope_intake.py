@@ -1019,6 +1019,10 @@ def _decide(state,queue,claimed,capacity,now,own,blockers,refresh_pr,seated,trie
             if found and found is not WAITING:
                 return found
     def finish(pick):
+        if pick and pick.get("kind")=="queued":
+            # A queued PR is next before the existing ones are walked: what this pass already could not measure of them is still said.
+            said={number for number,_ in passed}
+            passed.extend((number,str(why)) for number,why in tried.items() if number not in said)
         done=Decision(pick,passed,wanted,loans,events=events)
         done.__dict__.update(unready=out.unready,pending=out.pending,legacy=out.legacy,unreadable=out.unreadable,
                              after=out.after,firm=out.firm,marks=out.marks,faults=out.faults)

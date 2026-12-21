@@ -67,11 +67,6 @@ def world(rng):
             ready=rng.choice([True] * 5 + [False, False, rng.choice(FAIL)]), pulls=rng.choice([0, 0, 0, 1]), files=rng.random() < .2,
             blockers=rng.sample(rows + others, min(rng.randint(0, 2), len(rows + others))) if rng.random() < .85 else rng.choice(FAIL),
             rec=rng.choice(["ok", "ok", "refresh", rng.choice(FAIL)]))
-    for number, entry in ((int(key), value) for key, value in state["migrationInventory"].items()):
-        # A PR that waits for its owner and is measured again may be unparked by it: the queue then reads it as seated
-        # from the receipt this pass left (the first accepted difference, pinned by its own test), so it is not generated.
-        if "ownerDecision" in entry and script[number]["rec"] == "ok":
-            script[number]["rec"] = "refresh"
     return state, queue, claimed, script, rng.randint(1, 4), rng.choice(MODES), rng.choice([0, 0, 7])
 
 
@@ -208,3 +203,14 @@ class RealPathTests(unittest.TestCase):
         self.assertEqual(old["result"], new["result"])
         self.assertEqual([call[0] for call in old["calls"] if call[0] == "reconcile"], ["reconcile", "reconcile"])
         self.assertEqual([call[0] for call in new["calls"] if call[0] == "reconcile"], ["reconcile"])
+
+    def test_a_queued_existing_pr_that_the_passes_own_measurement_unparks_is_seated_and_the_earlier_row_is_still_passed_over(self):
+        # accepted difference, the mirror of the first: the slot queue reads the receipt this pass left, and the Task is seated from it
+        row = lambda n: dict(issue=n, parent=9, status="Old", iteration="l")
+        receipt = {"33": dict(next="resume-existing-pr", pr=5, head="h", observedAt=990, slotWait=38, iterationStart=L, row=row(33)),
+                   "35": dict(next="resume-existing-pr", pr=5, head="h", observedAt=990, slotWait=40,
+                              ownerDecision=dict(pr=5, head="h"), row=row(35))}
+        old, new = self.hand(receipt, [], [33, 35], {33: dict(rec=OSError("gone")), 35: dict(rec="ok")}, "own", 1)
+        self.assertEqual((old["result"]["issue"], new["result"]["issue"]), (35, 35))
+        self.assertIn("Passed over #33: could not be measured in this pass", old["said"])
+        self.assertIn("Passed over #33: could not be measured in this pass", new["said"])
