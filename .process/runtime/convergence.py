@@ -336,7 +336,8 @@ def brief_lines(cfg,state,task,action,*,scope=approval_scope):
     if stage=="completion":
         ruled=[row for row in task.get("governorRulings",[]) if row.get("limitation") and row.get("head")==action.get("inputHead")]
         for row in ruled:
-            text+="\nKeep this sentence in the PR description beside the QA evidence: "+row["limitation"]
+            from .process_text import clean_limitation
+            text+="\nKeep this sentence in the PR description beside the QA evidence: "+clean_limitation(row["limitation"])
     return text
 
 
@@ -416,8 +417,10 @@ def limitation(review,row,finding):
     first=(finding_rows(finding) or [{}])[0]
     how=("could not be verified in the worker environment and is filed to verify in CI/macOS" if row["choice"]==UNVERIFIABLE
          else "was dismissed for this Task and filed as backlog debt")
-    return (f"QA at {str(review.get('inputHead'))[:12]} is settled by a Governor ruling: its finding "
-            f"\"{short(first.get('expected'),240)}\" {how}. {short(row['statement'],400)}")
+    from .process_text import clean_limitation
+    return clean_limitation(f"QA at {str(review.get('inputHead'))[:12]} is settled by a Governor ruling: its finding "
+                            f"\"{short(clean_limitation(str(first.get('expected') or '')),240)}\" {how}. "
+                            f"{short(clean_limitation(str(row['statement'] or '')),400)}")
 
 
 def ruled_qa_report(cfg,state,issue,task,review,row,finding):

@@ -12,6 +12,7 @@ from .delivery_review import verify_assessment
 from .journal import Conflict
 from .jobs import finish_review_inventory
 from .plans import read_plan,save_bytes
+from .process_text import exempt_recorded
 from .authority import canonical
 from .pull_review import ReviewEvidenceChanged,review_checkout,review_inputs,review_packet
 
@@ -145,7 +146,8 @@ def publish_locked(cfg,store,enabled,slot,row,action_id,measure,write):
     binding = project_binding(cfg["worktree"])
     if binding["slug"]!=cfg["project"]:
         raise Refused("review publisher belongs to another project")
-    current = measure(binding,action["issue"],action["pr"],action["head"],prior["previousHead"])
+    current = exempt_recorded(measure(binding,action["issue"],action["pr"],action["head"],prior["previousHead"]),
+                              state,action["issue"],action["head"],cfg)
     if current["ownerReviewDependencies"] or current["trunk"].get("exit")==4:
         return False
     if review_inputs(prior) != review_inputs(current):
