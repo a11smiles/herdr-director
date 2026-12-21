@@ -175,8 +175,11 @@ def prior_security_findings(state,issue,storage):
         correction=json.loads(read_plan(storage,dev["gateEvidence"]))
         if correction["gate"]!="security" or correction["head"]==publication["head"]:
             continue
-        if correction["issue"]!=issue or correction["pr"]!=publication["pr"] or correction["head"]!=dev["inputHead"]:
-            raise Refused("security thread evidence belongs to another correction")
+        if correction["issue"]!=issue or correction["pr"]!=publication["pr"]:
+            # Evidence of another pull request is no finding of this one: it is left out, never refused every pass. A
+            # development that started from a later head than the one the security review judged (its base was merged in
+            # first) answered the same findings: they are still rechecked on the head they were made on.
+            continue
         for index,row in enumerate(correction["findings"]):
             result.append(dict(id=dev["gateEvidence"]+"/"+str(index),review=correction["review"],
                                head=correction["head"],finding=row))

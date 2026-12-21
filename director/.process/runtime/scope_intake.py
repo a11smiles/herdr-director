@@ -874,12 +874,26 @@ def _select_next(cfg,store,binding,queue,claimed,epoch,enabled,*,swept=None,obse
         from .director import launchable_queue,of_later
         return [number for number in launchable_queue(initial)
                 if str(number) in initial.get("tasks",{}) and not of_later(initial,number)] if own else []
+    def queue_admitted():
+        # Only a head that admission lets take the seat keeps selection from running: one that is refused it (a blocker
+        # undelivered, a yield, a later iteration) is named by the lead service and never holds the seat from the next Task.
+        from .broker import CapacityFull
+        from .director import occupied_issues,require_slot
+        cap,live=capacity()
+        taken=occupied_issues(initial,live)
+        found=[]
+        for number in queue_first():
+            try:
+                require_slot(initial,set(taken),cap,number)
+            except CapacityFull:
+                continue
+            found.append(number)
+        return cap,taken,found
     if own and capacity and queue_first():
         # The queue goes first, and selection only for a seat the queue leaves over: nothing is measured while it has none.
-        from .director import occupied_issues
-        cap,live=capacity()
-        if cap-len(occupied_issues(initial,live))<=len(queue_first()):
-            print(f"Selection not run: the free seat goes to the slot queue head #{queue_first()[0]}",file=sys.stderr,flush=True)
+        cap,taken,heads=queue_admitted()
+        if heads and cap-len(taken)<=len(heads):
+            print(f"Selection not run: the free seat goes to the slot queue head #{heads[0]}",file=sys.stderr,flush=True)
             return dict(next="no-eligible-task",iteration=queue["iteration"],reason="the slot queue has the free seats")
     def late():
         # A pass that measured longer than its budget stops measuring: what it measured is kept in SWEPT, so the next

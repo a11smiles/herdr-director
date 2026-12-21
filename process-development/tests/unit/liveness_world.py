@@ -508,6 +508,9 @@ def seat_state(channel, state, issue, now):
             return False, "seat released and queued: " + (seat_yield.place_note(record) or "waits for a slot")[:120]
         if (task or {}).get("stage") in ("complete", "done"):
             return False, "moved: " + task["stage"]
+        if task and seat_yield.no_team_reason(state, issue, now):
+            # The process carries the stage itself: its lead was stood down on the pass that saw it, and the place is named.
+            return False, "process owns it: " + seat_yield.no_team_reason(state, issue, now)[:120]
         return False, None
     if out:
         return True, "turn out: " + ", ".join("%s %s" % (row["stage"], row["status"]) for row in out)
