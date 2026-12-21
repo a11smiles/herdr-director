@@ -171,12 +171,7 @@ def save_bytes(root, data):
 def read_plan(root, digest):
     if not isinstance(digest,str) or not re.fullmatch("[a-f0-9]{64}",digest):
         raise Refused("invalid plan digest")
-    from .dispatch import Unreadable
-    try:
-        data = (Path(root)/digest).read_bytes()
-    except OSError:
-        raise Unreadable("stored plan cannot be read now") from None
+    data = (Path(root)/digest).read_bytes()
     if hashlib.sha256(data).hexdigest() != digest:
-        # Bytes that are not the reviewed bytes are a read that went wrong until a later read says otherwise.
-        raise Unreadable("stored plan differs from reviewed bytes")
+        raise Refused("stored plan differs from reviewed bytes")
     return data

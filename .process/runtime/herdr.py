@@ -9,7 +9,7 @@ import re
 import subprocess
 import time
 
-from .dispatch import Refused, Unreadable
+from .dispatch import Refused
 
 
 def label(value):
@@ -24,33 +24,6 @@ def address(value):
     ):
         raise Refused("invalid terminal address")
     return value
-
-
-def parsed(stdout, what, *, rows=False, key="address"):
-    """The JSON a Herdr command printed, checked once for its shape: an object, and for a listing its `terminals` as a
-    list of objects. Anything else is Unreadable (an empty or truncated answer, an HTML or error body)."""
-    try:
-        data = json.loads(stdout)
-    except (TypeError, ValueError):
-        raise Unreadable("Herdr returned an unreadable %s" % what) from None
-    if not isinstance(data, dict):
-        raise Unreadable("Herdr returned an unreadable %s" % what)
-    if rows and (not isinstance(data.get("terminals"), list) or not all(isinstance(row, dict) and isinstance(row.get("address"), str) for row in data["terminals"])):
-        raise Unreadable("Herdr returned an incomplete %s" % what)
-    if not rows and key and not isinstance(data.get(key), str):
-        raise Unreadable("Herdr returned an incomplete %s" % what)
-    return data
-
-
-def ran(run, argv):
-    """One read of Herdr. A command that fails, times out or raises is Unreadable: the read failing says nothing about
-    the Task it was made for."""
-    try:
-        return run(argv, capture_output=True, text=True, timeout=15, check=True)
-    except Refused:
-        raise
-    except Exception:
-        raise Unreadable("Herdr could not be read with hc %s" % " ".join(str(part) for part in argv[1:2])) from None
 
 
 def start_director(installed_home, cwd, name, worker, *, receipt=None):
@@ -184,9 +157,11 @@ class ProjectTerminals(set):
 
 
 def live_terminals(project, run=subprocess.run, *, state=None):
-    result = ran(run, ["hc", "ls", "--json", "--label", "process.project=" + project])
-    rows = parsed(result.stdout, "terminal listing", rows=True)["terminals"]
-    terminals = {address(row.get("address")) for row in rows}
+    result = run(["hc", "ls", "--json", "--label", "process.project=" + project], capture_output=True, text=True, timeout=15, check=True)
+    rows = json.loads(result.stdout)["terminals"]
+    if not isinstance(rows, list):
+        raise Refused("Herdr returned an incomplete terminal listing")
+    terminals = {address(row["address"]) for row in rows}
     local = ProjectTerminals(terminal for terminal in terminals if "/" not in terminal)
     actions = (state or {}).get("actions", {})
     unregistered = local.difference(action.get("terminal") for action in actions.values())
@@ -196,19 +171,20 @@ def live_terminals(project, run=subprocess.run, *, state=None):
                     or action.get("status") != "reserved" or action.get("epoch") != state.get("epoch")
                     or type(action.get("issue")) is not int):
                 continue
-            listing = ran(run, ["hc", "ls", "--json", "--label", "process.action=" + receipt])
-            matches = parsed(listing.stdout, "terminal listing", rows=True)["terminals"]
-            if len(matches) == 1 and address(matches[0].get("address")) in unregistered:
+            listing = run(["hc", "ls", "--json", "--label", "process.action=" + receipt],
+                          capture_output=True, text=True, timeout=15, check=True)
+            matches = json.loads(listing.stdout)["terminals"]
+            if len(matches) == 1 and address(matches[0]["address"]) in unregistered:
                 local.pending_by_receipt[receipt] = matches[0]["address"]
     legacy={row["terminal"]:key for key,row in (state or {}).get("actions",{}).items()
             if row.get("terminal") and "/" not in row["terminal"] and row["terminal"] not in local}
     if legacy:
-        listing=ran(run, ["hc","ls","--json"])
-        for row in parsed(listing.stdout, "terminal listing", rows=True)["terminals"]:
-            terminal=address(row.get("address"))
+        listing=run(["hc","ls","--json"],capture_output=True,text=True,timeout=15,check=True)
+        for row in json.loads(listing.stdout)["terminals"]:
+            terminal=address(row["address"])
             if terminal in legacy:
-                detail=ran(run, ["hc","get","--json",terminal])
-                if (parsed(detail.stdout, "terminal", key=None).get("labels") or {}).get("process.action")==legacy[terminal]:
+                detail=run(["hc","get","--json",terminal],capture_output=True,text=True,timeout=15,check=True)
+                if json.loads(detail.stdout).get("labels",{}).get("process.action")==legacy[terminal]:
                     local.add(terminal)
     return local
 
@@ -227,14 +203,12 @@ def director_checkout(cwd, checkout):
 
 def verify_director_session(terminal, checkout, run=subprocess.run):
     terminal = address(terminal)
-    reply = ran(run, ["hc","get","--json",terminal])
-    info = parsed(reply.stdout, "terminal", key=None)
+    reply = run(["hc","get","--json",terminal],capture_output=True,text=True,timeout=15,check=True)
+    info = json.loads(reply.stdout)
     labels = info.get("labels") or {}
-    if not isinstance(labels, dict) or not isinstance(info.get("address"), str):
-        raise Unreadable("Herdr returned an incomplete terminal")
     if (info.get("address") != terminal or info.get("state") != "live"
             or not labels.get("herdr.space") or not labels.get("herdr.tab")
-            or not isinstance(info.get("cwd"), str) or not director_checkout(info["cwd"], checkout)):
+            or not director_checkout(info["cwd"], checkout)):
         raise Refused("terminal is not a live Herdr project session for this checkout")
     return info
 
@@ -242,13 +216,14 @@ def verify_director_session(terminal, checkout, run=subprocess.run):
 def find_director(receipt, checkout, run=subprocess.run):
     if not re.fullmatch(r"[0-9a-f]{64}", receipt):
         raise Refused("invalid Director launch receipt")
-    listing = parsed(ran(run, ["hc","ls","--all","--json","--label","process.director="+receipt]).stdout, "terminal listing", rows=True)
+    listing = json.loads(run(["hc","ls","--all","--json","--label","process.director="+receipt],
+                             capture_output=True,text=True,timeout=15,check=True).stdout)
     rows = listing["terminals"]
-    if len(rows)>1 or listing.get("hidden_finished",0):
+    if not isinstance(rows,list) or len(rows)>1 or listing.get("hidden_finished",0):
         raise Refused("Director launch has ambiguous receipts")
     if not rows:
         return None
-    terminal = address(rows[0].get("address"))
+    terminal = address(rows[0]["address"])
     info = verify_director_session(terminal,checkout,run)
     if info["labels"].get("process.director") != receipt:
         raise Refused("Director terminal no longer holds the requested launch receipt")
@@ -329,21 +304,21 @@ def archive_session(cfg,store,owner,receipt,run=subprocess.run):
 def launch_info(action, owner, cwd, run=subprocess.run):
     if not re.fullmatch(r"[0-9a-f]{64}", action):
         raise Refused("invalid action receipt")
-    def read(args, rows):
-        reply = ran(run, ["hc", *args])
-        return parsed(reply.stdout, "terminal listing" if rows else "terminal", rows=rows, key=None if rows else "address")
-    listing = read(["ls", "--all", "--json", "--label", "process.action=" + action], True)
+    def read(args):
+        reply = run(["hc", *args], capture_output=True, text=True, timeout=15, check=True)
+        return json.loads(reply.stdout)
+    listing = read(["ls", "--all", "--json", "--label", "process.action=" + action])
     rows = listing["terminals"]
-    if listing.get("hidden_finished", 0):
+    if not isinstance(rows, list) or listing.get("hidden_finished", 0):
         raise Refused("incomplete Herdr delivery readback")
     if not rows:
         return None
     if len(rows) != 1:
         raise Refused("multiple Herdr receipts for one action")
-    terminal = address(rows[0].get("address"))
-    info = read(["get", "--json", terminal], False)
+    terminal = address(rows[0]["address"])
+    info = read(["get", "--json", terminal])
     if (info["address"] != terminal or info.get("parent") != address(owner)
-            or (info.get("labels") or {}).get("process.action") != action
-            or not isinstance(info.get("cwd"), str) or Path(info["cwd"]).resolve() != Path(cwd).resolve()):
+            or info.get("labels", {}).get("process.action") != action
+            or Path(info["cwd"]).resolve() != Path(cwd).resolve()):
         raise Refused("Herdr receipt does not match owning session and checkout")
     return info

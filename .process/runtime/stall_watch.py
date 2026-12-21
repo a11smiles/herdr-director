@@ -68,8 +68,7 @@ def tick(cfg,store,epoch,now,interval,threshold,*,watchdog_slot=None,observe=ter
                     continue
                 try:
                     signal = observe(cfg,state,owner,receipt)
-                except Exception:
-                    # One worker whose terminal cannot be read is unverified this minute; the rest are observed.
+                except (ValueError,OSError,subprocess.SubprocessError):
                     workers[receipt] = dict(signal=None,since=None,status="unverified")
                     continue
                 prior = watch["workers"].get(receipt,{})

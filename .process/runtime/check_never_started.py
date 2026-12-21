@@ -221,15 +221,10 @@ def sweep(cfg,store,binding,storage,*,reopen,queue=None,read=None,clock=time.tim
     if not state or (state.get("owner") or {}).get("machine")!=cfg["machine"]:
         return
     slug,base=binding["slug"],binding["branch"]
-    first=None
     for key,task in candidates(state):
         published=task["publication"]
-        try:
-            evaluate(slug,base,published["pr"],published["head"],storage,kind="task",key=key,read=read,now=now,
-                     reopen=lambda key=key,task=task:reopen(key,task))
-        except Exception as error:
-            # One Task whose checks cannot be read now is read again next pass; the Tasks after it are evaluated.
-            first=first or error
+        evaluate(slug,base,published["pr"],published["head"],storage,kind="task",key=key,read=read,now=now,
+                 reopen=lambda key=key,task=task:reopen(key,task))
     root=Path(storage)/"never-started"
     for path in sorted(root.glob("*.json")) if root.exists() else []:
         rec=load(path)
@@ -260,5 +255,3 @@ def sweep(cfg,store,binding,storage,*,reopen,queue=None,read=None,clock=time.tim
                     dict(route="owner",reason=f"Required check `{rec['name']}` never started on {rec['head'][:7]}"))
         _update(cfg,store,lambda live:live["checkNeverStarted"][action].update(alert=alert))
         _,state=store.read()
-    if first:
-        raise first

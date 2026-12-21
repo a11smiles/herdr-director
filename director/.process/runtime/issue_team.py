@@ -1077,39 +1077,11 @@ def service(channel):
 
 
 def service_lead(channel,state,lead):
-    """One lead's minute. Each step is isolated: a read that fails ends only that step, is retried on the next pass and
-    counts nothing against the Task (read_faults); no error of one lead stops the leads after it."""
-    from .dispatch import transient
-    from .read_faults import clear,note
-    name=f"Lead service of #{lead.get('issue')}"
-    try:
-        if reconcile_lead_exit(channel,state,lead) or lead["status"]!="acknowledged":
-            return
-        area=action_area(channel.cfg,lead["id"])
-        for step in (service_request,wake_architect):
-            try:
-                step(channel,area,state,lead)
-            except Exception as error:
-                if not transient(error):
-                    raise
-                note(channel,f"{name} {step.__name__}",error)
-        _idle_check(channel,area,state,lead)
-    except Exception as error:
-        from .seat_yield import fault
-        if transient(error):
-            note(channel,name,error)
-            return
-        said=channel.__dict__.setdefault("leadFaultSaid",{})
-        words=fault(error)
-        if said.get(lead["id"])!=words:
-            said[lead["id"]]=words
-            print(f"{name} pending: {words}; it is tried again on the next pass",file=sys.stderr,flush=True)
-    else:
-        clear(channel,name)
-
-
-def _idle_check(channel,area,state,lead):
-    from .dispatch import transient
+    if reconcile_lead_exit(channel,state,lead) or lead["status"]!="acknowledged":
+        return
+    area=action_area(channel.cfg,lead["id"])
+    service_request(channel,area,state,lead)
+    wake_architect(channel,area,state,lead)
     checks=channel.__dict__.setdefault("leadIdleChecks",{})
     if time.monotonic()>=checks.get(lead["id"],0):
         checks[lead["id"]]=time.monotonic()+60
@@ -1125,10 +1097,6 @@ def _idle_check(channel,area,state,lead):
             if send_owed_dispatch(channel,area,state,lead):
                 return
         except Exception as error:
-            if transient(error):
-                # A read that failed is not a fault of the Task: the seat is not judged on it, the check runs again.
-                checks[lead["id"]]=0
-                raise
             # An error here must not switch off the idle seat rule for this lead: the seat is judged all the same.
             failure=fault(error)
         try:
@@ -1138,9 +1106,6 @@ def _idle_check(channel,area,state,lead):
             if failure is None and remind_idle_lead(channel,area,state,lead):
                 print("Idle lead",lead["id"],"reminded",file=sys.stderr,flush=True)
         except Exception as error:
-            if transient(error):
-                checks[lead["id"]]=0
-                raise
             failure=failure or fault(error)
         if said.get(lead["id"])!=failure:
             # Said once per lead until it changes, with its place.

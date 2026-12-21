@@ -331,19 +331,6 @@ class NoSeat(Refused):
     """The pull request or Task has no team step owed: no lead is seated for it, and nothing is wrong."""
 
 
-class Unreadable(Refused):
-    """A read of the outside world (a terminal listing, a hosted answer, a file) came back unusable. It is the
-    transport's fault, never evidence about a Task: whatever caught it retries on a later pass and counts nothing
-    against the Task it was reading for."""
-
-
-def transient(error):
-    """Whether this error is only a read or the transport failing, which says nothing about the Task read for."""
-    import json as _json
-    import subprocess as _subprocess
-    return isinstance(error, (Unreadable, OSError, RuntimeError, _subprocess.SubprocessError, _json.JSONDecodeError))
-
-
 class LaunchWaits(Refused):
     """The stage's last launches failed before a worker started; the next one waits."""
 
