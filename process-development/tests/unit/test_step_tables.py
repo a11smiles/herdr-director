@@ -81,8 +81,9 @@ class ReviewSteps(unittest.TestCase):
                      candidates=[dict(issue=1, pr=2, head="h")], preparations={"1": dict(next="invented-step")})})
         service = scheduled_review.ScheduledReview(dict(machine="m"), Mock(read=Mock(return_value=("tip", state))), lambda: True)
         self.addCleanup(service.close)
-        with self.assertRaisesRegex(Refused, "delivery review step invented-step of Task #1 has no handler"):
-            service.advance()
+        # a step this kit has no handler for is prepared again, said once, and stops no other candidate (audit/reviews)
+        service.advance()
+        self.assertNotIn("1", state["jobs"][slot]["preparations"])
 
 
 if __name__ == "__main__":
