@@ -189,7 +189,7 @@ def no_team_reason(state, issue, now=None, *, asking=False):
         return f"the Task is at {stage}, which no team works"
     if task.get("active"):
         return None
-    done = gates_measured(state, issue)
+    done = gates_measured(state, issue) or process_owned(state, issue)
     if done:
         return done
     check = task.get("completionCheck") or {}
@@ -209,6 +209,28 @@ def no_team_reason(state, issue, now=None, *, asking=False):
         from .admission import files_free
         if not files_free(state, issue, waited["files"], now):
             return "its dispatch waits for files another Task edits, and the process sends it when they are free"
+    if last.get("kind") == "files":
+        # A Task that gave its seat up for files is asked the dispatch gate's own question each pass: it takes no seat
+        # while that gate would still refuse it, and joins the queue with its wait the moment the holder lets go.
+        from .admission import FilesHeld, claim_conflict
+        try:
+            claim_conflict(state, issue)
+        except FilesHeld as held:
+            return "its dispatch waits for files another Task edits: " + " ".join(str(held).split())[:200]
+    return None
+
+
+def process_owned(state, issue):
+    """Why a registered Task at an adjudicate stage needs no team now, or None: the Governor rules there, and the
+    process returns the Task to a team stage itself. (publish-task-pr and the measured completion checks are named by
+    gates_measured.) A plan draft owed to the Task is a step for a team role."""
+    task = state.get("tasks", {}).get(str(issue)) or {}
+    stage = str(task.get("stage") or "")
+    from .workflow import draft_cause
+    if draft_cause(state, issue):
+        return None
+    if stage.startswith("adjudicate"):
+        return f"the Task is at {stage}, which the process carries and needs no team"
     return None
 
 

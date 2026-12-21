@@ -15,15 +15,31 @@ def team_lead(state, key):
     return state.get("actions", {}).get(state.get("issueTeams", {}).get(key)) or {}
 
 
+def process_stage(state, key, task):
+    """Whether the Task stands where the process, not a team role, takes its next step: complete, done or parked for its
+    owner, or a stage the process carries (adjudicate-*, publish-task-pr, verify-task-completion) for which
+    seat_yield.no_team_reason names why no team is owed."""
+    stage = str(task.get("stage") or "")
+    if stage in ("complete", "done", "owner-decision"):
+        return True
+    if stage in PROCESS_STAGES or stage.startswith("adjudicate"):
+        from .seat_yield import no_team_reason
+        return bool(no_team_reason(state, key))
+    return False
+
+
 def waits_for_review(state, key, task):
     """Whether this Task's seated lead has nothing left to do but wait for the delivery review."""
     lead = team_lead(state, key)
-    if (task.get("stage") != "complete" or task.get("active") or key in state.get("landedTasks", {})
+    stage = task.get("stage")
+    # A Task at a stage the process carries has no step for its lead: its seat is freed at once, not after an idle bound.
+    carried = stage != "complete" and stage not in ("done", "owner-decision") and process_stage(state, key, task)
+    if ((stage != "complete" and not carried) or task.get("active") or key in state.get("landedTasks", {})
             or lead.get("epoch") != state.get("epoch") or not (lead.get("status") in ("launched", "acknowledged") or yielded(lead))
-            or lead.get("readyReceipt") or not (task.get("publication") or {}).get("pr")):
+            or lead.get("readyReceipt") or not (carried or (task.get("publication") or {}).get("pr"))):
         return False
     from .task_publication import returned_gate
-    if returned_gate(state, key, task):
+    if not carried and returned_gate(state, key, task):
         # The process is measuring the gates its last Not Ready named: that ends before the lead is stood down.
         return False
     # A turn of its own still out (a recheck, a review the lead asked for) keeps the lead. The delivery review and a
