@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import time
 
@@ -67,12 +68,15 @@ class Rehearsal:
         self.env = {}
         self.server = None
 
-    def install(self, *, session_cap=None, cutoff=None, managed=False, hold=False, dirty=None):
+    def install(self, *, session_cap=None, cutoff=None, managed=False, hold=False, dirty=None, iteration="Sprint 1", copy_kit=False, owner_login=None):
         import datetime
         home, kit = self.home, self.kit
         kit.mkdir(parents=True)
         for entry in self.source.iterdir():
-            (kit / entry.name).symlink_to(entry)
+            if copy_kit:  # a kit of its own files, so a test can place a release manifest in it and change it later
+                (shutil.copytree(entry, kit / entry.name, symlinks=True) if entry.is_dir() else shutil.copy2(entry, kit / entry.name))
+            else:
+                (kit / entry.name).symlink_to(entry)
         self.tools.mkdir()
         for name in ("gh", "hc", "herdr-app"):
             (self.tools / name).symlink_to(FIXTURES / name)
@@ -93,8 +97,14 @@ class Rehearsal:
             # The shape of a real adopting project: a managed board (named Project, default statuses) with the project's
             # iteration chosen by title. Every other value comes from the shared defaults.
             project = dict(repository=dict(slug=SLUG), tracker=dict(number=1, statuses={}),
-                           director=dict(settings=dict(iteration="Sprint 1", acknowledgmentDeadlineSeconds=1800,
+                           director=dict(settings=dict(acknowledgmentDeadlineSeconds=1800,
                                                        memoryFloorGiB=0)))  # the host's free memory must not decide the test
+            if iteration is not None:  # None leaves the working iteration to selection: the earliest with unfinished Tasks
+                project["director"]["settings"]["iteration"] = iteration
+        if owner_login:
+            project["productOwnerLogin"] = owner_login
+            board["ownerLogin"] = owner_login
+            self.gh_file.write_text(json.dumps(board))
         settings = project.setdefault("director", dict(settings={}))["settings"] if (session_cap is not None or hold) else None
         if session_cap is not None:
             settings["sessionCap"] = session_cap

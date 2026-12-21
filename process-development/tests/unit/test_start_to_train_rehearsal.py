@@ -159,7 +159,7 @@ class Journey(unittest.TestCase):
         self.assertEqual(plan["train-promotion"], {"group": "train", "oncePerWallTime": True, "times": ["01:30", "13:30"]})
         self.assertEqual(binding["project"]["train"]["promotions"], ["01:30", "13:30"])
 
-    def deliver(self, rh, issue, whole=True):
+    def deliver(self, rh, issue, whole=True, upto=None):
         """Play the architect of `issue` and the specialists it requests, using the real worker and Director commands."""
         state = rh.journal()
         lead = next(a for a in state["actions"].values() if a["issue"] == issue and a["stage"] == "issue-team")
@@ -235,6 +235,8 @@ class Journey(unittest.TestCase):
         settled = rh.wait(lambda s: s["actions"][developer["id"]]["status"] == "settled" and s, "development settlement")
         self.assertEqual(settled["actions"][developer["id"]]["head"], head)
         self.assertEqual(settled["tasks"][str(issue)]["stage"], "conformance")
+        if upto == "development":
+            return
         conformance, env = specialist("codex-plan-reviewer", "conformance")
         # The approval records the change's risk: the reviewer confirms the matrix floor its grant holds.
         floor = json.loads((Path(env["PROCESS_WORKER_GRANT"]) / "risk-evidence.json").read_text())["floor"]

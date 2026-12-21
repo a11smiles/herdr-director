@@ -17,6 +17,11 @@ def log(argv):
         print(" ".join(a if len(a) < 60 else a[:40] + "..." for a in argv), file=out)
 
 
+def iterations():
+    """Every iteration of the board: the single `iteration` of the original fixture, or the `iterations` list a longer course names."""
+    return DATA.get("iterations") or [DATA["iteration"]]
+
+
 def issue(number):
     return next(row for row in DATA["issues"] if row["number"] == number)
 
@@ -96,7 +101,7 @@ def graphql(argv):
                 __typename="Issue", number=row["number"], title=row["title"], issueType=dict(name=row["type"]),
                 repository=dict(nameWithOwner=SLUG))) for row in busy])))}))
     if "$statusField" in query and "projectV2(number: $number)" in query:
-        names = ["Todo", "Planned", "In Progress", "Not Ready", "Needs Review", "Ready", "Complete", "Merged", "Done"]
+        names = ["Todo", "Planned", "In Progress", "Not Ready", "Needs Review", "Ready", "Complete", "Merged", "Done", "Asked", "Answered", "Resolved"]
         key = "organization" if "organization(login" in query else "user"
         reply(dict(data={key: dict(projectV2=dict(id=DATA["project"]["id"], field=dict(
             id="FIELD_STATUS", options=[dict(id="OPT_" + n.replace(" ", "_"), name=n) for n in names])))}))
@@ -111,8 +116,8 @@ def graphql(argv):
             it = r.get("iteration")
             return dict(totalCount=1, pageInfo=dict(hasNextPage=False, endCursor=None), nodes=[dict(
                 id="MEMBER_%d" % r["number"], isArchived=False, project=dict(id=DATA["project"]["id"]),
-                iteration=None if it is None else dict(iterationId=it, startDate=DATA["iteration"]["startDate"],
-                                                       duration=DATA["iteration"]["duration"]))])
+                iteration=None if it is None else dict(iterationId=it, startDate=next(i for i in iterations() if i["id"] == it)["startDate"],
+                                                       duration=next(i for i in iterations() if i["id"] == it)["duration"]))])
         kids = [c for c in DATA["issues"] if c.get("parent") == row["number"]]
         reply(dict(data=dict(repository=dict(nameWithOwner=SLUG, issue=dict(
             id="ISSUE_%d" % row["number"], number=row["number"], body=row["body"], issueType=dict(name=row["type"]),
@@ -152,7 +157,7 @@ def graphql(argv):
         reply(dict(data=dict(repository=dict(nameWithOwner=SLUG, issue=dict(number=row["number"], projectItems=dict(
             nodes=[dict(isArchived=False, project=dict(number=DATA["project"]["number"], owner=dict(login=OWNER),
                                                       field=dict(__typename="ProjectV2IterationField")),
-                        iteration=dict(title=DATA["iteration"]["title"]) if row.get("iteration") else None)],
+                        iteration=dict(title=next(i for i in iterations() if i["id"] == row["iteration"])["title"]) if row.get("iteration") else None)],
             pageInfo=dict(hasNextPage=False, endCursor=None)))))))
     if "closedByPullRequestsReferences" in query and "$number: Int!" in query:
         row = issue(int(given["number"]))
@@ -163,7 +168,7 @@ def graphql(argv):
     if "iterationField" in query:
         listed = rows
         base = dict(iterationField=dict(__typename="ProjectV2IterationField", configuration=dict(
-            iterations=[DATA["iteration"]], completedIterations=[])))
+            iterations=iterations(), completedIterations=[])))
     else:
         wanted = given.get("filter", "").split(":", 1)[-1].strip('"')
         listed = [row for row in rows if not wanted or row["status"] == wanted]
@@ -176,7 +181,23 @@ def graphql(argv):
     reply(dict(data=dict(node=base)))
 
 
-def rest(path, slurp=False):
+def thread(row):
+    """The REST comments of an issue: each is {body, login} in the fixture, a plain string is a verdict marker the REST list omits."""
+    return [dict(id=1000 * row["number"] + n, issue_url="https://api.github.com/repos/%s/issues/%d" % (SLUG, row["number"]), body=c["body"],
+                 user=dict(login=c["login"]), created_at="2026-12-10T00:%02d:00Z" % n, updated_at="2026-12-10T00:%02d:00Z" % n)
+            for n, c in enumerate(row.get("thread", []))]
+
+
+def post_comment(number, text):
+    import fcntl
+    with (FIXTURE.parent / "gh.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        current = json.loads(FIXTURE.read_text())
+        next(r for r in current["issues"] if r["number"] == number).setdefault("thread", []).append(dict(body=text, login=current.get("ownerLogin", "owner")))
+        FIXTURE.write_text(json.dumps(current))
+
+
+def rest(path, slurp=False, body=None):
     path = path.split("?")[0]
     match = re.fullmatch(r"repos/%s/issues/(\d+)(/sub_issues|/dependencies/blocked_by|/comments)?" % re.escape(SLUG), path)
     if not match:
@@ -186,11 +207,23 @@ def rest(path, slurp=False):
     if slurp:
         SLURP.append(True)
     if tail == "/sub_issues":
-        reply([dict(number=c["number"], state="open", type=dict(name=c["type"]), labels=[],
+        reply([dict(number=c["number"], state=c.get("state", "OPEN").lower(), type=dict(name=c["type"]), labels=[],
                     url="https://api.github.com/repos/%s/issues/%d" % (SLUG, c["number"]))
                for c in DATA["issues"] if c.get("parent") == number])
-    if tail in ("/dependencies/blocked_by", "/comments"):
-        reply([])
+    if tail == "/dependencies/blocked_by":
+        def edge(b):
+            peer = issue(b)
+            value = dict(number=b, state=peer.get("state", "OPEN").lower(), title=peer["title"], type=dict(name=peer["type"]), labels=[],
+                         url="https://api.github.com/repos/%s/issues/%d" % (SLUG, b))
+            if peer.get("parent") is not None:
+                value["parent_issue_url"] = "https://api.github.com/repos/%s/issues/%d" % (SLUG, peer["parent"])
+            return value
+        reply([edge(b) for b in row.get("blockedBy", [])])
+    if tail == "/comments":
+        if body is not None:
+            post_comment(number, body)
+            reply(dict(id=1))
+        reply(thread(row))
     value = dict(number=number, state=row.get("state", "OPEN").lower(), title=row["title"], body=row["body"],
                  type=dict(name=row["type"]), labels=[dict(name=n) for n in row.get("labels", [])],
                  url="https://api.github.com/repos/%s/issues/%d" % (SLUG, number),
@@ -234,7 +267,10 @@ def main(argv):
     if argv and argv[0] == "api":
         flags = [a for a in argv[1:] if a.startswith("--")]
         paths = [a for a in argv[1:] if not a.startswith("--")]
-        rest(paths[0], slurp="--slurp" in flags)
+        posted = None
+        if "--method" in argv and argv[argv.index("--method") + 1] == "POST":
+            posted = next(argv[i + 1][5:] for i, a in enumerate(argv) if a == "-f" and argv[i + 1].startswith("body="))
+        rest(next((p for p in paths if p.startswith("repos/")), paths[0]), slurp="--slurp" in flags, body=posted)
     sys.exit("fake gh: unsupported command " + " ".join(argv))
 
 
