@@ -120,7 +120,7 @@ def observe(binding,number,state,*,read,delivered=None,branch_head=None):
                                         evidence=(proof.get(str(c["number"])) or {}).get("evidence"))
                                    for c in criteria["parse"](text)]))
     body=issue.get("body") or ""
-    written=criteria["parse"](body)
+    written=criteria["requirement_parse"](body)
     proof=criteria["ledger"](body)
     head=branch_head(binding) if branch_head else read(["api",f"repos/{slug}/commits/"+
                       binding["project"].get("repository",{}).get("defaultBranch","main")]).get("sha","")
@@ -288,7 +288,7 @@ def apply_review(cfg,store,binding,enabled,number,packet,report,*,read,write=Non
     fetch=lambda:read(["api",f"repos/{binding['slug']}/issues/{number}"]).get("body") or ""
     body=fetch()
     norm=lambda rows:[" ".join(c["text"].split()) for c in rows]
-    if norm(criteria["parse"](body))!=norm(packet["requirement"]["criteria"]):
+    if norm(criteria["requirement_parse"](body))!=norm(packet["requirement"]["criteria"]):
         raise Refused("the Requirement's criteria changed since the review: it is reviewed anew")
     fresh,ticked=criteria["accept"](body,report)
     with review_checkout(binding) as source:
