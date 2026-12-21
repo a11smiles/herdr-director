@@ -1030,7 +1030,11 @@ class TaskPublication:
                                           ready=ready,reopen=reopen,
                                           member=self._on_train(turn.state,turn.task))
             if changes is None and stall:
-                changes = gate_findings.stalled(turn.state,turn.issue,storage,result,self.stalled,time.monotonic())
+                self._seed_stall(turn.key,turn.task)
+                changes = self._persist_stall(turn.key,turn.task,gate_findings.stalled(
+                    turn.state,turn.issue,storage,result,self.stalled,time.monotonic()))
+            elif changes and "stage" in changes and turn.task.get("stallSince"):
+                changes = dict(changes,stallSince=None)
         except Exception as error:
             text = fault(error)+" "+" ".join(str(error).split())[:300]
             said = self.held.get("gates/"+turn.key)
@@ -1041,6 +1045,26 @@ class TaskPublication:
         if changes:
             gate_findings.announce(turn.key,changes,storage)
         return changes
+
+    def _seed_stall(self,key,task):
+        """After a restart the broker's memory of when a Task's gates were first seen failed is read from the record."""
+        rec=task.get("stallSince")
+        if rec and key not in self.stalled:
+            ago=max(0,time.time()-rec["at"])
+            self.stalled[key]=(tuple(tuple(part) if isinstance(part,list) else part for part in rec["key"]),time.monotonic()-ago)
+
+    def _persist_stall(self,key,task,changes):
+        """Record in the journal, once, when a stall is first seen, and clear it when it ends; a pass in which nothing
+        changed writes nothing. Wall-clock time, so a restart keeps it."""
+        rec,entry=task.get("stallSince"),self.stalled.get(key)
+        if changes:
+            return dict(changes,stallSince=None) if rec else changes
+        if entry is None:
+            return dict(stallSince=None) if rec else None
+        wanted=[list(part) if isinstance(part,tuple) else part for part in entry[0]]
+        if rec and rec["key"]==wanted:
+            return None
+        return dict(stallSince=dict(key=wanted,at=int(time.time()-(time.monotonic()-entry[1]))))
 
     def _metadata_changes(self,turn,result):
         """Send the PR description back for correction, or to the delivery gate once corrections are exhausted."""

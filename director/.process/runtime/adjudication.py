@@ -166,7 +166,7 @@ def adjudicate_gate(cfg,store,state,issue,authority,evaluate,*,repair=repair_pub
     again=None
     if decision.get("held"):
         return
-    from .gate_findings import measured_before,release
+    from .gate_findings import STOOD,measured_before,release
     kit=release()
     if measured_before(task,kit):
         for _ in range(8):
@@ -178,6 +178,10 @@ def adjudicate_gate(cfg,store,state,issue,authority,evaluate,*,repair=repair_pub
             current.pop("gateDecision")
             current.update(stage="verify-task-completion",
                            gateRemeasured=dict(kit=kit,gate=decision.get("gate"),head=decision.get("head"),at=int(clock())))
+            if str(decision["reason"]).startswith(STOOD[0]) and decision.get("gate") and decision.get("head"):
+                # The release measures once more in the next pass. Gates that fail the same way on the same head have
+                # stood for as long as the earlier decision recorded: the decision is made at once under this release.
+                current["stallSince"]=dict(key=[str(issue),decision["head"],sorted(str(decision["gate"]).split("+"))],at=0)
             try:
                 store.append(tip,fresh)
             except Conflict:

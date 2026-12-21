@@ -50,7 +50,7 @@ class ReviewChecksPending(Refused):
 
 
 CONTEXTS = """contexts(first:100,after:$checksAfter){totalCount pageInfo{hasNextPage endCursor}
-    nodes{__typename ... on CheckRun{id databaseId name status conclusion checkSuite{id workflowRun{id databaseId runAttempt}}} ... on StatusContext{id context state createdAt}}}"""
+    nodes{__typename ... on CheckRun{id databaseId name status conclusion checkSuite{id workflowRun{id databaseId runAttempt workflow{name}}}} ... on StatusContext{id context state createdAt}}}"""
 
 
 def current_job_ids(slug, head, run, read):
@@ -92,7 +92,7 @@ def current_check_rows(groups, slug, head, read):
         yield from matches
 
 
-def pending_checks(binding,head,rollup,read,*,current=None):
+def pending_checks(binding,head,rollup,read,*,current=None,runs=None):
     if not rollup:
         return []
     page = rollup["contexts"]
@@ -114,7 +114,11 @@ def pending_checks(binding,head,rollup,read,*,current=None):
                 observation=(order or 0,row["name"],row["status"]!="COMPLETED")
                 if current is not None:
                     check_groups.setdefault(key, []).append(row)
+                if runs is not None:
+                    runs.append(row)
             elif row["__typename"]=="StatusContext":
+                if runs is not None:
+                    runs.append(row)
                 order=row.get("createdAt")
                 key=("status",row["context"]) if order else ("id",row["id"])
                 observation=(order or "",row["context"],row["state"] in {"PENDING","EXPECTED"})
@@ -147,6 +151,31 @@ def pending_checks(binding,head,rollup,read,*,current=None):
     if current is not None:
         current.update((("id", row["id"]), row) for row in current_check_rows(check_groups, binding["slug"], head, read))
     return sorted(names)
+
+
+FAILED_RUNS = {"FAILURE","TIMED_OUT","CANCELLED","STARTUP_FAILURE","ACTION_REQUIRED"}
+
+
+def superseded_failures(runs):
+    """Whether every failed check run of the head was superseded by a later run of the same check, in the same
+    workflow, that succeeded. GitHub's aggregate rollup keeps counting a failed run of an earlier workflow run after a
+    later one passed; the later run is the check's result. False when no run failed or one failed with no such later run."""
+    def workflow(row):
+        return (((row.get("checkSuite") or {}).get("workflowRun") or {}).get("workflow") or {}).get("name")
+    contexts = {}
+    for row in runs:
+        if row.get("__typename")=="StatusContext" and (row["context"] not in contexts
+                                                       or str(row.get("createdAt") or "")>=str(contexts[row["context"]].get("createdAt") or "")):
+            contexts[row["context"]] = row
+    if any(row.get("state")!="SUCCESS" for row in contexts.values()):
+        return False
+    runs = [row for row in runs if row.get("__typename")!="StatusContext"]
+    failed = [row for row in runs if row.get("status")=="COMPLETED" and row.get("conclusion") in FAILED_RUNS]
+    return bool(failed) and all(
+        type(row.get("databaseId")) is int and any(
+            other["name"]==row["name"] and workflow(other)==workflow(row) and type(other.get("databaseId")) is int
+            and other["databaseId"]>row["databaseId"] and other.get("status")=="COMPLETED" and other.get("conclusion")=="SUCCESS"
+            for other in runs) for row in failed)
 
 
 def verified_billing_checks(binding,head,rows,read):
@@ -586,7 +615,13 @@ def inspect_pull(binding, number, head, *, read=query,include_body=False,promoti
                        readyAt=events[-1]["createdAt"] if events else first["createdAt"])
     current = {}
     check_billing = rollup and rollup["state"]=="FAILURE" and binding["project"].get("codeScanningBillingException") is True
-    pending = pending_checks(binding,head,rollup,read,current=current if check_billing else None)
+    runs = []
+    pending = pending_checks(binding,head,rollup,read,current=current if check_billing else None,runs=runs)
+    state = rollup["state"] if rollup else None
+    if state=="FAILURE" and not pending and superseded_failures(runs):
+        # Every failed run has a later successful run of the same check, and that the newest state of every status context is a success: that run is the check's result.
+        state = "SUCCESS"
+        check_billing = False
     if check_billing:
         verified = verified_billing_checks(binding,head,current.values(),read)
         if verified:
@@ -594,4 +629,4 @@ def inspect_pull(binding, number, head, *, read=query,include_body=False,promoti
     return dict(**details,repository=binding["slug"],pr=number,head=head,state=first["state"],draft=first["isDraft"],
                 base=first["baseRefName"],mergeable=first["mergeable"],reviewer=reviewer,
                 reviewedHead=reviewed,updatedAt=first["updatedAt"],threadCount=count,unresolved=unresolved,
-                checkRollup=rollup["state"] if rollup else None,pendingChecks=pending)
+                checkRollup=state,pendingChecks=pending)
