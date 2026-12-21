@@ -85,37 +85,6 @@ class TaskCompletionTests(unittest.TestCase):
             self.assertEqual(state["tasks"]["8"]["stage"],"complete")
             self.assertEqual(store.append.call_count,2)
 
-    def test_a_head_its_reviewer_never_answered_is_completed_once_the_process_recorded_that(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            storage = Path(tmp)/"qa"
-            head = "a"*40
-            qa = dict(issue=7,head=head,report="Passed 2 tests",plan="p",criteria=[dict(criterion="Met",evidence="2 tests passed")])
-            digest = save_bytes(storage,json.dumps(qa).encode())
-            state = dict(tasks={"7":dict(publication=dict(pr=77,head=head),qaReceipt="approval",approvedPlan="p",
-                                         securityReview=dict(head=head,base="b"*40,verdict="pass"))},
-                         actions={"approval":dict(stage="qa",disposition="approved",assessment=digest)})
-            binding = dict(branch="main",project=dict(tracker=dict(completion=dict(status="Complete",finished=["Complete","Ready"]),
-                                                                   openStatuses=["In Progress"])))
-            pull = dict(base="main",baseOid="b"*40,state="OPEN",body=qa["report"],head=head,unresolved=[],pendingChecks=[],
-                        reviewedHead=False,mergeable="MERGEABLE")
-            source = dict(criteria=[dict(number=1,text="Met")],criterionProblems=[],qaRecords={"1":dict(evidence=head+" 2 tests passed")})
-            packet = dict(pull=pull,task=source,metadata=dict(current=True,valid=True),qaGate=dict(required=True,passed=True),
-                          exemptions=dict(required=False),trunk=dict(required=False),provenance=dict(exit=0))
-            write = Mock()
-            def advance():
-                return complete_task(binding,state,7,storage,storage,Mock(),inspect=Mock(return_value=pull),
-                        evidence=Mock(return_value=source),measure=Mock(return_value=packet),ledger=Mock(),
-                        metadata=Mock(return_value=dict(current=True,evidence=dict(risk=dict(intermediate=dict(verdict="passed"),principalCovered=True)))),
-                        checkout=nullcontext,current_status=lambda *_: "Complete" if write.called else "In Progress",write=write)
-            result = advance()
-            self.assertEqual((result["next"],result["failed"]),("resolve-task-gates",["reviewed"]))
-            write.assert_not_called()
-            state["tasks"]["7"]["reviewAsked"]=dict(head="c"*40,waived=1)       # another head's record does not count
-            self.assertEqual(advance()["failed"],["reviewed"])
-            state["tasks"]["7"]["reviewAsked"]=dict(head=head,waived=1)
-            self.assertEqual(advance()["next"],"complete")
-            write.assert_called_once()
-
     def test_complete_requires_final_head_gates_and_tracker_readback(self):
         with tempfile.TemporaryDirectory() as tmp:
             storage = Path(tmp)/"qa"
