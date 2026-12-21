@@ -200,7 +200,7 @@ def preparation_reviews(cfg,store,binding,selected,enabled,capacity,*,task=None,
             recovering.add(n)
             try:
                 amendments.append(reconcile_task(cfg,store,binding,n,pending[n],enabled,read=read))
-            except (Refused,OSError) as error:
+            except Exception as error:  # one malformed item never aborts the iteration
                 errors.append(dict(issue=n,stage="scope-reconciliation",reason=str(error)))
     for n in families:
         try:
@@ -231,13 +231,13 @@ def preparation_reviews(cfg,store,binding,selected,enabled,capacity,*,task=None,
             coverage.append(compact)
         except CapacityFull:
             waiting.append(dict(issue=n,stage="requirement-review"))
-        except (Refused,OSError) as error:
+        except Exception as error:  # one malformed item never aborts the iteration
             errors.append(dict(issue=n,stage="requirement-review",reason=str(error)))
     work=None
     if active or features:
         try:
             work=open_work(binding,read)
-        except Refused as error:
+        except Exception as error:  # a record that cannot be read is a gap, not an abort
             errors.extend(dict(issue=n,stage="prior-work-review",reason=str(error)) for n in active)
             errors.extend(dict(issue=n,stage="feature-coverage",reason=str(error)) for n in sorted(features))
     for n in sorted(features):
@@ -268,7 +268,7 @@ def preparation_reviews(cfg,store,binding,selected,enabled,capacity,*,task=None,
             feature_results.append(measured)
         except CapacityFull:
             waiting.append(dict(issue=n,stage="feature-coverage"))
-        except (Refused,OSError) as error:
+        except Exception as error:  # one malformed item never aborts the iteration
             errors.append(dict(issue=n,stage="feature-coverage",reason=str(error)))
     for n in active:
         if n in recovering:
@@ -278,7 +278,7 @@ def preparation_reviews(cfg,store,binding,selected,enabled,capacity,*,task=None,
             if measured["issue"]!=n or type(measured["ready"])!=bool or not isinstance(measured["gaps"],list):
                 raise Refused("Task readiness evidence belongs to a different Task or is incomplete")
             readiness.append({k:measured[k] for k in ("issue","ready","gaps")})
-        except Refused as error:
+        except Exception as error:  # a record that cannot be read is a gap, not an abort
             errors.append(dict(issue=n,stage="readiness",reason=str(error)))
         if work is None:
             continue
@@ -289,7 +289,7 @@ def preparation_reviews(cfg,store,binding,selected,enabled,capacity,*,task=None,
         except CapacityFull:
             waiting.append(dict(issue=n,stage="prior-work-review"))
             continue
-        except Refused as error:
+        except Exception as error:  # a record that cannot be read is a gap, not an abort
             errors.append(dict(issue=n,stage="prior-work-review",reason=str(error)))
             continue
         compact={k:v for k,v in row.items() if k!="criteria"}
@@ -319,13 +319,13 @@ def preparation_reviews(cfg,store,binding,selected,enabled,capacity,*,task=None,
             if (previous_link or statuses.intersection({"partial","delivered"}) or any(c["pulls"] for c in criteria)) and items[n]["status"] in {"Todo","Planned"}:
                 try:
                     owner_links.append((ownership or link_existing_owners)(cfg,store,binding,n,row["receipt"],enabled,read=read))
-                except (Refused,OSError) as error:
+                except Exception as error:  # one malformed item never aborts the iteration
                     errors.append(dict(issue=n,stage="existing-ownership",reason=str(error)))
             if (compact["next"]=="narrow-to-remaining-work" and items[n]["status"] in {"Todo","Planned"} and parent_clear
                     and not any(g["issue"] in {n,parent} for g in scope["gaps"]) and not any(c["pulls"] for c in criteria)):
                 try:
                     amendments.append(reconcile_task(cfg,store,binding,n,row["receipt"],enabled,read=read))
-                except (Refused,OSError) as error:
+                except Exception as error:  # one malformed item never aborts the iteration
                     errors.append(dict(issue=n,stage="scope-reconciliation",reason=str(error)))
         evidence.append(compact)
     gaps=scope["gaps"] if task is None else [g for g in scope["gaps"] if g["issue"] in {*families,task}]
@@ -342,7 +342,7 @@ def preparation_reviews(cfg,store,binding,selected,enabled,capacity,*,task=None,
                 conflicts=(conflict_review or review_iteration)(cfg,store,binding,packet,enabled,capacity)
             except CapacityFull:
                 waiting.append(dict(iteration=scope["iteration"],stage="iteration-conflict-review"))
-            except Refused as error:
+            except Exception as error:  # a record that cannot be read is a gap, not an abort
                 errors.append(dict(iteration=scope["iteration"],stage="iteration-conflict-review",reason=str(error)))
     else:
         conflicts=dict(ready=False,next="run-full-iteration-before-publication")
@@ -354,6 +354,6 @@ def preparation_reviews(cfg,store,binding,selected,enabled,capacity,*,task=None,
         from .iteration_publication import publish_iteration
         try:
             result["publication"]=(publish or publish_iteration)(cfg,store,binding,scope,result,packets,enabled,read=read)
-        except (Refused,OSError) as error:
+        except Exception as error:  # one malformed item never aborts the iteration
             result["publication"]=dict(ready=False,next="reconcile-planned-publication",reason=str(error))
     return result
