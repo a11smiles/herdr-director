@@ -409,9 +409,34 @@ def publish_inventory(ctx,issue,inventory,pull,receipt):
 
 _SKIP,_STOP = object(),object()
 
+# What one candidate's measurement may raise without ending the pass. Only the lack of a free seat does that.
+UNMEASURED=(Refused,Conflict,OSError,subprocess.SubprocessError,KeyError,TypeError,ValueError,RuntimeError)
+
+
+def measured(ctx,issue,measure):
+    """What measuring ONE candidate answers, or None when it could not be measured. A candidate that raises is passed
+    over in this pass and said once with its reason (ctx.passes): the queue head and the next candidates are still
+    offered the free seat. Only CapacityFull, no seat free, ends the pass."""
+    from .broker import CapacityFull
+    try:
+        return measure()
+    except CapacityFull:
+        raise
+    except UNMEASURED as error:
+        ctx.passes(issue,f"could not be measured in this pass ({fault(error)}: {' '.join(str(error).split())[:160]})")
+        return None
+
 
 def admit_sibling(ctx,row,task,criteria,sibling):
-    """A later sibling Task that can join this start group: (sibling, task, criteria), or _SKIP or _STOP."""
+    """A later sibling Task that can join this start group: (sibling, task, criteria), or _SKIP or _STOP. A sibling
+    that cannot be measured joins no group (_SKIP); the selected Task still starts."""
+    if sibling==row:
+        return (row,task,criteria)
+    found=measured(ctx,sibling["issue"],lambda:measure_sibling(ctx,row,task,criteria,sibling))
+    return _SKIP if found is None else found
+
+
+def measure_sibling(ctx,row,task,criteria,sibling):
     if sibling==row:
         return (row,task,criteria)
     number=sibling["issue"]
@@ -428,6 +453,8 @@ def admit_sibling(ctx,row,task,criteria,sibling):
     try:
         startable=(ctx.coverage(number)["ready"] if ctx.coverage and number>adopted_until(ctx.cutoff,ctx.binding)
                    else ctx.ready(ctx.binding["root"],number))
+    except Conflict:
+        startable=False
     except Refused as error:
         from .broker import CapacityFull
         if isinstance(error,CapacityFull):
@@ -612,7 +639,13 @@ def consider_row(ctx,row):
             ctx.passes(issue,ctx.unreadable.get(issue) or unready_words(ctx.binding.get("root"),issue))
             return None
     if ctx.coverage and not adopted:
-        review=ctx.coverage(issue)
+        try:
+            review=ctx.coverage(issue)
+        except Conflict as busy:
+            # The journal was busy while this Task's Requirement review was sent: the Task is passed over in this
+            # pass, and the queue and the next candidates are still offered the seat. The review is sent again.
+            ctx.passes(issue,f"its Requirement review could not be sent: {' '.join(str(busy).split())[:120]}")
+            return None
         if not review["ready"]:
             ctx.pending.append(review)
             gaps="; ".join(str(gap.get("reason")) for gap in review.get("gaps",[])[:2])
@@ -663,7 +696,7 @@ def work_blockers(ctx,row,seen):
             ctx.put_off.append(rows[number])
             continue
         seen.add(number)
-        result=consider_row(ctx,rows[number]) or work_blockers(ctx,rows[number],seen)
+        result=measured(ctx,number,lambda:consider_row(ctx,rows[number]) or work_blockers(ctx,rows[number],seen))
         if result:
             return result
     return None
@@ -807,7 +840,7 @@ def select_next(cfg,store,binding,queue,claimed,epoch,enabled,*,observe=observe_
         # included.
         seen.add(number)
         asked,passed=len(ctx.pending),len(ctx.passed)
-        result=consider_row(ctx,listed[number]) or work_blockers(ctx,listed[number],seen)
+        result=measured(ctx,number,lambda:consider_row(ctx,listed[number]) or work_blockers(ctx,listed[number],seen))
         if result and not waiting(result):
             lend_slot(ctx,number,None)
             return result
@@ -868,7 +901,7 @@ def select_next(cfg,store,binding,queue,claimed,epoch,enabled,*,observe=observe_
             if row["issue"] in claimed or row["issue"] in seen or later((queue.get("starts") or {}).get(row.get("iteration")))!=after:
                 continue
             seen.add(row["issue"])
-            result=consider_row(ctx,row) or work_blockers(ctx,row,seen)
+            result=measured(ctx,row["issue"],lambda:consider_row(ctx,row) or work_blockers(ctx,row,seen))
             if result and not waiting(result):
                 return result
     if own and stamp_iterations(store,epoch,enabled,queue):
@@ -883,8 +916,8 @@ def select_next(cfg,store,binding,queue,claimed,epoch,enabled,*,observe=observe_
     for row in queue.get("existing",[]):
         issue=row["issue"]
         if issue not in claimed and ctx.receipts.get(str(issue),{}).get("row")!=row:
-            result=reconcile_scope(ctx,row,*observe(binding,row))
-            if not waiting(result):
+            result=measured(ctx,issue,lambda:reconcile_scope(ctx,row,*observe(binding,row)))
+            if result is not None and not waiting(result):
                 return selection_log(ctx,result)
     result=rows(False)
     if result:
@@ -902,7 +935,7 @@ def select_next(cfg,store,binding,queue,claimed,epoch,enabled,*,observe=observe_
     for row in ctx.put_off:
         if row["issue"] not in seen and row["issue"] not in claimed:
             seen.add(row["issue"])
-            result=consider_row(ctx,row) or work_blockers(ctx,row,seen)
+            result=measured(ctx,row["issue"],lambda:consider_row(ctx,row) or work_blockers(ctx,row,seen))
             if result and not waiting(result):
                 return selection_log(ctx,result)
     result=queued(True) or rows(True)
