@@ -136,11 +136,16 @@ def projection(state):
     return out
 
 
+class Killed(BaseException):
+    """The broker is killed right after a journal write (not an Exception: no sweep may swallow it)."""
+
+
 class Run:
     """One scenario run: a fresh world, the pass driven N times, with an optional fault at one pass."""
 
-    def __init__(self, scenario, passes, probe=None, inject=None):
+    def __init__(self, scenario, passes, probe=None, inject=None, kill_at=None, resume=None):
         self.scenario, self.passes, self.probe, self.inject = scenario, passes, probe or Probe(), inject
+        self.kill_at, self.resume, self.snapshots, self.killed, self.appends = kill_at, resume, {}, None, 0
         self.projections, self.failed, self.writes, self.unowned, self.log = [], [], [], [], []
 
     def go(self):
@@ -159,15 +164,34 @@ class Run:
                 got = probe.site(("journal", "read", caller() or "?"), read, kind="journal")
                 return (store.tip, got) if isinstance(got, str) else got
             def journal_append(tip, state):
-                return probe.site(("journal", "append", caller() or "?"), lambda: append(tip, state))
+                who = caller() or "?"
+                got = probe.site(("journal", "append", who), lambda: append(tip, state))
+                self.appends += 1
+                self.snapshots[self.appends] = (copy.deepcopy(store.state), store.tip, world.now, probe.pass_no, who)
+                if self.kill_at == self.appends:
+                    self.killed = self.snapshots[self.appends]
+                    raise Killed()
+                return got
             store.read, store.append = journal_read, journal_append
+            if self.resume:
+                state, tip, now = self.resume[0][:3]
+                store.state, store.tip, world.now = copy.deepcopy(state), tip, now
+                for name, value in self.resume[1].items():
+                    setattr(world, name, value)
             self.scenario.seams(world, probe)
             with files(probe, (root, str(HERE))), world.installed():
-                for number in range(1, self.passes + 1):
+                first = self.resume[0][3] if self.resume else 1
+                if self.resume and hasattr(world, "passno"):
+                    world.passno = first - 1
+                for number in range(first, self.passes + 1):
                     probe.pass_no = number
                     probe.active = self.inject == number
                     before = store.writes
-                    failed = self.scenario.one_pass(world)
+                    try:
+                        failed = self.scenario.one_pass(world)
+                    except Killed:
+                        self.carry = {name: getattr(world, name) for name in ("checks", "acts", "began") if hasattr(world, name)}
+                        return self
                     probe.active = False
                     self.failed.append(failed)
                     self.writes.append(store.writes - before)
