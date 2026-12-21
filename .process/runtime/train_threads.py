@@ -73,10 +73,10 @@ EVERY=300
 FINDING=re.compile(r"\[R[1-3]\]")
 
 
-def owning_member(binding,members,path,cache,*,files=changed_paths,others=()):
+def owning_member(binding,members,path,cache,*,files=changed_paths,others=(),fallback=True):
     """The pull request that changed the commented file: a member of the train first, then `others` (a pull request
     that left the train over this very comment still owns it); the train's first member when none did (a file only
-    the train itself touches), so every comment has an owner."""
+    the train itself touches), so every comment has an owner; with `fallback` false, nobody when none did."""
     for row in [*members,*others]:
         if row["pr"] not in cache:
             try:
@@ -85,15 +85,16 @@ def owning_member(binding,members,path,cache,*,files=changed_paths,others=()):
                 cache[row["pr"]]=set()
         if path in cache[row["pr"]]:
             return row
-    return members[0] if members else None
+    return members[0] if members and fallback else None
 
 
-def assign(binding,train,members,*,read=query,files=changed_paths,others=()):
+def assign(binding,train,members,*,read=query,files=changed_paths,others=(),fallback=True):
     """{member pull request: [the train's open threads it owes]}. A row carries the train's number, where the answer
     and the resolution are posted."""
     cache,found=dict(),dict()
     for row in open_threads(binding,train,read=read):
-        member=owning_member(binding,members,row["path"],cache,files=lambda b,pr:files(b,pr,read=read),others=others)
+        member=owning_member(binding,members,row["path"],cache,files=lambda b,pr:files(b,pr,read=read),others=others,
+                              fallback=fallback)
         if member is None:
             continue
         found.setdefault(member["pr"],[]).append(dict(
@@ -104,16 +105,20 @@ def assign(binding,train,members,*,read=query,files=changed_paths,others=()):
 
 def owed_on_trains(binding,candidates,*,read=query,files=changed_paths):
     """{pull request: [open threads of a draft train it owes]} for the pull requests among `candidates`, the Ready
-    inventory. A pull request that owes one is held out of the next train build; it rejoins when they are resolved."""
+    inventory. The owner of a thread is found among every pull request the train's body lists, a candidate or not (one
+    that left the Ready inventory over this very comment still owns it), then the other candidates; a file none of them
+    changed holds no candidate. A pull request that owes one is held out of the next train build; it rejoins when they
+    are resolved."""
     from .train_cleanup import members,open_trains
     found={}
     for node in open_trains(binding,read=read):
         if not node["isDraft"]:
             continue
-        riding=[dict(pr=pr) for pr in members(node.get("body")) if pr in candidates]
-        rest=[dict(pr=pr) for pr in sorted(candidates) if pr not in {row["pr"] for row in riding}]
-        for pr,rows in assign(binding,node["number"],riding,read=read,files=files,others=rest).items():
-            found.setdefault(pr,[]).extend(rows)
+        listed=[dict(pr=pr) for pr in members(node.get("body"))]
+        rest=[dict(pr=pr) for pr in sorted(candidates) if pr not in {row["pr"] for row in listed}]
+        for pr,rows in assign(binding,node["number"],listed,read=read,files=files,others=rest,fallback=False).items():
+            if pr in candidates:
+                found.setdefault(pr,[]).extend(rows)
     return found
 
 
