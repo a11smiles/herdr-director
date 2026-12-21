@@ -70,7 +70,7 @@ class TaskStartReceiptTests(unittest.TestCase):
              contextlib.redirect_stderr(io.StringIO()) as said:
             result=self.start(status)
         self.assertEqual(calls,[[programs["startTask"],"--start-task","3"]])
-        self.assertEqual(named,[None],"no Task is left out of the cap: the start is told nothing about parked Tasks")
+        self.assertEqual(named,["3"],"Task #3 is registered, so the board start lets it through; parked Tasks are not left out")
         self.assertNotIn("did not count",said.getvalue())
         status.assert_called_once_with(self.binding,3)
         self.assertEqual((result["receipt"],result["status"]),("signed-history","In Progress"))

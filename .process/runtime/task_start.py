@@ -57,10 +57,12 @@ def say_slow(issue,began,steps,*,timed_out=False,now=time.monotonic):
 
 
 def cap_env(state,issue):
-    """What the project's start is told about the cap: nothing, except the one Task the process admits at the cap because
-    a Task under way is parked on it (in_progress.exempt). The cap counts every Task under way, parked or not."""
-    from .in_progress import exempt
-    return dict(PROCESS_STARTS_AT_CAP=str(issue)) if exempt(state,issue) is not None else {}
+    """What the project's start is told about the cap. The count gates only the registration of a new Task: a Task the
+    process already counts as in progress (registered or adopted) is never refused its board start, its plan start or
+    a later status move by any cap, and the one admitted at the cap as a blocker passes too. The project's start reads
+    PROCESS_STARTS_AT_CAP and lets that Task through."""
+    from .in_progress import exempt,fresh
+    return dict(PROCESS_STARTS_AT_CAP=str(issue)) if not fresh(state,issue) or exempt(state,issue) is not None else {}
 
 
 def start_task(binding,state,issue,source,plans,storage,fence,*,current_status=task_status):

@@ -180,6 +180,17 @@ class ClaimOrderAgreesTests(Fixture):
         self.assertEqual([n for n, _ in start_gate.waits_on(only, 794, files, None)], [345], "a Task not yet started claims last")
 
 
+class DrainTests(Fixture):
+    def test_a_registered_task_is_never_refused_its_board_start_while_a_new_task_is(self):
+        from kit.runtime.task_start import cap_env
+        state = self.state(dict(under_way(13), **{"794": dict(stage="development", active=None, slotWait=5, slotEpoch=1,
+                                                              approvedPlan="p", launchAdmission=dict(requiresStart=True))}))
+        self.assertEqual(in_progress.count(state), 22)
+        self.assertEqual(cap_env(state, 794), {"PROCESS_STARTS_AT_CAP": "794"})
+        self.assertEqual(cap_env(state, 999), {})
+        self.assertEqual(cap_env(state, 826), {"PROCESS_STARTS_AT_CAP": "826"}, "the blocker admitted at the cap passes too")
+
+
 class StartGateTests(Fixture):
     def test_a_task_waits_for_a_started_sibling_that_writes_the_same_files_or_whose_files_are_unknown(self):
         tasks = {"345": dict(stage="development", resources=dict(files=["apps/site/src/pages/features.html"]), parent=134),
