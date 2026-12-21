@@ -144,6 +144,86 @@ def _collect_due(cfg, store, now, read_queue, read_reviews, *, job_name, since, 
     return results
 
 
+def collect_now(cfg, store, now, job_name, *, read_queue=train_inventory, read_reviews=None, observe=observe_train,
+                read_questions=None, read_progress=progress_inventory, director_window=automation_window,
+                read_riders=None, budget=300):
+    """Start one managed job on demand: the receipt rows (one) of the manual slot, or of the refusal in words."""
+    from . import check_budget
+    check_budget.start(budget)
+    try:
+        return _collect_now(cfg,store,now,job_name,read_queue,read_reviews,observe,read_questions,read_progress,
+                            director_window,read_riders)
+    finally:
+        check_budget.clear()
+
+
+def _manual_target(binding,state,job,now):
+    """The slot a manual request would take and the reason it cannot, as (slot, why). A promotion takes the slot of the
+    train that is open; a build that would be deferred for a promotion is not started."""
+    from .manual_job import clock, in_flight, manual_slot
+    flight = in_flight(state,job)
+    if flight:
+        return flight[0],f"already running: {job} {clock(flight[0])} ({flight[1].get('state')})"
+    if job != "train-promotion":
+        slot = manual_slot(binding["slug"],job,now)
+        why = None
+        if job == "train-build":
+            from .train_slots import build_deferral
+            why = build_deferral(binding,state,slot)
+        return slot,(f"not started: {why}; its Ready pull requests are for the next train" if why else None)
+    from .train_slots import next_promotion
+    coming = next_promotion(binding,now)
+    if not coming:
+        return None,"not started: the project's train has no promotion time"
+    held = (state.get("jobs") or {}).get(coming[0])
+    if held:
+        return coming[0],f"not started: the {clock(coming[0])} promotion is already {held.get('state')}"
+    return coming[0],None
+
+
+def _collect_now(cfg, store, now, job, read_queue, read_reviews, observe, read_questions, read_progress, director_window,
+                 read_riders):
+    from .manual_job import mark, receipt, refusal
+    group = {"train":cfg.get("trainEnabled") is True,"session-timers":cfg.get("sessionTimersEnabled") is True}
+    window = director_window(cfg,store.read()[1])
+    if window is None:
+        return [refusal(job,None,None,"project Director is stopped")]
+    binding = project_binding(cfg["worktree"])
+    if binding["slug"] != cfg["project"]:
+        raise Refused("schedule belongs to a different project")
+    setting = schedules(binding)["jobs"].get(job)
+    if setting is None:
+        return [refusal(job,None,None,f"the project has no {job} schedule")]
+    if not group.get(setting["group"]):
+        return [refusal(job,None,None,"managed delivery is paused for this project")]
+    store = ScheduledJournal(store, lambda state: director_window(cfg, state) == window)
+    _, state = store.read()
+    if not state or (state["owner"] or {}).get("machine") != cfg["machine"]:
+        raise Refused("schedule requires current ownership")
+    slot, why = _manual_target(binding,state,job,now)
+    if why:
+        return [refusal(job,slot,(state.get("jobs") or {}).get(slot,{}).get("state"),why)]
+    if job == "train-promotion":
+        # Only a train that is open can be promoted: the promotion of an empty slot would end the slot before its train.
+        if observe(binding,slot)["train"] is None:
+            return [refusal(job,slot,None,f"not started: no train is open for the {slot.rsplit('/',1)[-1][11:16]} promotion")]
+    try:
+        record = collect_job(cfg,store,state,binding,job,slot,now,read_queue=read_queue,read_reviews=read_reviews,
+                             read_questions=read_questions,read_progress=read_progress,observe=observe,
+                             read_riders=read_riders or (riding_trains if read_queue is train_inventory else None))
+    except Refused as error:
+        return [refusal(job,slot,None,f"not started: {error}")]
+    mark(store,state["epoch"],slot)
+    return [receipt(job,slot,record)]
+
+
+def slot_rows(cfg, store, job, slot):
+    """Read only: the one row of a slot, for the run list that follows it to its end ([] for a slot the journal lacks)."""
+    from .manual_job import slot_row
+    row = slot_row(store.read()[1] or {},job,slot)
+    return [row] if row else []
+
+
 def revived_promotions(project,state,now,jobs,options):
     """A Director relaunch archives every unfinished slot, and its automation window starts after the slot instant, so a
     promotion slot that was open when the Director was relaunched would never be collected again and its train would wait
