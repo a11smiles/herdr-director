@@ -185,23 +185,32 @@ def answered_board(binding,status,*,read=query,queue=status_queue):
     word is the owner's answer written from an Alert (the comment carrying the process's answer marker): the program
     that sets statuses never sets Answered, so such an answer is the Question's answer whatever the board says. Its
     status moves from Asked when its assessment is published."""
-    board=queue(binding,status,read=read)
     if status!="Answered":
-        return board
+        return queue(binding,status,read=read)
+    asked=[]
+    try:
+        asked=queue(binding,"Asked",read=read)["items"]
+    except (OSError,KeyError,TypeError,ValueError,RuntimeError,subprocess.SubprocessError) as error:
+        print("Owner Alert answers not read this pass:",type(error).__name__,file=sys.stderr,flush=True)
+    board=queue(binding,status,read=read)
     seen={item["issue"] for item in board["items"]}
-    owner=binding["project"]["productOwnerLogin"].casefold()
     extra=[]
-    for item in queue(binding,"Asked",read=read)["items"]:
-        number=item["issue"]
-        if number in seen:
-            continue
-        issue=read(["api",f"repos/{binding['slug']}/issues/{number}"])
-        if issue.get("number")!=number or issue.get("state")!="open":
-            continue
-        thread=read_comments(binding,number,read)
-        last=next((row for row in reversed(thread) if row["role"]=="process-follow-up" or (row["role"]=="owner" and row["body"].strip())),None)
-        if last and last["role"]=="owner" and ALERT_ANSWER.search(last["body"]):
-            extra.append(dict(item,statusUpdatedAt=last["at"],ownerAnswer=last["id"]))
+    try:
+        for item in asked:
+            number=item["issue"]
+            if number in seen:
+                continue
+            issue=read(["api",f"repos/{binding['slug']}/issues/{number}"])
+            if issue.get("number")!=number or issue.get("state")!="open":
+                continue
+            thread=read_comments(binding,number,read)
+            last=next((row for row in reversed(thread) if row["role"]=="process-follow-up" or (row["role"]=="owner" and row["body"].strip())),None)
+            if last and last["role"]=="owner" and ALERT_ANSWER.search(last["body"]):
+                extra.append(dict(item,statusUpdatedAt=last["at"],ownerAnswer=last["id"]))
+    except (OSError,KeyError,TypeError,ValueError,RuntimeError,subprocess.SubprocessError) as error:
+        # An Asked Question could not be read: the board's own Answered Questions stand, and the rest are read next time.
+        print("Owner Alert answers not read this pass:",type(error).__name__,file=sys.stderr,flush=True)
+        extra=[]
     return dict(board,items=[*board["items"],*extra])
 
 

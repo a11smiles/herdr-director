@@ -134,6 +134,12 @@ class QuestionAlertTests(unittest.TestCase):
         self.tracker.comments[123].append(dict(id=950, user=dict(login="po"), body="<!-- process-question-review:a -->\nWhich?",
                                                created_at="x", updated_at="x", issue_url=f"https://api.github.com/repos/{SLUG}/issues/123"))
         self.assertEqual(answered_board(self.binding, "Answered", read=self.tracker.read, queue=self.tracker.queue)["items"], [])
+        # a binding that cannot read the thread falls back to the board's own Answered Questions and raises nothing
+        self.tracker.comments[123].pop()
+        bare = dict(slug=SLUG, project=dict())
+        with contextlib.redirect_stderr(io.StringIO()) as said:
+            self.assertEqual(answered_board(bare, "Answered", read=self.tracker.read, queue=self.tracker.queue)["items"], [])
+        self.assertIn("Owner Alert answers not read this pass", said.getvalue())
 
     def test_an_answer_that_cannot_be_written_never_stops_the_other_questions_or_the_withdrawals_and_is_tried_again_later(self):
         self.tracker.add(123)
