@@ -56,6 +56,16 @@ def lane_of(task):
     return "steps" if task.get("stage") in PROCESS_LANE else "starts" if owed_start(task) else "main"
 
 
+def step_order(row):
+    """Nearest to the merge first: a completion check before a pull request to publish, and in each a Task whose last
+    measurement of this head only waits for its hosted checks (a read of one pull request, no clone) before one whose
+    measurement is to be made: a slow measurement never keeps the nearly finished Tasks behind it."""
+    key,task=row
+    check,published=task.get("completionCheck") or {},task.get("publication") or {}
+    waiting=check.get("next")=="await-task-checks" and check.get("head")==published.get("head")
+    return (0 if task.get("stage")=="verify-task-completion" else 1,0 if waiting else 1,int(key))
+
+
 # One writer at a time on a pull request: the completion check and the metadata sweep both write its description.
 PR_WRITES=threading.Lock()
 SEAT=("seatYields","slotWait","slotYielded","slotResumed","dispatchWait")
@@ -65,6 +75,9 @@ PUBLICATION_BOUND=1800
 FRESH_AFTER=5
 # Hosted re-triggers (re-runs and reopens) made in one pass: GitHub is asked gently after an outage.
 RETRIGGERS=2
+# Readings and writes of the journal a finished step is recorded with, and the pause (seconds, growing each time) after a write another writer moved.
+RECORD_TRIES=12
+RECORD_PAUSE=0.1
 
 
 
@@ -462,6 +475,9 @@ class TaskPublication:
         self.coverage,self.covered = {},covered_by_principal
         from .ready_left_out import LeftOut
         self.left_out = LeftOut()
+        # Whether the broker has a restart on a new release waiting: the pass ends after the step in hand, so that restart
+        # leaves at once instead of after every remaining Task (the broker sets it).
+        self.restarting = lambda:False
 
     def advance(self,*,publish=publish_task,materialize=source_for,complete=complete_task,start=start_task):
         if not self.enabled():
@@ -622,8 +638,12 @@ class TaskPublication:
             order = list(state.get("tasks",{}).items())
             if self.lane=="steps":
                 # Nearest to the merge first: a published Task's completion check before a pull request to publish.
-                order.sort(key=lambda row:(0 if row[1].get("stage")=="verify-task-completion" else 1,int(row[0])))
+                order.sort(key=step_order)
             for key,task in order:
+                if self.restarting() and lane_of(task)==self.lane:
+                    # A restart on a new release waits for this pass: the steps are fenced by the journal and the Tasks not
+                    # yet served are the first the next pass serves. Nothing after this Task is started.
+                    return
                 try:
                     with (PR_WRITES if self.lane=="steps" else nullcontext()):
                         stop = serve(key,task) is STOP
@@ -1350,14 +1370,14 @@ class TaskPublication:
         if all(task.get(name)==value for name,value in changes.items()):
             return
         from .dispatch import transient
-        for attempt in range(8):
+        for attempt in range(RECORD_TRIES):
             try:
                 tip,live = turn.fence()
             except Refused:
                 return
             except Exception as error:
                 # A read of the journal that failed is made again at once; nothing was written.
-                if not transient(error) or attempt==7:
+                if not transient(error) or attempt==RECORD_TRIES-1:
                     raise
                 continue
             if turn.measured_tip is not None and tip!=turn.measured_tip:
@@ -1367,9 +1387,12 @@ class TaskPublication:
                 self.store.append(tip,live)
                 return
             except Conflict:
+                # Other writers moved the journal between this read and the write. A step that took minutes is not
+                # thrown away for them: the next reading waits a little longer, so it lands between their writes.
+                time.sleep(RECORD_PAUSE*(attempt+1))
                 continue
             except Exception as error:
-                if not transient(error) or attempt==7:
+                if not transient(error) or attempt==RECORD_TRIES-1:
                     raise
         raise Conflict("PR publication readback needs journal reconciliation")
 

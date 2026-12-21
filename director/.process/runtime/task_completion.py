@@ -268,6 +268,10 @@ def complete_task(binding,state,issue,storage,qa_storage,fence,*,inspect=inspect
         if inspect(binding,pr,head,include_body=True)["body"]!=amended:
             raise Refused("Task parent reference requires hosted readback")
         return dict(next="await-task-checks",pr=pr,head=head,checks=["pr-metadata"])
+    if pull["pendingChecks"] and not qa_ledger_stale(task_source,qa,head):
+        # Nothing to write while the hosted checks run: the answer needs no clone of the default branch, which every
+        # pass of every waiting Task would otherwise make (a minute each, in front of the Tasks behind it).
+        return dict(next="await-task-checks",checks=pull["pendingChecks"],head=head)
     with checkout(binding) as trusted:
         if qa_ledger_stale(task_source,qa,head):
             fence()
