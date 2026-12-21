@@ -334,6 +334,11 @@ def slot_rows(state):
           if task.get("slotWait") and task.get("stage") not in {"complete","done","owner-decision"}
           and key not in state.get("landedTasks",{})]
     # An existing PR its owner resumed waits the same way.
+    from .seat_chain import leadless
+    # A registered Task with no lead and no turn out waits for its team like a released one: the seat it was registered
+    # for is no seat (a Task whose files another edits would otherwise hold it while it can do nothing).
+    rows+=[(wait_order(task,(task.get("seatYields") or [{}])[-1].get("at") or task.get("slotYielded") or 0,int(key)),int(key))
+           for key,task in state.get("tasks",{}).items() if leadless(state,key)]
     rows+=[(wait_order(entry,entry["slotWait"],int(key)),int(key)) for key,entry in state.get("migrationInventory",{}).items()
            if entry.get("slotWait") and not parked(entry) and key not in state.get("tasks",{})
            and key not in state.get("landedTasks",{})]
@@ -350,7 +355,9 @@ def slot_queue(state,now=None):
     # A Task whose dispatch the process holds takes no seat until the hold lifts.
     from .seat_yield import no_team_reason
     # A Task with no team step owed holds no place in the queue: a lead seated for it would idle and yield again.
-    rows=sorted(slot_rows(state),key=lambda row:seat_order(state,row))
+    from .seat_chain import held_up
+    held=held_up(state)
+    rows=sorted(slot_rows(state),key=lambda row:seat_order(state,row,held))
     return [issue for _,issue in rows if not resting(state,issue,now) and not unseated(state,issue)
             and not no_team_reason(state,issue,now)]
 
@@ -377,16 +384,18 @@ NEARNESS=(("verify-task-completion","publish-task-pr","completion","delivery-rev
           ("development",))
 
 
-def seat_order(state,row):
+def seat_order(state,row,held=None):
     """The one order in which Tasks take free seats: the train corrections first (queue_rank); then, inside an iteration
-    (the earliest first), the started Tasks nearest to merge (verify, publish, completion, then qa, conformance,
+    (the earliest first), the Tasks that hold up the most others (seat_chain.held_up: parked on it, waiting for its
+    files, blocked by it, transitively); then the started Tasks nearest to merge (verify, publish, completion, then qa, conformance,
     development, and a Task still at its plan last); then who has waited longest (wait_order). The slot queue, the
     seats left for others and the lead service all take their order from here."""
     order,issue=row
     record=state.get("tasks",{}).get(str(issue))
     stage=(record or {}).get("stage")
     near=next((place for place,names in enumerate(NEARNESS) if stage in names),len(NEARNESS) if record else len(NEARNESS)-1)
-    return (queue_rank(state,issue),order[0],order[1],near)+tuple(order[2:])
+    from .seat_chain import count
+    return (queue_rank(state,issue),order[0],-count(state,issue,held),order[1],near)+tuple(order[2:])
 
 
 def queue_rank(state,issue):
@@ -423,11 +432,13 @@ def route_order(state,issue,now=None):
 def seat_line(state,now=None):
     """Every Task that waits for a team, in the order they are taken: the slot queue and the existing pull requests
     of the repair queue in one line (wait_order)."""
+    from .seat_chain import held_up
+    held=held_up(state)
     queue=slot_queue(state,now)
     order=dict((issue,key) for key,issue in slot_rows(state))
     rows=[(order[issue],issue) for issue in queue]
     rows+=[(route_order(state,route["issue"],now),route["issue"]) for route in waiting_routes(state) if route["issue"] not in order]
-    return [issue for _,issue in sorted(rows)]
+    return [issue for _,issue in sorted(rows,key=lambda row:(row[0][0],-held.get(row[1],0))+tuple(row[0][1:]))]
 
 
 def waits_ahead(state,issue,queue):
@@ -563,7 +574,8 @@ def occupied_issues(state, terminals):
     from .dispatch_wait import unseated
     # A Task whose dispatch the process holds, with no lead seated, holds no seat either: the hold names what it
     # waits for, and the Task takes its place in the queue when it lifts (dispatch_wait.release).
-    state=dict(state,tasks={key:dict(task,stage="owner-decision") if task.get("slotWait") or unseated(recorded,key) else task
+    from .seat_chain import leadless
+    state=dict(state,tasks={key:dict(task,stage="owner-decision") if task.get("slotWait") or unseated(recorded,key) or leadless(recorded,key) else task
                             for key,task in state.get("tasks",{}).items()})
     occupied=set(terminals)
     # A registered blocker whose slot is lent and that has no team holds no seat by its registration alone.
