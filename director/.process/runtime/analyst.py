@@ -130,6 +130,14 @@ def task_review(cfg,store,binding,issue,enabled,capacity,*,ready=task_readiness,
                        for gap,number in owed}
                 result=dict(result,gaps=[dict(gap,reason=gap["reason"]+named[" ".join(gap["reason"].split())])
                                          if " ".join(str(gap.get("reason","")).split()) in named else gap for gap in result.get("gaps",[])])
+    if not result["ready"] and result.get("next") in REQUIREMENT_HOLDS:
+        # What a Requirement review finds wrong is corrected only in Tasks no team has taken up, and it holds only those: a Task
+        # past its plan has its criteria registered and approved, so no correction can clear a hold on it. It carries on, and
+        # its registered scope is still checked against the written criteria below.
+        from .requirement_correction import untouched
+        recorded=state.get("tasks",{}).get(str(issue)) or {}
+        if recorded.get("stage") and not untouched(state,issue):
+            result=dict(result,ready=True,next="ready",gaps=[])
     if result["ready"]:
         _,state=store.read()
         previous=amendment(state) or transferred(state)
@@ -236,6 +244,8 @@ for written criteria that are missing, vague or wrong, for Tasks that are missin
 recorded answer."""
 
 
+REQUIREMENT_HOLDS=("correct-requirement","await-requirement-review","refresh-requirement-review","resolve-requirement-review",
+                   "await-requirement-correction","resolve-requirement-correction","await-product-question")
 WAITS={"await-requirement-review":"Requirement #%(requirement)d: its review %(review)s is out; its Tasks start when it settles ready",
        "refresh-requirement-review":"Requirement #%(requirement)d: its review is sent again for the text it has now",
        "resolve-requirement-review":("Requirement #%(requirement)d: five reviews of its present text ended without a verdict; "
