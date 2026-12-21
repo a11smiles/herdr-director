@@ -42,7 +42,9 @@ class AgentChannel(socketserver.UnixStreamServer):
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             if path.exists() or path.is_symlink():
                 info = path.lstat()
-                if not stat.S_ISSOCK(info.st_mode) or self.lock.read() != f"{info.st_dev}/{info.st_ino}":
+                # A restart of the machine can give the volume another device number, so the socket this broker left
+                # is known by its inode: the recorded device is not required to match.
+                if not stat.S_ISSOCK(info.st_mode) or self.lock.read().rpartition("/")[2] != str(info.st_ino):
                     raise Refused("agent socket path is already occupied")
                 with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
                     probe.settimeout(1)

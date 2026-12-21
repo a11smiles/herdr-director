@@ -75,6 +75,28 @@ class AgentChannelTests(unittest.TestCase):
             with self.assertRaisesRegex(Refused, "already occupied"):
                 AgentChannel(Path(tmp) / "plain", failing)
 
+    def test_restart_with_another_device_number(self):
+        """The socket a broker left behind is taken over after a machine restart changed the device number."""
+        with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+            os.chmod(tmp, 0o700)
+            path = Path(tmp) / "agent"
+            dead = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            dead.bind(str(path))
+            dead.close()
+            info = path.lstat()
+            Path(str(path) + ".lock").write_text(f"{info.st_dev - 1}/{info.st_ino}")
+            server = AgentChannel(path, Mock())
+            self.addCleanup(server.server_close)
+            self.assertNotEqual(path.lstat().st_ino, 0)
+            self.assertEqual(Path(str(path) + ".lock").read_text(), f"{server.identity.st_dev}/{server.identity.st_ino}")
+            other = Path(tmp) / "other"
+            foreign = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            foreign.bind(str(other))
+            foreign.close()
+            Path(str(other) + ".lock").write_text(f"{info.st_dev}/{other.lstat().st_ino + 1}")
+            with self.assertRaisesRegex(Refused, "already occupied"):
+                AgentChannel(other, Mock())
+
 
 if __name__ == "__main__":
     unittest.main()
