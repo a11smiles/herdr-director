@@ -867,6 +867,19 @@ class DirectorChannel:
         except (Refused,OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError):
             return False
 
+    def queue_answer(self,state,issue):
+        """What a queued Task is told when it asks for the free seat: the words of the refusal, or that the seat is its own
+        and its lead has not launched yet."""
+        from .director import occupied_issues,require_slot
+        try:
+            cap,live=self.broker.capacity()
+            require_slot(state,occupied_issues(state,live),cap,issue)
+        except Refused as held:
+            return str(held)
+        except (OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError):
+            return "waits for its turn in the slot queue"
+        return "is admitted to the seat and its lead is not launched yet"
+
     def free_seat(self,result,refused=(),*,out=None):
         """Say once per change who was refused a team seat that is free, so an empty seat is never silent."""
         line=None
@@ -875,7 +888,7 @@ class DirectorChannel:
             _,state=self.store.read()
             if self.seat_free():
                 tried={issue for issue,_ in refused}
-                rows=[*refused,*((issue,"waits for its turn in the slot queue") for issue in slot_queue(state) if issue not in tried)]
+                rows=[*refused,*((issue,self.queue_answer(state,issue)) for issue in slot_queue(state) if issue not in tried)]
                 answer=f"selection answered {result.get('next')}"+(f" ({result['reason']})" if result.get("reason") else "")
                 line="Seat free, nobody admitted: "+("; ".join(f"#{issue} {reason}" for issue,reason in rows)+"; " if rows else "")+answer
         if line!=getattr(self,"free_seat_line",None):

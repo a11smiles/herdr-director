@@ -316,6 +316,33 @@ class TrainFirst(unittest.TestCase):
             with self.assertRaises(CapacityFull):
                 free_slots(state, lambda: (3, set()), 367)
 
+        # Property: with a free seat, exactly min(free, launchable) queued Tasks are admitted, whatever refused the others.
+        import random
+        rng = random.Random(7)
+        for round_ in range(60):
+            director.HEADS_REFUSED.clear()
+            count = rng.randint(1, 9)
+            numbers = rng.sample(range(100, 140), count)
+            stages = ("plan", "development", "conformance", "qa")
+            tasks = {str(n): dict(stage="development", slotEpoch=1, scope_evidence="e") for n in (1, 2, 3)}
+            for n in numbers:
+                tasks[str(n)] = dict(stage=rng.choice(stages), slotWait=rng.randint(1, 500), iterationStart="2026-11-30",
+                                     scope_evidence="e", slotResumed=rng.random() < 0.2)
+            if rng.random() < 0.5:
+                tasks["9"] = dict(stage="owner-decision", slotEpoch=1, scope_evidence="e",
+                                  ownerDecision=dict(waitsOnTasks=[rng.choice(numbers)], reason="blocked"))
+            state = dict(project="o/r", epoch=1, landedTasks={}, issueTeams={}, actions={}, tasks=tasks, migrationInventory={}, stages={})
+            refused = rng.sample(numbers, rng.randint(0, count))
+            for n in refused:
+                director.note_head_refused(state, n)
+            cap = rng.randint(3, 5)
+            occupied = set(rng.sample([1, 2, 3], min(3, cap - 1)))
+            launchable = [n for n in numbers if n not in refused]
+            free = cap - len(occupied)
+            with patch.object(director, "queue_rank", return_value=1):
+                rows = [row for row in director.seats_left_for_others(state, occupied, cap) if "waits in the slot queue" in row]
+            self.assertEqual(len(rows), min(free, len(launchable)), (numbers, refused, occupied, cap))
+
     def test_a_train_correction_is_never_hidden_from_the_queue_by_a_refused_launch(self):
         state = self.state()
         director.note_head_refused(state, 345)

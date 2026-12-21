@@ -89,7 +89,9 @@ def _launch_pending(channel,area,owner,epoch,key,row):
         if sent and sent.get("status")=="settled" and sent.get("readyReceipt"):
             # The assignment answered with the lead that ended with its Ready: no lead was launched, and nothing else
             # replaces one for a Task that holds its seat. Its replacement is the team service's, as for a queued Task.
-            replace_ended_lead(channel,key,sent["id"])
+            if not replace_ended_lead(channel,key,sent["id"]):
+                # Nothing launched and nothing replaced: this Task takes no seat in this pass, and the one behind it does.
+                note_head_refused(live,issue)
         return bool(sent)
     except CapacityFull:
         # A first dispatch can wait for its slot. An interrupted developer
@@ -123,10 +125,10 @@ def replace_ended_lead(channel,key,lead_id):
             return False
         lead["disposition"]="interrupted"
     try:
-        settle(channel.store,change)
+        return settle(channel.store,change) is not None
     except (Conflict,OSError):
         # The next pass asks again.
-        pass
+        return False
 
 
 def record_admission_hold(channel,owner,epoch,key,row,reason):
@@ -301,7 +303,7 @@ def recover_task(channel,area,owner,epoch,key,row,now,deadline,attempted,send=No
     if unseated(live,row["issue"]):
         # The process holds its dispatch and seats it again when the hold lifts: nobody is reminded of it.
         return True
-    if not attempted and row["next"] in {"dispatch","recover-development"}:
+    if not attempted and (row["next"] in {"dispatch","recover-development"} or owes_lead(live,row["issue"])):
         if launch_pending(channel,area,owner,epoch,key,row):
             return True
     if row["next"]=="observe-owner-release" or qa_deferred(live,task,now) or row["due"]>now:
@@ -312,6 +314,14 @@ def recover_task(channel,area,owner,epoch,key,row,now,deadline,attempted,send=No
     else:
         send_reminder(channel,key,row,owner,epoch,now,send)
     return True
+
+
+def owes_lead(state,issue):
+    """Whether this Task stands in the slot queue: a team step is owed to it (seat_yield.no_team_reason) and a lead must be
+    launched for it, whatever stage its recovery row is at. Its next step is not the dispatch of an unstarted Task, and
+    nothing else launches or replaces a lead whose Task is queued at a stage the process verifies."""
+    from .director import slot_queue
+    return issue in slot_queue(state)
 
 
 def row_issue(item):

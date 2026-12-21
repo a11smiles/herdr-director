@@ -82,6 +82,42 @@ class RecoveryPassTests(unittest.TestCase):
             self.assertFalse(self.launch())
         self.assertEqual(director.HEADS_REFUSED,{})
 
+    def test_a_queued_task_at_a_verify_step_is_launched_and_one_that_cannot_be_does_not_stand_ahead_of_the_rest(self):
+        # Live 12:56Z: #432 heads the queue at verify-task-completion owing a security review; its recovery row is not
+        # "dispatch" and its old lead ended with its Ready, so nothing launched it and the queue behind it starved.
+        from kit.runtime import director
+        director.HEADS_REFUSED.clear()
+        self.addCleanup(director.HEADS_REFUSED.clear)
+        state=self.store.state
+        state["tasks"]["41"].update(slotWait=5,iterationStart="2026-11-30")
+        ended=dict(id="ended",issue=41,stage="issue-team",epoch=1,status="settled",disposition="approved",readyReceipt="ready")
+        state.update(epoch=1,actions={"ended":ended},issueTeams={"41":"ended"})
+        row=dict(self.row,next="verify-development",due=1000)
+        with patch.object(tr,"launch_pending",return_value=True) as launched:
+            self.assertTrue(recover_task(self.channel,"area",self.owner,1,"41",row,5,1800,False))
+            launched.assert_called_once()
+        self.assertTrue(tr.owes_lead(state,41))
+        self.assertEqual(director.HEADS_REFUSED,{})
+        # the assignment answers with the ended lead and a turn of the Task is out: nothing is launched or replaced
+        state["actions"]["turn"]=dict(id="turn",issue=41,stage="security",epoch=1,status="launched")
+        self.channel.dispatch.return_value=ended
+        with patch.object(tr,"require_capacity"):
+            self.assertTrue(self.launch(next="verify-development"))
+        self.assertEqual(list(director.HEADS_REFUSED),[("r",41)])
+        # the next launchable entry gets the seat on the same pass, and the refused head keeps its place for its next try
+        state["tasks"]["42"]=dict(stage="development",slotEpoch=None,slotWait=9,iterationStart="2026-11-30",scope_evidence="e")
+        self.assertEqual(director.seats_left_for_others(state,{1,2},3),["#42 waits in the slot queue and is given the free seat first"])
+        # with no turn out the replaced lead is "interrupted", and the team service launches the fresh one
+        del state["actions"]["turn"]
+        with patch.object(tr,"require_capacity"):
+            self.assertTrue(self.launch(next="verify-development"))
+        lead=self.store.state["actions"]["ended"]
+        self.assertEqual(lead["disposition"],"interrupted")
+        from kit.runtime.issue_team import reconcile_lead_exit
+        self.channel.assign_team.reset_mock()
+        self.assertTrue(reconcile_lead_exit(self.channel,state,lead))
+        self.channel.assign_team.assert_called_once_with(41,state)
+
     def test_launch_pending_waits_for_capacity_and_holds_or_retries_on_refusals(self):
         for error,next_step,expected in ((CapacityFull(),"dispatch",True),(CapacityFull(),"recover-development",False),
                                          (Refused("x"),"dispatch",False),(Conflict(),"dispatch",False),
