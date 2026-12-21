@@ -263,6 +263,7 @@
   "runtime/gate_findings.py",
   "runtime/hosted_validator.py",
   "runtime/host_refusal.py",
+  "runtime/head_retarget.py",
   "runtime/idle_worker.py",
   "runtime/metadata_assessment.py",
   "runtime/question_alerts.py",

@@ -862,6 +862,7 @@ def apply_task(cfg,store,epoch,issue,packet,result,now,*,parent=None):
             pass
         elif row.get("choice") in (RESUME_TURNS,GRANT_SCOPE):
             stage=own.get("resume",own["stage"])
+            process_step=refused_step(own) in ("verify-task-completion","publish-task-pr")
             # A held delivery gate is sent back for one correction: one turn in each stage it needs, not the loop's grant.
             resume(state,issue,task,grant=1 if (task.get("gateDecision") or {}).get("held") else GRANT)
             if (task.get("gateDecision") or {}).get("held"):
@@ -873,7 +874,11 @@ def apply_task(cfg,store,epoch,issue,packet,result,now,*,parent=None):
                 task.pop("gateForward",None)
             # A ruling is no owner's answer: the Task joins the slot queue in the order of its wait.
             task.pop("slotResumed",None)
-            task.update(slotWait=now,governorBinding=dict(issue=issue,stage=stage,receipt=own["asked"],case=row["case"],
+            # The step the stop named is the process's own: no lead is called for it and no seat is held for it.
+            if process_step:
+                task.pop("slotWait",None)
+                task["processStep"]=dict(step=refused_step(own),head=(task.get("publication") or {}).get("head"),at=now)
+            task.update(**({} if process_step else dict(slotWait=now)),governorBinding=dict(issue=issue,stage=stage,receipt=own["asked"],case=row["case"],
                         criterion=row["criterion"],statement=row["statement"],at=now,kind=STOP))
             if own.get("correction"):
                 # The stop was a delivery review's finding: it goes to development as the correction of that head.

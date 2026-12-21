@@ -21,13 +21,14 @@ from .migration_completion import advance_migrations,pull_open
 from .review_coverage import covered as covered_by_principal
 from .metadata_correction import BLOCK,architect_identity,editable_finding,merge_correction,verify_correction
 from .plans import read_plan,save_bytes
-from .pull_review import TASK,review_checkout,task_evidence
+from .pull_review import TASK,ReviewTargetChanged,review_checkout,task_evidence
 from .tracker import query
 from .task_completion import complete_task
 from .task_start import start_task,CriteriaChanged
 from .iteration import check_iteration
 from .task_security import security_correction
 from .task_links import link_task, requirement_lock
+from .head_retarget import retarget_task
 from .task_create import complete_create
 from .train_source import git
 from .worker_receipts import verify_pr_handoff,source_for
@@ -570,6 +571,8 @@ class TaskPublication:
                             return None
                         if task.get("publicationError"):
                             changes["publicationError"]=None
+                        if task.get("processStep"):
+                            changes["processStep"]=None
                     except RecordMoved:
                         return None
                     except Exception as error:
@@ -591,6 +594,9 @@ class TaskPublication:
                         if not starting:
                             said = self._say_held(key,task["stage"],error,witness)
                             if self._stop_spent(turn,error,said):
+                                return None
+                            if (isinstance(error,ReviewTargetChanged) and task["stage"]=="verify-task-completion"
+                                    and retarget_task(self.store,turn.binding,key)):
                                 return None
                             # A branch the moved default branch conflicts with goes back to its developer.
                             moved = self._base_moved(turn)

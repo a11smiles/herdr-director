@@ -256,6 +256,14 @@ def stop_refused_dispatch(channel, lead, packet, error, *, clock=time.time, out=
     from .dispatch_wait import note_refusal
     if packet.get("operation") == "dispatch-role" and note_refusal(channel, lead["issue"], error, clock=clock, out=out):
         return False
+    from .pull_review import ReviewTargetChanged
+    if isinstance(error, ReviewTargetChanged) and packet.get("operation") == "dispatch-role":
+        # The pull request holds another head than the Task records: the process returns the Task to completion for it
+        # (head_retarget) instead of stopping it for a ruling that cannot move a head.
+        from .config import project_binding
+        from .head_retarget import retarget_task
+        if retarget_task(channel.store, project_binding(channel.cfg["worktree"]), lead["issue"], clock=clock, out=out):
+            return False
     said = " ".join(str(error).split())[:300]
     for _ in range(8):
         tip, state = channel.store.read()
