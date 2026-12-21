@@ -244,3 +244,22 @@ class OneLine(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RefusedHead(unittest.TestCase):
+    def setUp(self):
+        self.addCleanup(director.HEADS_REFUSED.clear)
+
+    def test_a_queued_task_whose_launch_was_refused_never_keeps_the_free_seat_from_the_row_behind_it(self):
+        # Task #366 heads the queue and its launch is refused every pass; existing PR #451 of a later iteration waits behind it.
+        state = dict(project="o/r", epoch=1, landedTasks={}, issueTeams={}, actions={},
+                     tasks={"366": dict(stage="development", slotWait=100, iterationStart="2026-12-01")},
+                     migrationInventory={"451": dict(pr=461, head="h", next="resume-existing-pr", slotWait=50, slotResumed=True,
+                                                     iterationStart="2027-01-25")})
+        line = lambda: director.seats_left_for_others(state, set(), 1)
+        self.assertEqual(line(), ["#366 waits in the slot queue and is given the free seat first"])
+        director.note_head_refused(state, 366)
+        self.assertEqual(line(), ["#451 waits in the slot queue and is given the free seat first"])
+        # the refused head keeps its place, and is counted again when it asks for the seat itself
+        self.assertEqual(director.launchable_queue(state), [451])
+        self.assertEqual(director.launchable_queue(state, 366), [366, 451])

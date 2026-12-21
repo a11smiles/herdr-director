@@ -271,6 +271,31 @@ class EarliestIterationFirst(unittest.TestCase):
                     self.assertEqual("slotWait" in state["migrationInventory"]["451"], ready)
 
 
+    def test_a_pass_that_measures_past_its_budget_gives_the_free_seat_to_the_queued_pull_request(self):
+        import tempfile
+        from kit.runtime import scope_intake
+        from liveness_world import seated, two_iterations
+        with tempfile.TemporaryDirectory() as root:
+            world = two_iterations(root, ready=False)
+            world.seats = 2
+            world.more = [dict(issue=n, status="Todo", parent=70, item="ITEM_%d" % n, iteration="MVP1") for n in range(601, 613)]
+            clock, select, swept = [1000.0], scope_intake.select_next, scope_intake.SWEPT
+            def slow(*args, **kwargs):
+                def unstartable(*_):
+                    clock[0] += 90    # every candidate costs ninety seconds to measure
+                    return False
+                return select(*args, **dict(kwargs, ready=unstartable, clock=lambda: clock[0]))
+            scope_intake.select_next = slow
+            self.addCleanup(lambda: (setattr(scope_intake, "select_next", select), swept.clear()))
+            with world.installed():
+                world.step(60)
+                self.assertIn("candidates, slowest step ready 90 s; seat given to #451 meanwhile", world.heard.getvalue())
+                # the seat is filled in the pass that ran out of time, and the candidates it measured are kept
+                self.assertEqual(seated(world), (2, {451}))
+                self.assertTrue(swept["o/r"])
+                self.assertEqual(len(swept["o/r"]), 1)
+
+
     def test_a_slot_kept_for_a_later_blocker_is_lent_to_a_ready_task_of_the_earlier_iteration(self):
         import tempfile
         from kit.runtime import scope_intake
