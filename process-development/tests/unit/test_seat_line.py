@@ -123,7 +123,7 @@ class OneLine(unittest.TestCase):
         director.WORKING["o/r"] = "2026-12-01"
         self.assertIsNone(director.earlier_first(state, 40, 1000), "a Task of the earliest open iteration waits for nothing")
         self.assertIn("offered the free team slot first", director.earlier_first(state, 50, 1000))
-        self.assertIn("offered the free team slot first", director.earlier_first(state, 50, 1060))
+        self.assertIn("offered the free team slot first", director.earlier_first(state, 50, 1000 + director.OFFER_WAIT - 1))
         director.OFFERED["o/r"] = 1090          # selection ran to its end after the seat came free
         self.assertIsNone(director.earlier_first(state, 50, 1100))
         # with no selection at all the seat is not kept empty
