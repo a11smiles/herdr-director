@@ -55,9 +55,9 @@ class MemberTests(unittest.TestCase):
                           "8": dict(stage="qa", slotWait=2, iterationStart="a"),
                           "9": dict(stage="verify-task-completion", slotWait=3, iterationStart="a", publication=dict(pr=9))}
         with patch.object(seat_yield, "no_team_reason", return_value=None):
-            self.assertEqual(queued(state), [101, 7, 8, 9])
+            self.assertEqual(queued(state), [101, 9, 8, 7], "the others go by nearness to merge")
             state["reviewThreads"]["9"] = dict(at=1, head="x", issue=9, threads=[row("T5")], logged=[])
-            self.assertEqual(queued(state), [101, 9, 7, 8], "a Task nearer the train is not put behind one further away")
+            self.assertEqual(queued(state), [101, 9, 8, 7], "a Task that owes comments stays ahead of the rest")
 
     def test_a_correction_is_sent_the_train_threads_recorded_for_the_pull_request_once_each(self):
         state = resting_member()
