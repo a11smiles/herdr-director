@@ -11,7 +11,7 @@ from .broker import CapacityFull,require_capacity
 from .context import stop_guidance
 from .directions import dispatch_hold
 from .dispatch import Refused
-from .director import occupied_issues
+from .director import note_head_refused,occupied_issues
 from .journal import Conflict
 from .reviews import current_assignment
 
@@ -77,10 +77,12 @@ def launch_pending(channel,area,owner,epoch,key,row):
         # already owns an outstanding recovery deadline.
         return row["next"] != "recover-development"
     except LaunchHeld as held:
+        note_head_refused(live,issue)
         record_admission_hold(channel,owner,epoch,key,row,str(held))
         release_stale_reservation(channel,owner,epoch,key,row)
         return False
     except (Refused,Conflict,OSError,ValueError,subprocess.SubprocessError):
+        note_head_refused(live,issue)
         return False
 
 

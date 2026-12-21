@@ -355,6 +355,23 @@ def slot_queue(state,now=None):
             and not no_team_reason(state,issue,now)]
 
 
+HEADS_REFUSED={}   # (project, issue) -> when the launch of this queued Task was last refused
+REFUSED_HEAD_HOLD=120
+
+
+def note_head_refused(state,issue,now=None):
+    """Record that the launch of a queued Task was refused in this pass (a hold, a refusal, a stop)."""
+    HEADS_REFUSED[(state.get("project"),int(issue))]=time.time() if now is None else now
+
+
+def launchable_queue(state,asking=None,now=None):
+    """The slot queue without the Tasks whose launch was refused a moment ago: such a head keeps its place for its next
+    try, but never keeps a free seat from the Task behind it or from selection. The asking Task is always counted."""
+    now=time.time() if now is None else now
+    return [number for number in slot_queue(state,now)
+            if number==asking or now-HEADS_REFUSED.get((state.get("project"),number),0)>=REFUSED_HEAD_HOLD]
+
+
 def queue_rank(state,issue):
     """0 for a Task that owes the review comments of a draft train, 1 for every other: the train merges at its slot,
     so the Task that owes its comments takes a free seat before the rest of the queue, which keeps its own order
@@ -463,7 +480,7 @@ def require_slot(state,occupied,cap,issue=None,*,behalf=None):
     from .seat_yield import resting
     if issue is not None and resting(state,issue,time.time()):
         raise CapacityFull("project issue cap reached: the Task yielded an idle seat and the queue and selection go first")
-    queue=slot_queue(state)
+    queue=launchable_queue(state,issue)
     free=cap-len(occupied)
     kept=kept_slots(state,set(occupied))
     # A blocker whose slot is lent is still seated ahead of the queue the moment a slot is free for it.
@@ -614,7 +631,7 @@ def seats_left_for_others(state,occupied,cap):
         except CapacityFull:
             return False
     rows=[f"#{number} waits in the slot queue and is given the free seat first"
-          for number in [number for number in slot_queue(state) if admitted(number)][:free]]
+          for number in [number for number in launchable_queue(state) if admitted(number)][:free]]
     kept=kept_slots(state,set(occupied))
     for held,numbers in sorted(kept.items()):
         if len(rows)<free:

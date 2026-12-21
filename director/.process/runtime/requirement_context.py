@@ -1,9 +1,11 @@
 """Measure the tracker evidence used by requirement preparation and pre-start coverage."""
 from functools import cache
+import copy
 import hashlib
 from pathlib import Path
 import re
 import runpy
+import time
 
 from .authority import canonical
 from .blockers import blocker_report
@@ -74,6 +76,24 @@ def written_scope(row):
     return dict(number=n,title=row["title"],state=row["state"],outcomes=[text for title,text in fields if title=="outcome"],
                 decisionContext=[text for title,text in fields if title in {"context","decisions","rulings"} and text],
                 criteria=[c["text"] for c in criteria])
+
+
+CONTEXT_MEMO={}   # (project, Requirement) -> (when it was read, what was read)
+CONTEXT_FRESH=300  # seconds: reading one Requirement and its Tasks takes up to a minute, and selection asks again each pass
+
+
+def recent_context(binding,number,*,clock=time.time):
+    """The Requirement's context as read within the last CONTEXT_FRESH seconds, else read now. A change to it that
+    comes later is seen by the pass after that; a context read again for a change this process made is never taken
+    from here (requirement_context)."""
+    key=(binding.get("slug"),number)
+    now=clock()
+    found=CONTEXT_MEMO.get(key)
+    if found and now-found[0]<CONTEXT_FRESH:
+        return copy.deepcopy(found[1])
+    context=requirement_context(binding,number)
+    CONTEXT_MEMO[key]=(now,copy.deepcopy(context))
+    return context
 
 
 def requirement_context(binding,number,*,read=query,size=requirement_size):
