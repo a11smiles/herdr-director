@@ -123,7 +123,9 @@ def board_pages(binding,query_text,read,extra=(),*,status=None):
                 continue
             obj = row["content"]
             if obj is None:
-                raise Refused("Project contains an unreadable item")
+                # Content the token cannot read (an item of another repository's private issue, or one just deleted) is
+                # nobody's Task here: it is left out, and the count check below still refuses a listing that lost items.
+                continue
             if obj["__typename"] != "Issue" or obj["repository"]["nameWithOwner"].casefold() != binding["slug"].casefold():
                 continue
             matches.append(row)

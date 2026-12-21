@@ -39,8 +39,7 @@ class TrackerEdgeTests(unittest.TestCase):
         self.assertEqual(status_queue(self.config, "Complete", read=read({"id": "P"}, archived))["items"], [])
         unreadable = self.page(1, count=1)
         unreadable["data"]["node"]["items"]["nodes"][0]["content"] = None
-        with self.assertRaisesRegex(Refused, "unreadable item"):
-            status_queue(self.config, "Complete", read=read({"id": "P"}, unreadable))
+        self.assertEqual(status_queue(self.config, "Complete", read=read({"id": "P"}, unreadable))["items"], [])
         draft = self.page(1, count=1)
         draft["data"]["node"]["items"]["nodes"][0]["content"]["__typename"] = "DraftIssue"
         self.assertEqual(status_queue(self.config, "Complete", read=read({"id": "P"}, draft))["items"], [])
