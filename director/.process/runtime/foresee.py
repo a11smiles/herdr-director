@@ -350,6 +350,11 @@ def waiting_row(state, key, now, cap):
         return None
     if not task and entry.get("next") != "resume-existing-pr":
         return None
+    from .seat_yield import awaits_train
+    if not task and awaits_train(state, int(key)):
+        # Delivered and reviewed on its current head: it waits for the train (places.ready_place says so) and no seat,
+        # lead or queue is owed to it, so it is no wait row and no fault.
+        return None
     record = task or entry
     place, detail = standing(state, int(key), now, None)
     own = record.get("ownerDecision") or {}

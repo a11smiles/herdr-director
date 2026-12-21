@@ -78,6 +78,22 @@ class UnderWorkTests(unittest.TestCase):
         self.assertEqual(foresee.waiting(state, 1000)[0]["who"], "owner")
         self.assertEqual(task["stage"], "owner-decision")
 
+    def test_an_existing_pr_reviewed_and_ready_on_its_head_is_no_wait_row_and_no_fault(self):
+        head = "d" * 40
+        state = idle_team()
+        state["migrationInventory"] = {"413": dict(next="resume-existing-pr", pr=440, head=head, verifyCompletion=True,
+            completionCheck=dict(next="complete", head=head, pr=440, status="Complete"), slotWait=1, slotYielded=1,
+            seatYields=[dict(at=1, kind="owed")], ownerDecision=None)}
+        self.assertIn(413, [row["issue"] for row in foresee.waiting(state, 99999)])
+        state["actions"]["r"] = dict(id="r", stage="delivery-review", disposition="approved", head="c" * 40)
+        state["stages"] = {"413/delivery-review": ["r"]}
+        self.assertIn(413, [row["issue"] for row in foresee.waiting(state, 99999)])
+        state["actions"]["r"]["head"] = head
+        rows = foresee.waiting(state, 99999)
+        self.assertNotIn(413, [row["issue"] for row in rows])
+        found = foresee.under_work(foresee.Copy(state), now=99999)
+        self.assertFalse([f for f in found["waitFaults"] if f["issue"] == 413])
+
     def test_a_finished_task_is_left_out_and_nothing_is_written(self):
         state = idle_team()
         state["tasks"]["456"] = dict(stage="complete")

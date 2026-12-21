@@ -145,6 +145,23 @@ def needs_no_team(state, issue):
     return None
 
 
+def awaits_train(state, issue):
+    """Why this existing pull request is delivered and needs nobody, or None: it is verified complete on its head and a
+    delivery review approved that head, so it waits for the train (Ready, or Complete about to be Ready)."""
+    entry = finished(state, issue)
+    if not entry:
+        return None
+    from .issue_team import base_conflict
+    from .review_repair import owed_threads
+    if base_conflict(entry) or owed_threads(state, issue, entry):
+        return None
+    for key in state.get("stages", {}).get(f"{issue}/delivery-review", []):
+        row = state["actions"].get(key) or {}
+        if row.get("disposition") == "approved" and row.get("head") == entry["head"]:
+            return f"PR #{entry['pr']} is verified complete on {str(entry['head'])[:12]} and its delivery review approved it"
+    return None
+
+
 def attended(row):
     """Whether a worker has this turn and idle_worker ends it if the worker stops."""
     return row.get("status") == "acknowledged" and row.get("stage") in ATTENDED

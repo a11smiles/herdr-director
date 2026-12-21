@@ -11,7 +11,7 @@ import time
 from .authority import canonical
 from .broker import CapacityFull
 from .admission import FilesHeld
-from .dispatch import Refused,check_epoch
+from .dispatch import NoSeat,Refused,check_epoch
 from .journal import Conflict
 from .effects import deliver,send_herdr,team_request
 from .harness import launch_argv
@@ -1096,6 +1096,9 @@ def service_lead(channel,state,lead):
                     raise
                 hold(channel,f"Lead {label}",error,issue=issue)
         _idle_check(channel,area,state,lead)
+    except NoSeat:
+        # The pull request takes no seat (its review and its train are the process's own): that is the answer, not a fault.
+        clear(channel,"Lead service",issue)
     except Exception as error:
         from .seat_yield import fault
         if transient(error):

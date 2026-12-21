@@ -846,6 +846,16 @@ class TeamWatchTests(unittest.TestCase):
             request.assert_called_once()
             wake.assert_called_once()
 
+    def test_a_pull_request_that_takes_no_seat_is_the_answer_and_no_service_fault(self):
+        import contextlib,io
+        from kit.runtime.issue_team import service_lead
+        from kit.runtime.dispatch import NoSeat
+        self.lead.update(status="settled",disposition="interrupted")
+        self.channel.assign_team.side_effect=NoSeat("the pull request takes no seat: it waits for the train")
+        with contextlib.redirect_stderr(io.StringIO()) as said:
+            service_lead(self.channel,self.state,self.lead)
+        self.assertEqual(said.getvalue(),"")
+
     def test_a_lead_exit_is_settled_only_while_the_project_still_belongs_to_this_director(self):
         from kit.runtime.issue_team import reconcile_lead_exit
         gone=Mock(return_value=None)
