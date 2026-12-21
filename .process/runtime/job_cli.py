@@ -183,7 +183,7 @@ def collect_job(cfg,store,state,binding,job,slot,now,*,read_queue,read_reviews,r
         return tick(cfg,store,state["epoch"],int(now.timestamp()),*policy(binding),watchdog_slot=slot)
     if job == "progress":
         return collect_progress(store,cfg["machine"],state["epoch"],slot,int(now.timestamp()),
-                                lambda:read_progress(binding))
+                                lambda:read_progress(binding),Path(cfg["witness"]).with_suffix(".progress-evidence"))
     if job == "train-promotion":
         _, record = start_slot(store,state["epoch"],job,slot,{"train-promotion"})
         if record["state"] != "complete":

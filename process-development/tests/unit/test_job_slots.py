@@ -1,10 +1,14 @@
 """Scheduled slots are claimed once, retried on journal conflicts and report only the reporting hour."""
+import hashlib
+import json
+from pathlib import Path
+import tempfile
 import unittest
 from unittest.mock import Mock
 
 from kit.runtime.dispatch import Refused
 from kit.runtime.jobs import (collect_delivery_queue, collect_progress, finish_review_inventory,
-                              finish_slot, start_slot)
+                              finish_slot, report_bytes, start_slot)
 from kit.runtime.journal import Conflict
 from test_effects import MemoryStore
 from test_effects_edges import ConflictingStore
@@ -47,6 +51,55 @@ class ProgressTests(unittest.TestCase):
         busy.conflicts = 1
         busy.state["stallWatch"] = dict(epoch=0, workers={"old": 1})
         self.assertEqual(collect_progress(busy, "m", 1, "r/progress/h2", NOW, lambda: {})["report"]["stallObservations"], {})
+
+
+class ArchivedProgressReportTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.evidence = Path(self.tmp.name) / "progress-evidence"
+        self.store = MemoryStore()
+        self.store.state.update(project="r", owner=dict(machine="m"), stages={}, actions={}, jobs={})
+
+    def old(self, slot, report):
+        digest = hashlib.sha256(report_bytes(report)).hexdigest()
+        self.store.state["jobs"][slot] = dict(job="progress", slot=slot, state="complete", epoch=1, receipt=digest, report=report)
+        return digest
+
+    def test_a_new_report_is_kept_in_the_archive_and_the_journal_keeps_its_digest(self):
+        record = collect_progress(self.store, "m", 1, "r/progress/h1", NOW, lambda: {"open": 3}, self.evidence)
+        kept = self.store.state["jobs"]["r/progress/h1"]
+        self.assertNotIn("report", kept)
+        self.assertEqual(record["report"]["tracker"], {"open": 3})
+        self.assertEqual(json.loads((self.evidence / kept["receipt"]).read_bytes()), record["report"])
+        again = collect_progress(self.store, "m", 1, "r/progress/h1", NOW, lambda: self.fail("reported twice"), self.evidence)
+        self.assertEqual((again["receipt"], again["report"]), (kept["receipt"], record["report"]))
+        (self.evidence / kept["receipt"]).unlink()
+        lost = collect_progress(self.store, "m", 1, "r/progress/h1", NOW, lambda: self.fail("reported twice"), self.evidence)
+        self.assertEqual(lost["report"], dict(unavailable=kept["receipt"]))
+
+    def test_reports_already_in_the_journal_move_in_one_append_and_never_again(self):
+        digests = [self.old(f"r/progress/h{n}", {"open": n}) for n in range(1, 4)]
+        self.store.state["jobs"]["r/review-repair/h1"] = dict(job="review-repair", state="complete", report={"x": 1})
+        appends = []
+        real = self.store.append
+        self.store.append = lambda tip, state: (appends.append(1), real(tip, state))[1]
+        collect_progress(self.store, "m", 1, "r/progress/h4", NOW, lambda: {}, self.evidence)
+        # the move, the new slot's reservation and its report: three appends however many reports moved
+        self.assertEqual(len(appends), 3)
+        jobs = self.store.state["jobs"]
+        self.assertEqual([jobs[f"r/progress/h{n}"].get("report") for n in range(1, 4)], [None] * 3)
+        self.assertEqual(jobs["r/review-repair/h1"]["report"], {"x": 1})
+        self.assertEqual([json.loads((self.evidence / d).read_bytes()) for d in digests], [{"open": n} for n in range(1, 4)])
+        appends.clear()
+        again = collect_progress(self.store, "m", 1, "r/progress/h2", NOW, lambda: self.fail("reported twice"), self.evidence)
+        self.assertEqual((appends, again["report"]), ([], {"open": 2}))
+
+    def test_a_report_whose_receipt_is_not_its_digest_stays_in_the_journal(self):
+        self.old("r/progress/h1", {"open": 1})
+        self.store.state["jobs"]["r/progress/h1"]["receipt"] = "f" * 64
+        collect_progress(self.store, "m", 1, "r/progress/h2", NOW, lambda: {}, self.evidence)
+        self.assertEqual(self.store.state["jobs"]["r/progress/h1"]["report"], {"open": 1})
 
 
 class SlotConflictTests(unittest.TestCase):

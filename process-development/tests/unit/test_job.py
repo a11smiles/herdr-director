@@ -53,7 +53,7 @@ class JobEntryTests(unittest.TestCase):
             folder=Path(tmp)/".process"
             folder.mkdir()
             (folder/"project.json").write_text(json.dumps(dict(repository=dict(slug="r/p",defaultBranch="main"))))
-            cfg=dict(project="r/p",machine="m",worktree=tmp,trainEnabled=False)
+            cfg=dict(project="r/p",machine="m",worktree=tmp,trainEnabled=False,witness=str(Path(tmp)/"head"))
             def tick():
                 return collect_due(cfg,store,when,job_name="progress",read_progress=read,
                                    director_window=lambda *_:dict(terminal="t",sinceMs=(stamp-120)*1000))
