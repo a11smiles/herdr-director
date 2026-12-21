@@ -63,7 +63,7 @@ class CollectJobTests(unittest.TestCase):
         reassess = Mock(return_value=[dict(issue=1, repair=5), dict(issue=2, repair=6)])
         inventory = Mock(return_value="reviews")
         queue = Mock(return_value="ready")
-        with patch.object(job_cli, "collect_delivery_queue", deliver), patch.object(job_cli, "status_queue", status), \
+        with patch.object(job_cli, "collect_delivery_queue", deliver), patch("kit.runtime.question_sweep.answered_board", status), \
                 patch.object(job_cli, "review_inventory", inventory), \
                 patch("kit.runtime.question_sweep.repair_candidates", reassess):
             collect("question-sweep", read_queue=queue)
