@@ -322,6 +322,11 @@ def complete_task(binding,state,issue,storage,qa_storage,fence,*,inspect=inspect
             return dict(next="await-task-checks",checks=pending.names,head=head)
         pull = packet["pull"]
         failed = failed_completion_gates(packet)
+        asked = (state.get("tasks",{}).get(str(issue)) or {}).get("reviewAsked") or {}
+        if "reviewed" in failed and asked.get("waived") and asked.get("head")==head:
+            # The code reviewer did not answer after every request (review_threads.ask_review): the process recorded
+            # that, and the head goes on without that review.
+            failed.remove("reviewed")
         if self_checked and pull.get("checkRollup") not in {"SUCCESS","FAILURE"} and "checks" not in failed:
             failed.append("checks")
         if "provenance" in failed:
