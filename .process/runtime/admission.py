@@ -45,6 +45,19 @@ def releases(task):
             or (task.get("stage") in CARRIED and not task.get("active")))
 
 
+def overlap_holder(state,issue):
+    """The Task whose work writes the same files as this Task's development, which therefore waits for it; None when
+    nothing holds those files for it."""
+    try:
+        claim_conflict(state,issue)
+    except FilesHeld as held:
+        found=re.fullmatch(r"write scope overlaps task #(\d+)",str(held))
+        return int(found.group(1)) if found else None
+    except (KeyError,TypeError,ValueError):
+        return None
+    return None
+
+
 def file_waits(state):
     """The dispatches that wait for files, longest wait first, each while the lead that asked is still seated."""
     rows=[]
