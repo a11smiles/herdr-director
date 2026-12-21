@@ -76,6 +76,28 @@ class AlertLaunchTests(AlertHarness):
         with patch.object(alerts, "find_launch", return_value=None):
             self.assertEqual(advance_question(self.cfg, self.store, key, run)["state"], "pending")
 
+    def test_an_ask_that_keeps_failing_raises_one_alert_at_a_time_and_waits_between_tries(self):
+        key = self.queue("implementation-choice")
+        launches = []
+        failed = Mock(stdout=json.dumps(dict(state="done", exit_code=1)))
+        run = self.runner({"--check-disposition": Mock(returncode=0), "run --bg": Mock(stdout=json.dumps(dict(address="a1"))),
+                           "get --json": failed})
+        def launch(*a, **k):
+            launches.append(1)
+        now = [1000.0]
+        with patch.object(alerts, "ask", return_value=["hc", "run", "--bg"]), patch.object(alerts, "launched", side_effect=launch), \
+                patch.object(alerts.time, "time", side_effect=lambda: now[0]), patch.object(alerts, "find_launch") as find:
+            for round_ in range(3):
+                find.side_effect = [None, "a1", "a1"]  # launched, observed, then its terminal is found ended with exit 1
+                for _ in range(6):
+                    find.side_effect = (lambda *a: "a1" if self.row(key).get("terminal") or self.row(key)["state"] == "reserved" else None)
+                    advance_question(self.cfg, self.store, key, run)
+                    now[0] += 5
+                self.assertEqual(len(launches), 1, "one Alert, however many passes the backoff covers")
+                self.assertIn(self.row(key)["state"], ("pending", "reserved", "open"))
+                now[0] += 3700
+                launches.clear()
+
     def test_recorded_dispositions_and_stale_work_supersede_instead_of_launching(self):
         # a recorded project disposition (exit 5) supersedes the question; long evidence points at the archive
         long = self.queue("implementation-choice", evidence="e" * 1300)

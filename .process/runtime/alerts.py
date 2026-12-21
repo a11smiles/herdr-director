@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import re
 import subprocess
+import time
 
 from .authority import canonical
 from .dispatch import Refused, check_epoch
@@ -119,7 +120,10 @@ def reopen_vanished(store,tip,state,rec,key,root):
         rec.update(state="answered",answer=save_bytes(root,said[1].encode()))
         apply_answer(state,rec,key,json.loads(read_plan(root,rec["details"])),said[1])
     else:
-        rec.update(state="pending",reopened=rec.get("reopened",0)+1)
+        # Asked again after a wait that doubles from a minute to an hour: an ask that keeps failing raises one Alert in
+        # that time, never one a pass.
+        rec.update(state="pending",reopened=rec.get("reopened",0)+1,
+                   reopenAfter=int(time.time())+min(3600,60*2**min(rec.get("reopened",0),6)))
         rec.pop("terminal",None)
         log.unlink(missing_ok=True)
     try:
@@ -345,6 +349,8 @@ def advance_question(cfg,store,key,run=subprocess.run):
             if released:
                 return released
             continue
+        if rec["state"] == "pending" and time.time() < rec.get("reopenAfter",0):
+            return rec
         if rec["state"] == "pending":
             details = json.loads(read_plan(root,rec["details"]))
             if details["action"]=="parent-capacity":
