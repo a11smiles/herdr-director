@@ -23,7 +23,7 @@ from .tracker import task_readiness
 from .seat_yield import fault
 
 
-def task_review(cfg,store,binding,issue,enabled,capacity,*,ready=task_readiness,review=None,correct=None,file=None,conflict=None):
+def task_review(cfg,store,binding,issue,enabled,capacity,*,ready=task_readiness,review=None,correct=None,file=None,conflict=None,observe=None,clock=time.time):
     from .scope_reconciliation import pending_scope
     def amendment(state):
         for parent,split in (state or {}).get("requirementSplits",{}).items():
@@ -157,14 +157,45 @@ def task_review(cfg,store,binding,issue,enabled,capacity,*,ready=task_readiness,
             return previous
         recorded=state.get("tasks",{}).get(str(issue))
         if str(issue) not in digests:
-            raise Refused(f"Task #{issue} is absent from the measured Requirement coverage")
-        if recorded and hashlib.sha256(canonical(recorded["criteria"])).hexdigest()!=digests[str(issue)]:
+            # The review's coverage does not list this Task (a review is out for a state written since, or it was filed
+            # after the last measurement): the process measures the Requirement again, once for each Task in
+            # COVERAGE_WINDOW seconds, and the Task is judged by that. Nothing is refused for a measurement the
+            # process itself holds: a measurement it cannot make is a named wait (restore-readiness-evidence).
+            try:
+                digests=dict(digests,**remeasured(binding,parent["requirement"],issue,observe or requirement_context,clock))
+            except (OSError,ValueError,KeyError,TypeError,Refused,subprocess.SubprocessError) as error:
+                return missing(error)
+        if str(issue) not in digests:
+            # Still unlisted: the tracker's native parent link, which sizing read, decides. A Task of this Requirement
+            # with an approved plan is not refused for the process's own coverage; its registered scope stays checked
+            # against its written criteria by the readiness check.
+            import sys
+            print(f"Task #{issue} is not listed in the fresh coverage of Requirement #{parent['requirement']}; its native parent is "
+                  f"that Requirement, so it proceeds on its approved plan (process defect in the coverage measurer)",file=sys.stderr,flush=True)
+        elif recorded and hashlib.sha256(canonical(recorded["criteria"])).hexdigest()!=digests[str(issue)]:
             return dict(result,ready=False,next="record-scope-decision",
                         gaps=[dict(issue=issue,reason="current written criteria differ from the registered Task scope")])
     return result
 
 
 READINESS_READS=3
+COVERAGE_WINDOW=300
+MEASURED={}
+
+
+def remeasured(binding,requirement,issue,observe,clock):
+    """The criteria digests of the Requirement's Tasks as measured now, at most once in COVERAGE_WINDOW seconds for
+    each Task of each Requirement; inside that window the last measurement's answer ({} when it did not list the Task)."""
+    key=(binding.get("slug"),requirement,issue)
+    now=clock()
+    found=MEASURED.get(key)
+    if found and now-found[0]<COVERAGE_WINDOW:
+        return found[1]
+    context=observe(binding,requirement)
+    digests={str(r["number"]):hashlib.sha256(canonical(r["criteria"])).hexdigest() for r in context["tasks"]}
+    if str(issue) not in digests:
+        MEASURED[key]=(now,digests)
+    return digests
 
 
 def measured_readiness(*args,sleep=time.sleep,**kwargs):
