@@ -6,6 +6,7 @@ verbatim words of the owner it rests on are the ruling. A Requirement's rulings 
 import json
 from pathlib import Path
 import re
+import subprocess
 import sys
 import time
 
@@ -134,7 +135,8 @@ def close_duplicates(cfg,store,binding,enabled,*,read=query,queue=None,edit=None
         if not ruling:
             continue
         edit=edit or _edit
-        edit(binding,number,duplicate_comment(ruling))
+        if not contained(f"Question #{number} duplicate close",lambda:edit(binding,number,duplicate_comment(ruling)),out=out,clock=clock):
+            continue
         def mark(live_state,key=key,ruling=ruling):
             held=live_state["productQuestions"][key]
             if held.get("applied") or held.get("duplicateOf"):
@@ -155,11 +157,16 @@ def close_duplicates(cfg,store,binding,enabled,*,read=query,queue=None,edit=None
     return closed
 
 
+COMMENTED=set()
+
+
 def _edit(binding,number,text):
     from .planning_filing import edit_issue
     from .pull_review import review_checkout
     with review_checkout(binding) as source:
-        edit_issue(source,"comment",number,text=text)
+        if number not in COMMENTED:
+            edit_issue(source,"comment",number,text=text)
+            COMMENTED.add(number)
         edit_issue(source,"close",number)
 
 
@@ -220,7 +227,8 @@ def close_resolved(cfg,store,binding,enabled,seen,*,read=query,edit=None,out=Non
             continue
         live=read(["api",f"repos/{binding['slug']}/issues/{number}"])
         if live.get("state")=="open" and (live.get("type") or {}).get("name")==binding["project"]["tracker"]["questions"]["type"]:
-            (edit or _close)(binding,int(number))
+            if not contained(f"Question #{number} close",lambda:(edit or _close)(binding,int(number)),out=out):
+                continue
             closed.append(int(number))
             print(f"Question #{number} closed: its answer is applied and it is Resolved, so it blocks nothing",file=out,flush=True)
         seen.add(number)
@@ -232,3 +240,28 @@ def _close(binding,number):
     from .pull_review import review_checkout
     with review_checkout(binding) as source:
         edit_issue(source,"close",number)
+
+
+FAULTS={}
+BACKOFF=(60,120,300,600)
+
+
+def contained(key,act,*,memory=None,out=None,clock=time.time):
+    """Run one issue's write. A failure is said once as a Ruling fault, the issue is retried on a growing backoff, and it never
+    reaches the pass that called it. Returns whether the write was made."""
+    from .seat_yield import fault
+    memory=FAULTS if memory is None else memory
+    now=clock()
+    failed,due,said=memory.get(key,(0,0,None))
+    if now<due:
+        return False
+    try:
+        act()
+    except (OSError,ValueError,KeyError,TypeError,RuntimeError,subprocess.SubprocessError) as error:
+        reason=fault(error)+" "+" ".join(str(error).split())[:300]
+        memory[key]=(failed+1,now+BACKOFF[min(failed,len(BACKOFF)-1)],reason)
+        if reason!=said:
+            print(f"Ruling fault: {key} not written: {reason}",file=out or sys.stderr,flush=True)
+        return False
+    memory.pop(key,None)
+    return True

@@ -122,12 +122,13 @@ def file_missing_tasks(cfg,store,binding,parent,receipt,enabled,**adapters):
 
 
 def edit_issue(source,verb,issue,value=None,*,text=None,run=None):
-    """One call of the registered issue editor from the review checkout: a value, or text on standard input."""
+    """One call of the registered issue editor from the review checkout: a value, or text on standard input, or neither
+    (close and reopen take only the number)."""
     import os
     import subprocess
     from .config import registered_program
     root=Path(source["root"])
-    result=(run or subprocess.run)([registered_program(source,"editIssue"),verb,str(issue),value if text is None else "-"],cwd=root,
+    result=(run or subprocess.run)([registered_program(source,"editIssue"),verb,str(issue),*([value if text is None else "-"] if value is not None or text is not None else [])],cwd=root,
                                    **(dict(input=text) if text is not None else dict(stdin=subprocess.DEVNULL)),
                                    capture_output=True,text=True,timeout=300,env=dict(os.environ,PROCESS_PROJECT_ROOT=str(root)))
     if result.returncode:

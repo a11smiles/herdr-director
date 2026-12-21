@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from kit.runtime import description_rewrite, requirement_correction as rc, rulings
 from kit.runtime.authority import canonical
@@ -120,6 +121,31 @@ class RulingTests(unittest.TestCase):
         self.assertEqual(rulings.close_resolved(self.cfg, self.store, binding, lambda: True, seen, **args), [])
         self.assertEqual((closed, seen), ([456], {"456", "700"}))
         self.assertIn("Question #456 closed", out.getvalue())
+
+    def test_closing_builds_the_editors_real_argv_and_a_failure_is_said_once_and_retried_later(self):
+        from kit.runtime import planning_filing
+        calls = []
+        def run(argv, **kw):
+            calls.append(argv)
+            return type("R", (), dict(returncode=0, stderr=""))()
+        with patch("kit.runtime.config.registered_program", return_value="/p/edit-issue.sh"), \
+                patch("kit.runtime.pull_review.review_checkout") as checkout, patch("subprocess.run", run):
+            checkout.return_value.__enter__.return_value = dict(root="/r")
+            rulings._close(dict(slug="o/r"), 456)
+            rulings.COMMENTED.clear()
+            rulings._edit(dict(slug="o/r"), 457, "text")
+        self.assertEqual(calls, [["/p/edit-issue.sh", "close", "456"], ["/p/edit-issue.sh", "comment", "457", "-"],
+                                 ["/p/edit-issue.sh", "close", "457"]])
+        self.assertTrue(all(type(part) is str for argv in calls for part in argv))
+        memory, out, now = {}, io.StringIO(), [100]
+        broken = lambda: (_ for _ in ()).throw(TypeError("bad argv"))
+        for at in (100, 110, 200):
+            now[0] = at
+            self.assertFalse(rulings.contained("Question #456 close", broken, memory=memory, out=out, clock=lambda: now[0]))
+        self.assertEqual(out.getvalue().count("Ruling fault: Question #456 close not written"), 1)
+        self.assertEqual(memory["Question #456 close"][0], 2)
+        self.assertTrue(rulings.contained("Question #456 close", lambda: None, memory=memory, out=out, clock=lambda: 900))
+        self.assertEqual(memory, {})
 
 
 class CorrectionRulingTests(unittest.TestCase):
