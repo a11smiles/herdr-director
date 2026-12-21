@@ -183,6 +183,16 @@ class GH:
             or next((m for m in (_re.fullmatch(r"repos/o/r/issues/(\d+)(/sub_issues|/dependencies/blocked_by|/comments)?(\?.*)?", a) for a in argv) if m), None)
         if found:
             number, tail = int(found.group(1)), found.group(2)
+            def issue_json(num):
+                r = self.tasks.get(num, dict(title="t", parent=None))
+                o = dict(number=num, state="closed" if num in self.closed or num in self.merged else "open", title=r.get("title", "t"),
+                         body="## Acceptance criteria\n1. It works.\n- Lane: Standard\n", type=dict(name="Task"), labels=[],
+                         url="https://api.github.com/repos/o/r/issues/%d" % num, repository_url="https://api.github.com/repos/o/r")
+                if r.get("parent"):
+                    o["parent_issue_url"] = "https://api.github.com/repos/o/r/issues/%d" % r["parent"]
+                return o
+            if tail == "/dependencies/blocked_by":
+                return [[issue_json(b) for b in self.tasks.get(number, {}).get("blockedBy", [])]]
             if tail:
                 return []
             row = self.tasks.get(number, dict(title="t", parent=None))
@@ -315,14 +325,15 @@ class BacklogWorld(lw.World):
             packet, _ = json.JSONDecoder().raw_decode(prompt.split("Do not use tools.\n", 1)[1])
         except (IndexError, ValueError):
             return done(1, "", "unreadable case")
-        if packet.get("risk") == "unknown":
-            return done(1, "", "impact classification not scripted")
         options = packet["options"]
-        pick = next((o for key in ("resume", "correct", "dismiss", "repair") for o in options if key in o), options[0])
+        pick = next((o for key in ("resume", "correct", "approve-plan-as", "grant", "dismiss", "repair") for o in options if key in o), options[0])
         self.rulings.append((self.passno, packet.get("issue"), pick))
         answer = dict(choice=pick, criterion=(packet["criteria"] or [None])[0], nextActor=packet["nextActors"][0],
                       closure="The scripted ruling stands until the next measurement.", indeterminate=False,
                       decidingEvidence=packet["evidence"].splitlines()[0][:300])
+        if packet.get("risk") == "unknown":
+            # an impact classification (an owner stop, a delivery gate with no recorded risk): the provider names the impact and quotes the evidence
+            answer.update(impact="low", impactEvidence=packet["evidence"].splitlines()[0][:80])
         if argv[0] != "codex":
             model = argv[argv.index("--model") + 1]
             events = [dict(type="system"), dict(type="assistant", message=dict(model=model, content=[dict(type="text", text=json.dumps(answer))])),
@@ -349,7 +360,7 @@ class BacklogWorld(lw.World):
         def row_of(task):
             return dict(issue=task["n"], status="Todo", parent=task["parent"], item="ITEM_%d" % task["n"])
         def queue(*a, **k):
-            rows = [row_of(t) for t in model.tasks.values() if not t.get("question") and not t.get("existing") and t["n"] not in model.merged and t["n"] not in model.closed and self.open_block(t) is None]
+            rows = [row_of(t) for t in model.tasks.values() if not t.get("question") and not t.get("existing") and t["n"] not in model.merged and t["n"] not in model.closed]
             return dict(iteration="MVP1", issues=rows, existing=[], finished=[], others=[])
         register = scope_intake.register_selected
         def observe(binding, row):
@@ -358,7 +369,7 @@ class BacklogWorld(lw.World):
                          state="OPEN", createdAt="2026-12-01T00:00:00Z", updatedAt="2026-12-01T00:00:00Z",
                          closedByPullRequestsReferences=dict(totalCount=0)), ["It works."])
         def registered(cfg, store, binding, queue_, claimed, epoch, enabled, **options):
-            return register(cfg, store, binding, queue_, claimed, epoch, enabled, observe=observe, ready=lambda root, issue: True, **options)
+            return register(cfg, store, binding, queue_, claimed, epoch, enabled, observe=observe, ready=lambda root, issue: self.open_block(model.tasks[issue]) is None, **options)
         kept = {name: getattr(director_channel, name) for name in ("selection_queue", "selected_iteration", "register_selected")}
         with super().installed():
             director_channel.selection_queue = queue
@@ -422,7 +433,7 @@ class BacklogWorld(lw.World):
             return dict(plan=state["tasks"][str(issue)]["approvedPlan"], status="In progress")
         def materialize(cfg, state, issue):
             down()
-            return dict(repository="x", revision=latest_head(issue))
+            return dict(repository=str(model.remote.bare) if model.remote else "x", revision=latest_head(issue))
         def complete(binding, state, issue, storage, qa_storage, fence):
             down()
             task = state["tasks"][str(issue)]
