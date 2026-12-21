@@ -533,7 +533,6 @@
   "skills/questions/SKILL.md",
   "skills/record-exemption/SKILL.md",
   "skills/requirement-selection/SKILL.md",
-  "project.json",
   "runtime/blocked_seat.py",
   "runtime/manual_job.py",
   "runtime/spend_brake.py",
