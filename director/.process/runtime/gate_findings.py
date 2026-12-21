@@ -321,7 +321,9 @@ def rerun_failed(slug,run_id,*,run=subprocess.run):
 
 
 def thread_comments(binding,unresolved,*,read=None):
-    """The unresolved review threads with the comment that opened each."""
+    """The unresolved review threads with the comment that opened each. The list comes from an earlier measurement, so
+    each thread is read again here and one GitHub reports resolved is left out: a thread the process just resolved is
+    not owed a second round because the measurement that listed it is older than the resolution."""
     if read is None:
         from .tracker import query as read
     rows=[]
@@ -331,6 +333,8 @@ def thread_comments(binding,unresolved,*,read=None):
             entry["train"]=row["train"]
         try:
             node=(read(["api","graphql","-f","query="+THREADS,"-f","id="+row["thread"]]).get("data") or {}).get("node") or {}
+            if node.get("isResolved") is True:
+                continue
             first=((node.get("comments") or {}).get("nodes") or [{}])[0]
             entry.update(author=(first.get("author") or {}).get("login"),body=(first.get("body") or "")[:2000])
             if first.get("createdAt"):
