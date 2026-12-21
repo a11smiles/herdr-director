@@ -104,24 +104,27 @@ def admit_adopted_security(state,issue,stage,cause,epoch,*,packet,evidence):
     return action
 
 
-def admit_coaching_security(state,issue,stage,cause,epoch,*,packet,evidence):
+def admit_coaching_security(state,issue,stage,cause,epoch,*,packet,evidence,kind="coaching",limit=5):
+    """Reserve the security review of a published pull request owned by a project job of `kind`, at most `limit` turns."""
     from .directions import require_released
     check_epoch(state,epoch)
     slot = packet["slot"]
     job = state.get("jobs",{}).get(slot,{})
     publication = job.get("published",{})
-    if (job.get("job")!="coaching" or job.get("state")!="checking-publication" or issue is not None
+    if (job.get("job")!=kind or job.get("state")!="checking-publication" or issue is not None
             or packet["issue"] is not None or stage!="security" or cause!="security/"+evidence
             or (publication.get("pr"),publication.get("head"))!=(packet["pr"],packet["head"])):
-        raise Refused("coaching security requires the published coaching PR and exact head")
+        raise Refused("coaching security requires the published coaching PR and exact head" if kind=="coaching"
+                      else f"{kind} security requires the published PR and exact head")
     require_released(state,None,stage)
     attempts = state["stages"].setdefault(slot+"/security",[])
     for prior in assigned(state,slot,packet["head"],packet["base"]):
         if prior["evidence"]!=evidence:
             raise Refused("the coaching head already has a different security assignment")
         return prior
-    if len(attempts)>=5:
-        raise Refused("coaching security reached its five-turn limit")
+    if len(attempts)>=limit:
+        raise Refused("coaching security reached its five-turn limit" if kind=="coaching"
+                      else f"{kind} security reached its {limit}-turn limit")
     receipt = hashlib.sha256(canonical([state["project"],slot,stage,evidence])).hexdigest()
     action = dict(id=receipt,epoch=epoch,issue=None,stage=stage,cause=cause,ordinal=len(attempts)+1,
                   status="reserved",evidence=evidence,head=packet["head"],pr=packet["pr"],slot=slot,reviewBase=packet["base"])

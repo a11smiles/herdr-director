@@ -66,7 +66,8 @@ def automation_window(cfg, state, run=subprocess.run):
 
 def archive_stopped_jobs(state):
     """Keep unfinished receipts for audit without scheduling them in the successor window."""
-    slot_field = {"coaching": "cause", "coaching-qa": "cause", "coaching-metadata": "cause", "security": "slot"}
+    slot_field = {"coaching": "cause", "coaching-qa": "cause", "coaching-metadata": "cause",
+                  "validator-metadata": "cause", "security": "slot"}
     inherited = {action.get(slot_field[action["stage"]]) for action in state.get("actions", {}).values()
                  if action.get("stage") in slot_field and action.get("epoch") == state.get("epoch")
                  and action.get("status") in {"reserved", "launched", "acknowledged"}}
@@ -272,7 +273,7 @@ def claim(state, machine, terminal):
 # The analyst of a Question sweep reads the owner's answer to a Question, whose number is no Task's: the answer is
 # applied while every slot is in use, and the Task it frees is what then asks for a slot.
 BESIDE_TEAMS=frozenset({"delivery-review","backlog-filing","principal-review","train-provenance","promotion-provenance",
-                        "governor","question-sweep","requirement-review","requirement-acceptance"})
+                        "governor","question-sweep","requirement-review","requirement-acceptance","validator-metadata"})
 
 
 def teamed_issues(state):

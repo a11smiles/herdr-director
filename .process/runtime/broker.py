@@ -219,7 +219,7 @@ class SettlementShape:
             if "attribution" in request:
                 self.fields.add("attribution")
         self.existing_qa = stage=="qa" and isinstance(request.get("cause"),str) and (state or {}).get("actions",{}).get(request["cause"],{}).get("existingPr")
-        self.assessing = operation == "settle" and (self.existing_qa or stage in {"security","delivery-review","train-provenance","promotion-provenance","principal-review","backlog-filing","question-sweep","coaching","coaching-qa","coaching-metadata","native-review","requirement-review","requirement-acceptance","prior-work-review","iteration-conflict-review"})
+        self.assessing = operation == "settle" and (self.existing_qa or stage in {"security","delivery-review","train-provenance","promotion-provenance","principal-review","backlog-filing","question-sweep","coaching","coaching-qa","coaching-metadata","validator-metadata","native-review","requirement-review","requirement-acceptance","prior-work-review","iteration-conflict-review"})
         self.handoff = operation=="settle" and stage in {"refinement","qa","completion"} and target=="approved"
         self.plan_approval = operation=="settle" and stage=="plan" and target=="approved"
         # A conformance approval carries the reviewer's risk verdict; one assigned before that verdict existed has none.

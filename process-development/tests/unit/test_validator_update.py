@@ -147,8 +147,7 @@ class UpdatePullRequest(unittest.TestCase):
             updated = validator_update.publish(hosted.binding, hosted.root, changed, read=hosted.read, fence=hosted.fence)
         self.assertEqual((updated["pr"], updated["branch"], updated["opened"], updated["updated"], updated["closed"]),
                          (50, "process/validator-cccccccccccc", False, True, []))
-        self.assertEqual((len(hosted.pulls), hosted.pulls[0]["title"], hosted.pulls[0]["body"]),
-                         (1, changed["title"], validator_update.stamp(changed["body"], updated["head"])))
+        self.assertEqual((len(hosted.pulls), hosted.pulls[0]["title"], hosted.pulls[0]["body"]), (1, changed["title"], validator_update.stamp(changed["body"], updated["head"])))
         self.assertEqual(hosted.tip("process/validator-cccccccccccc"), updated["head"])
         self.assertNotEqual(updated["head"], first["head"])
         self.assertEqual(git(hosted.origin, "rev-parse", "refs/heads/main"), moved, "the default branch is never written")

@@ -95,6 +95,22 @@ def assessed(body):
         return False
 
 
+PHASES = {"assessing": "its metadata is being assessed",
+          "reviewing": "its security review is out",
+          "faulted": "its %(step)s step failed and is reported as a process fault",
+          "untrained": "assessed, reviewed and comment-free, but the train assembler skips a pull request with no Ready issue"}
+
+
+def job_phase(seen, pr, head, body):
+    """(phase, step) of the open update pull request: what its journal job (validator_job) says for this head, else
+    that its metadata is being assessed. A job that says assessed stands only while the description holds an assessed block."""
+    row = seen.get("jobPhase") or {}
+    if (row.get("pr"), row.get("head")) == (pr, head) and row.get("phase") in PHASES:
+        if row["phase"] != "untrained" or assessed(body):
+            return row["phase"], row.get("step")
+    return ("untrained" if assessed(body) and not row else "assessing"), None
+
+
 def clear_faults(cfg, keep=()):
     from .defects import folder
     try:
@@ -173,7 +189,7 @@ def advance(cfg, binding, seen, *, release=None, read=None, fence=lambda: None, 
             say(words)
     clear_faults(cfg, keys)
     left = sum(1 for row in threads if not row.get("closed"))
-    phase = "unassessed" if not assessed(found[0].get("body")) else "untrained"
+    phase, step = job_phase(seen, pr, head, found[0].get("body"))
     if seen.get("answering") != left:
         seen["answering"] = left
         if left:
@@ -181,8 +197,7 @@ def advance(cfg, binding, seen, *, release=None, read=None, fence=lambda: None, 
     if not left:
         seen.pop("answering", None)
     if seen.get("phase") != phase:
-        seen["phase"] = phase
-        say(f"Validator update PR #{pr}: " + ("its metadata is not assessed: no process step assesses it yet" if phase == "unassessed"
-            else "assessed and comment-free, but the train assembler skips a pull request with no Ready issue"))
-    hosted_validator.retext(cfg, binding, pr, left, phase)
+        seen["phase"], seen["phaseStep"] = phase, step
+        say(f"Validator update PR #{pr}: " + PHASES[phase] % dict(step=step or "assessment"))
+    hosted_validator.retext(cfg, binding, pr, left, phase, seen.get("phaseStep"))
     return left

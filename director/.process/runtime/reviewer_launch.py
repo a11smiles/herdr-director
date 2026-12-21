@@ -503,7 +503,12 @@ def say_repeated(binding,pr,base):
               f"{binding['branch']} counts it only there",file=sys.stderr,flush=True)
 
 
-def run_task_security(cfg,store,capacity,enabled,binding,state,issue,storage,fence,*,coaching_slot=None,adopted=None):
+def run_task_security(cfg,store,capacity,enabled,binding,state,issue,storage,fence,*,coaching_slot=None,adopted=None,
+                      job_kind="coaching",turn_limit=5):
+    """The security review of a Task's PR, or of the PR a project job of `job_kind` (owning `coaching_slot`) published.
+    The author model a reviewer must differ from is the one of that kind's own authoring target: the coaching target
+    for coaching, and for a change the process builds itself (no model wrote it) the development target, the strictest
+    ordinary rule."""
     from .task_security import admit_adopted_security,admit_coaching_security
     publication = (adopted if adopted else state["tasks"][str(issue)]["publication"] if coaching_slot is None
                    else state["jobs"][coaching_slot]["published"])
@@ -512,7 +517,7 @@ def run_task_security(cfg,store,capacity,enabled,binding,state,issue,storage,fen
     spec = cfg["targets"]["security"]
     target=binding["project"].get("stageTargets",{}).get("security",{})
     model = target.get("model",settings.get("intermediateModel",spec.get("model")))
-    author_model = cfg["targets"]["coaching" if coaching_slot else "development"].get("model")
+    author_model = cfg["targets"]["coaching" if coaching_slot and job_kind=="coaching" else "development"].get("model")
     if (not model or spec.get("model")!=model or spec["harness"]!=target.get("harness",spec["harness"])
             or (author_model or "").casefold()==model.casefold()):
         raise Refused("security requires the independent model registered for this project")
@@ -585,7 +590,9 @@ def run_task_security(cfg,store,capacity,enabled,binding,state,issue,storage,fen
     def admit(live,*arguments):
         if live["owner"]!=state["owner"] or not enabled():
             raise Refused("security review ownership changed or dispatch paused")
-        reserve_security = admit_coaching_security if coaching_slot else admit_adopted_security if adopted else admit_security
+        if coaching_slot:
+            return admit_coaching_security(live,*arguments,packet=packet,evidence=evidence,kind=job_kind,limit=turn_limit)
+        reserve_security = admit_adopted_security if adopted else admit_security
         return reserve_security(live,*arguments,packet=packet,evidence=evidence)
     files = {"packet.json":canonical(packet),"change.patch":read_plan(storage,patch["sha256"]),
              "assignment-evidence.json":canonical(dict(issue=issue,pr=pr,head=head,evidence=evidence))}
