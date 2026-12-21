@@ -62,7 +62,7 @@ class ProcessText(unittest.TestCase):
     def test_only_rulings_of_this_head_are_recorded(self):
         state = {"tasks": {"361": {"governorRulings": [dict(limitation=LINE, head=HEAD), dict(limitation="old", head="b" * 40),
                                                       dict(stage="stop")]}}}
-        self.assertEqual(ruled_limitations(state, 361, HEAD), [LINE])
+        self.assertEqual(ruled_limitations(state, 361, HEAD), [LINE, clean_limitation(LINE)])
 
     def test_spans_hold_the_exact_text_only(self):
         body = f"{LINE} and more\n{BLOCK}"

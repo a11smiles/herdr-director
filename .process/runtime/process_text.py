@@ -12,7 +12,7 @@ from .metadata_correction import BLOCK
 # The tokens the delivery check faults in a description (delivery_check.SHA and LOCAL_PATH): a ruling sentence quotes
 # finding text, so these are taken out of it where it is written.
 HASH=re.compile(r"(?<![0-9A-Za-z_-])[0-9a-f]{7,40}(?![0-9A-Za-z_-])")
-LOCAL=re.compile(r"(?<![\w.])(?<![\w.]/)/(?:Users|private|tmp)/\S*")
+LOCAL=re.compile(r"(?<![\w.])(?<![\w.]/)/(?:Users|private|tmp)/[^\s\"]*")
 
 
 def clean_limitation(text):
