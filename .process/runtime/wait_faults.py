@@ -1,5 +1,5 @@
-"""Wait faults: the process says when a wait has outlived its bound. Detection and reporting only: nothing here recovers
-a wait, changes a routing, admission, seat or stop decision, or writes the journal. The rows are the ones the
+"""Wait faults: the process says when a wait has outlived its bound. Detection and reporting only here: the action on
+each fault is the last resort in unstuck.py, which this sweep calls after it has spoken. The rows are the ones the
 `under-work` reading already holds (foresee.waiting), and the facts are the ones already in the record.
 
 A fault is said once on stderr and again every REPEAT minutes while it lasts; when it clears, once. What was said
@@ -128,9 +128,9 @@ def session_cap(cfg):
 class WaitFaults(OwnerStops):
     """Every minute, on its own thread: say the waits past their bound, again every REPEAT minutes, and when they clear."""
 
-    def __init__(self,cfg,store,enabled,*,clock=time.monotonic,work=None,wall=time.time,cap=None,out=None):
+    def __init__(self,cfg,store,enabled,*,clock=time.monotonic,work=None,wall=time.time,cap=None,out=None,act=True):
         super().__init__(cfg,store,enabled,clock=clock,work=work)
-        self.wall,self.cap,self.out=wall,cap or (lambda:session_cap(cfg)),out or say
+        self.wall,self.cap,self.out,self.act=wall,cap or (lambda:session_cap(cfg)),out or say,act
         self.said,self.seen,self.failed,self.loaded={},{},set(),False
         self.path=Path(cfg["witness"]).with_suffix(".wait-faults.json")
 
@@ -198,3 +198,17 @@ class WaitFaults(OwnerStops):
         for key in sorted(set(self.said)-set(current)):
             self.out(self.said.pop(key)["cleared"])
         self.save()
+        self.unstick(rows,now,cap)
+
+    def unstick(self,rows,now,cap):
+        """The last resort (unstuck): every wait past its bound is acted on by its ladder. A failure is said once."""
+        if not self.act:
+            return
+        try:
+            from . import unstuck
+            unstuck.run(self.cfg,self.store,self.enabled,rows=rows,seen=self.seen,now=now,cap=cap,out=self.out)
+        except Exception as error:
+            text=one_line("Unstuck failed: %s %s"%(fault(error),error),300)
+            if text not in self.failed:
+                self.failed.add(text)
+                self.out(text)

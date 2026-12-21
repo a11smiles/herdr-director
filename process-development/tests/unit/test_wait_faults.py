@@ -28,7 +28,7 @@ class World:
         self.cap = cap
 
     def check(self):
-        service = wait_faults.WaitFaults(self.cfg, self.store, lambda: True, wall=lambda: self.now, cap=lambda: self.cap, out=self.lines.append)
+        service = wait_faults.WaitFaults(self.cfg, self.store, lambda: True, wall=lambda: self.now, cap=lambda: self.cap, out=self.lines.append, act=False)
         return service
 
 
