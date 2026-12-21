@@ -66,6 +66,20 @@ class RequirementContextTests(unittest.TestCase):
         self.comments[4][0]=("analyst","Use the recorded value.")
         self.assertEqual(self.observe()["questions"][0]["ownerComments"],[])
 
+    def test_criteria_written_out_of_order_are_numbered_by_the_process_and_read_again(self):
+        self.issues[3]["body"]=self.issues[3]["body"].replace("1. Return","3. Return")
+        def renumber(binding,number,*,read):
+            self.issues[number]["body"]=self.issues[number]["body"].replace("3. Return","1. Return")
+            return True
+        with patch("kit.runtime.scope_reconciliation.number_criteria",side_effect=renumber) as number:
+            result=self.observe()
+        number.assert_called_once()
+        self.assertEqual(result["tasks"][0]["number"],3)
+        with patch("kit.runtime.scope_reconciliation.number_criteria",return_value=False):
+            self.issues[3]["body"]=self.issues[3]["body"].replace("1. Return","3. Return")
+            with self.assertRaisesRegex(Refused,"nonsequential"):
+                self.observe()
+
     def test_changed_or_cross_repository_children_cannot_supply_coverage(self):
         self.size.return_value["tasks"]=[]
         with self.assertRaisesRegex(Refused,"Task inventory"):
