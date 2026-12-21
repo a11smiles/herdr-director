@@ -930,6 +930,8 @@ class ServeServices:
         self.tab_names = TabNames(cfg)
         from .places import PlaceAudit
         self.places = PlaceAudit(cfg,store,rt.dispatch_enabled,rt.capacity)
+        from .wait_faults import WaitFaults
+        self.wait_faults = WaitFaults(cfg,store,rt.dispatch_enabled)
         # The train inventory holds out what the hosted validator on the default branch cannot verify; it needs the journal.
         from . import hosted_validator
         hosted_validator.JOURNAL = store
@@ -964,6 +966,13 @@ class ServeServices:
         self.context.poll()
         self.tab_names.poll()
         self.places.poll()
+        try:
+            self.wait_faults.poll()
+        except Exception as error:
+            if not getattr(self,"wait_failed",False):
+                self.wait_failed=True
+                from .seat_yield import fault
+                print("Wait fault check failed:",fault(error)," ".join(str(error).split())[:300],file=sys.stderr,flush=True)
         self.cleanup.poll()
 
     def close(self):
@@ -1257,7 +1266,7 @@ def _places(rt, args):
 def _under_work(rt, args):
     """Read-only: every Task under work with who it waits on and since when, from the journal alone."""
     from .foresee import under_work
-    return under_work(rt.store)
+    return under_work(rt.store, cfg=rt.cfg)
 
 
 def _foresee(rt, args):
