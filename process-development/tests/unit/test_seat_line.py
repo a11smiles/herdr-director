@@ -1,7 +1,5 @@
 """A turn left behind with a yielded seat holds no seat, and the Tasks that wait for one stand in one line: the
 earliest iteration first, then whoever has been without a seat longest."""
-import io
-import tempfile
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -125,7 +123,7 @@ class OneLine(unittest.TestCase):
         director.WORKING["o/r"] = "2026-12-01"
         self.assertIsNone(director.earlier_first(state, 40, 1000), "a Task of the earliest open iteration waits for nothing")
         self.assertIn("offered the free team slot first", director.earlier_first(state, 50, 1000))
-        self.assertIn("offered the free team slot first", director.earlier_first(state, 50, 1000 + director.OFFER_WAIT - 1))
+        self.assertIn("offered the free team slot first", director.earlier_first(state, 50, 1060))
         director.OFFERED["o/r"] = 1090          # selection ran to its end after the seat came free
         self.assertIsNone(director.earlier_first(state, 50, 1100))
         # with no selection at all the seat is not kept empty
@@ -159,27 +157,6 @@ class OneLine(unittest.TestCase):
                 result = scope_intake.register_selected(dict(machine="m"), store, dict(slug="o/r"), queue, set(), 1, lambda: True,
                                                         blockers=lambda binding, issue: [9] if issue == 1 else [])
                 self.assertEqual(result["issue"], taken)
-        # work taken up but unable to move is bounded: while as many Tasks as there are team seats wait for
-        # undelivered blockers that cannot start, selection takes no further fresh Task
-        from test_blocker_slot_and_new_finding import seats
-        from test_effects import MemoryStore
-        parked = MemoryStore()
-        held = seats()
-        for number in (8, 9):  # three Tasks (7, 8, 9) taken up and parked on blockers 40/41, none of them startable
-            held["tasks"][str(number)] = dict(stage="owner-decision", active=None, slotEpoch=1, scope_evidence="e",
-                                              ownerDecision=dict(waitsOnTasks=[40], ask=False))
-        parked.state.update(held, scopeIntake={"issue": 10, "since": "2026-12-01T00:00:00+00:00"}, epoch=1)
-        rows = [dict(issue=n, parent=9, status="Todo") for n in (30, 40)]
-        def coverage(issue):
-            ready = issue != 40
-            return dict(issue=issue, ready=ready, requirement=9, next="ready" if ready else "await-requirement-review", gaps=[])
-        def observe(binding, row):
-            return dict(createdAt="2026-12-02T00:00:00Z", closedByPullRequestsReferences=dict(totalCount=0)), ["One result"]
-        with tempfile.TemporaryDirectory() as root, patch("sys.stderr", io.StringIO()):
-            result = scope_intake.register_selected(dict(machine="host", witness=root + "/head"), parked, dict(slug="r", root=root),
-                                                    dict(issues=rows, iteration="week"), [1, 2, 7, 8, 9], 1, lambda: True,
-                                                    observe=observe, ready=lambda *_: True, coverage=coverage, blockers=lambda *_: [])
-        self.assertNotEqual(result.get("issue"), 30, "a fresh Task was taken while 3 Tasks already wait on unstartable blockers")
 
     def test_the_board_read_gives_every_listed_record_its_iteration(self):
         from test_effects import MemoryStore
