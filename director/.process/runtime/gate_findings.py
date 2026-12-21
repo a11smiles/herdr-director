@@ -626,6 +626,7 @@ def provenance_claims(state,issue,storage,result,*,load=read_plan):
     again after such a correction is not sent a third time: it goes to the delivery-gate decision with both
     attempts named. None when the recorded check names no failed claim."""
     from .dispatch import exhausted_stages
+    from .process_text import cite_ids
     task=state["tasks"][str(issue)]
     head=result.get("head")
     try:
@@ -645,6 +646,11 @@ def provenance_claims(state,issue,storage,result,*,load=read_plan):
                              f"text your handoff wrote or carried over: {listed}. Hand off the description again with "
                              "each of these sentences corrected to what the repository shows, or removed with the "
                              "superseded text it belongs to. Keep the current QA report word for word.")
+    named=cite_ids(state,issue) if any(row.get("kind")=="sha" for row in claims) else []
+    if named:
+        finding["instruction"]+=(" A hexadecimal token is read as a commit. To refer to a Governor ruling of this Task write "
+                                 f"\"Governor ruling {named[-1]}\" (recorded: {', '.join(named)}); any other id, such as the "
+                                 "digest of your own request, is not a ruling id.")
     digest=save_bytes(storage,canonical(finding))
     earlier=list(task.get("provenanceReturned",[]))
     again=[(row,old) for row in rows for old in earlier if row["sentence"] in old["sentences"]]
