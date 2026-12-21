@@ -108,6 +108,11 @@ def standing(state, issue, now, seated):
         from .seat_chain import count, said
         chain = count(state, issue)
         return "queued", "position %d of %d in the slot queue%s" % (queue.index(issue) + 1, len(queue), ": " + said(chain) if chain else "")
+    from .seat_chain import claim_wait, count, said
+    waits = claim_wait(state, issue, queue) if task and task.get("stage") == "development" else None
+    if waits:
+        chain = count(state, issue)
+        return "claimant-wait", "waits for Task #%d, which claimed the same files first%s" % (waits[0], "; " + said(chain) if chain else "")
     owned = task and task.get("stage") == "verify-task-completion" and no_team_reason(state, issue, now)
     if owned:
         return "process", owned
@@ -382,7 +387,9 @@ def waiting_row(state, key, now, cap):
             detail = queue_reason(state, record, detail, cap, int(key), now)
         if place == "unseated" and stage in PROCESS_STAGES:
             detail = "the process takes its %s step itself" % stage
-    if task and place != "parked" and stage == "development" and not task.get("active"):
+    if place == "claimant-wait":
+        who = "Task #" + detail.split("#")[1].split(",")[0]
+    if task and place not in ("parked", "claimant-wait") and stage == "development" and not task.get("active"):
         from .admission import overlap_holder
         holder = overlap_holder(state, int(key))
         if holder:

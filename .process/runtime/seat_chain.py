@@ -29,6 +29,14 @@ def started_at(state):
     return {int(key): (first.get(int(key), float("inf")), int(key)) for key in (state.get("tasks") or {}) if str(key).isdigit()}
 
 
+def past_development(task):
+    """Whether this Task will write nothing more unless it is returned to development: its work is published and only
+    its checks, review or completion wait (admission.releases says the same: its claim holds nobody back, and a Task
+    returned to development claims again first)."""
+    from .admission import CARRIED
+    return task.get("stage") in CARRIED and not task.get("active")
+
+
 def claim_edges(state):
     """{waiter: the earlier claimants of its files}: a development that has no turn out waits for every unfinished started
     Task whose recorded claim (launchAdmission) overlaps its own and was taken before it, whether that Task is seated,
@@ -50,6 +58,7 @@ def claim_edges(state):
         if task.get("stage") != "development" or task.get("active") or task.get("ownerDecision"):
             continue
         earlier = {other for other, theirs in claims.items() if other != waiter and names & theirs
+                   and not past_development(state["tasks"][str(other)])
                    and order.get(other, (float("inf"), other)) < order.get(waiter, (float("inf"), waiter))}
         if earlier:
             out[waiter] = earlier
@@ -158,3 +167,10 @@ def queue_leadless(channel, clock=None):
         except Conflict:
             continue
     return []
+
+
+def claim_wait(state, issue, queue):
+    """The earlier claimants of this Task's files that move (seated, or standing in the launchable queue) and so keep it
+    out of the queue; empty when none does."""
+    from .dispatch_wait import seated_lead
+    return sorted(n for n in claim_edges(state).get(int(issue), ()) if n in queue or seated_lead(state, n))

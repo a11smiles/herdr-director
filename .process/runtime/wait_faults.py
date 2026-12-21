@@ -60,6 +60,10 @@ def classify(row,record,state,seated,cap):
     """(kind, bound in minutes) of the wait a row stands in, or None for a wait that is legitimate and has no bound."""
     who,place,low=str(row.get("who") or ""),row.get("place"),str(row.get("reason") or "").lower()
     own=record.get("ownerDecision") or {}
+    if place=="claimant-wait":
+        # Waiting for the earlier claimant of its files, which moves (seated or launchable in the queue): no fault of its
+        # own. If that Task does not take the seat, the queued bound names it.
+        return None
     if place=="seated" or who=="lead" or who.startswith("Task"):
         return ("lead-unmoved",BOUNDS["lead-unmoved"]) if place=="seated" and lead_unmoved(row,record,state) else None
     if who.startswith("Question"):

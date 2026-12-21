@@ -150,6 +150,35 @@ class ClaimOrderTests(unittest.TestCase):
         self.assertIn(794, line(state))
 
 
+class LaterClaimantTests(unittest.TestCase):
+    def live(self, first_stage):
+        """Task #367 (development, queued since 1797855568) claims files Task #366 claimed first; #366 is queued at
+        `first_stage` since 1797864828."""
+        state = dict(project="o/r", epoch=1, tasks={}, migrationInventory={}, landedTasks={}, actions={}, issueTeams={}, slotLent={})
+        claimed(state, 366, ["ci.yml", "package.json"], 10, stage=first_stage, slotWait=1797864828)
+        claimed(state, 367, ["package.json", "ios.sh"], 20, slotWait=1797855568)
+        return state
+
+    def view(self, state, now=1797865000 + 3600):
+        from kit.runtime import wait_faults
+        with patch.object(foresee, "seats_taken", return_value=3):
+            rows = {row["issue"]: row for row in foresee.waiting(state, now, 3)}
+        return rows, [f for f in wait_faults.faults(state, list(rows.values()), now, 3) if f["issue"] == 367]
+
+    def test_a_task_whose_work_is_published_holds_no_later_claimant_back(self):
+        state = self.live("verify-task-completion")
+        self.assertNotIn(367, seat_chain.claim_edges(state))
+        self.assertEqual(self.view(state)[0][367]["place"], "queued")
+
+    def test_a_returned_to_development_earlier_claimant_goes_first_and_the_later_one_reads_true_without_a_fault(self):
+        state = self.live("development")
+        rows, faults = self.view(state)
+        self.assertEqual((rows[367]["place"], rows[367]["who"]), ("claimant-wait", "Task #366"))
+        self.assertIn("waits for Task #366, which claimed the same files first", rows[367]["reason"])
+        self.assertEqual(faults, [])
+        self.assertEqual(rows[366]["place"], "queued")
+
+
 class FakeStore:
     def __init__(self, state):
         self.state = state
