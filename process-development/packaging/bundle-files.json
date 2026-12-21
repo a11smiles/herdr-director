@@ -256,6 +256,7 @@
   "runtime/idle_worker.py",
   "runtime/metadata_assessment.py",
   "runtime/question_alerts.py",
+  "runtime/dependency_wait.py",
   "runtime/question_hold.py",
   "runtime/question_sweep.py",
   "runtime/directions.py",

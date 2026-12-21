@@ -258,6 +258,12 @@ def waiting(state, now):
             who, since = "process", wait.get("since") or (task or {}).get("slotWait")
             if place == "unseated" and stage in PROCESS_STAGES:
                 detail = "the process takes its %s step itself" % stage
+        if task and place != "parked" and stage == "development" and not task.get("active"):
+            from .admission import overlap_holder
+            holder = overlap_holder(state, int(key))
+            if holder:
+                # Another Task's work writes the same files: an ordinary wait on that Task, never a fault.
+                who, detail = "Task #%d" % holder, "waits for Task #%d, whose work writes the same files" % holder
         rows.append(dict(issue=int(key), stage=stage, place=place, who=who, reason=detail, since=since))
     return rows
 

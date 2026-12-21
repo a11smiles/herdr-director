@@ -329,6 +329,9 @@ def answered_tasks(state):
         if (task.get("completionCheck") or {}).get("next")=="await-task-blocker" and task.get("answerBlockers") and (
                 task.get("stage") not in FINISHED and key not in state.get("landedTasks",{})):
             found.add(int(key))
+        elif blocked(task) and (task.get("dependencyWait") or {}).get("waitingOn") and key not in state.get("landedTasks",{}):
+            # A Task its developer referred until open Tasks are delivered (dependency_wait) is released the same way.
+            found.add(int(key))
     return found
 
 

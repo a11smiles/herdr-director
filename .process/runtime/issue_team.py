@@ -485,6 +485,12 @@ def admission_wait(channel,state,issue,stage,role):
         owed_by,owed="the process","to answer the gate correction by the head development delivered, or to measure the gate again"
     elif "review receipt" in refused:
         owed_by,owed="the process","its correction or dispute of the head's rejecting verdict"
+    elif (overlap:=re.search(r"write scope overlaps task #(\d+)",refused)):
+        # An ordinary wait on the Task that edits the same files: it ends by itself when that Task leaves development.
+        return dict(next="await-admission",issue=issue,stage=stage,owedBy=f"Task #{overlap.group(1)}",
+                    owed="its work to leave the files this Task writes",refusal=refused,fileHolder=int(overlap.group(1)),
+                    reason=f"waits for Task #{overlap.group(1)}, whose work writes the same files. Nothing is owed by you: "
+                           f"do not dispatch {stage}.")
     else:
         owed_by,owed="the process","the hold named here to lift"
     return dict(next="await-admission",issue=issue,stage=stage,owedBy=owed_by,owed=owed,refusal=refused,
@@ -727,7 +733,8 @@ def owed_step(channel,state,lead):
         if wait:
             # A dispatch the broker would refuse is never asked for: the Task waits, and the wait is named. That it cannot
             # move for long is a defect of the process, said once in the log.
-            no_admissible_step(issue,status["stage"],wait["refusal"])
+            if not wait.get("fileHolder"):
+                no_admissible_step(issue,status["stage"],wait["refusal"])
             return None
         step=f"dispatch {status['stage']} with process-director dispatch-role {issue} {status['role']}"
         task=state.get("tasks",{}).get(str(issue)) or {}
