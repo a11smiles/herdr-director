@@ -371,13 +371,19 @@ def destination(config,store,stage):
         if action.get("interruptedWork"):
             brief+="\nResume the previous developer's scoped work from /run/process-grant/interrupted-work.tar. Read its manifest and compare the files with the approved plan before committing. Keep the required tests, attribution and review gates."
         source = source_for(config, state, action["issue"])
+        if stage=="development" and isinstance(source,dict):
+            from .base_refresh import brief as refresh_brief,missing_note
+            if source.get("refreshedFrom"):
+                brief+=refresh_brief(task,source["refreshedFrom"])
+            brief+=missing_note(task,source.get("revision"))
         risk = None
         if stage=="conformance" and task.get("artifact") and (task.get("started") or {}).get("head"):
             # The approval records the change's risk: the matrix gives the floor, the reviewer confirms or raises it.
             from .metadata_assessment import matrix_floor,risk_brief
             # The default branch the process merged into this head is not part of the change being rated.
             risk = matrix_floor(source["repository"],task["started"]["head"],source["revision"],
-                                known=[(task.get("baseMerge") or {}).get("base")])
+                                known=[(task.get("baseMerge") or {}).get("base"),
+                                       *[(task.get(name) or {}).get("base") for name in ("baseRefreshed","baseConflict") if task.get(name)]])
             if risk:
                 brief+=risk_brief(risk)
                 asked=task.get("riskRecheck") or {}
@@ -392,7 +398,9 @@ def destination(config,store,stage):
         writable = stage == "development"
         target = checkout(config["checkoutRoot"], source["repository"], config["project"],
                           action["id"], source["revision"], writable=writable,
-                          verified_history=bool(task.get("artifact")),branch=(task.get("started") or {}).get("branch"))
+                          verified_history=bool(task.get("artifact")) or bool(source.get("verifiedHistory")),
+                          branch=(task.get("started") or {}).get("branch"),
+                          **({"main":source["main"]} if isinstance(source,dict) and source.get("main") else {}))
         if writable:
             (target.parent/"initial-status.json").write_text(json.dumps(legacy_signal(target.parent)))
         self_stage=action.get("architectRequest",{}).get("selfStage")==stage
