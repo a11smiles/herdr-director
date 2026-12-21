@@ -56,6 +56,8 @@ FLOOR = {"core": 300, "graphql": 300, "search": 2}
 # Pauses after a secondary limit that named no Retry-After. GitHub asks for at least a minute, then longer.
 SECONDARY_WAITS = (60, 120, 240, 480)
 PRIMARY_TRIES = 3
+# Times a request is sent again after answers that name their own Retry-After. A limit that outlasts them is the caller's.
+STATED_TRIES = 6
 LIMITS_AGE = 60
 # Set by the test runner: its stand-in tools answer at once and are never GitHub, so their requests are not spaced.
 # Holds, waits and resends work as everywhere else.
@@ -201,8 +203,11 @@ class Shared:
             now = self.clock()
             held = max((value for key, value in record["blocked"].items()
                         if key in (resource, "all") and isinstance(value, (int, float))), default=0)
-            start = max(now, held, float(record["next"].get(kind) or 0))
-            record["next"][kind] = start+self.spacing[kind]
+            # The place in the queue of this kind is taken from the clock, not from the hold: a request held for
+            # its own resource does not push every other resource's request of the kind out to the same reset.
+            slot = max(now, float(record["next"].get(kind) or 0))
+            record["next"][kind] = slot+self.spacing[kind]
+            start = max(slot, held)
             return start-now
         wait = self._locked(reserve)
         if wait > 0:
@@ -260,12 +265,13 @@ def stated_time(match, now):
 def send(command, request, shared, gh, *, stdin=None, run=subprocess.run, sleep=time.sleep, clock=time.time):
     """Run `command` through the gateway and return the completed process of the request that went through."""
     resource, kind = request
-    delays, secondary, primary, gated = list(remote_retry.DELAYS), 0, 0, 0
+    delays, secondary, primary, gated, stated_tries = list(remote_retry.DELAYS), 0, 0, 0, 0
     options = dict(stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=outside())
     if stdin is not None:
         options["input"] = stdin
     while True:
-        if gh and resource != "git":
+        # The floor keeps a reserve for writes (a merge, a ready mark): only a reading waits for it.
+        if gh and resource != "git" and kind != "write":
             shared.hold_under_floor(resource, gh, run=run)
         shared.turn(resource, kind)
         if kind == "write":
@@ -290,6 +296,9 @@ def send(command, request, shared, gh, *, stdin=None, run=subprocess.run, sleep=
         if RATE.search(words):
             stated = RETRY_AFTER.search(words)
             if stated:
+                if stated_tries >= STATED_TRIES:
+                    return done
+                stated_tries += 1
                 pause = int(stated[1])+1
             elif SECONDARY.search(words) or resource == "git":
                 if secondary >= len(SECONDARY_WAITS):

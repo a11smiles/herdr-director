@@ -17,10 +17,30 @@ class Unreachable(Refused):
     """The remote gave no answer after every retry. Nothing about the repository was decided."""
 
 
+# Seconds a Git command may run, by what it asks of the remote. Asking for a ref answers in under a second; one that
+# has not answered in a minute never reached the remote, and the step that waited ten minutes for it (two tries of
+# five) held its train service for that long.
+TIMEOUTS = {"ls-remote": 60, "push": 120}
+
+
+def command(args):
+    """The Git subcommand of `args`, past any -c and -C options."""
+    words = iter(args)
+    for word in words:
+        if word in ("-c", "-C"):
+            next(words, None)
+        elif not word.startswith("-"):
+            return word
+    return ""
+
+
 def git(repository, *args):
-    result = remote_retry.run(["git", "--no-replace-objects", "-c", "core.hooksPath=/dev/null",
-                               "-C", repository, *args], stdin=subprocess.DEVNULL, capture_output=True,
-                              text=True, timeout=300)
+    try:
+        result = remote_retry.run(["git", "--no-replace-objects", "-c", "core.hooksPath=/dev/null",
+                                   "-C", repository, *args], stdin=subprocess.DEVNULL, capture_output=True,
+                                  text=True, timeout=TIMEOUTS.get(command(args), 300))
+    except subprocess.TimeoutExpired as error:
+        raise Unreachable("the project's remote did not answer in time; nothing was decided and the step runs again") from error
     if result.returncode:
         if remote_retry.unreachable(result.stderr):
             raise Unreachable("the project's remote could not be reached; nothing was decided and the step runs again")

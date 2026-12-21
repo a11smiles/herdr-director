@@ -124,13 +124,21 @@ def _collect_due(cfg, store, now, read_queue, read_reviews, *, job_name, since, 
     _, state = store.read()
     if not state or (state["owner"] or {}).get("machine") != cfg["machine"]:
         raise Refused("schedule requires current ownership")
-    results = []
+    results, failed = [], None
     for job,slot in work:
         if director_window(cfg,store.read()[1]) != window:
             break
-        results.append(collect_job(cfg,store,state,binding,job,slot,now,read_queue=read_queue,read_reviews=read_reviews,
-                                   read_questions=read_questions,read_progress=read_progress,observe=observe,
-                                   read_riders=read_riders or (riding_trains if read_queue is train_inventory else None)))
+        try:
+            results.append(collect_job(cfg,store,state,binding,job,slot,now,read_queue=read_queue,read_reviews=read_reviews,
+                                       read_questions=read_questions,read_progress=read_progress,observe=observe,
+                                       read_riders=read_riders or (riding_trains if read_queue is train_inventory else None)))
+        except Exception as error:
+            # One job's fault never stops the jobs after it. It is raised once they have run, so the caller knows the
+            # tick did not complete and tries it again.
+            print(f"Scheduled {job} pending",fault(error),file=sys.stderr,flush=True)
+            failed = failed or error
+    if failed is not None:
+        raise failed
     return results
 
 

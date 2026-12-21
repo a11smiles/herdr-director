@@ -54,7 +54,7 @@ class RuntimeSnapshotTests(unittest.TestCase):
     def test_the_installed_runtime_is_exported_under_its_own_state_folder_and_prepended_to_the_import_path(self):
         exported_roots = []
 
-        def export(root, destination):
+        def export(root, destination, **options):
             exported_roots.append(root)
             (destination / "runtime").mkdir(parents=True)
             (destination / "runtime/marker.py").write_text("")
@@ -82,7 +82,7 @@ class RuntimeSnapshotTests(unittest.TestCase):
             self.assertFalse(Path(snapshot.name).exists())
 
     @staticmethod
-    def fail_export(root, destination):
+    def fail_export(root, destination, **options):
         raise RuntimeError("export failed")
 
     def test_a_failed_export_removes_its_snapshot_folder(self):

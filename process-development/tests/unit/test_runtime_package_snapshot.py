@@ -31,7 +31,7 @@ class RuntimeSnapshotTests(unittest.TestCase):
         (self.installed / "runtime/update.py").write_text(body)
 
     def test_a_runtime_outside_the_home_install_keeps_importing_its_own_files(self):
-        self.export("def _export_worker_payload(root, destination):\n    raise AssertionError('not installed')\n")
+        self.export("def _export_worker_payload(root, destination, **options):\n    raise AssertionError('not installed')\n")
         for label, namespace in (("another install location", self.load()), ("another home", self.load(home=self.home / "elsewhere"))):
             with self.subTest(label):
                 self.assertIsNone(namespace["_snapshot"])
@@ -39,7 +39,7 @@ class RuntimeSnapshotTests(unittest.TestCase):
 
     def test_an_installed_release_is_exported_once_and_imported_from_that_private_snapshot(self):
         (self.installed / ".update.lock").write_bytes(b"")
-        self.export("def _export_worker_payload(root, destination):\n"
+        self.export("def _export_worker_payload(root, destination, **options):\n"
                     "    (destination / 'runtime').mkdir(parents=True)\n"
                     "    (destination / 'runtime/marker.py').write_text(str(root))\n")
         namespace = self.load()
@@ -54,7 +54,7 @@ class RuntimeSnapshotTests(unittest.TestCase):
         (self.installed / ".update.lock").write_bytes(b"")
         record = self.home / "destination"
         self.export("from pathlib import Path\n"
-                    "def _export_worker_payload(root, destination):\n"
+                    "def _export_worker_payload(root, destination, **options):\n"
                     f"    Path({str(record)!r}).write_text(str(destination))\n"
                     "    raise OSError('export failed')\n")
         before = sys.path[:]

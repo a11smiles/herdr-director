@@ -303,7 +303,7 @@ def delegate_existing_qa(channel,issue,*,expected=None):
     with review_checkout(binding) as source:
         git=["git","-c","core.hooksPath=/dev/null","-C",source["root"]]
         subprocess.run([*git,"fetch","--no-tags","origin",f"refs/pull/{pr}/head"],capture_output=True,check=True,timeout=180)
-        if subprocess.check_output([*git,"rev-parse","FETCH_HEAD"],text=True).strip()!=head:
+        if subprocess.check_output([*git,"rev-parse","FETCH_HEAD"],text=True,timeout=60).strip()!=head:
             raise ReviewTargetChanged("PR head moved before QA checkout")
         def send(action):
             task_evidence(binding,issue,pr,head)
