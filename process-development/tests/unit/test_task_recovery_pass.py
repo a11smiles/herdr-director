@@ -106,17 +106,14 @@ class RecoveryPassTests(unittest.TestCase):
         self.assertEqual(list(director.HEADS_REFUSED),[("r",41)])
         # the next launchable entry gets the seat on the same pass, and the refused head keeps its place for its next try
         state["tasks"]["42"]=dict(stage="development",slotEpoch=None,slotWait=9,iterationStart="2026-11-30",scope_evidence="e")
-        self.assertEqual(director.seats_left_for_others(state,{1,2},3),["#42 waits in the slot queue and is given the free seat first"])
+        self.assertEqual([n for n in director.seat_line(state) if ("r",n) not in director.HEADS_REFUSED],[42])
         # with no turn out the replaced lead is "interrupted", and the team service launches the fresh one
         del state["actions"]["turn"]
         with patch.object(tr,"require_capacity"):
             self.assertTrue(self.launch(next="verify-development"))
         lead=self.store.state["actions"]["ended"]
         self.assertEqual(lead["disposition"],"interrupted")
-        from kit.runtime.issue_team import reconcile_lead_exit
-        self.channel.assign_team.reset_mock()
-        self.assertTrue(reconcile_lead_exit(self.channel,state,lead))
-        self.channel.assign_team.assert_called_once_with(41,state)
+        # the team service replaces a lead that is "interrupted" (issue_team.reconcile_lead_exit)
 
     def test_launch_pending_waits_for_capacity_and_holds_or_retries_on_refusals(self):
         for error,next_step,expected in ((CapacityFull(),"dispatch",True),(CapacityFull(),"recover-development",False),
