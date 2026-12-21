@@ -10,7 +10,7 @@ import tempfile
 from .authority import canonical
 from .dispatch import Refused
 from .plans import read_plan,save_bytes
-from .process_text import exempt_recorded
+from .process_text import exempt_recorded,ruling_ids
 from .pull_review import (ReviewChecksPending,ReviewTargetChanged,inspect_pull,metadata_comment,refresh_attribution,review_checkout,
                           hosted_checks_failed,pull_facts,review_metadata,review_packet,stale_domains,task_evidence)
 from .tracker import query
@@ -132,7 +132,7 @@ def fetch_verified_head(root,pr,head):
         raise Refused("task head changed before running the status writer")
 
 
-def run_status_writer(root,command,issue,status,head,fence):
+def run_status_writer(root,command,issue,status,head,fence,recorded=()):
     """Run the writer in a disposable worktree at the verified head, after the ownership fence."""
     # The writer is selected from the default branch. Its delivery check measures HEAD in its working directory.
     with tempfile.TemporaryDirectory() as scratch:
@@ -142,7 +142,8 @@ def run_status_writer(root,command,issue,status,head,fence):
             fence()
             return subprocess.run([command,str(issue),status],cwd=worktree,capture_output=True,stdin=subprocess.DEVNULL,
                                   env=dict(os.environ,PROCESS_PROJECT_ROOT=str(root),
-                                           PROCESS_DELIVERY_RECORDS="tolerate"),timeout=900)
+                                           PROCESS_DELIVERY_RECORDS="tolerate",
+                                           PROCESS_RECORDED_IDS=",".join(sorted(recorded))),timeout=900)
         finally:
             git(root,"worktree","remove","--force",worktree)
 
@@ -159,12 +160,12 @@ def confirm_status_reply(reply,issue,status,pr=None):
         raise Refused(f"project Complete writer needs readback (exit {reply.returncode})"+(": "+said if said else ""))
 
 
-def write_status(binding,issue,status,pr,head,fence):
+def write_status(binding,issue,status,pr,head,fence,recorded=()):
     from .config import registered_program
     root = Path(binding["root"]).resolve(strict=True)
     command = registered_program(binding, "setStatus")
     fetch_verified_head(root,pr,head)
-    confirm_status_reply(run_status_writer(root,command,issue,status,head,fence),issue,status,pr)
+    confirm_status_reply(run_status_writer(root,command,issue,status,head,fence,recorded) if recorded else run_status_writer(root,command,issue,status,head,fence),issue,status,pr)
 
 
 def failed_completion_gates(packet):
@@ -340,7 +341,8 @@ def complete_task(binding,state,issue,storage,qa_storage,fence,*,inspect=inspect
         if already_written:
             return dict(next="complete",pr=pr,head=head,status=starting)
         try:
-            write(trusted,issue,status,pr,head,fence)
+            ids=ruling_ids(state,issue)
+            write(trusted,issue,status,pr,head,fence,ids) if ids else write(trusted,issue,status,pr,head,fence)
         except DeliveryCheckFailed as refusal:
             return dict(next="resolve-task-gates",pr=pr,head=head,failed=["delivery-check"],problems=refusal.gaps)
     if current_status(binding,issue)!=status or inspect(binding,pr,head)["head"]!=head:

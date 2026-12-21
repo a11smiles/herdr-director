@@ -99,7 +99,10 @@ try {
     if (!fs.existsSync(file)) return null;
     const ruling = JSON.parse(fs.readFileSync(file,"utf8"));
     if (ruling.receipt !== assignment.cause || ruling.issue !== assignment.issue) throw Error("choice differs from assignment");
-    return {...ruling,request:digest};
+    // `proposal` is the digest of the worker's own request file: no ruling id. A ruling is cited by the recorded id of
+    // the case it answers.
+    const named = /[0-9a-f]{7,64}/.exec(String(ruling.action || ruling.receipt || ""));
+    return {...ruling,proposal:digest,...(named ? {cite:"Governor ruling "+named[0].slice(0,8)} : {})};
   }
   if (operation === "decision") {
     console.log(JSON.stringify(decision(outcome) || {route:"pending",request:outcome}));
