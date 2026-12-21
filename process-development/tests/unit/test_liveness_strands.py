@@ -1053,6 +1053,22 @@ class ScopeDecisionItsLeadLeftUnmade(unittest.TestCase):
                          ("plan", False, False, sorted(["app/gate.ts", *self.FILES])), "the Task is at plan for its successor")
         self.assertEqual((task["scopeAmendments"][0]["files"], task["scopeAmendments"][0]["handoff"]), (self.FILES, self.DEV))
 
+    def test_a_plan_the_governor_widened_as_often_as_it_may_stands_and_the_next_developer_is_told_so_instead_of_a_stop(self):
+        from kit.runtime import referral, scope_amendment
+        state = self.store.state
+        state["actions"][self.LEAD].update(status="settled", disposition="interrupted", seatYield=dict(step="s", at=self.refused + 60))
+        state["actions"][self.DEV]["idleClosed"] = dict(at=self.refused + 100, containerGone=True, terminal="t3", reminders=0)
+        state["tasks"]["341"].update(slotWait=self.refused + 60, slotYielded=self.refused + 60,
+                                     scopeAmendments=[dict(files=["x%d.ts" % n], governor="case", at=1) for n in range(referral.CASES)])
+        write = lambda store, snapshot, enabled, key, task, change: change(store.state, store.state["tasks"][key]) or True
+        self.assertTrue(scope_amendment.sweep(self.cfg, self.store, self.store.read()[1], lambda: True, write=write,
+                                              clock=lambda: self.refused + 200, out=self.said.append))
+        task = self.store.state["tasks"]["341"]
+        self.assertEqual((task["stage"], task.get("active"), "ownerDecision" in task, task["scopeDeclined"]),
+                         ("development", None, False, sorted(self.FILES)))
+        self.assertEqual(self.store.state["actions"][self.DEV]["status"], "settled")
+        self.assertEqual(self.store.state["actions"][self.DEV]["scopeKept"]["files"], self.FILES)
+
     def test_a_lead_that_already_gave_up_its_seat_leaves_the_decision_to_the_governor_and_a_ruling_without_the_files_ends_it(self):
         from kit.runtime import referral, scope_amendment
         from kit.runtime.dispatch import Refused

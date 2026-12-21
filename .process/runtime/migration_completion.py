@@ -20,6 +20,16 @@ from .seat_yield import fault
 MEASURED=("planGate","delivery","verifyCompletion","completionCheck","completionSource","completionCheckedAt","verificationRefusal",
           "completionBase")
 REFUSALS=3
+STALE_DROPS=2
+
+
+class Waiting(Refused):
+    """The pull request is still running its hosted checks or is no longer open: nothing is wrong with the measurement,
+    and nothing is counted against the entry. The next pass measures it again."""
+
+
+class Stale(Refused):
+    """The archived measurement is of another revision of an open pull request: the process measures it afresh."""
 
 
 def note_refusal(store,fence,key,entry,reason,*,log=None):
@@ -45,6 +55,29 @@ def note_refusal(store,fence,key,entry,reason,*,log=None):
     elif count==REFUSALS:
         say(f"Existing Task #{key} verification refused {REFUSALS} times ({reason}): it is now its lead's step")
     return count
+
+
+def drop_stale(store,fence,key,entry,error,*,log=None):
+    """Drop the measurement of an entry whose archive belongs to another revision (the base moved, the Task's criteria
+    changed): the pull request is measured and registered afresh, as when its head moved. At most STALE_DROPS times for
+    one head; after that the refusal is counted as before. True when it was dropped."""
+    seen=entry.get("staleMeasured") or {}
+    done=seen.get("count",0) if seen.get("head")==entry.get("head") else 0
+    if done>=STALE_DROPS:
+        return False
+    try:
+        tip,state=fence()
+        live=state["migrationInventory"][key]
+        for name in MEASURED:
+            live.pop(name,None)
+        live["staleMeasured"]=dict(head=entry.get("head"),count=done+1)
+        store.append(tip,state)
+    except (Conflict,Refused):
+        return True
+    (log or (lambda text:print(text,file=sys.stderr,flush=True)))(
+        f"Existing Task #{key} was measured on another revision of PR #{entry.get('pr')} ({error}): the old measurement is "
+        "dropped and the pull request is measured again")
+    return True
 
 
 def eligible(pull):
@@ -123,10 +156,13 @@ def complete_existing(binding, issue, pull, storage, fence, *, measure=review_pa
         refresh_attribution(binding,number,head)
         packet=measure(binding,issue,number,head)
     task, pr = packet["task"], packet["pull"]
-    if (pr["state"]!="OPEN" or pr["head"]!=head or pr["pr"]!=number or pr["base"]!=binding["branch"]
-            or task["issue"]!=issue or task["base"]!=pull["delivery"]["base"] or pr["pendingChecks"]
+    if pr["state"]!="OPEN" or pr["head"]!=head or pr["pr"]!=number or pr["pendingChecks"]:
+        # Its hosted checks are running, it merged or closed, or its head moved since: the entry is measured again on a
+        # later pass, and none of that is a refusal that becomes anybody's step.
+        raise Waiting("existing pull request is not open on the measured head with its checks finished")
+    if (pr["base"]!=binding["branch"] or task["issue"]!=issue or task["base"]!=pull["delivery"]["base"]
             or hashlib.sha256(canonical(task)).hexdigest()!=pull["delivery"]["qaSnapshot"]):
-        raise Refused("existing delivery measurements belong to another revision")
+        raise Stale("existing delivery measurements belong to another revision")
     failed = failed_completion_gates(packet)
     # A PR opened before the process carries no plan, lanes or authorship notes, so its description cannot be
     # validated after the fact. Its independent QA and security review are the signed actions in the journal.
@@ -524,6 +560,12 @@ def advance_migrations(cfg,store,binding,snapshot,enabled,*,complete=complete_ex
                 after=ask_review(before,entry["head"],time.time(),lambda:request(binding,entry["pr"]),
                                  lambda text:print(text,file=sys.stderr,flush=True),f"Existing Task #{key}: PR #{entry['pr']}")
                 asked=after if after!=before else None
+        except Waiting:
+            continue
+        except Stale as error:
+            if not drop_stale(store,fence,key,entry,error):
+                note_refusal(store,fence,key,entry,f"{fault(error)}: {error}")
+            continue
         except (OSError,KeyError,TypeError,ValueError,RuntimeError,subprocess.SubprocessError) as error:
             # Recovery must retry an interrupted status write even if the issue and PR timestamps did not change.
             note_refusal(store,fence,key,entry,f"{fault(error)}: {error}")

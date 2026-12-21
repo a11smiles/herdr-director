@@ -561,6 +561,15 @@ def park_handoff(cfg, state, handoff, now, *, read=None):
     work = keep_work(cfg, state, handoff) if cfg else None
     if work:
         task["carriedWork"] = work
+    from .referral import CASES
+    if len([row for row in task.get("scopeAmendments", []) if row.get("governor") and not row.get("void")]) >= CASES:
+        # The Governor has widened this plan as often as it may: a ruling that grants more could not be carried out. The
+        # plan stands as approved, the turn ends uncounted, and the next developer is told these files stay outside it
+        # (scope_history); one that finds it cannot be done without them refers it, and that goes through, not to a lead.
+        handoff["scopeKept"] = dict(files=list(files), at=now, reason="the plan scope was widened as often as the process allows")
+        task["scopeDeclined"] = sorted({*(task.get("scopeDeclined") or []), *files})
+        end_handoff(state, handoff, now)
+        return files
     end_handoff(state, handoff, now)
     own = dict(task_stop(state, issue, task, dict(stage="development", resume="development", receipt=handoff["id"],
                                                     reason=reason), now), noticed=True, scope=list(files), scopeHandoff=kept)
@@ -1107,6 +1116,11 @@ def sweep(cfg, store, snapshot, enabled, *, write=None, clock=time.time, observe
 
             if (write or _write)(store, snapshot, enabled, key, task, decide) and named:
                 changed = True
+                if store.read()[1]["tasks"][key].get("stage") != "owner-decision":
+                    say(f"Task #{key}: the correction of its development worker {handoff['id'][:12]} needs {', '.join(named)} beyond "
+                        "the approved plan scope and the plan was widened as often as the process allows: the plan stands, the turn "
+                        "ends uncounted and the next developer is told those files stay outside it")
+                    continue
                 say(f"Task #{key} stopped for a Governor ruling: the correction of its development worker "
                     f"{handoff['id'][:12]} needs {', '.join(named)} beyond the approved plan scope and its lead gave up "
                     "its seat without deciding; the Governor can grant the scope; the stage is not given again meanwhile")

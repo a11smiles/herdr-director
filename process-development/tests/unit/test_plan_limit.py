@@ -101,6 +101,11 @@ class PlanLimitTests(unittest.TestCase):
                 self.assertEqual(task["stage"],"development")
             else:
                 self.assertEqual(stopped(state,5)["turnsUsed"],5)
+                from kit.runtime.plan_limit import owed
+                self.assertFalse(owed(state,5), "a registered Task out of plan turns is the Governor's, never the owner's board")
+                state["tasks"].pop("5")
+                self.assertTrue(owed(state,5), "a history no Task carries is still handed to the board")
+                begin_task(state,5,["Record the first signal"])
                 with self.assertRaises(BudgetExhausted):
                     reserve(state,5,"plan","another",state["epoch"])
 

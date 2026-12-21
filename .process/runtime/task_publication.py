@@ -905,6 +905,16 @@ class TaskPublication:
         for _ in range(8):
             try:
                 tip,live = turn.fence()
+                from .criteria_replan import rerecord
+                if rerecord(live,issue,found):
+                    try:
+                        self.store.append(tip,live)
+                    except Conflict:
+                        continue
+                    print(f"Task #{key} start refused at {turn.task['stage']}: the project reads its criteria in other spacing or "
+                          "numbering than the Task recorded; they are recorded as the project reads them and the start is tried again",
+                          file=sys.stderr,flush=True)
+                    return True
                 decision,said = apply(live,issue,found,int(time.time()),read_plan_text=lambda digest:read_plan(plans,digest).decode(),
                                       machine=self.cfg["machine"])
             except Refused:

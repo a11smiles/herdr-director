@@ -188,8 +188,7 @@ def sweep(cfg,store,binding,*,rerun,reopen,member,queue=None,read=None,clock=tim
         return
     chosen=sorted(rows,key=lambda pair:(member(state,pair[1]),int(pair[0])))[0]
     key,task=chosen
-    if member(state,task):
-        return
+    carried=bool(member(state,task))
     published=task["publication"]
     try:
         for run in task["completionCheck"].get("runs") or []:
@@ -198,6 +197,12 @@ def sweep(cfg,store,binding,*,rerun,reopen,member,queue=None,read=None,clock=tim
         else:
             raise Refused("no run to run again")
     except Refused:
+        if carried:
+            # Every waiting pull request is carried by a train, which the process never closes: the probe is the re-run of
+            # one check alone. A re-run GitHub refuses is tried again at the next interval, and the condition ends when
+            # a job of the train's own checks starts (started), not when someone answers.
+            _update(cfg,store,lambda live_state:live_state["hostRefused"].update(probeAt=now,answered=None))
+            return
         reopen(key,task)
     _update(cfg,store,lambda live_state:live_state["hostRefused"].update(
         probe=dict(key=key,pr=published["pr"],head=published["head"],at=now),probeAt=now,answered=None))
