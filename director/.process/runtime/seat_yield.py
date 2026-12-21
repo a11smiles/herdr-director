@@ -134,6 +134,10 @@ def needs_no_team(state, issue):
                       and row.get("head") == entry["head"] and row.get("assessment")),
                      key=lambda row: row.get("settledAt") or 0)
     where = f"PR #{entry['pr']} is verified complete on {str(entry['head'])[:12]}"
+    from .task_completion import ready_given_on
+    if not reviews and (entry.get("completionCheck") or {}).get("status")=="Ready" and ready_given_on(state,issue,entry["head"]):
+        # The board still says Ready, which the hourly review does not list: the process returns it to Complete first.
+        return where + " and the process returns it to Complete for the hourly delivery review, which needs no team"
     if not reviews:
         return where + " and waits for the hourly delivery review, which needs no team"
     if reviews[-1].get("disposition") == "approved":
