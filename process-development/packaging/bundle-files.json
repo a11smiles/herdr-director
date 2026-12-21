@@ -252,6 +252,8 @@
   "runtime/product_questions.py",
   "runtime/owner_closed.py",
   "runtime/merged_close.py",
+  "runtime/merged_status.py",
+  "runtime/merged_backfill.py",
   "runtime/owner_park.py",
   "runtime/owner_stop.py",
   "runtime/places.py",
