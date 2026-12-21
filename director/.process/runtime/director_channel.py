@@ -880,7 +880,42 @@ class DirectorChannel:
             return str(held)
         except (OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError):
             return "waits for its turn in the slot queue"
-        return "is admitted to the seat and its lead is not launched yet"
+        return self.ADMITTED
+
+    ADMITTED="is admitted to the seat and its lead is not launched yet"
+
+    def unlaunched_rows(self,state,rows):
+        """A Task admitted to a free seat whose lead was not launched for more than two passes is named with the reason
+        nothing launched it and what is done: its stranded lead is marked for replacement, so the next launch seats it."""
+        passes=self.__dict__.setdefault("free_passes",{})
+        held={issue for issue,reason in rows if reason==self.ADMITTED}
+        for issue in [issue for issue in passes if issue not in held]:
+            passes.pop(issue)
+        found=[]
+        for issue,reason in rows:
+            if issue not in held:
+                found.append((issue,reason))
+                continue
+            passes[issue]=passes.get(issue,0)+1
+            if passes[issue]<=2:
+                found.append((issue,reason))
+                continue
+            from .head_refusal import reason as refusal
+            from .review_wait import replace_stranded,stranded_lead
+            task=state.get("tasks",{}).get(str(issue)) or {}
+            words=refusal(state,issue) or stranded_lead(state,str(issue),task) or "nothing recorded why its lead was not launched"
+            action="its launch is asked again on the next pass and the Task behind it is offered the seat meanwhile"
+            if stranded_lead(state,str(issue),task):
+                from .journal import settle
+                now=int(time.time())
+                def mark(current,issue=str(issue)):
+                    if not stranded_lead(current,issue,current["tasks"][issue]):
+                        return False
+                    replace_stranded(current,issue,current["tasks"][issue],now)
+                if settle(self.store,mark) is not None:
+                    action="its ended lead is marked for replacement now, so the next launch seats it"
+            found.append((issue,f"waited more than 2 passes at a free seat with no lead launched ({words}); {action}"))
+        return found
 
     def free_seat(self,result,refused=(),*,out=None):
         """Say once per change who was refused a team seat that is free, so an empty seat is never silent."""
@@ -891,6 +926,7 @@ class DirectorChannel:
             if self.seat_free():
                 tried={issue for issue,_ in refused}
                 rows=[*refused,*((issue,self.queue_answer(state,issue)) for issue in slot_queue(state) if issue not in tried)]
+                rows=self.unlaunched_rows(state,rows)
                 answer=f"selection answered {result.get('next')}"+(f" ({result['reason']})" if result.get("reason") else "")
                 line="Seat free, nobody admitted: "+("; ".join(f"#{issue} {reason}" for issue,reason in rows)+"; " if rows else "")+answer
         if line!=getattr(self,"free_seat_line",None):
