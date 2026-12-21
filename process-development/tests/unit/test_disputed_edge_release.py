@@ -117,6 +117,35 @@ class DisputedEdgeTests(unittest.TestCase):
         self.assertEqual(disputed_edges(state), [(342, 760)])
 
 
+W342 = ("await-requirement-review (#342 carries a native same-parent-peer dependency on #760, but #342 states 'Blocked by: none'. "
+        "#760 rewrites a criterion line in backlog/ and delivers no input the EmptyState code or copy uses; no registered "
+        "source shows use of any #760 output.)")
+
+
+class ReviewerWordingTests(unittest.TestCase):
+    def state(self, reason):
+        state = new_state("r")
+        state["tasks"] = {"342": parked([760], "qa")}
+        state["slotLent"] = {"760": dict(at=1, reason=reason)}
+        return state
+
+    def test_every_live_wording_and_the_structured_finding_name_the_edge(self):
+        for reason in (W342, R341.replace("#341", "#342").replace("#771 and #770 and #769", "#760"),
+                       R346.replace("#346", "#342").replace("#792, #793 and #794", "#760"),
+                       "await-requirement-review (#342 is registered as depending on #760, but no input is used.)",
+                       "await-requirement-review (unsupported dependency #342 -> #760: the criterion reads nothing of it)"):
+            self.assertEqual(disputed_edges(self.state(reason)), [(342, 760)], reason)
+        self.assertEqual(disputed_edges(self.state("await-requirement-review (#342 depends on #760 for its page.)")), [])
+
+    def test_a_reported_edge_is_checked_against_the_native_edges_and_written_in_a_fixed_form(self):
+        from kit.runtime.requirement_review import unsupported_edge, Refused
+        gap = dict(issue=342, reason="uses none of it", kind="unsupported-dependency", edge=dict(task=342, blocker=760))
+        tasks = {342: dict(dependencies=[dict(number=760)])}
+        self.assertTrue(unsupported_edge(gap, tasks)["reason"].startswith("unsupported dependency #342 -> #760: "))
+        with self.assertRaises(Refused):
+            unsupported_edge(dict(gap, edge=dict(task=342, blocker=761)), tasks)
+
+
 if __name__ == "__main__":
     unittest.main()
 

@@ -108,6 +108,21 @@ def verify_prerequisites(dependencies, tasks, repository, verify_existing, *, de
         verified.add((n,p))
 
 
+UNSUPPORTED="unsupported dependency"
+
+
+def unsupported_edge(gap,tasks):
+    """A finding that a native dependency edge is unsupported, reported as {"kind": "unsupported-dependency", "edge":
+    {"task": N, "blocker": B}}. The edge must be one the review was given; the kit writes it into the finding's words in
+    a fixed form, so what ends the wait never depends on how the reviewer words the sentence."""
+    edge=gap["edge"]
+    if (gap["kind"]!="unsupported-dependency" or not isinstance(edge,dict) or set(edge)!={"task","blocker"}
+            or type(edge["task"])!=int or type(edge["blocker"])!=int or edge["task"] not in tasks
+            or not any(row["number"]==edge["blocker"] for row in tasks[edge["task"]].get("dependencies",[]))):
+        raise Refused("an unsupported-dependency finding must name {task, blocker} of a native dependency edge in the context")
+    return dict(gap,reason=f"{UNSUPPORTED} #{edge['task']} -> #{edge['blocker']}: {gap['reason']}")
+
+
 def iteration_gaps(context):
     number = context["requirement"]["number"]
     work = context.get("workload", {})
@@ -254,9 +269,13 @@ def evaluate(context,report,verify_existing,*,split_sources=(),reviewed=None):
         raise Refused("invalid analyst findings")
     question_ids={q["number"] for q in context["questions"]}
     for gap in gaps:
-        if (not isinstance(gap,dict) or set(gap)!={"issue","reason"} or type(gap["issue"])!=int
+        if (not isinstance(gap,dict) or set(gap) not in ({"issue","reason"},{"issue","reason","kind","edge"})
+                or type(gap["issue"])!=int
                 or gap["issue"] not in items.keys()|question_ids or not description(gap["reason"])):
             raise Refused("analyst gaps must name an affected issue and its missing result or decision")
+        if "edge" in gap:
+            gap=unsupported_edge(gap,tasks)
+            gaps[gaps.index(next(g for g in gaps if g.get("edge")==gap["edge"] and g["issue"]==gap["issue"]))]=gap
         if SIZE_FINDING.search(gap["reason"]):
             advice.append(gap)
         else:
