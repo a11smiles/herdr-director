@@ -897,9 +897,6 @@ def select_next(cfg,store,binding,queue,claimed,epoch,enabled,*,observe=observe_
                     and entry.get("next")=="resume-existing-pr" and not parked(entry)):
                 return dict(issue=number,**{k:v for k,v in entry.items() if k!="row"})
     def rows(after):
-        if own and parked_on_blockers(ctx.store.read()[1])>=seats_of(capacity):
-            # As many taken-up Tasks wait on blockers that cannot move as there are seats: no fresh Task is taken up.
-            return None
         for row in queue["issues"]:
             if row["issue"] in claimed or row["issue"] in seen or later((queue.get("starts") or {}).get(row.get("iteration")))!=after:
                 continue
@@ -946,46 +943,6 @@ def select_next(cfg,store,binding,queue,claimed,epoch,enabled,*,observe=observe_
         return selection_log(ctx,result)
     result=settle_scan(ctx)
     return selection_log(ctx,dict(next="no-eligible-task",iteration=queue["iteration"]) if waiting(result) else result)
-
-
-def parked_on_blockers(state):
-    """How many taken-up Tasks (and existing pull requests) wait for Tasks that block them where none of those blockers
-    can move: a blocker moves while it is under work and not itself parked, or while it can start (a slot kept for it
-    is not lent, or is lent only because it belongs to a later iteration). Such work holds no seat, so nothing else
-    bounds it. While as many wait as there are team seats, selection takes up no fresh Task: the free seat goes to the
-    blockers (dependencies before take-up)."""
-    from .question_hold import blocked,FINISHED
-    landed=state.get("landedTasks",{})
-    tasks=state.get("tasks",{})
-    lent=state.get("slotLent",{})
-    def moves(number):
-        other=tasks.get(str(number))
-        if other:
-            return str(number) not in landed and other.get("stage") not in FINISHED|{"owner-decision"} and not blocked(other)
-        # Not registered: it can start unless the last measurement found it not startable (a later iteration's wait is
-        # an order, not an obstacle).
-        reason=(lent.get(str(number)) or {}).get("reason")
-        return not reason or reason.startswith("#")
-    count=0
-    for key,task in tasks.items():
-        waits=task.get("ownerDecision",{}).get("waitsOnTasks") or [] if blocked(task) else []
-        open_=[n for n in waits if str(n) not in landed]
-        if key not in landed and open_ and not any(moves(n) for n in open_):
-            count+=1
-    for key,entry in (state.get("migrationInventory",{}) or {}).items():
-        waits=((entry or {}).get("ownerDecision") or {}).get("waitsOnTasks") or []
-        open_=[n for n in waits if str(n) not in landed]
-        if key not in landed and key not in tasks and open_ and not any(moves(n) for n in open_):
-            count+=1
-    return count
-
-
-def seats_of(capacity):
-    """The team seat cap the caller's capacity function reports; three when it cannot be read."""
-    try:
-        return int(capacity()[0]) if capacity else 3
-    except Exception:
-        return 3
 
 
 def spent_loans(state,blockers):
