@@ -558,7 +558,7 @@ def advance(cfg,store,binding,requirement,enabled,result=None,*,read=query,revie
             release(cfg,store,binding,enabled,requirement,anchor,items,[g for g in result.get("gaps",[]) if not g.get("conflict")],problem)
     if row.get("turns",0)>=ATTEMPTS:
         wait=BACKOFF*2**min(row["turns"]-ATTEMPTS,6)
-        if problem==row.get("items") or clock()-row.get("at",0)<wait:
+        if clock()-row.get("at",0)<wait:
             fault(f"was tried {row['turns']} times and its review still finds it wrong")
             return OWNER
     if answer is None:
