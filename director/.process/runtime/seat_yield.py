@@ -677,6 +677,11 @@ def _brief(rows):
             "and take the step it names now. If the same step is left undone again, the Task goes to the Governor.")
 
 
+def clock_of(clock):
+    """The monotonic clock of the bound of a failed read: the caller's own clock when it passes one (a rehearsal's)."""
+    return clock if clock is not time.time else time.monotonic
+
+
 def yield_idle_seat(channel, area, state, lead, *, clock=time.time, observe=None, close=None, waiting=None, out=None,
                     failure=None):
     """Give up the seat of a lead that has left its owed step undone. True when the seat was given up. `failure`
@@ -696,10 +701,15 @@ def yield_idle_seat(channel, area, state, lead, *, clock=time.time, observe=None
             step = idle_step(channel, state, lead)
         except Exception as error:  # the step could not be computed: that is judged, not skipped
             from .dispatch import transient
-            if transient(error):
-                # A read that failed says nothing of the seat: it is not judged this minute and is read again.
+            from .read_faults import hold
+            if transient(error) and hold(channel, "Seat judgement", error, issue=lead["issue"], clock=clock_of(clock), out=out):
+                # A read that failed says nothing of the seat: it is not judged this minute and is read again, for
+                # five minutes. The same failure standing longer is judged as a failure of the process, as it was before.
                 raise
             failure = fault(error)
+        else:
+            from .read_faults import clear
+            clear(channel, "Seat judgement", lead["issue"])
     if step and not failure:
         try:
             from .issue_team import owed_step

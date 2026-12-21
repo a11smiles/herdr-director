@@ -340,9 +340,17 @@ class Unreadable(Refused, OSError, subprocess.SubprocessError):
 
 
 def transient(error):
-    """Whether this error is only a read or the transport failing, which says nothing about the Task read for."""
+    """Whether this error is only a read or the transport failing, which says nothing about the Task read for.
+
+    A journal Conflict never is: it is the journal moving under a writer, which its own loops handle. A plain
+    RuntimeError is counted as the transport here because the journal's Git operations, the hosts and the process
+    listings raise it for a failed read; every caller bounds it (read_faults.hold) and judges it as before once the
+    same failure has stood for the bound."""
     import json as _json
     import subprocess as _subprocess
+    from .journal import Conflict
+    if isinstance(error, Conflict):
+        return False
     return isinstance(error, (Unreadable, OSError, RuntimeError, _subprocess.SubprocessError, _json.JSONDecodeError))
 
 

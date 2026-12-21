@@ -439,11 +439,18 @@ class DeliveryWatch:
             result=past_conflicts(run,said=say,what=name)
         except (ValueError,RuntimeError,OSError,subprocess.SubprocessError) as error:
             # One line per state: again only when its words change or every 30 minutes, never once per pass.
+            from .dispatch import transient
+            from .read_faults import hold,holder
+            if transient(error):
+                # A read that failed is retried next pass; the same failure for five minutes is said as a process defect.
+                hold(self if self is not None else holder(None),f"Monitor step {name}",error,out=say)
             text=f"{name} pending {fault(error)} {where(error)}"
             if said.get(name,(None,0))[0]!=text or time.monotonic()-said[name][1]>=1800:
                 said[name]=(text,time.monotonic())
                 say(text)
         else:
+            from .read_faults import clear,holder
+            clear(self if self is not None else holder(None),f"Monitor step {name}")
             said.pop(name,None)
             return result
 

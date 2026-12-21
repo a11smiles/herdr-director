@@ -227,8 +227,15 @@ def sweep(cfg,store,binding,storage,*,reopen,queue=None,read=None,clock=time.tim
         try:
             evaluate(slug,base,published["pr"],published["head"],storage,kind="task",key=key,read=read,now=now,
                      reopen=lambda key=key,task=task:reopen(key,task))
+            from .read_faults import clear,holder
+            clear(holder(cfg.get("project")),"Check sweep",key)
         except Exception as error:
-            # One Task whose checks cannot be read now is read again next pass; the Tasks after it are evaluated.
+            # One Task whose checks cannot be read now is read again next pass; the Tasks after it are evaluated. The
+            # same failure for five minutes is said once as a process defect.
+            from .dispatch import transient
+            from .read_faults import hold,holder
+            if transient(error):
+                hold(holder(cfg.get("project")),"Check sweep",error,issue=key)
             first=first or error
     root=Path(storage)/"never-started"
     for path in sorted(root.glob("*.json")) if root.exists() else []:

@@ -61,27 +61,44 @@ class TrackerReadIsUnreadableWhenTheTransportFails(unittest.TestCase):
             project_items(binding, "q", lambda args: {"id": "P"} if args[0] == "project" else {"data": {}})
 
 
-class AFailedReadIsSaidLateAndOnceAndCountsNothing(unittest.TestCase):
-    def test_a_fault_is_said_only_after_it_has_lasted_and_not_again_until_its_words_change(self):
-        from kit.runtime.read_faults import clear, note
+class AFailedReadIsHeldForABoundAndCountsNothing(unittest.TestCase):
+    def test_the_same_failure_standing_for_the_bound_is_said_once_and_a_success_resets_it(self):
+        from kit.runtime.read_faults import clear, hold
         owner, said, now = type("O", (), {})(), [], [0]
-        def tick(error, at):
+        owner.cfg = dict(project="r")
+        def tick(error, at, issue=7):
             now[0] = at
-            return note(owner, "Lead service of #7", error, clock=lambda: now[0], out=said.append)
-        self.assertFalse(tick(OSError("x"), 0))
-        self.assertFalse(tick(OSError("x"), 200))
-        self.assertTrue(tick(OSError("x"), 400))
-        self.assertFalse(tick(OSError("x"), 900))
-        self.assertTrue(tick(OSError("x"), 2300))
-        self.assertEqual(len(said), 2)
-        self.assertIn("fault:", said[0])
-        clear(owner, "Lead service of #7")
-        self.assertFalse(tick(OSError("x"), 2400))
+            return hold(owner, "Lead service", error, issue=issue, clock=lambda: now[0], out=said.append)
+        self.assertTrue(tick(OSError("x"), 0))
+        self.assertTrue(tick(OSError("x"), 240))
+        self.assertFalse(tick(OSError("x"), 300))
+        self.assertFalse(tick(OSError("x"), 600))
+        self.assertEqual(len(said), 1)
+        self.assertIn("Lead service of #7 process defect", said[0])
+        clear(owner, "Lead service", 7)
+        self.assertTrue(tick(OSError("x"), 700))
+        self.assertTrue(tick(OSError("x"), 900, issue=8))
+
+    def test_a_failure_with_other_words_starts_the_count_again(self):
+        from kit.runtime.read_faults import hold
+        owner = type("O", (), {})()
+        owner.cfg = dict(project="r")
+        self.assertTrue(hold(owner, "s", OSError("x"), clock=lambda: 0))
+        self.assertTrue(hold(owner, "s", KeyError("k"), clock=lambda: 290))
+        self.assertTrue(hold(owner, "s", KeyError("k"), clock=lambda: 580))
+        self.assertFalse(hold(owner, "s", KeyError("k"), clock=lambda: 600, out=lambda text: None))
+
+    def test_a_journal_conflict_is_never_the_transport_failing(self):
+        from kit.runtime.dispatch import transient
+        from kit.runtime.journal import Conflict
+        self.assertFalse(transient(Conflict("moved")))
+        self.assertTrue(transient(OSError("x")))
+        self.assertFalse(transient(KeyError("x")))
 
     def test_a_lead_whose_wake_fails_is_retried_and_the_leads_after_it_are_served(self):
         from kit.runtime import issue_team
         channel = type("C", (), {})()
-        channel.cfg = {}
+        channel.cfg = {"project": "r"}
         calls = []
         def wake(channel, area, state, lead):
             calls.append(lead["id"])
@@ -185,3 +202,89 @@ class ASelectionPassWhoseHostReadFailsIsRetriedNextPass(unittest.TestCase):
         channel.run_scheduled_bootstrap = broken
         with self.assertRaises(KeyError):
             DirectorChannel.scheduled_bootstrap(channel, 10)
+
+
+class EverySiteThatRetriesAReadStopsAtItsBound(unittest.TestCase):
+    def clocked(self, now):
+        return mock.patch("time.monotonic", lambda: now[0])
+
+    def test_a_selection_that_fails_the_same_way_for_five_minutes_raises_as_it_did_before(self):
+        from kit.runtime.director_channel import DirectorChannel
+        channel = type("C", (), {})()
+        channel.cfg = dict(project="r")
+        channel.say_no_selection = lambda text: None
+        def broken(now):
+            raise OSError("host")
+        channel.run_scheduled_bootstrap = broken
+        now = [1000.0]
+        with self.clocked(now):
+            DirectorChannel.scheduled_bootstrap(channel, 10)
+            now[0] += 301
+            with self.assertRaises(OSError):
+                DirectorChannel.scheduled_bootstrap(channel, 70)
+
+    def test_a_publication_step_that_fails_the_same_way_is_said_once_as_a_process_defect(self):
+        from kit.runtime.task_publication import TaskPublication
+        service = type("S", (), {})()
+        service.cfg, service.held = dict(project="r"), {}
+        now, said = [1000.0], io_lines()
+        with self.clocked(now), mock.patch("sys.stderr", said):
+            for _ in range(3):
+                TaskPublication._task_fault(service, "413", OSError("gh"))
+                now[0] += 200
+        self.assertEqual(said.getvalue().count("Publication step of #413 process defect"), 1)
+
+    def test_a_check_sweep_that_fails_the_same_way_is_said_once_as_a_process_defect(self):
+        from kit.runtime import check_never_started
+        state = {"owner": {"machine": "m"}, "tasks": {"9": {"publication": {"pr": 5, "head": "h"}}}}
+        store = type("S", (), {"read": lambda self: ("t", state)})()
+        now, said = [1000.0], io_lines()
+        def broken(*a, **k):
+            raise OSError("gh")
+        with self.clocked(now), mock.patch("sys.stderr", said), \
+                mock.patch.object(check_never_started, "candidates", lambda s: list(s["tasks"].items())), \
+                mock.patch.object(check_never_started, "evaluate", broken):
+            for _ in range(3):
+                with self.assertRaises(OSError):
+                    check_never_started.sweep(dict(machine="m", project="q"), store, dict(slug="o/r", branch="main"), "/x",
+                                              reopen=None)
+                now[0] += 200
+        self.assertEqual(said.getvalue().count("Check sweep of #9 process defect"), 1)
+
+    def test_a_stall_check_of_one_worker_that_fails_the_same_way_is_said_once(self):
+        from test_effects import MemoryStore
+        from kit.runtime.dispatch import reserve
+        from kit.runtime import stall_watch
+        from kit.runtime.stall_watch import tick
+        stall_watch._UNCHANGED.clear()
+        store = MemoryStore()
+        store.state["owner"] = {"machine": "m", "terminal": "t1"}
+        reserve(store.state, 8, "development", "work", 1)
+        cfg = {"project": store.state["project"], "machine": "m"}
+        now, said = [1000.0], io_lines()
+        broken = mock.Mock(side_effect=OSError("hc"))
+        with self.clocked(now), mock.patch("sys.stderr", said):
+            for minute in range(1, 8):
+                tick(cfg, store, 1, minute * 60, 60, 1800, observe=broken)
+                now[0] += 60
+        self.assertEqual(said.getvalue().count("Stall check of #8 process defect"), 1)
+
+
+def io_lines():
+    import io
+    return io.StringIO()
+
+
+class AMonitorStepAndTheHostRefusalSweepStopAtTheirBound(unittest.TestCase):
+    def test_a_monitor_step_that_fails_the_same_way_is_said_once_as_a_process_defect(self):
+        from kit.runtime.monitor import DeliveryWatch
+        watch = DeliveryWatch.__new__(DeliveryWatch)
+        watch.cfg = dict(project="r")
+        said, now = [], [1000.0]
+        def broken():
+            raise OSError("hc")
+        with mock.patch("time.monotonic", lambda: now[0]):
+            for _ in range(4):
+                watch.step("Worker refill", broken, out=said.append)
+                now[0] += 120
+        self.assertEqual(sum("Monitor step Worker refill process defect" in line for line in said), 1)

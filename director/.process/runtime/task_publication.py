@@ -584,6 +584,8 @@ class TaskPublication:
                 try:
                     if serve(key,task) is STOP:
                         return
+                    from .read_faults import clear
+                    clear(self,"Publication step",key)
                 except Exception as error:
                     # One Task whose step fails (a read, a write of the journal, a host answer) is tried again next pass
                     # and the Tasks after it are served as usual.
@@ -596,8 +598,8 @@ class TaskPublication:
         counts nothing against the Task."""
         from .dispatch import transient
         if transient(error):
-            from .read_faults import note
-            note(self,f"Publication of #{key}",error)
+            from .read_faults import hold
+            hold(self,"Publication step",error,issue=key)
             return
         text=fault(error)+" "+" ".join(str(error).split())[:300]
         said=self.held.get("step/"+key)
@@ -640,6 +642,10 @@ class TaskPublication:
             from . import check_never_started
             check_never_started.sweep(self.cfg,self.store,binding,storage,reopen=reopen)
         except Exception as error:
+            from .dispatch import transient
+            from .read_faults import hold
+            if transient(error):
+                hold(self,"Host refusal",error)
             said=self.held.get("host-refusal")
             text=fault(error)+" "+" ".join(str(error).split())[:300]
             if not said or said[0]!=text or time.monotonic()-said[1]>=1800:

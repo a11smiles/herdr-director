@@ -1078,38 +1078,41 @@ def service(channel):
 
 def service_lead(channel,state,lead):
     """One lead's minute. Each step is isolated: a read that fails ends only that step, is retried on the next pass and
-    counts nothing against the Task (read_faults); no error of one lead stops the leads after it."""
+    counts nothing against the Task for five minutes (read_faults.hold); the same failure past that is said as a
+    process defect. No error of one lead stops the leads after it."""
     from .dispatch import transient
-    from .read_faults import clear,note
-    name=f"Lead service of #{lead.get('issue')}"
+    from .read_faults import clear,hold
+    issue=lead.get("issue")
     try:
         if reconcile_lead_exit(channel,state,lead) or lead["status"]!="acknowledged":
             return
         area=action_area(channel.cfg,lead["id"])
-        for step in (service_request,wake_architect):
+        for label,step in (("service_request",service_request),("wake_architect",wake_architect)):
             try:
                 step(channel,area,state,lead)
+                clear(channel,f"Lead {label}",issue)
             except Exception as error:
                 if not transient(error):
                     raise
-                note(channel,f"{name} {step.__name__}",error)
+                hold(channel,f"Lead {label}",error,issue=issue)
         _idle_check(channel,area,state,lead)
     except Exception as error:
         from .seat_yield import fault
         if transient(error):
-            note(channel,name,error)
+            hold(channel,"Lead service",error,issue=issue)
             return
         said=channel.__dict__.setdefault("leadFaultSaid",{})
         words=fault(error)
         if said.get(lead["id"])!=words:
             said[lead["id"]]=words
-            print(f"{name} pending: {words}; it is tried again on the next pass",file=sys.stderr,flush=True)
+            print(f"Lead service of #{issue} pending: {words}; it is tried again on the next pass",file=sys.stderr,flush=True)
     else:
-        clear(channel,name)
+        clear(channel,"Lead service",issue)
 
 
 def _idle_check(channel,area,state,lead):
     from .dispatch import transient
+    from .read_faults import clear,hold
     checks=channel.__dict__.setdefault("leadIdleChecks",{})
     if time.monotonic()>=checks.get(lead["id"],0):
         checks[lead["id"]]=time.monotonic()+60
@@ -1124,12 +1127,14 @@ def _idle_check(channel,area,state,lead):
                 return
             if send_owed_dispatch(channel,area,state,lead):
                 return
+            clear(channel,"Lead minute check",lead["issue"])
         except Exception as error:
-            if transient(error):
+            if transient(error) and hold(channel,"Lead minute check",error,issue=lead["issue"]):
                 # A read that failed is not a fault of the Task: the seat is not judged on it, the check runs again.
                 checks[lead["id"]]=0
                 raise
-            # An error here must not switch off the idle seat rule for this lead: the seat is judged all the same.
+            # An error here must not switch off the idle seat rule for this lead: the seat is judged all the same,
+            # and so is a read that has failed the same way for the whole bound.
             failure=fault(error)
         try:
             if yield_idle_seat(channel,area,state,lead,failure=failure):
@@ -1138,7 +1143,7 @@ def _idle_check(channel,area,state,lead):
             if failure is None and remind_idle_lead(channel,area,state,lead):
                 print("Idle lead",lead["id"],"reminded",file=sys.stderr,flush=True)
         except Exception as error:
-            if transient(error):
+            if transient(error) and hold(channel,"Lead seat check",error,issue=lead["issue"]):
                 checks[lead["id"]]=0
                 raise
             failure=failure or fault(error)
