@@ -320,6 +320,11 @@ def seats_taken(state):
     return len(taken)
 
 
+def _registered(state):
+    from .director import occupied_issues
+    return {issue for issue in occupied_issues(state, ()) if type(issue) is int}
+
+
 def queue_reason(state, record, detail, cap, issue=None, now=None):
     """Why a queued Task waits, in words: behind current-iteration work, or for a free seat."""
     from .director import NO_ITERATION, WORKING
@@ -397,6 +402,9 @@ def waiting_row(state, key, now, cap):
             detail = queue_reason(state, record, detail, cap, int(key), now)
         if place == "unseated" and stage in PROCESS_STAGES:
             detail = "the process takes its %s step itself" % stage
+        elif place == "unseated" and task and not task.get("active") and task.get("slotEpoch") == state.get("epoch") and not task.get("slotWait") and int(key) in _registered(state):
+            # The seat is its own: it is registered for it and the lead is launched on it by the next pass.
+            detail = "holds the seat registered for it; its lead is launched on it by the next pass"
         elif place == "unseated" and task and not task.get("active") and type(cap) is int and cap >= 1 and seats_taken(state) >= cap:
             # Every seat is taken: selection seats it when one is free, and a Requirement review or hold that is out passes it over.
             detail = ("waits for a free seat (%d of %d taken): selection seats it when one is free, and passes it over while its "

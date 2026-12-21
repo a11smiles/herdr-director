@@ -1141,9 +1141,16 @@ def service_lead(channel,state,lead):
             return
         said=channel.__dict__.setdefault("leadFaultSaid",{})
         words=fault(error)
-        if isinstance(error,Refused) and str(error).strip():
-            # A refusal is worded where it is raised: its words are said with it, never its class alone.
-            words+=": "+" ".join(str(error).split())[:300]
+        if isinstance(error,Refused):
+            # A refusal is worded where it is raised: its words are said with it, never its class alone. One raised with no
+            # words is named by the place that raised it, so the line always carries a reason.
+            text=" ".join(str(error).split())[:300]
+            if not text:
+                import traceback
+                frames=[frame for frame in traceback.extract_tb(error.__traceback__) if "/runtime/" in frame.filename]
+                text=("raised with no words at %s:%d in %s"%(Path(frames[-1].filename).name,frames[-1].lineno,frames[-1].name)
+                      if frames else "raised with no words")
+            words+=": "+text
         if said.get(lead["id"])!=words:
             said[lead["id"]]=words
             print(f"Lead service of #{issue} pending: {words}; it is tried again on the next pass",file=sys.stderr,flush=True)

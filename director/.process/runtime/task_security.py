@@ -167,7 +167,12 @@ def verify_security(packet,action,report,outcome):
         raise Refused("security verdict differs from the configured blocking risk level")
 
 
-def prior_security_findings(state,issue,storage):
+def prior_security_findings(state,issue,storage,*,tolerant=False):
+    """The blocking findings of earlier heads that the next security review rechecks. Evidence that belongs to another Task,
+    pull request or development head is refused. A caller that runs every pass (`tolerant`) must not repeat that refusal
+    with nobody acting: evidence of another Task or pull request is left out, and a development that started from a later
+    head than the one its security review judged (its base was merged in first) answered the same findings, which are
+    rechecked on the head they were made on."""
     task=state["tasks"][str(issue)]
     publication=task["publication"]
     result=[]
@@ -178,7 +183,11 @@ def prior_security_findings(state,issue,storage):
         correction=json.loads(read_plan(storage,dev["gateEvidence"]))
         if correction["gate"]!="security" or correction["head"]==publication["head"]:
             continue
-        if correction["issue"]!=issue or correction["pr"]!=publication["pr"] or correction["head"]!=dev["inputHead"]:
+        if correction["issue"]!=issue or correction["pr"]!=publication["pr"]:
+            if tolerant:
+                continue
+            raise Refused("security thread evidence belongs to another correction")
+        if correction["head"]!=dev["inputHead"] and not tolerant:
             raise Refused("security thread evidence belongs to another correction")
         for index,row in enumerate(correction["findings"]):
             result.append(dict(id=dev["gateEvidence"]+"/"+str(index),review=correction["review"],

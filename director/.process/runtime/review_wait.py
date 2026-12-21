@@ -104,14 +104,19 @@ def release_leaderless(task, now):
 
 def process_holds_lead(state, key, task):
     """Whether a lead is seated for a Task whose owed step is the process's own (seat_yield.gates_measured): it holds a team
-    seat for nothing, as no worker of the Task is out."""
+    seat for nothing, as no worker of the Task is out. The seat is given back on the pass that sees it, not after an idle
+    wait: the Task is seated again when a stage needs a team (returned_to_work)."""
     lead = team_lead(state, key)
     if (task.get("active") or key in state.get("landedTasks", {}) or lead.get("epoch") != state.get("epoch")
             or lead.get("status") not in ("reserved", "launched", "acknowledged")):
         return False
-    from .seat_yield import gates_measured, process_step_held
-    if task.get("stage") != "verify-task-completion" or not (
-            (task.get("publicationError") or {}).get("stage") == "verify-task-completion" or process_step_held(task)):
+    from .seat_yield import gates_measured
+    if task.get("stage") not in ("verify-task-completion", "publish-task-pr"):
+        return False
+    # A turn of the Task's own still out (a review the lead asked for, a worker) keeps the lead: only the process is at work.
+    if any(row.get("issue") == int(key) and row.get("epoch") == state.get("epoch") and row.get("status") != "settled"
+           and row.get("id") != lead.get("id") and row.get("stage") not in ("issue-team", "backlog-filing", "delivery-review")
+           for row in state.get("actions", {}).values()):
         return False
     return bool(gates_measured(state, key))
 

@@ -126,7 +126,8 @@ class FreshPath(unittest.TestCase):
         self.assertEqual((task["ownerDecision"]["verify"]["delivered"], task["ownerDecision"]["ask"], task.get("publicationError"), held),
                          (HEAD, True, None, set()))
         lead = next(row for row in state["actions"].values() if row["stage"] == "issue-team")
-        self.assertEqual((lead["status"], lead["disposition"]), ("settled", "owner-decision"))
+        # its lead was stood down on the pass that saw the Task at the stage the process carries, or parked with it
+        self.assertEqual((lead["status"], lead["disposition"] in ("owner-decision", "awaits-delivery-review")), ("settled", True))
 
     def test_a_task_already_stopped_for_an_empty_delivery_is_parked_for_its_owner_before_any_ruling(self):
         from kit.runtime import director, operational, scope_amendment
@@ -184,7 +185,7 @@ class FreshPath(unittest.TestCase):
                 held, why = result["end"]
                 self.assertFalse(held)
                 if stage in self.WAITS:
-                    self.assertRegex(why, "seat released and queued|named hold: its development dispatch is held|Governor case open")
+                    self.assertRegex(why, "seat released and queued|named hold: its development dispatch is held|Governor case open|process owns it")
                 else:
                     self.assertEqual((why, result["place"]), ("Governor case open", "owner-decision"))
 
