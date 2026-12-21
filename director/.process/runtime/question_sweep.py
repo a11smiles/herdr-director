@@ -17,6 +17,7 @@ from .journal import Conflict,turns
 from .plans import read_plan,save_bytes
 from .pull_review import review_checkout
 from .task_links import owned_state
+from .seat_yield import fault
 from .tracker import query,status_queue
 from .train_source import git
 
@@ -191,7 +192,7 @@ def answered_board(binding,status,*,read=query,queue=status_queue):
     try:
         asked=queue(binding,"Asked",read=read)["items"]
     except (OSError,KeyError,TypeError,ValueError,RuntimeError,subprocess.SubprocessError) as error:
-        print("Owner Alert answers not read this pass:",type(error).__name__,file=sys.stderr,flush=True)
+        print("Owner Alert answers not read this pass:",fault(error)," ".join(str(error).split())[:200],file=sys.stderr,flush=True)
     board=queue(binding,status,read=read)
     seen={item["issue"] for item in board["items"]}
     extra=[]
@@ -209,7 +210,7 @@ def answered_board(binding,status,*,read=query,queue=status_queue):
                 extra.append(dict(item,statusUpdatedAt=last["at"],ownerAnswer=last["id"]))
     except (OSError,KeyError,TypeError,ValueError,RuntimeError,subprocess.SubprocessError) as error:
         # An Asked Question could not be read: the board's own Answered Questions stand, and the rest are read next time.
-        print("Owner Alert answers not read this pass:",type(error).__name__,file=sys.stderr,flush=True)
+        print("Owner Alert answers not read this pass:",fault(error)," ".join(str(error).split())[:200],file=sys.stderr,flush=True)
         extra=[]
     return dict(board,items=[*board["items"],*extra])
 
