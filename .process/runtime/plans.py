@@ -174,6 +174,8 @@ def read_plan(root, digest):
     from .dispatch import Unreadable
     try:
         data = (Path(root)/digest).read_bytes()
+    except FileNotFoundError:
+        raise  # a file that is not there is a record that is missing, not a read that failed
     except OSError:
         raise Unreadable("stored plan cannot be read now") from None
     if hashlib.sha256(data).hexdigest() != digest:

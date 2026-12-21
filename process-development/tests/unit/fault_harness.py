@@ -215,3 +215,14 @@ def unowned(world, state):
         if held and why is None:
             out.append((issue, "seat held with nothing owed"))
     return out
+
+
+def describe(a, b, issue):
+    one, two = a.get(issue) or {}, b.get(issue) or {}
+    return "#%s injected stage=%s team=%s turns=%s | clean stage=%s team=%s turns=%s" % (
+        issue, one.get("stage"), one.get("team"), [tuple(x or "-" for x in r) for r in one.get("rows", [])][-3:],
+        two.get("stage"), two.get("team"), [tuple(x or "-" for x in r) for r in two.get("rows", [])][-3:])
+
+
+def differing(a, b):
+    return sorted(issue for issue in set(a) | set(b) if a.get(issue) != b.get(issue))

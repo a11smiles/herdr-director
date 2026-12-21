@@ -94,3 +94,94 @@ class AFailedReadIsSaidLateAndOnceAndCountsNothing(unittest.TestCase):
             for key in ("a", "b"):
                 issue_team.service_lead(channel, {}, {"id": key, "issue": 7, "status": "acknowledged"})
         self.assertEqual(calls, ["a", "b"])
+
+
+class TransientFailuresOfTheJournalAreMadeAgain(unittest.TestCase):
+    def test_a_send_claim_whose_journal_write_failed_once_is_made_again_and_nothing_was_sent(self):
+        from test_effects import MemoryStore
+        from kit.runtime.dispatch import new_state
+        from kit.runtime.effects import send_reserved
+        store = MemoryStore()
+        store.state = dict(new_state("r"), epoch=1)
+        store.state["actions"]["W"] = dict(id="W", issue=7, stage="development", epoch=1, status="reserved", transport="not-sent",
+                                           ordinal=1)
+        real, failures = store.append, [OSError(5, "io")]
+        def append(tip, state):
+            if failures:
+                raise failures.pop()
+            return real(tip, state)
+        store.append = append
+        sent = []
+        with mock.patch("kit.runtime.directions.require_released", lambda *a, **k: None), \
+                mock.patch("kit.runtime.effects.record_launch", lambda *a, **k: None):
+            send_reserved(store, "W", 1, lambda row: sent.append(row["id"]) or "t1")
+        self.assertEqual(sent, ["W"])
+
+    def test_a_plan_file_that_cannot_be_read_is_unreadable_not_refused(self):
+        import hashlib
+        import tempfile
+        from kit.runtime.dispatch import Unreadable
+        from kit.runtime.plans import read_plan
+        with tempfile.TemporaryDirectory() as root:
+            with self.assertRaises(FileNotFoundError):
+                read_plan(root, hashlib.sha256(b"x").hexdigest())
+            digest = hashlib.sha256(b"x").hexdigest()
+            open(root + "/" + digest, "wb").write(b"y")
+            with self.assertRaises(Unreadable):
+                read_plan(root, digest)
+
+    def test_a_step_repeats_its_line_only_when_the_words_change(self):
+        from kit.runtime import monitor
+        watch = monitor.DeliveryWatch(dict(project="r"), None, lambda: True, lambda *a: None)
+        said = []
+        def failing():
+            raise subprocess.CalledProcessError(1, ["hc", "ls"])
+        for _ in range(3):
+            watch.step("Task recovery", failing, out=said.append)
+        self.assertEqual(len(said), 1)
+
+
+class AnIdleMinuteWritesNothing(unittest.TestCase):
+    def test_sixty_idle_stall_checks_append_to_the_journal_only_while_something_changed(self):
+        from test_effects import MemoryStore
+        from kit.runtime.dispatch import reserve
+        from kit.runtime.stall_watch import tick
+        store = MemoryStore()
+        store.state["owner"] = {"machine": "m", "terminal": "t1"}
+        reserve(store.state, 8, "development", "work", 1)
+        cfg = {"project": store.state["project"], "machine": "m"}
+        writes = []
+        real = store.append
+        store.append = lambda tip, state: writes.append(1) or real(tip, state)
+        seen = mock.Mock(return_value={"terminal": "t2", "screenSha256": "a" * 64})
+        for minute in range(1, 61):
+            tick(cfg, store, 1, minute * 60, 60, 1800, observe=seen)
+        first = len(writes)
+        self.assertLessEqual(first, 3)
+        for minute in range(61, 121):
+            tick(cfg, store, 1, minute * 60, 60, 1800, observe=seen)
+        self.assertEqual(len(writes), first)
+
+
+class ASelectionPassWhoseHostReadFailsIsRetriedNextPass(unittest.TestCase):
+    def test_an_unreachable_terminal_host_ends_only_this_pass_of_the_selection(self):
+        from kit.runtime.director_channel import DirectorChannel
+        channel = type("C", (), {})()
+        channel.boot_check_at = 99
+        said = []
+        channel.say_no_selection = said.append
+        def broken(now):
+            raise subprocess.CalledProcessError(1, ["hc", "ls"])
+        channel.run_scheduled_bootstrap = broken
+        DirectorChannel.scheduled_bootstrap(channel, 10)
+        self.assertEqual(channel.boot_check_at, 0)
+        self.assertEqual(len(said), 1)
+
+    def test_a_program_error_is_not_swallowed(self):
+        from kit.runtime.director_channel import DirectorChannel
+        channel = type("C", (), {})()
+        def broken(now):
+            raise KeyError("x")
+        channel.run_scheduled_bootstrap = broken
+        with self.assertRaises(KeyError):
+            DirectorChannel.scheduled_bootstrap(channel, 10)

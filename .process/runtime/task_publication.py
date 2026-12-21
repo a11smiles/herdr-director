@@ -12,7 +12,7 @@ import subprocess
 import tempfile
 
 from . import gate_findings,review_threads
-from .dispatch import Refused,check_epoch
+from .dispatch import Unreadable, Refused,check_epoch
 from .config import project_binding, registered_program
 from .journal import Conflict
 from .manual_merge import import_landed_task
@@ -463,26 +463,28 @@ class TaskPublication:
             self.main_seen = None
             read_at=time.monotonic()
             self.retriggers=RETRIGGERS
-            for key,task in state.get("tasks",{}).items():
+            STOP=object()
+            def serve(key,task):
+                nonlocal state,read_at
                 if time.monotonic()-read_at>FRESH_AFTER:
                     # An earlier Task's step took long: this Task is taken from the journal as it is now, so the fence
                     # of its step compares against what the step read.
                     _,again=self.store.read()
                     read_at=time.monotonic()
                     if not again or (again.get("owner") or {}).get("machine")!=self.cfg["machine"]:
-                        return
+                        return STOP
                     state=again
                     task=state.get("tasks",{}).get(key)
                     if task is None:
-                        continue
+                        return None
                 if self._finish_reopen(binding,state,key,task):
-                    continue
+                    return None
                 starting = (task["stage"]=="development" and not task.get("active")
                             and (task.get("launchAdmission") or {}).get("requiresStart")
                             and (task.get("started") or {}).get("plan")!=task.get("approvedPlan"))
                 if not starting and self._refresh_base(binding,state,key,task,witness):
                     # The Task's base was brought up to the default branch: its other steps are taken from the record as it is now.
-                    continue
+                    return None
                 dropped = not starting and self._train_dropped(state,key,task)
                 # A published Task whose recorded check failed a gate is routed whatever stage it was left in.
                 parked = not starting and not dropped and gate_findings.parked(state,task)
@@ -501,7 +503,7 @@ class TaskPublication:
                     self._review_comments(_Turn(binding=binding,state=state,key=key,task=task,issue=int(key),
                                                 witness=witness,funcs=funcs,fence=self._fence(state,key,task),
                                                 measured_tip=None))
-                    continue
+                    return None
                 if (not starting and not dropped and not parked and not returned
                         and task["stage"] not in {"publish-task-pr","verify-task-completion"}
                         ) or key in state.get("landedTasks",{}):
@@ -509,7 +511,7 @@ class TaskPublication:
                         self._review_comments(_Turn(binding=binding,state=state,key=key,task=task,issue=int(key),
                                                     witness=witness,funcs=funcs,fence=self._fence(state,key,task),
                                                     measured_tip=None))
-                    continue
+                    return None
                 if self.metadata:
                     self.metadata.flagged.discard(key)
                 turn = _Turn(binding=binding,state=state,key=key,task=task,issue=int(key),witness=witness,starting=starting,
@@ -523,20 +525,27 @@ class TaskPublication:
                     changes = self._base_moved(turn) or self._member_conflict(turn)
                     if changes:
                         self._record(turn,changes)
-                    continue
+                    return None
                 # A remeasured file claim is recorded only against the journal revision it was measured on. The
                 # measurement takes longer than the gap between journal writes, so it runs with the writers held;
                 # otherwise every result is dropped and the Task never starts.
                 hold = getattr(self.store,"hold",None) if starting and task.get("recheckClaims") else None
                 with hold() if hold else nullcontext():
                     try:
-                        changes = self._changes(turn)
+                        try:
+                            changes = self._changes(turn)
+                        except Exception as error:
+                            from .dispatch import transient
+                            if not transient(error) or isinstance(error,(Refused,RecordMoved,Conflict)) and not isinstance(error,Unreadable):
+                                raise
+                            # A read or a host answer that failed once is made again at once: the step is idempotent.
+                            changes = self._changes(turn)
                         if changes is None:
-                            continue
+                            return None
                         if task.get("publicationError"):
                             changes["publicationError"]=None
                     except RecordMoved:
-                        continue
+                        return None
                     except Exception as error:
                         # Native project commands can supply their own refusal types. One task cannot starve its peers.
                         detail = save_bytes(witness.with_suffix(".pr-evidence"),str(error).encode())
@@ -547,12 +556,12 @@ class TaskPublication:
                             changes["publicationError"]["since"] = since
                             said = self._say_held(key,task["stage"],error,witness,what="start refused")
                             if isinstance(error,CriteriaChanged) and self._replan_criteria(turn,error.criteria):
-                                continue
+                                return None
                             from .admission import FilesHeld
                             # A start behind the files another Task edits waits for that Task, which the refusal names; it is tried every pass and ends when they are free.
                             if (int(time.time())-since>=START_BOUND and not isinstance(error,FilesHeld)
                                     and self._stop_start(turn,said)):
-                                continue
+                                return None
                         if not starting:
                             said = self._say_held(key,task["stage"],error,witness)
                             # A branch the moved default branch conflicts with goes back to its developer.
@@ -567,10 +576,32 @@ class TaskPublication:
                                 from .admission import LaunchHeld
                                 if (not isinstance(error,LaunchHeld) and int(time.time())-since>=PUBLICATION_BOUND
                                         and self._stop_start(turn,said,stage=task["stage"])):
-                                    continue
+                                    return None
                     self._record(turn,changes)
+            for key,task in list(state.get("tasks",{}).items()):
+                try:
+                    if serve(key,task) is STOP:
+                        return
+                except Exception as error:
+                    # One Task whose step fails (a read, a write of the journal, a host answer) is tried again next pass
+                    # and the Tasks after it are served as usual.
+                    self._task_fault(key,error)
             self._host_refusal(binding,state)
             self._follow_up(binding,state)
+
+    def _task_fault(self,key,error):
+        """A step of one Task that raised: said once while its words stand, again every 30 minutes; a failed read
+        counts nothing against the Task."""
+        from .dispatch import transient
+        if transient(error):
+            from .read_faults import note
+            note(self,f"Publication of #{key}",error)
+            return
+        text=fault(error)+" "+" ".join(str(error).split())[:300]
+        said=self.held.get("step/"+key)
+        if not said or said[0]!=text or time.monotonic()-said[1]>=1800:
+            self.held["step/"+key]=(text,time.monotonic())
+            print(f"Task #{key} publication step pending",text,file=sys.stderr,flush=True)
 
     def _reopen_marked(self,turn,slug,pr):
         """Close the pull request and open it again, a hosted write only the owning broker makes. The marker is in the
@@ -609,7 +640,7 @@ class TaskPublication:
         except Exception as error:
             said=self.held.get("host-refusal")
             text=fault(error)+" "+" ".join(str(error).split())[:300]
-            if not said or said[0]!=text or time.monotonic()-said[1]>=300:
+            if not said or said[0]!=text or time.monotonic()-said[1]>=1800:
                 self.held["host-refusal"]=(text,time.monotonic())
                 print("Host refusal pending",text,file=sys.stderr,flush=True)
 
@@ -648,7 +679,7 @@ class TaskPublication:
         except Exception as error:
             text=fault(error)+" "+" ".join(str(error).split())[:300]
             said=self.held.get("reopen/"+key)
-            if not said or said[0]!=text or time.monotonic()-said[1]>=300:
+            if not said or said[0]!=text or time.monotonic()-said[1]>=1800:
                 self.held["reopen/"+key]=(text,time.monotonic())
                 print(f"Task #{key} PR #{published['pr']} still closed, opened again every pass",text,file=sys.stderr,flush=True)
         return True
@@ -708,7 +739,7 @@ class TaskPublication:
         except Exception as error:
             text=fault(error)+" "+" ".join(str(error).split())[:300]
             said=self.held.get("comments/"+key)
-            if not said or said[0]!=text or time.monotonic()-said[1]>=300:
+            if not said or said[0]!=text or time.monotonic()-said[1]>=1800:
                 self.held["comments/"+key]=(text,time.monotonic())
                 print(f"Task #{key} review comments pending",text,file=sys.stderr,flush=True)
 
@@ -1122,7 +1153,7 @@ class TaskPublication:
         except Exception as error:
             text = fault(error)+" "+" ".join(str(error).split())[:300]
             said = self.held.get("gates/"+turn.key)
-            if not said or said[0]!=text or time.monotonic()-said[1]>=300:
+            if not said or said[0]!=text or time.monotonic()-said[1]>=1800:
                 self.held["gates/"+turn.key] = (text,time.monotonic())
                 print(f"Task #{turn.key} failed gates pending",text,file=sys.stderr,flush=True)
             return False
@@ -1213,11 +1244,17 @@ class TaskPublication:
         key,task = turn.key,turn.task
         if all(task.get(name)==value for name,value in changes.items()):
             return
-        for _ in range(8):
+        from .dispatch import transient
+        for attempt in range(8):
             try:
                 tip,live = turn.fence()
             except Refused:
                 return
+            except Exception as error:
+                # A read of the journal that failed is made again at once; nothing was written.
+                if not transient(error) or attempt==7:
+                    raise
+                continue
             if turn.measured_tip is not None and tip!=turn.measured_tip:
                 return
             live["tasks"][key].update(changes)
@@ -1226,6 +1263,9 @@ class TaskPublication:
                 return
             except Conflict:
                 continue
+            except Exception as error:
+                if not transient(error) or attempt==7:
+                    raise
         raise Conflict("PR publication readback needs journal reconciliation")
 
     def _follow_up(self,binding,state):

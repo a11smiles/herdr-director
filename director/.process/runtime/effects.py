@@ -123,22 +123,27 @@ def fail_launch(state,failed,reason):
 
 def send_reserved(store,action_id,epoch,send):
     """Acquire the only send right. A missing historical marker provides no right to retry."""
-    for _ in range(8):
-        revision,state=store.read()
-        check_epoch(state,epoch)
-        action=state["actions"][action_id]
-        if action["epoch"]!=epoch:
-            raise Refused("delivery belongs to another owner epoch")
-        if action["status"]!="reserved" or action.get("transport")!="not-sent":
-            return action
-        from .directions import require_released
-        require_released(state,action["issue"],action.get("reviewStage",action["stage"]))
-        action.update(transport="send-claimed",sendClaimedAt=int(time.time()))
+    from .dispatch import transient
+    for attempt in range(8):
         try:
+            revision,state=store.read()
+            check_epoch(state,epoch)
+            action=state["actions"][action_id]
+            if action["epoch"]!=epoch:
+                raise Refused("delivery belongs to another owner epoch")
+            if action["status"]!="reserved" or action.get("transport")!="not-sent":
+                return action
+            from .directions import require_released
+            require_released(state,action["issue"],action.get("reviewStage",action["stage"]))
+            action.update(transport="send-claimed",sendClaimedAt=int(time.time()))
             store.append(revision,state)
             break
         except Conflict:
             continue
+        except Exception as error:
+            # The claim is not recorded, so nothing was sent: a read or a write of the journal that failed is made again.
+            if not transient(error) or attempt==7:
+                raise
     else:
         raise Conflict("delivery send claim needs reconciliation")
     SENDING.add(action_id)

@@ -8,9 +8,8 @@ import multiprocessing
 import os
 import unittest
 
-from fault_harness import Run
+from fault_harness import Run, describe, differing
 from scenarios_fi import Fresh, Merged, Outage
-from test_fault_injection import describe, differing
 
 SCENARIOS = [Merged(), Fresh()]
 LENGTH = {"recorded-stalls": 12, "fresh-task-to-ready": 50}
