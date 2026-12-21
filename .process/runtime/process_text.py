@@ -56,6 +56,9 @@ def ruling_ids(state,issue):
         if isinstance(row,dict):
             texts+=[row.get("case"),row.get("receipt")]
     texts+=list((task.get("choiceRuled") or {}))
+    # Every reply a worker is handed names the turn it answers (`receipt`, and `action` as "implementation/<receipt>").
+    texts+=[key for key,action in (state.get("actions") or {}).items() if isinstance(action,dict) and action.get("issue")==issue]
+    texts+=[row.get("case") for row in task.get("scopeGrants") or [] if isinstance(row,dict)]
     for case,receipt in (state.get("governorCases") or {}).items():
         if ((state.get("actions") or {}).get(receipt) or {}).get("issue")==issue:
             texts+=[case,receipt]
@@ -65,6 +68,13 @@ def ruling_ids(state,issue):
 def cites(token,ids):
     """Whether a hex token of at least seven digits is an id, or the start of an id, recorded for the Task."""
     return isinstance(token,str) and len(token)>=MINIMUM and any(known.startswith(token.lower()) for known in ids)
+
+
+def cite_ids(state,issue):
+    """The ids to cite for the rulings recorded for this Task, the oldest first, each as its eight digits."""
+    task=(state.get("tasks") or {}).get(str(issue)) or (state.get("migrationInventory") or {}).get(str(issue)) or {}
+    rows=[*(task.get("planAmendments") or []),*(task.get("governorRulings") or []),task.get("governorBinding") or {}]
+    return list(dict.fromkeys(found for found in (citation(row.get("case")) for row in rows if isinstance(row,dict)) if found))
 
 
 def citation(case):

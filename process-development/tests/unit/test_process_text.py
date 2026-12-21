@@ -1,9 +1,18 @@
 """Text the process wrote into a pull request description is not judged by the provenance check; a worker's is."""
 import json
+import os
+import shutil
+import subprocess
+import tempfile
 import unittest
+from pathlib import Path
+from unittest.mock import patch
 
+from kit.runtime import gate_findings
+from kit.runtime.authority import canonical
 from kit.runtime.choice_ruling import brief
-from kit.runtime.process_text import (citation, cites, clean_limitation, exempt_process_text, process_spans, ruled_limitations,
+from kit.runtime.plans import read_plan, save_bytes
+from kit.runtime.process_text import (cite_ids, citation, cites, clean_limitation, exempt_process_text, process_spans, ruled_limitations,
                                       ruling_ids)
 
 HEAD = "f7c24d07b593" + "0" * 28
@@ -94,6 +103,41 @@ class ProcessText(unittest.TestCase):
         self.assertTrue(cites("1494f61f", found) and cites("9a6fd41f", found))
         self.assertFalse(cites("8364a526", found) or cites("1494f6", found) or cites("cccccccc", found))
         self.assertEqual(citation(CASE), "1494f61f")
+
+    def test_a_choice_reply_names_only_recorded_ids_and_says_how_to_cite_them(self):
+        own_request = "8364a526e701e9d7ae34c97611eaa3d4303d99643d00824e3de13bac300017ce"
+        action = CASE.removeprefix("implementation/")
+        state = {"tasks": {"793": {"planAmendments": [dict(case=CASE)]}}, "actions": {action: dict(issue=793)}}
+        known = ruling_ids(state, 793)
+        reply = dict(route="implement", action=CASE, receipt=action, issue=793)
+        self.assertTrue(all(cites(citation(reply[key]) if key == "action" else reply[key], known) for key in ("action", "receipt")))
+        self.assertFalse(cites(own_request, known))
+        node = shutil.which("node")
+        if node:
+            with tempfile.TemporaryDirectory() as grant:
+                Path(grant, "assignment.json").write_text(json.dumps(dict(cause=action, issue=793)))
+                Path(grant, "choice-" + own_request + ".json").write_text(json.dumps(reply))
+                tool = next(Path(base, name, "bin", "process-worker") for base in Path(__file__).resolve().parents[1:5]
+                            for name in ("kit", ".process") if Path(base, name, "bin", "process-worker").exists())
+                out = subprocess.run([node, str(tool), "decision", own_request], capture_output=True, text=True,
+                                     env=dict(os.environ, PROCESS_WORKER_GRANT=grant, PROCESS_WORKER_OUTBOX=grant))
+                told = json.loads(out.stdout)
+            self.assertEqual((told.get("cite"), told.get("proposal"), "request" in told), ("Governor ruling 1494f61f", own_request, False))
+            self.assertTrue(cites(told["cite"].rsplit(" ", 1)[1], known))
+
+    def test_the_correction_of_a_hex_token_names_the_recorded_id_to_cite(self):
+        body = "Summary.\n\n" + SENTENCE.replace("1494f61f", "8364a526") + "\n"
+        claim = dict(sha_claim(body, "8364a526"), sentence=body.strip().splitlines()[-1])
+        state = {"tasks": {"793": {"planAmendments": [dict(case=CASE)], "publication": dict(pr=5)}}}
+        with tempfile.TemporaryDirectory() as scratch, patch("kit.runtime.dispatch.exhausted_stages", return_value=False):
+            storage = Path(scratch) / "witness.evidence"
+            result = dict(head=HEAD, evidence=save_bytes(storage, canonical(
+                dict(pull=dict(body=body), provenance=dict(exit=2, claims=[claim])))))
+            changes = gate_findings.provenance_claims(state, 793, storage, result)
+            finding = json.loads(read_plan(storage, changes["rechecks"]["completion"]))
+        self.assertEqual(changes["stage"], "completion")
+        self.assertIn('Governor ruling 1494f61f', finding["instruction"])
+        self.assertEqual(cite_ids(state, 793), ["1494f61f"])
 
     def test_a_worker_is_told_the_id_to_cite(self):
         task = {"approvedPlan": "p", "planAmendments": [dict(plan="p", case=CASE, criterion="c", choice="x", statement="y")]}
