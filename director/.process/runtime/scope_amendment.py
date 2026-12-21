@@ -253,7 +253,9 @@ def release_repairs(cfg, store, snapshot, enabled, *, write=None, clock=time.tim
     if cfg.get("checkoutRoot") and cfg.get("project"):
         from .choice_ruling import backfill_requests
         changed = backfill_requests(cfg, store, snapshot if not changed else store.read()[1], enabled) or changed
-    return reroute_referred(store, snapshot if not changed else store.read()[1], enabled, write=write, out=out) or changed
+    changed = reroute_referred(store, snapshot if not changed else store.read()[1], enabled, write=write, out=out) or changed
+    from .text_correction import sweep as correct_texts
+    return correct_texts(cfg, store, snapshot if not changed else store.read()[1], enabled, write=write, clock=clock) or changed
 
 
 def referred_target(state, key, task):

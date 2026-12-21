@@ -577,7 +577,7 @@ def give_up(state, lead, step, now, *, kind="owed", bound=IDLE_AFTER, ends=(), c
     record["seatYields"] = [*before[-4:], row]
     stage = str(record.get("stage") or "")
     replaced = (record.get("idleReplacements") or {}).get(stage, 0)
-    idle = (told or again) and kind not in ("process", "files", "defect")
+    idle = (told or again) and kind not in ("process", "files", "defect", "refused")
     if kind == "defect" or (idle and replaced >= IDLE_REPLACEMENTS):
         # A step its leads were told and left undone is the Governor's only after the leads that replace them are spent:
         # a lead that sits idle is no decision for anyone but the process, which seats another.
@@ -656,7 +656,7 @@ def resting(state, issue, now):
         if last.get("blockers"):
             return any(holds_files(state, number) for number in last["blockers"])
         return mark(state, issue) == last.get("mark")
-    if last.get("kind") in ("held", "process"):
+    if last.get("kind") in ("held", "process", "refused"):
         # The process held the next move: a new lead has nothing to do until the Task's state changes. A stage the
         # process carries needs no team at all; any other such wait is looked at again by a lead after a while.
         if last["kind"] == "process":
@@ -730,7 +730,7 @@ def scope_note(cfg, state, issue, files=None):
 
 
 def _brief(rows):
-    if rows[-1].get("kind") in ("held", "process", "files"):
+    if rows[-1].get("kind") in ("held", "process", "files", "refused"):
         return ("\nThe lead before you was stood down because nothing moved this Task while the process held its next "
                 f"step: {rows[-1]['reason'].split(': ', 1)[-1]}. Run process-director resume and take the step it names "
                 "now, if it names one.")
@@ -788,6 +788,15 @@ def yield_idle_seat(channel, area, state, lead, *, clock=time.time, observe=None
     else:
         found = file_wait(state, lead) if step else None
         found = found or (dict(kind="owed", bound=IDLE_AFTER, ends=None, step=step) if step else process_wait(channel, state, lead))
+    if found and found["kind"] == "owed" and step:
+        # A lead whose call for this step the process refused or answered with no turn did not leave it undone: the step is
+        # the process's to answer. The seat is held for that answer and no lead is replaced for it.
+        from .lead_calls import unanswered
+        call = unanswered(area, delivered(lead, step) or 0)
+        if call:
+            found = dict(kind="refused", bound=PROCESS_AFTER, ends=[], step=f"{call['answer']}; the process refused this "
+                         f"dispatch when the lead called it ({call.get('role') or 'role'}), so the step is the process's and "
+                         "a change of the Task's state ends the wait")
     if not found:
         return False
     if found.get("queue"):
