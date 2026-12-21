@@ -488,6 +488,12 @@ def announce(line):
     print(line,file=sys.stderr,flush=True)
 
 
+class Pulls(list):
+    """The open pull requests the sweep reads, nearest to merge first; `leading` holds the (number, head) of those
+    that ride an open train and the trains themselves."""
+    leading=frozenset()
+
+
 def open_pulls(binding,state,*,read=None):
     """(pr, head, issue, train) of the project's open train PRs and Task PRs: a Task PR is one the process
     published, or one into the default branch that closes exactly one issue. A Task still being delivered is left
@@ -512,7 +518,14 @@ def open_pulls(binding,state,*,read=None):
             continue
         if issue is not None and row["baseRefName"]==binding["branch"]:
             found.append((row["number"],row["headRefOid"],issue,False))
-    return found
+    # The nearest to merge are read first: the trains, then the pull requests they carry, then the rest.
+    from .train_cleanup import members
+    riding={number for row in rows if prefix and row["headRefName"].startswith(prefix) and row.get("isDraft")
+            for number in members(row.get("body"))}
+    rank=lambda row:0 if row[3] else 1 if row[0] in riding else 2
+    ordered=Pulls(sorted(found,key=rank))
+    ordered.leading=frozenset(row[:2] for row in ordered if rank(row)<2)
+    return ordered
 
 
 def spent_train(row,rows):
@@ -824,10 +837,13 @@ class MetadataSweep:
         self.recorded={}
         self.next_at=0
 
-    def due(self,pulls):
+    def due(self,pulls,leading=frozenset()):
         now=self.clock()
         waiting=[row for row in pulls if self.checked.get(row[:2],-self.every)+self.every<=now]
-        return sorted(waiting,key=lambda row:self.checked.get(row[:2],-self.every))[:self.batch]
+        waiting=sorted(waiting,key=lambda row:self.checked.get(row[:2],-self.every))
+        # Every train and every member of a train that is due is read in the cycle: they are what merges next.
+        first=[row for row in waiting if row[:2] in leading]
+        return first+[row for row in waiting if row[:2] not in leading][:self.batch]
 
     def log(self,pr,line):
         # One line per PR and reason, however many cycles it stays that way.
@@ -859,7 +875,7 @@ class MetadataSweep:
                         # A verdict was recorded since this head was last read: it is due now, first.
                         self.checked[(pr,head)]=float("-inf")
                     self.recorded[(pr,head)]=mark
-            rows=self.due([row for row in found if row not in busy])
+            rows=self.due([row for row in found if row not in busy],getattr(found,"leading",frozenset()))
         except Exception:
             # A host that cannot list the pull requests is asked again after a full interval, not every cycle.
             self.next_at=self.clock()+self.every
