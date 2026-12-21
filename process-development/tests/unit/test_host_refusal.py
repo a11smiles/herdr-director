@@ -180,6 +180,18 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(self.reopen.call_args.args[0], "124")
         self.assertEqual(self.store.state["hostRefused"]["probe"]["pr"], 457)
 
+    def test_a_condition_whose_every_waiting_pull_request_is_a_train_member_is_still_probed_by_a_rerun_and_never_reopened(self):
+        self.sweep(1000)
+        everyone = lambda state, task: True
+        self.sweep(1000 + hr.PROBE_EVERY, member=everyone)
+        self.rerun.assert_called_once_with("o/r", 123)
+        self.assertEqual(self.store.state["hostRefused"]["probe"]["pr"], 456)
+        self.store.state["hostRefused"]["probe"] = None
+        self.rerun.side_effect = Refused("cannot be retried")
+        self.sweep(1000 + 2 * hr.PROBE_EVERY, member=everyone)
+        self.reopen.assert_not_called()
+        self.assertEqual(self.store.state["hostRefused"]["probeAt"], 1000 + 2 * hr.PROBE_EVERY)
+
     def test_the_alert_is_current_only_while_the_condition_stands_and_a_new_condition_asks_again(self):
         self.sweep(1000)
         details = dict(action=hr.PREFIX + "1000")

@@ -201,8 +201,11 @@ class Shared:
             now = self.clock()
             held = max((value for key, value in record["blocked"].items()
                         if key in (resource, "all") and isinstance(value, (int, float))), default=0)
-            start = max(now, held, float(record["next"].get(kind) or 0))
-            record["next"][kind] = start+self.spacing[kind]
+            # The place in the queue of this kind is taken from the clock, not from the hold: a request held for
+            # its own resource does not push every other resource's request of the kind out to the same reset.
+            slot = max(now, float(record["next"].get(kind) or 0))
+            record["next"][kind] = slot+self.spacing[kind]
+            start = max(slot, held)
             return start-now
         wait = self._locked(reserve)
         if wait > 0:
@@ -265,7 +268,8 @@ def send(command, request, shared, gh, *, stdin=None, run=subprocess.run, sleep=
     if stdin is not None:
         options["input"] = stdin
     while True:
-        if gh and resource != "git":
+        # The floor keeps a reserve for writes (a merge, a ready mark): only a reading waits for it.
+        if gh and resource != "git" and kind != "write":
             shared.hold_under_floor(resource, gh, run=run)
         shared.turn(resource, kind)
         if kind == "write":

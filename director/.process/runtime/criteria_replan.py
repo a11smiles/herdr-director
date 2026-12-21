@@ -67,6 +67,20 @@ def credit(state,issue,task):
     return new
 
 
+def rerecord(state,issue,found):
+    """Record the criteria the project now reads when they are the Task's own words written differently (spacing, the
+    number in front of a line): the approved plan covers them as it stands, so nothing returns to plan. Returns True when
+    the Task's recorded criteria were replaced."""
+    task=state["tasks"][str(issue)]
+    own=list(task.get("criteria") or [])
+    if (own and own!=list(found) and not task.get("active") and task.get("approvedPlan")
+            and [plain(text) for text in own]==[plain(text) for text in found]):
+        task["criteria"]=list(found)
+        task.pop("publicationError",None)
+        return True
+    return False
+
+
 def apply(state,issue,found,now,*,read_plan_text,machine):
     """Record the return of the Task to its plan for criteria `found`, in `state`. Returns the decision and the
     words of the change. Raises Refused when the Task is not in the state this answers."""

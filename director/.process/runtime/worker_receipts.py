@@ -802,6 +802,7 @@ def reconsider_refused_proof(cfg, store, area, action_id, *, clock=time.time, se
 
 
 RECEIPT_REFUSALS = 3
+RETELL = 600
 EARLY_ACK = "acknowledgment lacks matching launch receipt"
 LAUNCH_RECORD_SECONDS = 300
 
@@ -969,11 +970,15 @@ def note_receipt_refusal(cfg, store, seen, action_id, text, *, send=None, observ
     if store is None:
         # A collector with no journal still says the refusal once; it has no worker to tell and nowhere to record.
         return [f"Worker receipt pending {action_id} {text}"] if count==1 else []
-    if count==1:
+    told_at = seen.get(("told",action_id),0)
+    # The worker is told what to correct when the refusal first appears and again every RETELL seconds while the same
+    # refusal stands, for as long as its terminal lives: a worker that missed or lost the one message is not left
+    # to be refused in silence until its lead's step ends the turn.
+    if count==1 or (text.startswith("Refused ") and time.time()-told_at>=RETELL):
         try:
             _,state = store.read()
             action = (state or {}).get("actions",{}).get(action_id) or {}
-            if action.get("terminal") and text.startswith("Refused "):
+            if action.get("terminal") and text.startswith("Refused ") and action.get("status")!="settled":
                 from .herdr import launch_info,worker_launch_parent
                 # An assignment its lead carries out itself has no terminal of its own: the one to tell is the lead's.
                 seat = (action.get("architectRequest") or {}).get("lead") if (action.get("architectRequest") or {}).get("selfStage") else None
@@ -982,9 +987,11 @@ def note_receipt_refusal(cfg, store, seen, action_id, text, *, send=None, observ
                 if info and info.get("state")=="live" and info.get("address")==action["terminal"]:
                     (send or notify_worker)(action["terminal"],"The process refused your handoff: "+text[len("Refused "):]
                                             +". Correct it and settle again, or say in your report why it must stand.")
+                    seen[("told",action_id)] = time.time()
         except (OSError,RuntimeError,ValueError,KeyError,TypeError,subprocess.SubprocessError):
             pass
-        return [f"Worker receipt pending {action_id} {text}"]
+        if count==1:
+            return [f"Worker receipt pending {action_id} {text}"]
     if count!=RECEIPT_REFUSALS or not text.startswith("Refused "):
         return []
     found = []

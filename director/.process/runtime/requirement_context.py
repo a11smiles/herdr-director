@@ -111,7 +111,18 @@ def requirement_context(binding,number,*,read=query,size=requirement_size):
                 # The process's own sizing and placement note is no written state: it asks for no review.
                 and ADVISORY_MARK not in row["body"]]
     def describe(row):
-        return dict(written_scope(row),ownerComments=owner_comments(comments(row["number"])))
+        try:
+            scope=written_scope(row)
+        except Refused as error:
+            if not str(error).startswith("nonsequential acceptance criteria"):
+                raise
+            # Criteria written out of order are numbered by the process itself, through the registered issue writer, and read
+            # again once; a body it may not renumber (a ticked box, a ledger) keeps the refusal that names it.
+            from .scope_reconciliation import number_criteria
+            if not number_criteria(binding,row["number"],read=read):
+                raise
+            scope=written_scope(issue(read(["api",prefix+str(row["number"])])))
+        return dict(scope,ownerComments=owner_comments(comments(row["number"])))
     def children(n):
         return [issue(row) for row in pages(n,"sub_issues")]
     root=issue(read(["api",prefix+str(number)]))

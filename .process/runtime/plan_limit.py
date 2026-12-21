@@ -54,6 +54,13 @@ def stopped(state,issue):
     return info
 
 
+def owed(state,issue):
+    """Whether the owner's review status is to be set for this plan history. A registered Task whose plan review has no
+    turn left is the Governor's: the stage with no turn is stopped for a ruling (dispatch_wait, stop_rulings), which gives
+    it turns or holds it, and nobody is asked. Only a history no Task of this project carries is handed to the board."""
+    return str(issue) not in state.get("tasks",{}) and stopped(state,issue)
+
+
 def feedback(cfg,latest):
     if "nativeAssessment" in latest:
         from .plans import read_plan
@@ -119,7 +126,7 @@ def liftable(state,issue):
     key=str(issue)
     return bool(state.get("planLimitHandoffs",{}).get(key,{}).get("status")=="complete" and key in state.get("tasks",{})
                 and key not in state.get("landedTasks",{}) and not state["tasks"][key].get("approvedPlan")
-                and not stopped(state,issue))
+                and not owed(state,issue))
 
 
 LIFTED=("Automatic plan review is open again for this Task. It was handed to the owner as out of reviews, and the process "

@@ -107,5 +107,24 @@ class RefusalTests(unittest.TestCase):
                          [[f"Worker receipt pending {ACTION} {text}"], [], [], []])
 
 
+    def test_a_refusal_that_stands_is_told_to_its_worker_again_while_its_terminal_lives(self):
+        store = MemoryStore()
+        store.state["actions"][ACTION] = dict(id=ACTION, issue=160, stage="development", status="acknowledged", epoch=1, terminal="t4q0")
+        seen, send, clock = {}, Mock(), [1000.0]
+        text = "Refused the head aaaaaaaaaaaa is unchanged and no answers.json is in your outbox"
+        note = lambda: worker_receipts.note_receipt_refusal(dict(worktree="/wt"), store, seen, ACTION, text, send=send,
+                                                            observe=lambda *a: dict(state="live", address="t4q0"))
+        with patch("kit.runtime.herdr.worker_launch_parent", return_value="lead"), patch.object(worker_receipts.time, "time", lambda: clock[0]):
+            for _ in range(5):
+                note()
+            self.assertEqual(send.call_count, 1)
+            clock[0] += worker_receipts.RETELL + 1
+            note()
+            self.assertEqual(send.call_count, 2)
+            self.assertIn("no answers.json is in your outbox", send.call_args.args[1])
+            note()
+            self.assertEqual(send.call_count, 2)
+
+
 if __name__ == "__main__":
     unittest.main()

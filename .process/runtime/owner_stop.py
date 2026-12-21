@@ -527,17 +527,23 @@ class OwnerStops:
         binding=project_binding(self.cfg["worktree"])
         if binding["slug"]!=state["project"]:
             raise Refused("owner decisions belong to another registered checkout")
-        advance(self.cfg,self.store,binding,state,self.enabled)
         from .review_wait import sweep as review_wait
-        review_wait(self.store,self.store.read()[1],self.enabled)
         from .refused_handoff import sweep as refused_handoffs
-        refused_handoffs(self.cfg,self.store,self.store.read()[1],self.enabled)
         from .referral import reopen as scope_referrals
-        scope_referrals(self.cfg,self.store,self.store.read()[1],self.enabled)
         from .scope_amendment import sweep as scope_drafts
-        scope_drafts(self.cfg,self.store,self.store.read()[1],self.enabled)
         from .operational import tell_verified
-        tell_verified(self.store,binding,self.store.read()[1],self.enabled)
+        steps=(("Owner decisions",lambda:advance(self.cfg,self.store,binding,state,self.enabled)),
+               ("Review wait",lambda:review_wait(self.store,self.store.read()[1],self.enabled)),
+               ("Refused handoffs",lambda:refused_handoffs(self.cfg,self.store,self.store.read()[1],self.enabled)),
+               ("Scope referrals",lambda:scope_referrals(self.cfg,self.store,self.store.read()[1],self.enabled)),
+               ("Scope drafts",lambda:scope_drafts(self.cfg,self.store,self.store.read()[1],self.enabled)),
+               ("Verified tells",lambda:tell_verified(self.store,binding,self.store.read()[1],self.enabled)))
+        # One failing step never stops the steps after it: each is said by name and the next one runs.
+        for name,run in steps:
+            try:
+                run()
+            except Exception as error:
+                print(f"{name} sweep pending",fault(error)," ".join(str(error).split())[:300],file=sys.stderr,flush=True)
 
 
 def advance(cfg,store,binding,snapshot,enabled,*,post=post_notice,ask=question,clock=time.time,issue_open=None,link=None,read=None):
@@ -549,11 +555,11 @@ def advance(cfg,store,binding,snapshot,enabled,*,post=post_notice,ask=question,c
         if credit_unsupplied(cfg,store,snapshot,enabled):
             snapshot=store.read()[1]
             changed=True
-    except (OSError,KeyError,TypeError,ValueError,RuntimeError,subprocess.SubprocessError) as error:
+    except Exception as error:
         print(f"Process-fault credit pending: {fault(error)}: {error}",file=sys.stderr,flush=True)
     for key,task in snapshot.get("tasks",{}).items():
-        issue=int(key)
         try:
+            issue=int(key)
             if task.get("stage")!="owner-decision":
                 if task.get("ownerDecision"):
                     changed|=_write(store,snapshot,enabled,key,task,lambda state,live:moved_on(state,issue,live))
@@ -632,6 +638,6 @@ def advance(cfg,store,binding,snapshot,enabled,*,post=post_notice,ask=question,c
                 if asked:
                     changed|=_write(store,snapshot,enabled,key,task,
                                     lambda state,live:live["ownerDecision"].update(question=asked))
-        except (OSError,KeyError,TypeError,ValueError,RuntimeError,subprocess.SubprocessError) as error:
+        except Exception as error:
             print(f"Task #{key} owner decision pending: {fault(error)}: {error}",file=sys.stderr,flush=True)
     return changed
