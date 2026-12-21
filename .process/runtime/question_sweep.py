@@ -206,7 +206,9 @@ def answered_board(binding,status,*,read=query,queue=status_queue):
                 continue
             thread=read_comments(binding,number,read)
             last=next((row for row in reversed(thread) if row["role"]=="process-follow-up" or (row["role"]=="owner" and row["body"].strip())),None)
-            if last and last["role"]=="owner" and ALERT_ANSWER.search(last["body"]):
+            # The owner's last word is his answer however he gave it: from an Alert (the marked comment) or by writing on the
+            # Question himself. An unmarked comment was never assessed, and its Alert was withdrawn: it waited for good.
+            if last and last["role"]=="owner":
                 extra.append(dict(item,statusUpdatedAt=last["at"],ownerAnswer=last["id"]))
     except (OSError,KeyError,TypeError,ValueError,RuntimeError,subprocess.SubprocessError) as error:
         # An Asked Question could not be read: the board's own Answered Questions stand, and the rest are read next time.
