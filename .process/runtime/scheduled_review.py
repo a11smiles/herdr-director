@@ -11,6 +11,7 @@ from .config import project_binding
 from .dispatch import BudgetExhausted,Refused,check_epoch
 from .delivery_review import review_cause
 from .journal import Conflict
+from .process_text import exempt_recorded
 from .job_cli import review_inventory
 from .jobs import finish_review_inventory
 from .plans import read_plan, save_bytes
@@ -64,7 +65,7 @@ class ScheduledReview:
         self.launch = launch
         self.publish = publish
 
-    def prepare(self,binding,row,observe,inventory):
+    def prepare(self,binding,row,observe,inventory,exempt=None):
         archive = Path(self.cfg["witness"]).with_suffix(".review-evidence")
         history = None
         if row.get("historyEvidence"):
@@ -80,8 +81,8 @@ class ScheduledReview:
             history = json.loads(read_plan(archive,fresh["historyEvidence"]))
         if any(history[name] != row[name] for name in ("issue","pr","head")):
             raise Refused("previous review evidence belongs to another task or head")
-        packet = observe(binding,row["issue"],row["pr"],row["head"],history["last"],
-                         lambda data:save_bytes(archive,data))
+        packet = (exempt or (lambda packet:packet))(observe(binding,row["issue"],row["pr"],row["head"],history["last"],
+                                             lambda data:save_bytes(archive,data)))
         packet["reviewHistory"] = history
         digest = save_bytes(archive,canonical(packet))
         return dict(next="review-evidence",pr=row["pr"],head=row["head"],evidence=digest,inputs=review_inputs(packet))
@@ -246,7 +247,7 @@ class ScheduledReview:
             if binding["slug"] != state["project"]:
                 raise Refused("scheduled reviewer checkout belongs to another project")
             try:
-                result = self.prepare(binding,row,observe,inventory)
+                result = self.prepare(binding,row,observe,inventory,lambda packet:exempt_recorded(packet,state,row["issue"],row["head"],self.cfg))
             except ReviewChecksPending as error:
                 result = self.waiting_checks(row,error)
                 self.retry[key] = time.monotonic()+60

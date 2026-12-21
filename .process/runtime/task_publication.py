@@ -448,7 +448,7 @@ class TaskPublication:
                 # The completion check writes the block's assessed fields itself, from the recorded verdicts.
                 from functools import partial
                 from .metadata_assessment import assess_task
-                complete = partial(complete_task,assess=partial(assess_task,self.cfg))
+                complete = partial(complete_task,assess=partial(assess_task,self.cfg),config=self.cfg)
             funcs = dict(publish=publish,materialize=materialize,complete=complete,start=start)
             base = {}
             self.main_seen = None

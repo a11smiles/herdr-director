@@ -365,6 +365,7 @@
   "runtime/stall_watch.py",
   "runtime/plans.py",
   "runtime/probe_evidence.py",
+  "runtime/process_text.py",
   "runtime/pull_review.py",
   "runtime/scheduled_review.py",
   "runtime/promotion.py",

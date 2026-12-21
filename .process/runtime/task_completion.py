@@ -10,6 +10,7 @@ import tempfile
 from .authority import canonical
 from .dispatch import Refused
 from .plans import read_plan,save_bytes
+from .process_text import exempt_recorded
 from .pull_review import (ReviewChecksPending,ReviewTargetChanged,inspect_pull,metadata_comment,refresh_attribution,review_checkout,
                           hosted_checks_failed,pull_facts,review_metadata,review_packet,stale_domains,task_evidence)
 from .tracker import query
@@ -216,7 +217,7 @@ def qa_ledger_stale(task_source,qa,head):
 def complete_task(binding,state,issue,storage,qa_storage,fence,*,inspect=inspect_pull,evidence=task_evidence,
                   ledger=write_qa,measure=review_packet,metadata=review_metadata,refresh=refresh_attribution,
                   write=write_status,current_status=task_status,checkout=review_checkout,comment=metadata_comment,
-                  assess=None):
+                  assess=None,config=None):
     task = state["tasks"][str(issue)]
     pr,head = (task["publication"][k] for k in ("pr","head"))
     signed,raw,qa = signed_qa_report(state,issue,task,qa_storage,head)
@@ -317,7 +318,7 @@ def complete_task(binding,state,issue,storage,qa_storage,fence,*,inspect=inspect
         if self_checked and pull.get("checkRollup") not in {"SUCCESS","FAILURE","ERROR"}:
             return dict(next="await-task-checks",checks=pull["pendingChecks"],head=head,rollup=pull.get("checkRollup"))
         try:
-            packet = measure(trusted,issue,pr,head)
+            packet = exempt_recorded(measure(trusted,issue,pr,head),state,issue,head,config)
         except ReviewChecksPending as pending:
             return dict(next="await-task-checks",checks=pending.names,head=head)
         pull = packet["pull"]
