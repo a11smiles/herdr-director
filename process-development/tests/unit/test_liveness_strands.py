@@ -1448,7 +1448,8 @@ class GateHeldUnderAnEarlierRelease(unittest.TestCase):
                                resume="verify-task-completion", asked="d" * 64, receipt="f" * 64, stopped="held", reason="held"))
         self.rule("release-2", 1200)
         task = self.store.read()[1]["tasks"]["340"]
-        self.assertEqual((task["stage"], len(self.asked)), ("owner-decision", 1), "a gate this release held goes to the Governor")
+        self.assertEqual((task["stage"], len(self.asked)), ("verify-task-completion", 1),
+                         "a gate this release held goes to the Governor, whose hold is filed as debt and measures the gate again")
         # A hold the owner or the Governor chose is nobody's to measure away.
         from kit.runtime import stop_rulings
         from kit.runtime.adjudication import GATE_HELD

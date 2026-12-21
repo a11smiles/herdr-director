@@ -540,7 +540,10 @@ SCOPE_BRIEF=("Read /run/process-grant/packet.json and the project's issue templa
 
 def scope_tasks(spec):
     """The Tasks of a scope filing, in filing order. An earlier filing gave a single Task."""
-    return spec["tasks"] if "tasks" in spec else [spec["task"]] if "task" in spec else []
+    from .lane_default import with_lane
+    found=spec["tasks"] if "tasks" in spec else [spec["task"]] if "task" in spec else []
+    # A Task body without a valid Lane line gets the default lane: the filing is never refused for it.
+    return [dict(row,body=with_lane(row["body"])) if isinstance(row,dict) and "body" in row else row for row in found]
 
 
 def scope_report(state,issue,observation):
@@ -685,11 +688,12 @@ def file_scope(cfg,store,binding,identity,enabled,*,write=None,child=None,link=N
 def answer_task(cfg,state,parent,spec):
     """Whether this is the Task a settled filing session wrote for an owner's answer, to be filed under this parent."""
     from .plans import read_plan
+    from .lane_default import with_lane
     archive=Path(cfg["witness"]).with_suffix(".incidental-evidence")
     for item in state.get("incidentalFindings",{}).values():
         if item.get("answerScope") and item.get("scopeParent")==parent and item.get("assessment") and not item.get("mergedInto"):
             for task in scope_tasks(json.loads(read_plan(archive,item["assessment"]))):
-                if task.get("title")==spec["title"] and (task.get("body") or "").strip()==spec["body"].strip():
+                if task.get("title")==spec["title"] and (task.get("body") or "").strip()==with_lane(spec["body"]).strip():
                     return True
     return False
 

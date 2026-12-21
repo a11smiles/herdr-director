@@ -291,7 +291,10 @@ class RouteTests(unittest.TestCase):
             with self.subTest(held=held):
                 self.assertEqual(routed(state_of(**held), self.storage, rows=[check()])[0], None)
         self.assertIsNone(routed(state_of(), self.storage, failed=("reviewed",))[0])
-        self.assertIsNone(routed(state_of(), self.storage, rows=[])[0])
+        # No hosted check of the head is failing (a rollup left stale by an outage that ended): nothing to correct, it waits
+        # for the next measurement instead of becoming a correction or a stall.
+        waited = routed(state_of(), self.storage, rows=[])[0]
+        self.assertEqual((waited["completionCheck"]["next"], "stage" in waited), ("await-task-checks", False))
 
     def test_spent_corrections_go_to_the_delivery_gate_decision(self):
         changes, _ = routed(state_of(gateFindings=["a", "b", "c"]), self.storage, rows=[check()])
