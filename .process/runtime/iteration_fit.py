@@ -1,10 +1,12 @@
 """Measure iteration room in the project's configured unit, one open assigned Task per slot (a closed or Done Task holds none)."""
 import re
+import threading
 from graphlib import CycleError,TopologicalSorter
 
 from .dispatch import Refused
 from .iteration_limits import TASKS,LimitError,for_project
 from .requirement_size import collection
+from .tracker import query
 
 
 CAPACITY="""query($project:ID!,$field:String!,$status:String!,$after:String){node(id:$project){... on ProjectV2{
@@ -16,7 +18,45 @@ CAPACITY="""query($project:ID!,$field:String!,$status:String!,$after:String){nod
     content{__typename ... on Issue{number state repository{nameWithOwner} issueType{name}}}}}}}}"""
 
 
+def shared(binding,read):
+    """`read` that gives the board's pages to every Requirement measured in one selection pass after the first to read them."""
+    from .pass_reads import once
+    def ask(argv):
+        return once("board",binding,tuple(argv),read,lambda:read(argv))
+    return ask
+
+
+def page_arguments(tracker,project,after):
+    args=["api","graphql","-f","query="+CAPACITY,"-f","project="+project,"-f","field="+tracker["iterationField"],
+          "-f","status="+tracker["statusField"]]
+    return args+(["-f","after="+after] if after else [])
+
+
+def warm_board(binding,read):
+    """Start reading the board's pages for the Requirements of this selection pass, beside whatever the first Requirement
+    measures meanwhile; its pages are the ones iteration_capacity asks for, so it finds them in hand. Once for each pass."""
+    from .pass_reads import ACTIVE,once
+    if not ACTIVE[0] or read is not query:
+        return
+    def scan():
+        try:
+            reader=shared(binding,read)
+            tracker=binding["project"]["tracker"]
+            project=reader(["project","view",str(tracker["number"]),"--owner",tracker["owner"],"--format","json"])["id"]
+            after=None
+            while True:
+                response=reader(page_arguments(tracker,project,after))
+                items=response["data"]["node"]["items"]["pageInfo"]
+                if not items["hasNextPage"]:
+                    break
+                after=items["endCursor"]
+        except Exception:
+            pass   # iteration_capacity reads what is missing, and meets what failed
+    once("board-warm",binding,0,query,lambda:threading.Thread(target=scan,daemon=True).start())
+
+
 def iteration_capacity(binding,iteration,tasks,read):
+    read=shared(binding,read)
     tracker=binding["project"]["tracker"]
     try:
         limit=for_project(binding)[TASKS]
@@ -28,9 +68,7 @@ def iteration_capacity(binding,iteration,tasks,read):
     project=read(["project","view",str(tracker["number"]),"--owner",tracker["owner"],"--format","json"])["id"]
     durations=set()
     def page(after=None):
-        args=["api","graphql","-f","query="+CAPACITY,"-f","project="+project,"-f","field="+tracker["iterationField"],
-              "-f","status="+tracker["statusField"]]
-        response=read(args+(["-f","after="+after] if after else []))
+        response=read(page_arguments(tracker,project,after))
         node=(response.get("data") or {}).get("node") or {}
         if response.get("errors") or node.get("id")!=project:
             raise Refused("incomplete iteration capacity inventory")

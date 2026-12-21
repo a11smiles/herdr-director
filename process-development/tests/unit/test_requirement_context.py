@@ -1,4 +1,5 @@
 import unittest
+from concurrent.futures import Future
 from unittest.mock import Mock,patch
 
 from kit.runtime.dispatch import Refused
@@ -37,8 +38,21 @@ class RequirementContextTests(unittest.TestCase):
             return [[self.issues[n] for n in self.edges.get(number,[])]]
         self.fail(args)
 
-    def observe(self):
-        return requirement_context(self.binding,2,read=self.read,size=self.size)
+    def one_at_a_time(self):
+        class Inline:
+            def __init__(self,*args,**kwargs): pass
+            def submit(self,function,*args,**kwargs):
+                found=Future()
+                try:
+                    found.set_result(function(*args,**kwargs))
+                except Exception as error:
+                    found.set_exception(error)
+                return found
+            def shutdown(self,**_): pass
+        return patch("kit.runtime.requirement_context.ThreadPoolExecutor",Inline)
+
+    def observe(self,read=None):
+        return requirement_context(self.binding,2,read=read or self.read,size=self.size)
 
     def test_split_of_existing_debt_preserves_native_debt_placement_classification(self):
         self.binding["project"]["labels"]=dict(area=["tooling"],stream=["stream:tools"])
@@ -49,6 +63,32 @@ class RequirementContextTests(unittest.TestCase):
         ordinary=self.observe()
         self.assertEqual(ordinary["filing"]["labels"],["stream:tools","tooling"])
         self.assertNotEqual(classified["digest"],ordinary["digest"])
+
+    def test_reading_the_tasks_side_by_side_measures_what_reading_them_one_at_a_time_does_and_asks_each_thing_once(self):
+        self.children[2].append(7)
+        self.issues[7]=dict(self.issues[3],number=7,id=107,url=f"{self.repo}/issues/7",title="Task 7")
+        self.children[3]=[5]
+        self.size.return_value=dict(self.size.return_value,tasks=[3,7])
+        asked=[]
+        def listed(args):
+            asked.append(tuple(args))
+            return self.read(args)
+        together=self.observe(listed)
+        with self.one_at_a_time():
+            alone=self.observe()
+        self.assertEqual(together,alone)
+        self.assertEqual(len(asked),len(set(asked)))
+
+    def test_a_read_that_failed_while_the_tasks_were_read_ahead_is_met_again_where_it_is_used(self):
+        failed=[]
+        def once_broken(args):
+            if args[-1].endswith("/issues/3/comments?per_page=100") and not failed:
+                failed.append(args)
+                raise Refused("GitHub could not be read")
+            return self.read(args)
+        result=self.observe(once_broken)
+        self.assertEqual((len(failed),result["tasks"][0]["number"]),(1,3))
+        self.assertEqual(result["digest"],self.observe()["digest"])
 
     def test_complete_hierarchy_separates_direct_decisions_from_feature_questions_and_ignores_qa_ticks(self):
         result=self.observe()

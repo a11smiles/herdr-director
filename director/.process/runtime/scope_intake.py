@@ -20,6 +20,8 @@ from .migration_completion import eligible
 from .migration import history_baseline,inspect_existing_task
 from .plans import read_plan,save_bytes
 from .review_repair import RepairCriteriaMissing
+from .pass_reads import during
+from .step_clock import since,snapshot,words
 from .tracker import STARTABLE,query,ready_in_checkout,task_readiness
 from .workflow import begin_task
 from .seat_yield import fault
@@ -895,6 +897,7 @@ def select_next(cfg,store,binding,queue,claimed,epoch,enabled,**options):
     return _select_next(cfg,store,binding,queue,claimed,epoch,enabled,swept=SWEPT.get(binding.get("slug")),**options)
 
 
+@during
 def _select_next(cfg,store,binding,queue,claimed,epoch,enabled,*,swept=None,observe=observe_scope,ready=ready_in_checkout,
                       inspect=inspect_existing_task,import_merge=import_landed_task,clock=time.time,origin=None,coverage=None,
                       repair_issue=None,capacity=None,refresh_pr=None,blockers=None,repair=None,lent=None,stated=None):
@@ -910,13 +913,19 @@ def _select_next(cfg,store,binding,queue,claimed,epoch,enabled,*,swept=None,obse
                 initial=initial,receipts=initial.get("migrationInventory",{}))
     # How long each step of measuring a candidate takes at most in this pass, to name the slow one when the pass overruns.
     ctx.steps={}
+    ctx.slowest=(0,None,"none","")   # the longest one step on one candidate: (seconds, candidate, step, where its seconds went)
     def timed(name,step):
         def run(*args,**kwargs):
-            begun=clock()
+            begun,before=clock(),snapshot()
             try:
                 return step(*args,**kwargs)
             finally:
-                ctx.steps[name]=max(ctx.steps.get(name,0),clock()-begun)
+                took=clock()-begun
+                ctx.steps[name]=max(ctx.steps.get(name,0),took)
+                if took>ctx.slowest[0]:
+                    who=args[-1] if args else None
+                    who=who.get("issue") if isinstance(who,dict) else who
+                    ctx.slowest=(took,who,name,words(since(before)))
         run.__wrapped__=step   # what the step is stays readable (unready_gaps asks whether it is the checkout's own readiness check)
         return run
     if ctx.blockers:
@@ -954,7 +963,7 @@ def _select_next(cfg,store,binding,queue,claimed,epoch,enabled,*,swept=None,obse
     listed={found["issue"]:found for found in [*queue.get("others",[]),*queue["issues"]]}
     own=blockers is not None and not queue.get("filtered") and refresh_pr is None and repair_issue is None
     working=(queue.get("starts") or {}).get(queue.get("iteration"))
-    started,timed=clock(),[False]
+    started,timed,opening=clock(),[False],snapshot()
     swept=set(swept or ()) if own else set()
     def queue_first():
         # The registered Tasks of the earliest open iteration that wait for a seat and can launch now: they are served
@@ -1092,11 +1101,12 @@ def _select_next(cfg,store,binding,queue,claimed,epoch,enabled,*,swept=None,obse
         # the queued existing pull request that is known to start takes the seat now, and the next pass goes on.
         SWEPT[binding.get("slug")]=swept
         result=None if queue_first() else queued(True)
-        slow=max(ctx.steps.items(),key=lambda step:step[1],default=("none",0))
+        slow=(ctx.slowest[2],ctx.slowest[0])
+        slowest=f" on candidate #{ctx.slowest[1]} ({ctx.slowest[3]})" if ctx.slowest[1] is not None else ""
         left=[row["issue"] for row in queue["issues"] if row["issue"] not in swept and row["issue"] not in claimed
               and row["issue"] not in seen and not behind(row)]
-        print(f"Selection pass ran {int(clock()-started)} s measuring {len(swept)} candidates, slowest step {slow[0]} {int(slow[1])} s; seat given to "
-              +(f"#{result['issue']}" if result else f"the slot queue head #{queue_first()[0]}" if queue_first() else "nobody (nothing known to start)")+" meanwhile"+(f" ({ctx.reused} answers came from the record)" if ctx.reused else "")
+        print(f"Selection pass ran {int(clock()-started)} s measuring {len(swept)} candidates, slowest step {slow[0]} {int(slow[1])} s{slowest}; seat given to "
+              +(f"#{result['issue']}" if result else f"the slot queue head #{queue_first()[0]}" if queue_first() else "nobody (nothing known to start)")+" meanwhile"+(f" ({ctx.reused} answers came from the record)" if ctx.reused else "")+f"; the pass spent {words(since(opening))}"
               +(f"; {len(left)} candidates of the earliest open iteration are not measured yet (first #{left[0]}) and the next pass goes on with them" if left else ""),file=sys.stderr,flush=True)
         return selection_log(ctx,result or dict(next="no-eligible-task",iteration=queue["iteration"],reason="the selection pass ran out of time"))
     # Nothing of the earliest open iteration can start now: the later blockers come first among the later work, and

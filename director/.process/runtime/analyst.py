@@ -36,6 +36,9 @@ def task_review(cfg,store,binding,issue,enabled,capacity,*,ready=task_readiness,
                         gaps=[dict(issue=issue,reason="the approved Task amendment is awaiting native readback")])
     if not binding["project"].get("tracker",{}).get("requirementCoverage"):
         return amendment(store.read()[1]) or dict(issue=issue,ready=True,next="project-readiness")
+    from .iteration_fit import warm_board
+    from .tracker import query
+    warm_board(binding,query)   # the board's pages are read while this Task is measured, for the Requirement it reaches
     _,state=owned_state(cfg,store,binding,enabled)
     def transferred(state):
         assignment=state.get("aggregateDeliveries",{}).get(str(issue))

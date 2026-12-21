@@ -398,6 +398,14 @@ class SignedJournal:
             self._shared = (time.monotonic(), head, None if state is None else json.dumps(state))
 
     def read(self):
+        from .step_clock import charge
+        begun = time.monotonic()
+        try:
+            return self._read()
+        finally:
+            charge("journal", time.monotonic()-begun)
+
+    def _read(self):
         sharing = self.share_reads and not getattr(_HOLD, "held", False)
         hit = sharing and self._shared_read()
         if hit:
@@ -440,6 +448,14 @@ class SignedJournal:
         return head, event["state"]
 
     def append(self, parent, state):
+        from .step_clock import charge
+        begun = time.monotonic()
+        try:
+            return self._append(parent, state)
+        finally:
+            charge("journal", time.monotonic()-begun)
+
+    def _append(self, parent, state):
         try:
             with self.hold(), self._observation_order():
                 head = self._append_verified(parent,state)
