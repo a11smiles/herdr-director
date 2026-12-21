@@ -110,11 +110,11 @@ class AnalystTests(unittest.TestCase):
                 self.assertIn(f"Requirement #2: its review {launches[-1][:12]} is out",waiting["waits"])
                 store.state["actions"][launches[-1]].update(status="settled",disposition="interrupted")
             spent=review()
-            self.assertEqual((spent["next"],len(launches)),("resolve-requirement-review",10))
-            self.assertIn("five reviews of its present text ended without a verdict",spent["waits"])
+            self.assertEqual((spent["next"],spent["ready"],len(launches)),("ready",True,10))
+            self.assertTrue(spent["reviewFault"])
             self.assertEqual(list(store.state.get("questions",{}).values()),[])  # nobody is asked
             self.assertTrue(store.state["requirementCorrections"]["2"]["reviewFault"])
-            self.assertEqual(review()["next"],"resolve-requirement-review")
+            self.assertEqual(review()["next"],"ready")
             self.assertEqual(list(store.state.get("questions",{}).values()),[])
             with self.assertRaises(Refused):
                 review(False)

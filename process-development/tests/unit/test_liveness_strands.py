@@ -153,15 +153,17 @@ class RequirementReviewOfANewWrittenState(unittest.TestCase):
                                                          assessment=self.report(digest, prerequisites=[proof]))
             results, again = self.passes(1)
             sent += again
-        self.assertEqual((results[0]["next"], len(sent)), ("resolve-requirement-review", 4))
+        self.assertEqual((results[0]["next"], results[0]["ready"], len(sent)), ("ready", True, 4))  # the exhausted review holds nobody
 
     def test_five_reviews_of_the_present_text_without_a_verdict_end_them_and_log_a_fault_once_asking_nobody(self):
         digest = self.observe()["digest"]
         for turn in range(1, 6):
             self.seed("b%d" % turn, digest, turn, disposition="interrupted")
         results, sent = self.passes()
-        self.assertEqual(([found["next"] for found in results], sent), (["resolve-requirement-review"] * 3, []))
-        self.assertIn("five reviews of its present text ended without a verdict; nobody is asked", results[0]["waits"])
+        self.assertEqual(([found["next"] for found in results], [found["ready"] for found in results], sent),
+                         (["ready"] * 3, [True] * 3, []))
+        self.assertEqual(sorted(results[0]["taskCriteria"]), ["601", "619"])  # each Task starts on its own readiness
+        self.assertTrue(all(found["reviewFault"] and not found["gaps"] for found in results))
         self.assertEqual(list(self.store.state.get("questions", {}).values()), [])
         self.assertEqual(self.store.state["requirementCorrections"]["32"]["reviewFault"], digest)
 

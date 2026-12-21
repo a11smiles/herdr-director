@@ -203,7 +203,7 @@ class AssessRecoveryTests(unittest.TestCase):
         with patch.object(self.store, "read", side_effect=departed):
             self.assertEqual(self.assess()["next"], "await-requirement-review")
 
-    def test_changed_source_evidence_requests_a_fresh_review_and_a_spent_budget_holds_it(self):
+    def test_changed_source_evidence_requests_a_fresh_review_and_a_spent_budget_holds_nothing(self):
         report = dict(outcomes=[], criteria=[dict(existing=dict(implementation=[dict(path="a", blob="b", quote="q")], verification=[]))])
         action = self.seed(assessment=save_bytes(self.archive, canonical(report)), disposition="approved")
         from kit.runtime.requirement_review import SourceChanged
@@ -224,7 +224,7 @@ class AssessRecoveryTests(unittest.TestCase):
         action.pop("assessment")
         self.context["tasks"][0]["criteria"] = ["Changed."]
         with patch.object(analyst, "deliver", side_effect=BudgetExhausted("spent")):
-            self.assertEqual(self.assess()["next"], "resolve-requirement-review")
+            self.assertEqual(self.assess()["next"], "ready")  # an exhausted review holds no Task
             del self.store.state["actions"]["a1"], self.store.state["stages"]["2/requirement-review"]
             with self.assertRaises(BudgetExhausted):
                 self.assess()

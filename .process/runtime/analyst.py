@@ -239,7 +239,8 @@ recorded answer."""
 WAITS={"await-requirement-review":"Requirement #%(requirement)d: its review %(review)s is out; its Tasks start when it settles ready",
        "refresh-requirement-review":"Requirement #%(requirement)d: its review is sent again for the text it has now",
        "resolve-requirement-review":("Requirement #%(requirement)d: five reviews of its present text ended without a verdict; "
-                                     "nobody is asked, and any change to it or its Tasks is reviewed anew")}
+                                     "nobody is asked, its Tasks start on their own readiness, and any change to it or its "
+                                     "Tasks is reviewed anew")}
 SPENT="requirement-review/"
 
 
@@ -334,14 +335,17 @@ def assess(cfg,store,binding,number,enabled,capacity,*,observe=requirement_conte
         return dict(requirement=number,ready=False,next=reason,receipt=action["id"],digest=context["digest"],
                     waits=WAITS[reason]%dict(requirement=number,review=action["id"][:12]))
     def spent(action):
-        # Nothing the process can do is left: the owner is asked once, and any change to the Requirement or its Tasks
-        # writes a state that is reviewed anew.
+        # Five reviews of this text ended without a verdict: nothing is left that the review can say. It is logged once
+        # and it holds no Task: each Task starts on its own readiness, and a change to the Requirement or its Tasks
+        # is reviewed anew.
         try:
             ask_spent(cfg,store,binding,enabled,state,number,context["digest"])
         except (Refused,Conflict,OSError,KeyError,TypeError,ValueError) as error:
             import sys
-            print(f"Requirement #{number} review question pending: {fault(error)} {str(error)[:200]}",file=sys.stderr,flush=True)
-        return pending(action,"resolve-requirement-review")
+            print(f"Requirement #{number} review fault pending: {fault(error)} {str(error)[:200]}",file=sys.stderr,flush=True)
+        digests={str(r["number"]):hashlib.sha256(canonical(r["criteria"])).hexdigest() for r in context["tasks"]}
+        return dict(requirement=number,ready=True,next="ready",gaps=[],receipt=action["id"],digest=context["digest"],
+                    taskCriteria=digests,reviewFault=True)
     def dispatch(source,packet,row):
         spec=cfg["targets"][stage]
         from .issue_text import PLANNING_NOTE
