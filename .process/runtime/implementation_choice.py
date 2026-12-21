@@ -204,7 +204,7 @@ def handle_choices(cfg,store,authority,evaluate):
                     break
                 question=queue_question(cfg,store,state["epoch"],packet,result)
                 if packet is not first:
-                    choice_ruling.record(store,state["epoch"],action["issue"],result,question,int(time.time()))
+                    choice_ruling.record(store,state["epoch"],action["issue"],result,question,int(time.time()),request=digest)
                 if question:
                     referral=dict(result,question=question,action=packet["action"],issue=action["issue"],receipt=active)
                     result=owner_readback(cfg,current,referral) or referral

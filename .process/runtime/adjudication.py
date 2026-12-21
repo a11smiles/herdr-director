@@ -132,29 +132,39 @@ def repair_published(cfg,task):
 
 
 def forward_gate(task,decision,now):
-    """A gate that would end as a hold goes forward instead, once for each published head and in this order: its counts are
-    reset and the completion check measures it again on the head (the failure may be one the measurement already left
-    behind, or a provenance claim it rebuilds itself); if the gate still fails on that head, one correction turn within the
-    approved scope carries the exact finding (every stage has a turn for it). Returns what was done, or None when both steps
-    were taken for this head: only then is the gate held."""
+    """A gate that would end as a hold goes forward instead, once for each published head, to the stage that can clear the
+    finding it carries and with the turns that stage needs: a provenance sentence goes back to the architect that owns the
+    description (one completion turn), every other finding to one correction turn of the developer within the approved scope
+    with the exact finding (every stage has a turn for it). The gate decision was made on a measurement of this very head, so
+    measuring the unchanged head again is never the route: it would find the same finding. Only a decision with no finding
+    to carry is measured again, once. Returns what was done, or None when the head already went forward: only then is the gate held."""
     from .gate_findings import STAGES
     head=decision.get("head")
     mark=task.get("gateForward") or {}
     turns=dict(task.get("ownerTurns",{}))
-    if mark.get("head")!=head:
+    gone=mark.get("head")==head
+    if gone and mark.get("step") in ("corrected","returned"):
+        return None
+    if not decision.get("digest"):
+        if gone:
+            return None
         task.pop("gateDecision",None)
         task.update(stage="verify-task-completion",gateFindings=[],resolved=[],active=None,gateForward=dict(head=head,step="measured",at=now))
         return "its finding counts are reset and the completion check measures it again on head "+str(head)[:12]
-    if mark.get("step")=="measured" and decision.get("digest") and decision.get("gate")!="provenance":
-        for stage in STAGES:
-            turns[stage]=turns.get(stage,0)+1
+    if decision.get("gate")=="provenance":
+        turns["completion"]=turns.get("completion",0)+1
         task.pop("gateDecision",None)
-        task.update(stage="development",gateCorrection=dict(head=head,digest=decision["digest"]),correction=decision["digest"],
-                    ownerTurns=turns,gateForward=dict(head=head,step="corrected",at=now))
-        if decision["digest"] not in task.get("gateFindings",[]):
-            task["gateFindings"]=[*task.get("gateFindings",[]),decision["digest"]]
-        return "one correction turn carries the exact finding on head "+str(head)[:12]
-    return None
+        task.update(stage="completion",active=None,ownerTurns=turns,gateForward=dict(head=head,step="returned",at=now),
+                    rechecks=dict(task.get("rechecks",{}),completion=decision["digest"]))
+        return "the architect that owns the description gets the failed sentence back in one more completion turn on head "+str(head)[:12]
+    for stage in STAGES:
+        turns[stage]=turns.get(stage,0)+1
+    task.pop("gateDecision",None)
+    task.update(stage="development",gateCorrection=dict(head=head,digest=decision["digest"]),correction=decision["digest"],
+                ownerTurns=turns,gateForward=dict(head=head,step="corrected",at=now))
+    if decision["digest"] not in task.get("gateFindings",[]):
+        task["gateFindings"]=[*task.get("gateFindings",[]),decision["digest"]]
+    return "one correction turn carries the exact finding on head "+str(head)[:12]
 
 
 def adjudicate_gate(cfg,store,state,issue,authority,evaluate,*,repair=repair_published,clock=time.time,binding=None):

@@ -8,7 +8,7 @@ criterion and how. With no ruling at all the approved plan stands and nobody is 
 import hashlib
 import json
 
-from .dispatch import BudgetExhausted
+from .dispatch import BudgetExhausted,Refused
 from .journal import Conflict
 from .process_text import citation
 
@@ -85,7 +85,7 @@ def owner_packet(case):
     return dict(case,options=[option for option in case["options"] if option!=OWNER])
 
 
-def record(store,epoch,issue,result,question,now):
+def record(store,epoch,issue,result,question,now,request=None):
     """Keep the outcome on the Task: an Alert of this choice that is not the product Question is withdrawn, and a
     ruled option is an amendment of the approved plan that every later turn of the Task is told."""
     from .dispatch import check_epoch
@@ -99,7 +99,8 @@ def record(store,epoch,issue,result,question,now):
         if result["route"]=="implement":
             task.setdefault("planAmendments",[]).append(dict(
                 case=result["action"],criterion=result["criterion"],choice=result["choice"],
-                statement=" ".join(str(result["closure"]).split()),plan=task.get("approvedPlan"),at=now))
+                statement=" ".join(str(result["closure"]).split()),plan=task.get("approvedPlan"),at=now,
+                **({"request":request} if request else {})))
         try:
             store.append(tip,state)
             return True
@@ -136,3 +137,43 @@ def brief(task):
               "request number or digest is recorded for it. "
             +" ".join(f"For the criterion {json.dumps(row['criterion'])} the developer takes this option: "
                        f"{json.dumps(row['choice'])}. {row['statement']} (Governor ruling {citation(row.get('case'))})" for row in rows))
+
+
+def backfill_requests(cfg,store,snapshot,enabled):
+    """Record on each ruled implementation choice the digest of the signed proposal it answered, where the ruling was recorded
+    before the digest was: the one signed choice proposal in the outbox of the turn that asked, made for this Task and this
+    turn, is the one the ruling answered. A turn with none or several is left as it is (the match would not be unambiguous).
+    True when a journal write was made."""
+    from .incidental import signed_report
+    from .owner_stop import _write
+    from .worker_receipts import action_area
+    changed=False
+    for key,task in snapshot.get("tasks",{}).items():
+        found={}
+        for row in task.get("planAmendments") or []:
+            case=str(row.get("case"))
+            if row.get("request") or not case.startswith("implementation/"):
+                continue
+            receipt=case.removeprefix("implementation/")
+            proposals=[]
+            try:
+                area=action_area(cfg,receipt)
+                for path in sorted((area/"outbox").glob("choice-*.json")):
+                    request,digest,_=signed_report(area,receipt,path,"choice")
+                    if request.get("cause")==receipt and request.get("issue")==int(key) and request.get("operation")=="choice":
+                        proposals.append(digest)
+            except (OSError,KeyError,TypeError,ValueError,Refused):
+                continue
+            if len(proposals)==1:
+                found[case]=proposals[0]
+        if not found:
+            continue
+
+        def change(state,live,found=found):
+            for row in live.get("planAmendments") or []:
+                if row.get("case") in found and not row.get("request"):
+                    row["request"]=found[row["case"]]
+
+        if _write(store,snapshot,enabled,key,task,change):
+            changed=True
+    return changed

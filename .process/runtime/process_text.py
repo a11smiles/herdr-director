@@ -54,7 +54,9 @@ def ruling_ids(state,issue):
     texts=[]
     for row in [*(task.get("governorRulings") or []),*(task.get("planAmendments") or []),task.get("governorBinding") or {}]:
         if isinstance(row,dict):
-            texts+=[row.get("case"),row.get("receipt")]
+            # `request` is the digest of the developer's signed proposal the ruling answered: the worker is handed it with
+            # the ruling, and it names that ruling as unambiguously as the case does.
+            texts+=[row.get("case"),row.get("receipt"),row.get("request")]
     texts+=list((task.get("choiceRuled") or {}))
     # Every reply a worker is handed names the turn it answers (`receipt`, and `action` as "implementation/<receipt>").
     texts+=[key for key,action in (state.get("actions") or {}).items() if isinstance(action,dict) and action.get("issue")==issue]

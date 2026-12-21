@@ -869,6 +869,8 @@ def apply_task(cfg,store,epoch,issue,packet,result,now,*,parent=None):
                 # of findings as the stages have fresh turns.
                 task.pop("gateDecision")
                 task.pop("gateFindings",None)
+                # The ruling is another attempt for the head: the process goes forward on it once more.
+                task.pop("gateForward",None)
             # A ruling is no owner's answer: the Task joins the slot queue in the order of its wait.
             task.pop("slotResumed",None)
             task.update(slotWait=now,governorBinding=dict(issue=issue,stage=stage,receipt=own["asked"],case=row["case"],

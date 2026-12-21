@@ -345,9 +345,9 @@ class AdjudicationTests(unittest.TestCase):
                     adjudicate_one(cfg,store,Mock(),model)
                 task=store.state["tasks"]["1"]
                 if spent:
-                    # A spent stage goes forward before it is held (adjudication.forward_gate): its gate is measured again on
-                    # the head; nobody is asked and no Governor case opens.
-                    self.assertEqual((task["stage"],task["gateForward"]["step"]),("verify-task-completion","measured"))
+                    # A spent stage goes forward before it is held (adjudication.forward_gate): one correction turn carries the
+                    # finding on the head; nobody is asked and no Governor case opens.
+                    self.assertEqual((task["stage"],task["gateForward"]["step"]),("development","corrected"))
                     self.assertEqual(store.state.get("questions",{}),{})
                     self.assertNotIn("gateDecision",task)
                     model.assert_not_called()

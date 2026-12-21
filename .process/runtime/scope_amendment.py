@@ -250,6 +250,9 @@ def release_repairs(cfg, store, snapshot, enabled, *, write=None, clock=time.tim
     changed = lift_no_file_stops(cfg, store, snapshot if not changed else store.read()[1], enabled, write=write, out=out) or changed
     changed = withdraw_void(cfg, store, snapshot if not changed else store.read()[1], enabled, write=write, clock=clock, out=out) or changed
     changed = settle_gates(cfg, store, snapshot if not changed else store.read()[1], enabled, write=write, out=out) or changed
+    if cfg.get("checkoutRoot") and cfg.get("project"):
+        from .choice_ruling import backfill_requests
+        changed = backfill_requests(cfg, store, snapshot if not changed else store.read()[1], enabled) or changed
     return reroute_referred(store, snapshot if not changed else store.read()[1], enabled, write=write, out=out) or changed
 
 
