@@ -207,7 +207,11 @@ def gates_measured(state, issue):
     if check.get("head") != published.get("head"):
         # No completion check of the published head yet (none, or one of an older head): the process measures it on its
         # own pass (task_publication, the process lane) and takes no seat for that. What the check then says decides.
-        return f"the process measures the completion of PR #{published['pr']} on {str(published.get('head'))[:12]}, which needs no team"
+        last = (f"its last recorded measurement is of {str(check['head'])[:12]} ({check.get('next')})" if check.get("head")
+                else "none is recorded yet")
+        return (f"the process measures the completion of PR #{published['pr']} on {str(published.get('head'))[:12]} and has "
+                f"not yet recorded that measurement ({last}): its step is waiting for its turn in the process lane or is "
+                "running, which needs no team")
     if check.get("next") == "review-task-security" and security_in_hand(state, issue, published.get("head")):
         return (f"the security review of PR #{published['pr']} on {str(published.get('head'))[:12]} is out or settled and the "
                 "process publishes and records it, which needs no team")

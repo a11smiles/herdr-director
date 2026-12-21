@@ -37,6 +37,8 @@ class SeatTests(unittest.TestCase):
             with self.subTest(label):
                 state = world(**{"601": task(check=check, **YIELD)})
                 self.assertIn("measures the completion of PR #706 on aaaaaaaaaaaa", seat_yield.gates_measured(state, 601))
+                if check:
+                    self.assertIn("last recorded measurement is of 999999999999 (complete)", seat_yield.gates_measured(state, 601))
                 self.assertEqual(line(state), [])
                 standing = foresee.standing(state, 601, 1000, None)
                 self.assertEqual(standing[0], "process")

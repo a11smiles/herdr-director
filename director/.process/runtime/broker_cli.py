@@ -930,6 +930,8 @@ class ServeServices:
                                              check_start=rt.ensure_current,lane="steps")
         self.process_starts = TaskPublication(cfg,store,rt.dispatch_enabled,security=assess_task,admission=rt.admission,
                                               check_start=rt.ensure_current,lane="starts")
+        for lane in (self.publications,self.process_steps,self.process_starts):
+            lane.restarting = lambda:self.release.deferred is True
         for lane in (self.process_steps,self.process_starts):
             lane.threads_at = self.publications.threads_at
             lane.draft_threads = self.publications.draft_threads
@@ -1131,7 +1133,38 @@ def uncut_left(release, clock=time.monotonic):
     return UNCUT_WAIT if since is None else max(0, UNCUT_WAIT-(clock()-since))
 
 
+class Stamped:
+    """A text stream that starts every line with its UTC time, so a log line can be placed against the journal."""
+
+    def __init__(self, stream, clock=time.time):
+        self.stream, self.clock, self.fresh, self.lock = stream, clock, True, threading.Lock()
+
+    def write(self, text):
+        with self.lock:
+            out = []
+            for piece in text.splitlines(keepends=True):
+                if self.fresh:
+                    out.append(time.strftime("%H:%M:%SZ ", time.gmtime(self.clock())))
+                out.append(piece)
+                self.fresh = piece.endswith("\n")
+            self.stream.write("".join(out))
+            return len(text)
+
+    def __getattr__(self, name):
+        return getattr(self.stream, name)
+
+
 def _serve(rt, args):
+    """Serve with every line of the broker's log stamped with its UTC time."""
+    plain = sys.stderr
+    sys.stderr = plain if isinstance(plain, Stamped) else Stamped(plain)
+    try:
+        return _serve_stamped(rt, args)
+    finally:
+        sys.stderr = plain
+
+
+def _serve_stamped(rt, args):
     # A broker launchd started by exec'ing a `#!` file is corrected and restarted before it serves anything.
     broker_launch.ensure()
     # The serving loop's services read the journal every second each; they share one remote read.
