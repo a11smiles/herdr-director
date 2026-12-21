@@ -171,7 +171,7 @@ def question_is_stale(state,rec,details):
     from .host_refusal import stale as host_stale
     from .check_never_started import stale as started_stale
     from .requirement_correction import stale as correction_stale
-    return (correction_stale(state,rec,details) or bool(rec.get("withdrawn")) or details["action"].startswith(SELF_RECOVERED) or finished_by_owner(state,rec) or review_question_stale(state,rec,details)
+    return (details["action"]=="parent-capacity" or details["action"].startswith("task-description/") or correction_stale(state,rec,details) or bool(rec.get("withdrawn")) or details["action"].startswith(SELF_RECOVERED) or finished_by_owner(state,rec) or review_question_stale(state,rec,details)
             or stale(state,rec,details) or park_stale(state,rec,details) or gate_question_stale(state,rec,details)
             or scope_stale(state,rec,details) or verify_stale(state,rec,details)
             or choice_stale(state,rec,details) or host_stale(state,rec,details) or started_stale(state,rec,details))

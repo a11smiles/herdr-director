@@ -46,7 +46,8 @@ class QuestionLifecycleHelperTests(unittest.TestCase):
         # a recovery is carried forward by the process, so a question about one is always withdrawn
         for action in ("task-recovery/s1","overdue-review/r1"):
             self.assertTrue(question_is_stale(state,rec,dict(action=action)))
-        self.assertFalse(question_is_stale(state,rec,dict(action="parent-capacity")))
+        # the owner is never asked about a full parent any more: one left from an earlier release is withdrawn
+        self.assertTrue(question_is_stale(state,rec,dict(action="parent-capacity")))
 
     def test_question_text_inlines_short_evidence_and_points_to_long_evidence(self):
         details=dict(reason="Stopped",criteria=["Criterion 1.","Criterion 2."],evidence="short\nlines")

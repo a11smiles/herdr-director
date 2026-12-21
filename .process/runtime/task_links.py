@@ -4,10 +4,10 @@ import hashlib
 from contextlib import contextmanager
 from pathlib import Path
 
-from .alerts import queue_question
 from .authority import canonical
 from .dispatch import Refused
 from .journal import Conflict, turns
+from .plans import save_bytes
 from .requirement_size import requirement_size
 from .tracker import query
 
@@ -40,18 +40,31 @@ def attach(binding,parent,child,read=query):
 
 
 def require_parent_room(cfg,store,state,size):
+    """A Requirement at the tracker's native limit takes no further Task. The owner is not asked: the Task is not attached
+    and the process files one backlog finding for the architect, who places the work under another Requirement by the
+    standing placement rules (the backlog when nothing has room). The attempt is refused with that reason until then."""
     decision=size.get("placementDecision")
     if not decision:
         return
     parent=decision["parent"]
     reason=f"Requirement #{parent} already has {decision['children']} native children (limit {decision['limit']})"
-    evidence=canonical(dict(placement=decision,iteration=size["iteration"])).decode()
-    packet=dict(category="implementation",project=state["project"],issue=parent,action="parent-capacity",
-                measurement=hashlib.sha256(evidence.encode()).hexdigest(),risk="high",evidence=evidence,
-                criteria=[f"Preserve the required parent type and iteration for work intended for #{parent}."],
-                options=["Make room under the intended Requirement","Identify a compatible split Requirement"])
-    key=queue_question(cfg,store,state["epoch"],packet,dict(route="owner",reason=reason))
-    raise Refused(f"{reason}. Placement requires the product owner's decision ({key}).")
+    observation=dict(title=f"Requirement #{parent} is at the tracker's limit of native children"[:200],
+                     observed=f"{reason}. Work meant for it cannot be attached there.",
+                     outcome=f"Place the work meant for Requirement #{parent} under another Requirement by the standing placement rules.")
+    digest=save_bytes(Path(cfg["witness"]).with_suffix(".incidental-evidence"),canonical(observation))
+    identity=hashlib.sha256(canonical([parent,digest])).hexdigest()
+    for _ in range(8):
+        tip,live=store.read()
+        findings=live.setdefault("incidentalFindings",{})
+        if identity in findings:
+            break
+        findings[identity]=dict(issue=parent,source="parent-capacity/"+str(parent),status="awaiting-architect",digest=digest)
+        try:
+            store.append(tip,live)
+            break
+        except Conflict:
+            continue
+    raise Refused(f"{reason}. The work is placed under another Requirement by the architect's backlog filing; nobody is asked.")
 
 
 def pending_changed(current,state,key,target):

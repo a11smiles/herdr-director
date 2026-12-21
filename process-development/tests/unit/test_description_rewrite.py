@@ -115,19 +115,17 @@ class LaunchTests(RewriteCase):
             self.addCleanup(ISSUES.__setitem__, "repos/o/r/issues/480", dict(ISSUES["repos/o/r/issues/480"], body="Do the export."))
             self.assertEqual(len(self.sent), number)
         for _ in range(2):
-            with self.assertRaisesRegex(Refused, "numbered order; 2 analyst rewrites did not correct it and its owner was asked"):
+            with self.assertRaisesRegex(Refused, "numbered order; 2 analyst rewrites did not correct it and nobody is asked"):
                 self.step(ask=ask)
         self.assertEqual((len(self.sent), ask.call_count), (2, 2))
         self.assertEqual(ask.call_args.args[3:], (480, PROBLEM))
-        # the Alert itself is one per Task however often it is queued
-        with patch("kit.runtime.alerts.queue_question", side_effect=lambda cfg, store, epoch, packet, ruling: (packet["action"], packet["measurement"], ruling["reason"])) as queue:
-            first = dr.ask_owner(self.cfg, self.store, self.store.state, 480, PROBLEM)
-            self.assertEqual(first, dr.ask_owner(self.cfg, self.store, self.store.state, 480, "another condition")[:2] + (first[2],))
-        self.assertEqual((first[0], first[2]), ("task-description/480", f"Task #480 cannot start: {PROBLEM}"))
-        self.assertIn(PROBLEM, queue.call_args_list[0].args[3]["evidence"])
+        # nobody is asked: one finding for the architect per Task and condition, however often it is queued
+        first = dr.ask_owner(self.cfg, self.store, self.store.state, 480, PROBLEM)
+        self.assertEqual(first, dr.ask_owner(self.cfg, self.store, self.store.state, 480, PROBLEM))
+        self.assertFalse(self.store.state.get("questions"))
+        found = [i for i in self.store.state["incidentalFindings"].values() if i["source"] == "task-description/480"]
+        self.assertEqual([i["status"] for i in found], ["awaiting-architect"])
 
-
-class QuestionTests(RewriteCase):
     def test_a_product_decision_becomes_a_question_under_the_requirement_and_the_task_waits(self):
         with self.assertRaises(Refused):
             self.step()
