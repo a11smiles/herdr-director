@@ -476,6 +476,9 @@ class DeliveryWatch:
             docker=self.step("Dead containers",lambda:dead_containers(self.cfg,self.store,self.__dict__.setdefault("containers",{}),
                                                                      enabled=self.enabled))
             _,state=self.store.read()
+        if self.director is not None and self.enabled():
+            from .machine_health import sweep as machine_health
+            self.step("Machine health",lambda:machine_health(self.cfg,state,self.__dict__.setdefault("machineHealth",{})))
         if (docker and self.director is not None and self.enabled() and not state.get("retirement")
                 and time.monotonic()>=self.next_cleanup and any(a["status"]=="settled" for a in state["actions"].values())):
             from .guard_sessions import cleanup_candidates,reap_worker
