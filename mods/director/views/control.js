@@ -78,7 +78,7 @@ function waitingSection(g, waits) {
       .child(div().w(10).flex_none().text_color(t.dim).child(open ? "▾" : "▸"))
       .child(div().font_semibold().child(`Waiting · ${waits.length}`))
       .child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(waitSummary(waits))))
-    .children(open ? [v_flex().id(`cp-waiting-list-${g}`).gap(2).pl(18).max_h(240).overflow_y_scrollbar().children(sortWaiting(waits).map(waitingRow))] : []);
+    .children(open ? [v_flex().id(`cp-waiting-list-${g}`).gap(2).pl(18).max_h(240).min_h(0).overflow_y_scroll().children(sortWaiting(waits).map(waitingRow))] : []);
 }
 
 export const control = {
