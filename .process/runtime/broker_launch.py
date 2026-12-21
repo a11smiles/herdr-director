@@ -146,8 +146,7 @@ def ensure(*, env=None, platform=sys.platform, uid=None, run=subprocess.run, hom
         job = label+".relaunch"
         job_plist = state/(job+".plist")
         write_plist(job_plist, {"Label": job, "RunAtLoad": True, "ProgramArguments": [
-            "/bin/sh", "-c", SCRIPT, "relaunch", f"gui/{uid}", label, str(plist), str(original), job, str(job_plist)],
-            "EnvironmentVariables": {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin"}})
+            "/bin/sh", "-c", SCRIPT, "relaunch", f"gui/{uid}", label, str(plist), str(original), job, str(job_plist)]})
         done = run(["launchctl", "bootstrap", f"gui/{uid}", str(job_plist)], capture_output=True, text=True, timeout=30)
         if done.returncode:
             say(f"Broker launch: {label} could not be corrected ({' '.join(str(done.stderr).split())[:160]}); it serves on")

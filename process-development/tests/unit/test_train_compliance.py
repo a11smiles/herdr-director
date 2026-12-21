@@ -20,6 +20,9 @@ import test_train_candidates
 META = blocks.META
 
 
+from launched import past_interpreter  # noqa: E402
+
+
 def unattributed():
     """The block of a head none of whose retained lines has a note, as the validator measures it."""
     found = blocks.computed(blocks.GOOD)
@@ -50,7 +53,7 @@ class OffTheTrain(unittest.TestCase):
         nodes = [fixture.task(1, [a], ["Ready at "+a["headRefOid"]]), fixture.task(2, [b], ["Ready at "+b["headRefOid"]])]
         board = dict(items=[dict(issue=node["number"], node=node["id"]) for node in nodes], project="P", status="Ready")
         measured = lambda binding, rows: train_candidates.security_owed(
-            binding, rows, run=lambda args, **kw: replies[args[1]], checkout=lambda binding: nullcontext(dict(root=".")))
+            binding, rows, run=lambda args, **kw: replies[past_interpreter(args)[1]], checkout=lambda binding: nullcontext(dict(root=".")))
         out = io.StringIO()
         train_candidates.OWED_SAID.clear()
         with unittest.mock.patch("kit.runtime.train_candidates.status_queue", return_value=board), unittest.mock.patch("sys.stderr", out):

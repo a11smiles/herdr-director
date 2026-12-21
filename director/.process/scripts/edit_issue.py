@@ -168,8 +168,7 @@ def link(kind, number, other):
     if task_link and parent_kind=="Requirement":
         root=Path(set_status.PROJECT_FILE).parent.parent
         program=Path(__file__).resolve().parents[1]/"bin/process"
-        from new_issue import argv_for
-        result=subprocess.run(argv_for(program,"link-task","--project",root,"--requirement",str(number),"--task",str(other)),
+        result=subprocess.run(new_issue.argv_for(program,"link-task","--project",root,"--requirement",str(number),"--task",str(other)),
                               capture_output=True,text=True,timeout=390)
         if result.returncode:
             raise set_status.Failure(result.stderr.strip() or "Requirement Task link refused")

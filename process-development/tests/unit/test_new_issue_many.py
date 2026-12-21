@@ -16,6 +16,9 @@ TASK_BODY = ("### Outcome\n\nAs a user, I want x, so that y.\n\n### Acceptance c
 REQUIREMENT_BODY = "### Outcome\n\nThe result.\n\n### Acceptance criteria\n\n- the thing\n"
 
 
+from launched import past_interpreter  # noqa: E402
+
+
 class NewIssueManyTests(NewIssueFlowCase):
     """The --many file, the product Question and the planned or debt Requirement paths: same fake board as the flows."""
     def entry(self, title, body, status, *options):
@@ -102,7 +105,7 @@ class NewIssueManyTests(NewIssueFlowCase):
                 "--kind", "Question", "--milestone", "M1", "--label", "area", "--parent", "6"]
         token = "b" * 48
         def broker(argv, **kwargs):
-            self.assertEqual(argv[1:2], ["create-question"])
+            self.assertEqual(past_interpreter(argv)[1:2], ["create-question"])
             self.tracker.add(90, "Question", None, 6, ["area", "question"], status=None, on_project=False)
             self.tracker.issues[90]["body"] = "<!-- process-question:%s -->\n\n%s" % (token, body)
             return subprocess.CompletedProcess(argv, 0, json.dumps({"number": 90, "token": token}), "")

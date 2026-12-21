@@ -15,6 +15,9 @@ HEAD = "a"*40
 BINDING = {"slug":"org/project","project":{"review":{"codeReviewer":"reviewer[bot]"}}}
 
 
+from launched import past_interpreter  # noqa: E402
+
+
 def page(ids, *, count=2, next_cursor=None):
     nodes = [dict(id=key,isResolved=key=="closed",path="sample.py",line=None,originalLine=7) for key in ids]
     pr = dict(id="pr1",number=8,state="OPEN",isDraft=False,baseRefName="trunk",headRefOid=HEAD,
@@ -117,7 +120,7 @@ class PullReviewTests(unittest.TestCase):
                         refresh_attribution({"root":"/fixture"},8,HEAD)
                 else:
                     refresh_attribution({"root":"/fixture"},8,HEAD)
-                self.assertEqual([call.args[0][-5:] for call in run.call_args_list],
+                self.assertEqual([past_interpreter(call.args[0])[1:] for call in run.call_args_list],
                                  [["8","--notes-only","--expected-head",HEAD,flag] for flag in flags])
 
     def test_pr_meta_diagnostic_uses_the_workflow_comment_across_pages(self):
@@ -167,8 +170,9 @@ class PullReviewTests(unittest.TestCase):
                 run=Mock(return_value=subprocess.CompletedProcess([],code,report,""))
                 found=review_qa_gate(binding,8,HEAD,run=run)
                 self.assertEqual(found,dict(required=True,passed=passed,report=report))
-                self.assertEqual(run.call_args.args[0][-5].name,"qa-gate-check")
-                self.assertEqual(run.call_args.args[0][-4:],["--expected-head",HEAD,"8","--no-delivery-check"])
+                launched = past_interpreter(run.call_args.args[0])
+                self.assertEqual(launched[0].name,"qa-gate-check")
+                self.assertEqual(launched[1:],["--expected-head",HEAD,"8","--no-delivery-check"])
                 self.assertEqual(run.call_args.kwargs["cwd"],binding["root"])
 
     def test_complete_thread_inventory_keeps_pending_and_outdated_facts(self):

@@ -14,6 +14,9 @@ from kit.runtime import settings
 SCRIPTS = Path(settings.__file__).resolve().parents[1] / "scripts"
 
 
+from launched import past_interpreter  # noqa: E402
+
+
 class EditIssueLinkTests(unittest.TestCase):
     def setUp(self):
         with patch.object(sys, "path", sys.path.copy()), patch.dict(sys.modules):
@@ -74,7 +77,7 @@ class EditIssueLinkTests(unittest.TestCase):
         run.code, run.out = 0, json.dumps({"requirement": 5, "task": 6, "linked": True})
         with patch.object(self.w["link"].__globals__["subprocess"], "run", run):
             self.assertEqual(self.w["link"]("sub-issue", 5, 6), 0)
-            argv = seen[0]
+            argv = past_interpreter(seen[0])
             self.assertEqual([str(argv[1])] + [str(a) for a in argv[4:]],
                              ["link-task", "--requirement", "5", "--task", "6"])
             self.assertEqual(Path(argv[0]).name, "process")

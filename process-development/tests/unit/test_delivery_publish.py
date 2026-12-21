@@ -15,6 +15,9 @@ from kit.runtime.plans import save_bytes
 from test_effects import MemoryStore
 
 
+from launched import past_interpreter  # noqa: E402
+
+
 class DeliveryPublishTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -112,7 +115,7 @@ class DeliveryPublishTests(unittest.TestCase):
             seen = {}
             real_run = subprocess.run
             def fake(args,**kw):
-                if "set-verdict" not in {Path(str(part)).name for part in args[:3]}:
+                if Path(str(past_interpreter(args)[0])).name!="set-verdict":
                     return real_run(args,**kw)
                 seen["args"] = args
                 if "--comment-file" in args:

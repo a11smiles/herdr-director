@@ -17,6 +17,9 @@ from kit.runtime.task_completion import (check_validation, complete_task, failed
                                          confirm_status_reply, fetch_verified_head, run_status_writer)
 
 
+from launched import past_interpreter  # noqa: E402
+
+
 class EvidenceTests(unittest.TestCase):
     def setUp(self):
         self.head = "a" * 40
@@ -96,7 +99,7 @@ class WriterTests(unittest.TestCase):
                         write_qa(dict(root=tmp), 7, b"{}")
                 else:
                     write_qa(dict(root=tmp), 7, b"{}")
-                self.assertEqual(run.call_args.args[0][-5:-3], ["apply-qa", "7"])
+                self.assertEqual(past_interpreter(run.call_args.args[0])[1:3], ["apply-qa", "7"])
 
     def test_the_status_writer_runs_at_the_reviewed_head_and_must_echo_the_new_status(self):
         head = "a" * 40

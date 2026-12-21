@@ -17,6 +17,9 @@ SLOT = SLUG + "/train-promotion/2026-12-02T14:00:00+00:00"
 BRANCH = "train/2026-12-02-1400"
 
 
+from launched import past_interpreter  # noqa: E402
+
+
 def binding():
     return dict(slug=SLUG, branch="main", root="/r",
                 project=dict(train=dict(timeZone="UTC", promotions=["14:00"], branchPrefix="train/")))
@@ -100,7 +103,7 @@ class ReconcileTests(unittest.TestCase):
         clone, command = calls
         self.assertEqual(clone[0][:3], ["gh", "repo", "clone"])
         self.assertEqual((clone[1]["pass_fds"], command[1]["pass_fds"]), ((5,), (5,)))
-        self.assertEqual(command[0][-3:], ["17", "--json", "--reconcile-only"])
+        self.assertEqual(past_interpreter(command[0])[1:], ["17", "--json", "--reconcile-only"])
         self.assertNotEqual(str(command[1]["cwd"]), "/r")
         for observation, message in ((dict(branch=BRANCH, train=None), "expected a merged train"),
                                      (dict(branch=BRANCH, train=dict(pr=17, head=HEAD, merge=None)), "expected a merged train")):
@@ -121,7 +124,7 @@ class ReadRecordTests(unittest.TestCase):
         proof = "train record: description sha256 " + "d" * 64 + ";"
         with patch.object(promotion.subprocess, "run", return_value=run(0, proof, '{"train": "t"}')) as call:
             self.assertEqual(read_record(binding(), train), dict(train="t"))
-            self.assertEqual(call.call_args.args[0][-3:], ["read", "17", "--json"])
+            self.assertEqual(past_interpreter(call.call_args.args[0])[1:], ["read", "17", "--json"])
             self.assertEqual(call.call_args.kwargs["env"]["PROCESS_PROJECT_ROOT"], "/r")
         with patch.object(promotion.subprocess, "run", return_value=run(2, "")), self.assertRaisesRegex(Refused, "exit 2"):
             read_record(binding(), train)

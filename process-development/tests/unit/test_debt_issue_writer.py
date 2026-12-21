@@ -10,6 +10,9 @@ from unittest.mock import patch
 from kit.runtime import settings
 
 
+from launched import past_interpreter  # noqa: E402
+
+
 class DebtIssueWriterTests(unittest.TestCase):
     def setUp(self):
         scripts = Path(settings.__file__).resolve().parents[1] / "scripts"
@@ -27,7 +30,7 @@ class DebtIssueWriterTests(unittest.TestCase):
             receipt = self.writer["broker_debt"](self.spec, None, self.finding)
         self.assertEqual(receipt, existing)
         args, options = broker.call_args
-        self.assertEqual(args[0][1], "create-debt")
+        self.assertEqual(past_interpreter(args[0])[1], "create-debt")
         self.assertEqual(json.loads(options["input"]), {
             "finding": self.finding,
             "proposal": {"title": self.spec.title, "body": self.spec.body, "feature": 12,

@@ -24,6 +24,9 @@ COMMENT = "https://github.com/%s/pull/5#issuecomment-900" % REPO
 QUOTE, RECEIVED = "approved", "received by 10:30:00 EST"
 
 
+from launched import past_interpreter  # noqa: E402
+
+
 def head_of(pr):
     return ("%x" % pr).rjust(40, "a")
 
@@ -92,11 +95,8 @@ class Train:
         return code
 
     def subprocess_run(self, command, *args, **kwargs):
-        # A script of the kit is started by naming its interpreter: look past it for the program.
-        launched = [Path(str(part)).name for part in command[:3]]
-        name = next((word for word in launched if word in ("exemption-wiki-check.sh", "new-issue.sh")), launched[0])
-        if name == "new-issue.sh":
-            command = command[launched.index(name):]
+        command = past_interpreter(command)
+        name = Path(command[0]).name
         if any(Path(part).name == "delivery_check.py" for part in command):
             name = "delivery_check.py"
         if name == "exemption-wiki-check.sh":

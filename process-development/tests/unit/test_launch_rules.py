@@ -19,6 +19,9 @@ PROJECT = {"repository": {"host": "github", "slug": "org/repo"}, "tracker": TRAC
 LIMITS = {"openPrLimit": 3, "apiFloorPoints": 1000}
 
 
+from launched import past_interpreter  # noqa: E402
+
+
 def page(nodes, more=False, cursor=None):
     return {"pageInfo": {"hasNextPage": more, "endCursor": cursor}, "nodes": nodes}
 
@@ -192,7 +195,7 @@ class MeasurementTests(LaunchRulesBase):
                                     (0, "free: 2 of 3 pools\n", (2, 3)), (0, "free: 3 of 3 pools", (3, 3))):
             with self.subTest(code=code, out=out), patch.object(subprocess, "run", return_value=done(code, out)) as run:
                 self.assertEqual(sql_free(), expected)
-        self.assertEqual(run.call_args.args[0][-2:], [os.path.join(self.globals["HERE"], "sql-lease"), "free"])
+        self.assertEqual(past_interpreter(run.call_args.args[0]), [os.path.join(self.globals["HERE"], "sql-lease"), "free"])
         for code, out, message in ((1, "", "SQL availability probe failed"), (0, "garbage", "invalid SQL availability measurement"),
                                    (0, "free: 0 of 3 pools\n", "invalid SQL availability count"),
                                    (0, "free: 4 of 3 pools\n", "invalid SQL availability count")):

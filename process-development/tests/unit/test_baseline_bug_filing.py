@@ -15,6 +15,9 @@ from kit.runtime.plans import save_bytes
 BASE, TRAIN = "b" * 40, "t" * 40
 
 
+from launched import past_interpreter  # noqa: E402
+
+
 class BaselineFilingTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -38,7 +41,7 @@ class BaselineFilingTests(unittest.TestCase):
         def run(cmd, **kw):
             if self.rc == 0 and self.filed is not None:
                 Path(cmd[cmd.index("--json") + 1]).write_text(json.dumps(self.filed))
-            self.sent = json.loads(Path(cmd[2]).read_bytes())
+            self.sent = json.loads(Path(past_interpreter(cmd)[2]).read_bytes())
             return subprocess.CompletedProcess(cmd, self.rc, b"out", b"err")
         configure = {"configure": lambda project: dict(parsers={})}
         with patch.object(pb, "review_checkout", checkout), patch.object(pb.subprocess, "check_output", lambda *a, **k: self.head + "\n"), \
