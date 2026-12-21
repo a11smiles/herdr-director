@@ -76,9 +76,10 @@ def siblings_merged(tracker, issue, child_issue, child_kind):
     return True
 
 
-def settle_merged(tracker, issue, status):
-    """Record Merged without overwriting a concurrent Done, then release the dependents and verify both."""
-    if status not in {"Merged", "Done"}:
+def settle_merged(tracker, issue, status, kind=None):
+    """Record Merged without overwriting an owner's Done, then release the dependents and verify both. A Task's Done
+    is looked at too: the project's own workflow writes it when the train closes the issue (set_merged tells it apart)."""
+    if status not in {"Merged", "Done"} or (status == "Done" and kind == "Task"):
         tracker.set_merged(issue, expected=status)
     if tracker.read(issue)[1] not in {"Merged", "Done"}:
         raise Refused("merged status write has not been verified")
@@ -103,7 +104,7 @@ def reconcile_verified_merge(tracker, issue, *, verified):
                 return
         elif status not in {"Ready", "Merged", "Done"}:
             return
-        settle_merged(tracker, issue, status)
+        settle_merged(tracker, issue, status, kind)
         if kind in {"Feature", "Bug"}:
             return
         child_issue, child_kind = issue, kind
