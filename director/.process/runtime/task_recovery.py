@@ -55,6 +55,20 @@ def owned(channel,state):
 
 
 def launch_pending(channel,area,owner,epoch,key,row):
+    """Launch the lead of one Task. A journal that changed under the launch is read again within this pass, a few
+    times: a Task owed a seat is never left to the next pass, or to selection, for losing that race."""
+    for attempt in range(LAUNCH_TRIES):
+        try:
+            return _launch_pending(channel,area,owner,epoch,key,row)
+        except Conflict:
+            if attempt==LAUNCH_TRIES-1:
+                return False
+
+
+LAUNCH_TRIES=3
+
+
+def _launch_pending(channel,area,owner,epoch,key,row):
     _,live=channel.store.read()
     task=live["tasks"].get(key)
     if (not owned(channel,live) or live["owner"]!=owner or live["epoch"]!=epoch or not task
@@ -71,7 +85,12 @@ def launch_pending(channel,area,owner,epoch,key,row):
         if row["next"]=="recover-development":
             return bool(channel.recover_development(area,issue,live,owner["terminal"]))
         nonce=str(uuid.uuid5(uuid.NAMESPACE_URL,row["source"]))
-        return bool(channel.dispatch(area,dict(issue=issue,nonce=nonce),live))
+        sent=channel.dispatch(area,dict(issue=issue,nonce=nonce),live)
+        if sent and sent.get("status")=="settled" and sent.get("readyReceipt"):
+            # The assignment answered with the lead that ended with its Ready: no lead was launched, and nothing else
+            # replaces one for a Task that holds its seat. Its replacement is the team service's, as for a queued Task.
+            replace_ended_lead(channel,key,sent["id"])
+        return bool(sent)
     except CapacityFull:
         # A first dispatch can wait for its slot. An interrupted developer
         # already owns an outstanding recovery deadline.
@@ -81,9 +100,33 @@ def launch_pending(channel,area,owner,epoch,key,row):
         record_admission_hold(channel,owner,epoch,key,row,str(held))
         release_stale_reservation(channel,owner,epoch,key,row)
         return False
-    except (Refused,Conflict,OSError,ValueError,subprocess.SubprocessError):
+    except Refused:
         note_head_refused(live,issue)
         return False
+    except Conflict:
+        raise
+    except (OSError,ValueError,subprocess.SubprocessError):
+        # Not a refusal: the launch is asked again, and the Task keeps the place it has in the queue.
+        return False
+
+
+def replace_ended_lead(channel,key,lead_id):
+    """Mark the lead that ended with its Ready as one the team service replaces, when the Task owes a team step and
+    nothing of it is out (review_wait.replace_ended_lead)."""
+    from .journal import settle
+    def change(current):
+        lead=current["actions"].get(lead_id) or {}
+        if (current.get("issueTeams",{}).get(key)!=lead_id or lead.get("status")!="settled" or lead.get("disposition")!="approved"
+                or not lead.get("readyReceipt") or lead.get("epoch")!=current["epoch"]
+                or any(row.get("issue")==int(key) and row.get("epoch")==current["epoch"] and row.get("status")!="settled"
+                       for row in current["actions"].values())):
+            return False
+        lead["disposition"]="interrupted"
+    try:
+        settle(channel.store,change)
+    except (Conflict,OSError):
+        # The next pass asks again.
+        pass
 
 
 def record_admission_hold(channel,owner,epoch,key,row,reason):
@@ -271,6 +314,10 @@ def recover_task(channel,area,owner,epoch,key,row,now,deadline,attempted,send=No
     return True
 
 
+def row_issue(item):
+    return item[1]["issue"]
+
+
 def launch_rank(queue,item):
     """Where a Task stands in a recovery pass: work that already holds a seat first, then the slot queue in its own order
     (earliest iteration, longest wait), then the rest by due time. The head of the queue is never launched after a Task
@@ -302,14 +349,18 @@ def reconcile_task_actions(channel,*,clock=None,locate=None,send=None):
             # Another writer moved the journal while the Director's place was looked up. The assignments are
             # tracked again from the journal as it now reads; a Task left untracked is never handed on.
             if turn==3:
-                raise
+                # The journal never held still long enough to record the assignments: the Tasks are launched from
+                # what was measured, and the pass after this one records them. No launch waits for that write.
+                break
             tip,state=channel.store.read()
             if not owned(channel,state) or state["owner"]!=owner or state["epoch"]!=epoch:
                 return
     launched=launch_admitted(channel,area,state,pending)
     from .director import slot_queue
     queue=slot_queue(state,now)
-    for key,row in sorted(pending.items(),key=lambda item:launch_rank(queue,item)):
+    from .director import queue_rank
+    # A Task that owes the review comments of a draft train comes first: the train merges at its slot.
+    for key,row in sorted(pending.items(),key=lambda item:(queue_rank(state,row_issue(item)),launch_rank(queue,item))):
         if launched.get(key):
             continue
         if not recover_task(channel,area,owner,epoch,key,row,now,deadline,key in launched,send):

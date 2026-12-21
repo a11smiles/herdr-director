@@ -40,6 +40,13 @@ class RecoveryRoutingTests(unittest.TestCase):
         reconcile_task_actions(self.channel, clock=lambda: 10, locate=lambda *_: "director")
         self.assertEqual([call.args[1]["issue"] for call in self.channel.dispatch.call_args_list], [41, 42])
 
+    def test_a_task_that_owes_the_comments_of_a_train_is_launched_before_the_others(self):
+        from unittest.mock import patch
+        self.channel.dispatch.return_value = {"terminal": "worker"}
+        with patch("kit.runtime.director.queue_rank", side_effect=lambda state, issue: 0 if issue == 42 else 1):
+            reconcile_task_actions(self.channel, clock=lambda: 10, locate=lambda *_: "director")
+        self.assertEqual([call.args[1]["issue"] for call in self.channel.dispatch.call_args_list], [42, 41])
+
     def test_replaced_director_terminal_cannot_dispatch_using_its_old_receipt(self):
         reconcile_task_actions(self.channel, clock=lambda: 10, locate=lambda *_: "replacement")
         self.channel.dispatch.assert_not_called()
@@ -66,9 +73,10 @@ class RecoveryRoutingTests(unittest.TestCase):
         lost.clear()
         self.store.state.pop("taskRecovery")
         self.store.append = Mock(side_effect=Conflict("project changed during machine admission"))
-        with self.assertRaises(Conflict):
-            reconcile_task_actions(self.channel, clock=lambda: 10, locate=lambda *_: "director")
-        self.assertEqual(self.store.append.call_count, 4)
+        self.channel.dispatch.reset_mock()
+        reconcile_task_actions(self.channel, clock=lambda: 10, locate=lambda *_: "director")
+        # the assignments could not be recorded, and the launches did not wait for that write
+        self.assertEqual((self.store.append.call_count, len(self.channel.dispatch.call_args_list)), (4, 2))
         def replaced(tip, state):
             self.store.state["owner"] = dict(machine="other", terminal="director")
             raise Conflict("project changed during machine admission")

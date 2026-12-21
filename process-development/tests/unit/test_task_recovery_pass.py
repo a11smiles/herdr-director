@@ -53,6 +53,35 @@ class RecoveryPassTests(unittest.TestCase):
         self.store.state["tasks"]={}
         self.assertTrue(self.launch())
 
+    def test_a_lead_that_ended_with_its_ready_is_replaced_for_a_task_that_holds_its_seat_and_owes_a_team_step(self):
+        # Task #345 was returned to development by its review comments; its last lead ended with its Ready, and the
+        # assignment answers with that settled lead, so no lead is launched.
+        state=self.store.state
+        ended=dict(id="ended",issue=41,stage="issue-team",epoch=1,status="settled",disposition="approved",readyReceipt="ready")
+        state.update(epoch=1,actions={"ended":ended},issueTeams={"41":"ended"})
+        self.channel.dispatch.return_value=ended
+        with patch.object(tr,"require_capacity"):
+            self.assertTrue(self.launch())
+            stored=self.store.state["actions"]
+            self.assertEqual(stored["ended"]["disposition"],"interrupted")
+            # a lead with turns of its Task still out is left alone
+            stored["ended"]["disposition"]="approved"
+            stored["turn"]=dict(id="turn",issue=41,stage="qa",epoch=1,status="launched")
+            self.assertTrue(self.launch())
+            self.assertEqual(stored["ended"]["disposition"],"approved")
+
+    def test_a_journal_that_changed_under_the_launch_is_read_again_in_the_same_pass_and_is_no_refusal(self):
+        from kit.runtime import director
+        self.addCleanup(director.HEADS_REFUSED.clear)
+        self.channel.dispatch.side_effect=[Conflict("project changed during machine admission"),Conflict("busy"),{"terminal":"w"}]
+        with patch.object(tr,"require_capacity"):
+            self.assertTrue(self.launch())
+            self.assertEqual(self.channel.dispatch.call_count,3)
+            # a journal that keeps changing ends the pass for this Task without hiding it from the queue
+            self.channel.dispatch.side_effect=Conflict("busy")
+            self.assertFalse(self.launch())
+        self.assertEqual(director.HEADS_REFUSED,{})
+
     def test_launch_pending_waits_for_capacity_and_holds_or_retries_on_refusals(self):
         for error,next_step,expected in ((CapacityFull(),"dispatch",True),(CapacityFull(),"recover-development",False),
                                          (Refused("x"),"dispatch",False),(Conflict(),"dispatch",False),
