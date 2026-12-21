@@ -706,6 +706,9 @@ class TeamMailboxTests(unittest.TestCase):
         def security(cfg,store,capacity,enabled,binding,state,issue,storage,fence):
             fence()
         with patch("kit.runtime.config.project_binding",return_value={}),patch("kit.runtime.reviewer_launch.run_task_security",security):
+            # a new published head is dispatched again for that head; a Task that left its stage is refused
+            self.assertEqual(delegate_security(self.channel,self.state,7)["head"],"other")
+            self.channel.store.read.return_value=(0,dict(self.state,tasks={"7":dict(stage="owner-decision",publication=dict(head="h"))}))
             with self.assertRaisesRegex(Refused,"assignment changed"):
                 delegate_security(self.channel,self.state,7)
         # 16:06Z: the process sent the security review a seated lead owed, the review ran and passed, and the log

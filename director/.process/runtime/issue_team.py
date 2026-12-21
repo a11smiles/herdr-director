@@ -229,16 +229,39 @@ def member_request(channel,area,state,lead,packet):
         team_request.reset(token)
 
 
+class AssignmentMoved(Refused):
+    """The Task's published head changed while its security review was being dispatched."""
+
+
 def delegate_security(channel,state,issue):
+    """Dispatch the security review of the head published now. What the process writes to the Task meanwhile (its
+    completion check, the review it records, a seat given up) is no change of the assignment; a new published head is:
+    the dispatch is then made again for that head, from the Task as it is now."""
+    for attempt in range(3):
+        try:
+            return _delegate_security(channel,state,issue)
+        except AssignmentMoved:
+            _,state=channel.store.read()
+            if attempt==2 or str(issue) not in state.get("tasks",{}):
+                raise Refused("published security assignment changed")
+
+
+def _delegate_security(channel,state,issue):
     from .config import project_binding
     from .reviewer_launch import run_task_security
     cfg=channel.cfg
     task=state["tasks"][str(issue)]
+    def assignment(record):
+        return (record.get("stage"),(record.get("publication") or {}).get("pr"),(record.get("publication") or {}).get("head"))
     def fence():
         _,current=channel.store.read()
-        if (not channel.enabled() or current["owner"]!=state["owner"] or current["epoch"]!=state["epoch"]
-                or current["tasks"].get(str(issue))!=task):
+        if not channel.enabled() or current["owner"]!=state["owner"] or current["epoch"]!=state["epoch"]:
             raise Refused("published security assignment changed")
+        now=current["tasks"].get(str(issue))
+        if now is None or assignment(now)[:2]!=assignment(task)[:2]:
+            raise Refused("published security assignment changed")
+        if assignment(now)!=assignment(task):
+            raise AssignmentMoved("published head changed")
     head=task["publication"]["head"]
     before=set(state.get("stages",{}).get(f"{issue}/security",[]))
     run_task_security(cfg,channel.store,channel.broker.capacity,channel.enabled,project_binding(cfg["worktree"]),
