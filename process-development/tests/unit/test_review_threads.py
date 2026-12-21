@@ -331,9 +331,9 @@ class RegisteredTaskTests(unittest.TestCase):
 
 
 class ReviewRequestTests(unittest.TestCase):
-    def test_the_review_is_requested_only_after_the_ruleset_had_its_time_then_asked_again_with_backoff_for_as_long_as_it_takes(self):
+    def test_the_review_is_requested_only_after_the_ruleset_had_its_time_then_every_wait_and_then_recorded_unanswered(self):
         said, request = [], Mock(return_value="copilot")
-        W, M = review_threads.REVIEW_WAIT, review_threads.REVIEW_MAX
+        W = review_threads.REVIEW_WAIT
         def ask(record, now, head=HEAD):
             return review_threads.ask_review(record, head, now, request, said.append, "Task #160: PR #586")
         first = ask(None, 1000)
@@ -341,27 +341,24 @@ class ReviewRequestTests(unittest.TestCase):
         self.assertEqual((first["count"], request.call_count, said), (0, 0, []))
         self.assertEqual(ask(first, 1000 + W - 1), first)
         record = ask(first, 1000 + W)
-        self.assertEqual((record["count"], request.call_count, len(said)), (1, 1, 1))
-        at = 1000 + W
-        record = ask(record, at + W - 1)
-        self.assertEqual(request.call_count, 1)
-        at += W
-        record = ask(record, at)
-        self.assertEqual(request.call_count, 2)
-        # then every REVIEW_MAX, forever: never a defect, never waived, one line only
-        for _ in range(50):
-            self.assertEqual(ask(record, at + M - 1), record)
-            at += M
-            record = ask(record, at)
-        self.assertEqual((request.call_count, len(said), "defect" in record, "waived" in record), (52, 1, False, False))
-        # a failing request is asked again and said once per distinct failure
+        self.assertEqual((record["count"], request.call_count), (1, 1))
+        for n in range(2, review_threads.REVIEW_ASKS + 1):
+            self.assertEqual(ask(record, 1000 + W * n - 1), record)
+            record = ask(record, 1000 + W * n)
+            self.assertEqual((record["count"], request.call_count), (n, n))
+        self.assertNotIn("waived", record)
+        last = ask(record, 1000 + W * (review_threads.REVIEW_ASKS + 1))
+        self.assertTrue(last["waived"] and last["defect"])
+        self.assertIn("the process records that the reviewer did not answer", said[-1])
+        self.assertEqual((ask(last, 99999), request.call_count, len(said)), (last, review_threads.REVIEW_ASKS, review_threads.REVIEW_ASKS + 1))
+        # a request that fails is counted too, so the wait ends
         failing = Mock(side_effect=review_threads.Refused("no"))
         record = None
         for n in range(8):
-            record = review_threads.ask_review(record, HEAD, 1000 + M * n, failing, said.append, "x")
-        self.assertEqual((failing.call_count, sum(1 for line in said if line.startswith("x"))), (7, 1))
+            record = review_threads.ask_review(record, HEAD, 1000 + W * n, failing, said.append, "x")
+        self.assertTrue(record.get("waived"))
         # a new head starts over
-        self.assertEqual((ask(record, 99999, head=NEXT)["count"], ask(record, 99999, head=NEXT)["head"]), (0, NEXT))
+        self.assertEqual((ask(last, 99999, head=NEXT)["count"], ask(last, 99999, head=NEXT)["head"]), (0, NEXT))
         state = registered("verify-task-completion")
         seen = {}
         result = dict(next="resolve-task-gates", head=HEAD, failed=["reviewed"])
