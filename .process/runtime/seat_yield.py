@@ -568,6 +568,10 @@ def resting(state, issue, now):
     if not since or record.get("slotWait") != since:
         return False
     last = (record.get("seatYields") or [{}])[-1]
+    if comments_since(state, issue, record, last):
+        # Review comments (a draft train's too) were recorded after the seat was given up: the Task owes a correction
+        # or a reason now, so the yield no longer says it has nothing for a team.
+        return False
     if last.get("kind") == "files":
         # It waits for files: a new lead has nothing to send until a Task that holds them lets go. A refusal that
         # names no Task is not seated for again and again: it rests until the Task's own state changes.
@@ -590,6 +594,15 @@ def resting(state, issue, now):
             return mark(state, issue) == last.get("mark") or stage in PROCESS_STAGES or stage.startswith("adjudicate")
         return mark(state, issue) == last.get("mark") and now - since < HELD_REST
     return now - since < REST
+
+
+def comments_since(state, issue, record, last):
+    """Whether unresolved review comments were recorded for this Task's pull request after its last yielded seat."""
+    from .review_threads import recorded
+    task = state.get("tasks", {}).get(str(issue))
+    pr = ((task or {}).get("publication") or {}).get("pr") if task else record.get("pr")
+    seen = (state.get("reviewThreads") or {}).get(str(pr)) or {}
+    return bool(pr and recorded(state, pr) and int(seen.get("at") or 0) > int(last.get("at") or 0))
 
 
 def holds_files(state, number):

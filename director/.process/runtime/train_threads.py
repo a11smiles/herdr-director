@@ -55,14 +55,29 @@ def changed_paths(binding,pr,*,read=query):
     return {row["filename"] for page in pages for row in page}
 
 
+def blocking(binding,train,rows,*,files=changed_paths):
+    """The open threads that hold the train: those on a file the train still carries. A thread on a file only a member
+    that left the train changed concerns code this train does not merge; its Task still owes the answer (it stays
+    recorded and is resolved by the same closing path), and it holds no member that is still on the train. When the
+    train's files cannot be read every thread holds it."""
+    if not rows:
+        return rows
+    try:
+        paths=files(binding,train)
+    except FAILURES:
+        return rows
+    return [row for row in rows if row.get("path") is None or row["path"] in paths]
+
+
 EVERY=300
 FINDING=re.compile(r"\[R[1-3]\]")
 
 
-def owning_member(binding,members,path,cache,*,files=changed_paths):
-    """The member whose pull request changed the commented file; the train's first member when none did (the member
-    that left the train, or a file only the train itself touches), so every comment has an owner."""
-    for row in members:
+def owning_member(binding,members,path,cache,*,files=changed_paths,others=()):
+    """The pull request that changed the commented file: a member of the train first, then `others` (a pull request
+    that left the train over this very comment still owns it); the train's first member when none did (a file only
+    the train itself touches), so every comment has an owner."""
+    for row in [*members,*others]:
         if row["pr"] not in cache:
             try:
                 cache[row["pr"]]=files(binding,row["pr"])
@@ -73,17 +88,32 @@ def owning_member(binding,members,path,cache,*,files=changed_paths):
     return members[0] if members else None
 
 
-def assign(binding,train,members,*,read=query,files=changed_paths):
+def assign(binding,train,members,*,read=query,files=changed_paths,others=()):
     """{member pull request: [the train's open threads it owes]}. A row carries the train's number, where the answer
     and the resolution are posted."""
     cache,found=dict(),dict()
     for row in open_threads(binding,train,read=read):
-        member=owning_member(binding,members,row["path"],cache,files=lambda b,pr:files(b,pr,read=read))
+        member=owning_member(binding,members,row["path"],cache,files=lambda b,pr:files(b,pr,read=read),others=others)
         if member is None:
             continue
         found.setdefault(member["pr"],[]).append(dict(
             thread=row["thread"],path=row["path"],line=row["line"],author=row["author"],
             finding=bool(FINDING.search(row["body"] or "")),train=dict(pr=train)))
+    return found
+
+
+def owed_on_trains(binding,candidates,*,read=query,files=changed_paths):
+    """{pull request: [open threads of a draft train it owes]} for the pull requests among `candidates`, the Ready
+    inventory. A pull request that owes one is held out of the next train build; it rejoins when they are resolved."""
+    from .train_cleanup import members,open_trains
+    found={}
+    for node in open_trains(binding,read=read):
+        if not node["isDraft"]:
+            continue
+        riding=[dict(pr=pr) for pr in members(node.get("body")) if pr in candidates]
+        rest=[dict(pr=pr) for pr in sorted(candidates) if pr not in {row["pr"] for row in riding}]
+        for pr,rows in assign(binding,node["number"],riding,read=read,files=files,others=rest).items():
+            found.setdefault(pr,[]).extend(rows)
     return found
 
 
@@ -104,8 +134,9 @@ class DraftThreads:
             found={}
             for node in open_trains(binding,read=self.read):
                 rows=[dict(issue=ours[pr],pr=pr) for pr in members(node.get("body")) if pr in ours]
+                rest=[dict(issue=ours[pr],pr=pr) for pr in sorted(ours) if pr not in {row["pr"] for row in rows}]
                 if node["isDraft"] and rows:
-                    for pr,threads in assign(binding,node["number"],rows,read=self.read).items():
+                    for pr,threads in assign(binding,node["number"],rows,read=self.read,others=rest).items():
                         found.setdefault(pr,[]).extend(threads)
             self.last=found
         except FAILURES as error:

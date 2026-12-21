@@ -372,7 +372,8 @@ def promote_verified(binding,observation,prepared,storage,lock,*,run=subprocess.
         from . import check_never_started
         check_never_started.finish_reopen(binding["slug"],train["pr"],storage)
         pull = inspect_open_train(binding,branch,train)
-        if pull["unresolved"]:
+        from .train_threads import blocking
+        if blocking(binding,train["pr"],pull["unresolved"]):
             # A thread opened after the service last read the train: the merge waits for it to be resolved.
             return waiting("a review thread opened since the last pass is unresolved on the train")
         ready = ["gh","pr","ready",str(train["pr"]),"--repo",binding["slug"]]

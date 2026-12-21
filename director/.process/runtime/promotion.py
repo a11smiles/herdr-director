@@ -450,10 +450,10 @@ class PromotionService:
         """The train is not promoted while a review comment on it is unresolved, or while its threads cannot be read.
         The held slot keeps its record unchanged, stays pending and is looked at again on the next poll; the held set
         is said once each time it changes. Returns True when the train is held."""
-        from .train_threads import open_threads,FAILURES
+        from .train_threads import blocking,open_threads,FAILURES
         train = run.observation["train"]
         try:
-            rows = open_threads(run.binding,train["pr"])
+            rows = blocking(run.binding,train["pr"],open_threads(run.binding,train["pr"]))
         except FAILURES as error:
             words = f"Train PR #{train['pr']} is held at its slot: its review comments cannot be read ({fault(error)}); it is promoted when they can be and none is unresolved"
         else:
