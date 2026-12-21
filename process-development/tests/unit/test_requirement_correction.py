@@ -257,12 +257,11 @@ class CorrectionTests(CorrectionCase):
         self.assertEqual((len(self.sent), self.asked), (3, []))
         self.assertEqual(self.out.getvalue().count("Requirement correction fault: Requirement #32"), 1)
         self.assertTrue(self.store.state["requirementCorrections"]["32"]["faultItems"])
-        # the same items are not tried again however long it waits; changed items are, once the wait has passed
-        self.now += rc.BACKOFF * 10
+        # the same items wait out the growing backoff, then are tried again: a ruling fault says so until the criterion is amended
+        self.now += rc.BACKOFF - 1
         self.assertEqual(self.step(verdict()), rc.OWNER)
-        changed = verdict()
-        changed["findings"] = [dict(gap, reason=gap["reason"] + " Again.") for gap in changed["findings"]]
-        self.assertEqual(self.step(changed), rc.CORRECTING)
+        self.now += rc.BACKOFF * 10
+        self.assertEqual(self.step(verdict()), rc.CORRECTING)
         self.assertEqual(len(self.sent), 4)
 
     def test_a_refusal_the_broker_recorded_is_named_in_the_next_turns_brief(self):
