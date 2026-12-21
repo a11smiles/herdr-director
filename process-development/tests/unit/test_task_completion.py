@@ -203,11 +203,15 @@ class TaskCompletionTests(unittest.TestCase):
             self.assertEqual(advance()["status"],"Complete")
             packet["pull"]=pull
             status.return_value="Ready"
+            self.assertEqual(advance()["status"],"Ready")
+            write.assert_called_once()
+            state["actions"]["old"]=dict(stage="delivery-review",disposition="approved",head="b"*40)
+            state["stages"]=dict({"7/delivery-review":["old"]})
             self.assertEqual(advance()["status"],"Complete")
             self.assertEqual(write.call_count,2)
-            state["actions"]["review"]=dict(stage="delivery-review",disposition="approved",head=head)
-            state["stages"]=dict({"7/delivery-review":["review"]})
             status.return_value="Ready"
+            state["actions"]["review"]=dict(stage="delivery-review",disposition="approved",head=head)
+            state["stages"]=dict({"7/delivery-review":["old","review"]})
             self.assertEqual(advance()["status"],"Ready")
             self.assertEqual(write.call_count,2)
             write.call_count=1

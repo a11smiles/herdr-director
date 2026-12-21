@@ -132,8 +132,8 @@ class MigrationCompletionTests(unittest.TestCase):
         def run(approved):
             store=MemoryStore()
             store.state["owner"]=dict(machine="m",terminal="director")
-            store.state["actions"]={"r":dict(head=approved,disposition="approved")}
-            store.state["stages"]={"7/delivery-review":["r"]}
+            store.state["actions"]={"r":dict(head=approved,disposition="approved")} if approved else {}
+            store.state["stages"]={"7/delivery-review":["r"]} if approved else {}
             store.state["migrationInventory"]={"7":dict(pr=8,head=self.head,verifyCompletion=True,evidence=digest,completionSource=digest,
                 completionCheck=dict(next="complete",head=self.head,status="Ready",pr=8))}
             seen=[]
@@ -142,6 +142,7 @@ class MigrationCompletionTests(unittest.TestCase):
             return seen
         self.assertEqual(run("c"*40),["c"*40])
         self.assertEqual(run(self.head),[])
+        self.assertEqual(run(None),[])
 
     def test_unavailable_open_pr_does_not_prevent_another_adopted_task_from_completing(self):
         store=MemoryStore()

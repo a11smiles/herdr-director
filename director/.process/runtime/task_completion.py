@@ -162,13 +162,14 @@ def confirm_status_reply(reply,issue,status,pr=None):
 
 
 def ready_given_on(state,issue,head):
-    """None when a delivery review approved this head. Otherwise the head the last approved review was of ("" when
-    none was): a Ready on the board was given to that head, and the hourly review lists only Complete."""
+    """The head of the last approved delivery review when it is not this head: a Ready on the board was given to that
+    head, and the hourly review lists only Complete. None when a review approved this head, and None when no approved
+    review is recorded at all (a legacy or owner-set Ready the process leaves alone)."""
     rows=[state["actions"][r] for r in state.get("stages",{}).get(f"{issue}/delivery-review",[]) if r in state["actions"]]
     approved=[row for row in rows if row.get("disposition")=="approved" and row.get("head")]
-    if any(row["head"]==head for row in approved):
+    if not approved or any(row["head"]==head for row in approved):
         return None
-    return approved[-1]["head"] if approved else ""
+    return approved[-1]["head"]
 
 
 def say_returned(pr,old,head):
