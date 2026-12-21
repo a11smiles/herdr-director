@@ -71,20 +71,63 @@ class MemberTests(unittest.TestCase):
 class FaultTests(unittest.TestCase):
     def test_an_unworked_member_is_said_once_for_its_state_and_a_queued_one_never(self):
         train_fault.SAID.clear()
+        train_fault.IDLE.clear()
         state = resting_member(dispatchWait=dict(reason="the process holds its dispatch"))
         record(state, 1000, [row("T1")])
         out = io.StringIO()
         with patch.object(seat_yield, "no_team_reason", return_value=None):
-            train_fault.say(state, 1000 + train_fault.GRACE - 1, out=out)
-            self.assertEqual(out.getvalue(), "", "a Task is given a moment to be seated")
+            train_fault.say(state, 5000, out=out)
+            train_fault.say(state, 5000 + train_fault.GRACE - 1, out=out)
+            self.assertEqual(out.getvalue(), "", "a Task is given a moment, counted from when nothing worked it")
             for _ in range(10):
-                train_fault.say(state, 1000 + train_fault.GRACE, out=out)
+                train_fault.say(state, 5000 + train_fault.GRACE, out=out)
             self.assertEqual(out.getvalue().count("Train comment fault: Task #101 owes 1 review comment on PR #440"), 1)
             self.assertEqual(out.getvalue().count("\n"), 1)
             state["migrationInventory"]["101"].pop("dispatchWait")
             state["migrationInventory"]["101"].update(slotWait=YIELD + 1, slotYielded=None)
-            train_fault.say(state, 5000, out=out)
+            train_fault.say(state, 9000, out=out)
         self.assertEqual(out.getvalue().count("\n"), 1)
+
+    def test_a_comment_fault_is_not_said_when_the_comments_are_not_a_trains_or_something_is_working_them(self):
+        def said(state, rows, *, at=1000, rec_head=HEAD):
+            train_fault.SAID.clear()
+            train_fault.IDLE.clear()
+            state["reviewThreads"]["440"] = dict(at=at, head=rec_head, issue=101, threads=rows, logged=[])
+            out = io.StringIO()
+            with patch.object(seat_yield, "no_team_reason", return_value=None):
+                train_fault.say(state, 5000, out=out)
+                train_fault.say(state, 5000 + train_fault.GRACE, out=out)
+            return out.getvalue()
+
+        plain = said(resting_member(dispatchWait=dict(reason="held")), [row("T1", train=False)])
+        with self.subTest("not a train"):
+            self.assertIn("Review comment fault: Task #101 owes 1 review comment on PR #440", plain)
+            self.assertNotIn("Train", plain)
+        for name, task in (("verify", dict(stage="verify-task-completion", publication=dict(pr=440, head=HEAD),
+                                           completionCheck=dict(next="await-task-checks", head=HEAD))),
+                           ("publish", dict(stage="publish-task-pr", publication=dict(pr=440, head=HEAD))),
+                           ("adjudicate", dict(stage="adjudicate-delivery-gate", publication=dict(pr=440, head=HEAD)))):
+            with self.subTest(name):
+                state = resting_member()
+                state["tasks"]["101"] = task
+                self.assertEqual(said(state, [row("T1", train=False)]), "")
+        with self.subTest("governor case"):
+            state = resting_member()
+            state["tasks"]["101"] = dict(stage="development", publication=dict(pr=440, head=HEAD))
+            state["actions"]["g1"] = dict(issue=101, status="launched", epoch=2)
+            state["governorCases"] = {"d": "g1"}
+            self.assertEqual(said(state, [row("T1", train=False)]), "")
+        with self.subTest("recorded on an older head"):
+            self.assertEqual(said(resting_member(dispatchWait=dict(reason="held")), [row("T1")], rec_head="d" * 40), "")
+        with self.subTest("clock starts when idle, not when seen"):
+            state = resting_member()
+            state["reviewThreads"]["440"] = dict(at=1, head=HEAD, issue=101, threads=[row("T1")], logged=[])
+            out = io.StringIO()
+            train_fault.SAID.clear()
+            train_fault.IDLE.clear()
+            with patch.object(seat_yield, "no_team_reason", return_value=None):
+                train_fault.say(state, 9000, out=out)
+            self.assertEqual(out.getvalue(), "")
 
     def test_ten_idle_passes_append_nothing_and_say_the_comments_once(self):
         store, out = MemoryStore(), io.StringIO()
