@@ -312,6 +312,18 @@ class ParkTests(unittest.TestCase):
             with self.assertRaises(Refused):
                 next_turn(self.state)
 
+    def test_resume_gives_a_spent_security_review_the_turns_a_ruling_grants(self):
+        # Task #366's shape: five security turns, the last exhausted, parked by the refusal of one more.
+        keys = self.state["stages"].setdefault("31/security", [])
+        for ordinal in range(1, 6):
+            last = dict(id=f"s{ordinal}", issue=31, stage="security", ordinal=ordinal, status="settled", epoch=self.state["epoch"],
+                        disposition="exhausted" if ordinal == 5 else "revision-required")
+            self.state["actions"][last["id"]] = last
+            keys.append(last["id"])
+        self.task["ownerDecision"] = dict(stage="security", resume="verify-task-completion", receipt=last["id"])
+        resume(self.state, 31, self.task)
+        self.assertEqual(self.task["ownerTurns"], dict(security=5))
+
     def test_each_kind_of_stop_is_described_with_its_reason_resume_stage_and_whether_the_owner_is_asked(self):
         row = lambda stage, **fields: dict(dict(id="a" * 64, stage=stage, status="settled", disposition="exhausted"), **fields)
         cases = (

@@ -164,6 +164,23 @@ def stops(error):
     return type(error) is Refused or isinstance(error, BudgetExhausted)
 
 
+SPENT="stage limit reached"
+
+
+def spent_refusal(error):
+    """Whether this refusal says the stage has no turn left. A review launched by the process itself (a Task's security
+    review) says it as a plain Refused, not as BudgetExhausted; it is the same fact and has the same one route."""
+    from .dispatch import BudgetExhausted
+    return isinstance(error, BudgetExhausted) or " ".join(str(error).split()) == SPENT
+
+
+def owes_work(task):
+    """Whether this Task stands at a stage whose dispatch is a lead's step: a working stage, or the completion check
+    that names the security review (its team stage is security, issue_team.team_status)."""
+    stage = task.get("stage")
+    return stage in WORK or (stage == "verify-task-completion" and (task.get("completionCheck") or {}).get("next") == "review-task-security")
+
+
 def owed_and_refused(channel, state, lead, packet, error):
     """The stage whose dispatch the process named as this lead's step and then refused, or None. It is the same for a
     registered Task and for an existing pull request that has none."""
@@ -173,7 +190,7 @@ def owed_and_refused(channel, state, lead, packet, error):
     task = state.get("tasks", {}).get(str(issue))
     entry = state.get("migrationInventory", {}).get(str(issue)) or {}
     if (not stops(error) or packet.get("operation") != "dispatch-role"
-            or (task.get("stage") not in WORK if task else entry.get("next") != "resume-existing-pr")
+            or (not owes_work(task) if task else entry.get("next") != "resume-existing-pr")
             or state.get("issueTeams", {}).get(str(issue)) != lead["id"]
             or any(row.get("issue") == issue and row.get("status") in OPEN and row.get("stage") not in ("issue-team", "backlog-filing")
                    for row in state["actions"].values())):
@@ -188,7 +205,7 @@ def owed_and_refused(channel, state, lead, packet, error):
     # no role of its own: it is the step the process sent, so its refusal is the process's, never the lead's idleness.
     named = (not step or step.get("role") == packet.get("role")
              or (step.get("next") in ("dispatch-approved-candidate", "dispatch-review-of-delivered-head") and not step.get("role")))
-    if isinstance(error, BudgetExhausted):
+    if spent_refusal(error):
         # With no turn left the stage has no step for anyone, whatever the lead was following.
         named = True
     if not named or not status.get("role") or status["role"] != packet.get("role"):
@@ -248,8 +265,7 @@ def stop_refused_dispatch(channel, lead, packet, error, *, clock=time.time, out=
         stage = owed_and_refused(channel, state, current, packet, error)
         if not stage:
             return False
-        from .dispatch import BudgetExhausted
-        spent = isinstance(error, BudgetExhausted)
+        spent = spent_refusal(error)
         if not spent:
             from .issue_team import step_disagreement
             step_disagreement(lead["issue"], stage, said, named_by="refused_handoff.owed_and_refused", refused_by="broker.dispatch")
