@@ -157,13 +157,13 @@ class SeatOrderTests(unittest.TestCase):
         for issue in (7, 99):
             with self.assertRaises(CapacityFull):
                 take(issue)
-        # a Task a held Task waits on comes before it
+        # a Task a held Task waits on comes after the started Tasks that are queued, and they keep their seat for it
         state["tasks"]["6"] = dict(stage="owner-decision", active=None, slotEpoch=1, scope_evidence="e",
                                    ownerDecision=dict(waitsOnTasks=[60], ask=False))
-        take(60)
         with self.assertRaises(CapacityFull) as waits:
-            take(13)
-        self.assertIn("after Task #60, which Task #6 waits on", str(waits.exception))
+            take(60)
+        self.assertIn("started before it", str(waits.exception))
+        take(13)
         # a selection that names no Task yet still runs: it is what seats the blocker and the resumed PR
         take(None)
         take(13, cap=4)

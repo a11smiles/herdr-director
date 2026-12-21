@@ -184,13 +184,13 @@ class SeatWordsTests(Fixture, unittest.TestCase):
             self.store.state["actions"].pop(self.store.state["issueTeams"].pop(str(BLOCKER)))
         self.store.state["tasks"][str(BLOCKER)].pop("slotEpoch")
 
-    def test_the_free_seat_is_named_kept_while_admission_gives_the_queue_head_nothing(self):
+    def test_the_free_seat_is_named_for_the_queue_head_before_a_blocker(self):
         self.free_seat()
         state = self.store.read()[1]
         occupied = director.occupied_issues(state, self.live)
         self.assertEqual(director.seats_left_for_others(state, occupied, 3),
-                         [f"a free seat is kept for Task #{BLOCKER}, which Task #{HELD} waits on"])
-        self.assertIn("the free seat is kept for a blocker", self.channel.full_seats(state))
+                         [f"#{QUEUE[0]} waits in the slot queue and is given the free seat first"])
+        self.assertIn("the free seat goes to the queue head", self.channel.full_seats(state))
 
     def test_the_queue_head_is_named_once_the_kept_slot_is_lent_and_a_full_house_says_every_seat_is_taken(self):
         self.free_seat()

@@ -350,7 +350,7 @@ def slot_queue(state,now=None):
     # A Task whose dispatch the process holds takes no seat until the hold lifts.
     from .seat_yield import no_team_reason
     # A Task with no team step owed holds no place in the queue: a lead seated for it would idle and yield again.
-    rows=sorted(slot_rows(state),key=lambda row:(queue_rank(state,row[1]),row[0]))
+    rows=sorted(slot_rows(state),key=lambda row:seat_order(state,row))
     return [issue for _,issue in rows if not resting(state,issue,now) and not unseated(state,issue)
             and not no_team_reason(state,issue,now)]
 
@@ -371,6 +371,22 @@ def launchable_queue(state,asking=None,now=None):
     return [number for number in slot_queue(state,now)
             if number==asking or now-HEADS_REFUSED.get((state.get("project"),number),0)>=REFUSED_HEAD_HOLD
             or queue_rank(state,number)==0]
+
+
+NEARNESS=(("verify-task-completion","publish-task-pr","completion","delivery-review","security"),("qa",),("conformance",),
+          ("development",))
+
+
+def seat_order(state,row):
+    """The one order in which Tasks take free seats: the train corrections first (queue_rank); then, inside an iteration
+    (the earliest first), the started Tasks nearest to merge (verify, publish, completion, then qa, conformance,
+    development, and a Task still at its plan last); then who has waited longest (wait_order). The slot queue, the
+    seats left for others and the lead service all take their order from here."""
+    order,issue=row
+    record=state.get("tasks",{}).get(str(issue))
+    stage=(record or {}).get("stage")
+    near=next((place for place,names in enumerate(NEARNESS) if stage in names),len(NEARNESS) if record else len(NEARNESS)-1)
+    return (queue_rank(state,issue),order[0],order[1],near)+tuple(order[2:])
 
 
 def queue_rank(state,issue):
@@ -473,26 +489,6 @@ def kept_slots(state,occupied,*,lent=True):
     return kept
 
 
-KEPT_SEEN={}      # (project, blocker) -> since when a free seat has been kept for it while the queue waited
-KEPT_LEASE=60     # seconds a free seat is kept for a blocker that has not asked for it, before it is lent to the queue
-
-
-def keeping(state,kept,free,queue,now=None):
-    """The kept slots that still hold a free seat back from the queue. A slot kept for a Task that cannot start is
-    lent to the queue head as it is lent to a fresh selection (scope_intake.lend_slot): selection records that loan
-    each pass, and a blocker that has not taken its seat within KEPT_LEASE seconds of the seat being free for it is
-    lent the same way. The blocker still asks for the seat itself, and has it, when it can start."""
-    now=time.time() if now is None else now
-    project=state.get("project")
-    names={numbers[0] for numbers in kept.values()}
-    for mark in [mark for mark in KEPT_SEEN if mark[0]==project and (mark[1] not in names or free<=0 or not queue)]:
-        KEPT_SEEN.pop(mark)
-    if free<=0 or not queue:
-        return kept
-    return {held:numbers for held,numbers in kept.items()
-            if now-KEPT_SEEN.setdefault((project,numbers[0]),now)<KEPT_LEASE}
-
-
 def require_slot(state,occupied,cap,issue=None,*,behalf=None):
     """Refuse a team slot beyond the cap. A released Task takes the next free slot in its turn, and no other new
     Task takes a slot that a released Task is waiting for. A Task that a held Task waits on comes before both: one
@@ -504,7 +500,6 @@ def require_slot(state,occupied,cap,issue=None,*,behalf=None):
     queue=launchable_queue(state,issue)
     free=cap-len(occupied)
     kept=kept_slots(state,set(occupied))
-    kept=keeping(state,kept,free,queue) if issue not in {n for numbers in kept.values() for n in numbers} else kept
     # A blocker whose slot is lent is still seated ahead of the queue the moment a slot is free for it.
     blockers={number for numbers in kept_slots(state,set(occupied),lent=False).values() for number in numbers}
     # The Tasks that owe the review comments of a draft train come before every other use of a free seat: the train
@@ -514,8 +509,16 @@ def require_slot(state,occupied,cap,issue=None,*,behalf=None):
         if issue not in occupied and free<=0:
             ASKED.pop((state.get("project"),issue if issue in blockers else behalf),None)
             raise CapacityFull("project issue cap reached")
-        if issue not in occupied and train and free-len(train)<=0 and queue_rank(state,issue)!=0:
-            raise CapacityFull("project issue cap reached: the next free team slot is for Task #%d, which owes the review comments of a draft train"%train[0])
+        # Started work is finished before a fresh blocker begins: a blocker takes a seat only when the queue leaves one
+        # over, and only one fresh blocker holds a seat while a started Task is queued.
+        waiting=[number for number in queue if number!=issue]
+        if issue not in occupied and waiting and queue_rank(state,issue)!=0:
+            if train and free-len(train)<=0:
+                raise CapacityFull("project issue cap reached: the next free team slot is for Task #%d, which owes the review comments of a draft train"%train[0])
+            if free-len(waiting)<=0:
+                raise CapacityFull("project issue cap reached: the next free team slot is for Task #%d, which started before it"%waiting[0])
+            if any(str(number) in map(str,occupied) for number in blockers):
+                raise CapacityFull("project issue cap reached: a fresh blocker holds a seat while started Tasks wait")
         # A blocker of a later iteration comes before the other later work, never before work of the earliest open
         # iteration that can start now.
         first=None if issue in occupied else earlier_first(state,issue if issue in blockers else behalf)
@@ -528,10 +531,11 @@ def require_slot(state,occupied,cap,issue=None,*,behalf=None):
     if issue in queue:
         # A Task never stands in the way of its own lead's return: what it is counted for is the seat it asks for.
         free=cap-len(set(occupied)-{issue})
-        if queue.index(issue)>=free-(0 if queue_rank(state,issue)==0 else len(kept)):
+        # Started work is finished before a blocker is seated: a kept slot holds back only what stands behind the queue.
+        if queue.index(issue)>=free:
             ASKED.pop((state.get("project"),issue),None)
             raise CapacityFull("project issue cap reached: the Task waits for the next free team slot"+
-                               (f", after {keeps()}" if kept and queue.index(issue)<free and queue_rank(state,issue)!=0 else ""))
+                               "")
         first=earlier_first(state,issue)
         if first:
             raise CapacityFull("project issue cap reached: "+first)

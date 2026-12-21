@@ -61,14 +61,11 @@ class KeptSlotTests(unittest.TestCase):
         require_capacity(state, lambda: (3, set()), 32, behalf=40)
         with self.assertRaises(CapacityFull):
             require_capacity(state, lambda: (3, set()), 32, behalf=99)
-        # a released Task waits behind the blocker too
+        # a released Task is a started Task: it is seated before a fresh blocker
         state["tasks"]["8"] = dict(stage="qa", active=None, slotEpoch=1, scope_evidence="e", slotWait=5)
         self.assertEqual(slot_queue(state), [8])
-        with self.assertRaises(CapacityFull) as waits:
-            take(state, 8)
-        self.assertIn("after Task #40, which Task #7 waits on", str(waits.exception))
-        # with a second free slot the released Task is seated, and a new Task still is not
-        take(state, 8, cap=4)
+        take(state, 8)
+        # with a second free slot a new Task still is not seated
         with self.assertRaises(CapacityFull):
             take(state, 99, cap=4)
 
@@ -129,7 +126,7 @@ class KeptSlotTests(unittest.TestCase):
             state["tasks"]["8"] = dict(stage="qa", active=None, slotEpoch=1, scope_evidence="e", slotWait=5)
             state["tasks"].pop("30", None)
             take(state, 8)
-            # once it can start it is seated ahead of everything, also of the queue, and keeps its slot again
+            # once it can start selection seats it, and it keeps its slot again
             store.state = state
             startable.append(True)
             result, said = select(root, [1, 2, 7, 30])
@@ -142,7 +139,9 @@ class KeptSlotTests(unittest.TestCase):
             self.assertEqual(result, dict(issue=13, next="resume-existing-pr", pr=44, head="a" * 40, slotWait=3))
             self.assertIn("Selected #13 from week: resume-existing-pr", said)
             self.assertEqual(select(root, [1, 2, 7, 13, 30])[0]["next"], "await-requirement-review")
-            take(store.read()[1], 40)
+            # the blocker asks for the seat itself: the started Task #8 in the queue goes before a fresh blocker
+            with self.assertRaises(CapacityFull):
+                take(store.read()[1], 40)
             # a registered blocker whose launch is held lends its slot too, and has it back when nothing holds the launch
             held = "Task #40 under Requirement #9 requires correct-requirement"
             store.state["tasks"]["40"] = dict(stage="plan", active=None, scope_evidence="e", criteria=["One result"])

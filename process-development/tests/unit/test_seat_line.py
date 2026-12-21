@@ -268,7 +268,7 @@ class RefusedHead(unittest.TestCase):
 
 class TrainFirst(unittest.TestCase):
     def setUp(self):
-        self.addCleanup(director.KEPT_SEEN.clear)
+        self.addCleanup(director.HEADS_REFUSED.clear)
 
     """Task #345 owes the review comments of a draft train and heads the queue; one seat is free. A slot is kept for
     Task #769, which held Task #341 waits on, and Task #488 is another blocker."""
@@ -292,7 +292,14 @@ class TrainFirst(unittest.TestCase):
             with self.assertRaises(CapacityFull) as refused:
                 free_slots(state, lambda: (3, set()), 488)
             self.assertIn("owes the review comments of a draft train", str(refused.exception))
-        # without a train correction the blocker keeps its turn
+        # without a train correction the blocker still waits for the started Tasks that are queued
+        with patch.object(director, "queue_rank", return_value=1):
+            with self.assertRaises(CapacityFull) as refused:
+                free_slots(state, lambda: (3, set()), 488)
+            self.assertIn("started before it", str(refused.exception))
+        # and takes the seat when no started Task is queued
+        for number in ("345", "367"):
+            del state["tasks"][number]
         free_slots(state, lambda: (3, set()), 488)
 
     def test_a_train_correction_is_never_hidden_from_the_queue_by_a_refused_launch(self):
@@ -302,12 +309,27 @@ class TrainFirst(unittest.TestCase):
         with patch.object(director, "queue_rank", side_effect=lambda state, issue: 0 if issue == 345 else 1):
             self.assertEqual(director.launchable_queue(state), [345])
 
-    def test_a_slot_kept_for_a_blocker_that_has_not_taken_it_is_lent_to_the_queue_head(self):
+
+class NearestToMergeFirst(unittest.TestCase):
+    """The live queue [345 train, 769, 367, 482, 366, 433, 361, 483] with one free seat and fresh blockers 488/759."""
+    STAGES = {345: "development", 769: "plan", 367: "development", 482: "qa", 366: "completion", 433: "conformance",
+              361: "qa", 483: "development"}
+
+    def state(self):
+        tasks = {str(n): dict(stage=stage, slotWait=100 + n, iterationStart="2026-11-30", slotEpoch=1, scope_evidence="e")
+                 for n, stage in self.STAGES.items()}
+        for n in (1, 2):
+            tasks[str(n)] = dict(stage="development", slotEpoch=1, scope_evidence="e")
+        tasks["341"] = dict(stage="owner-decision", slotEpoch=1, scope_evidence="e",
+                            ownerDecision=dict(waitsOnTasks=[488, 759], reason="blocked"))
+        return dict(project="o/r", epoch=1, landedTasks={}, issueTeams={}, actions={}, tasks=tasks, migrationInventory={})
+
+    def test_the_queue_is_served_train_first_then_by_nearness_to_merge_and_a_fresh_blocker_comes_last(self):
         state = self.state()
-        del state["tasks"]["345"]
+        state["stages"] = {}
+        with patch.object(director, "queue_rank", side_effect=lambda state, issue: 0 if issue == 345 else 1):
+            rows = sorted(director.slot_rows(state), key=lambda row: director.seat_order(state, row))
+            self.assertEqual([issue for _, issue in rows], [345, 366, 361, 482, 433, 367, 483, 769])
+            # one free seat: the train correction has it, and a fresh blocker is refused behind the queue
         with patch.object(director, "queue_rank", return_value=1):
-            line = lambda: director.seats_left_for_others(state, {1, 2}, 3)
-            # the seat is kept for #769 while it may still ask for it; the queue head waits behind it
-            self.assertEqual(line(), ["a free seat is kept for Task #769, which Task #341 waits on"])
-            director.KEPT_SEEN[("o/r", 769)] -= 120
-            self.assertEqual(line(), ["#367 waits in the slot queue and is given the free seat first"])
+            self.assertEqual(director.launchable_queue(state)[0], 366)
