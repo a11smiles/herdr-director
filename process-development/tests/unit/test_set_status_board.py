@@ -108,14 +108,15 @@ class SetStatusBoardTests(unittest.TestCase):
         with self.patch_globals(in_progress_tasks=lambda timeout=None: running):
             self.assertIn("11 Tasks are In Progress (cap 10); the first 10 by number", cap(50))
             self.assertNotIn("#11", cap(50))
-        # six at work and five parked for their owner or held: the broker names the parked ones and a new Task starts
-        with self.patch_globals(in_progress_tasks=lambda timeout=None: running, parked_tasks=lambda: {1, 2, 3, 4, 5}):
+        # a Task parked for its owner or held is In Progress like any other: nothing is left out of the count
+        with self.patch_globals(in_progress_tasks=lambda timeout=None: running):
+            self.assertNotIn("not counted", cap(50))
+        # only the Task the process admitted at the cap, because a Task under way is parked on it, starts over it
+        self.assertIsNone(self.s["starts_at_cap"]({}))
+        self.assertEqual(self.s["starts_at_cap"]({"PROCESS_STARTS_AT_CAP": "50"}), 50)
+        with self.patch_globals(in_progress_tasks=lambda timeout=None: running, starts_at_cap=lambda: 50):
             self.assertIsNone(cap(50))
-        with self.patch_globals(in_progress_tasks=lambda timeout=None: running, parked_tasks=lambda: {1}):
-            self.assertIn("10 Tasks are In Progress (cap 10)", cap(50))
-            self.assertIn("; 1 more is In Progress, parked for the owner or held by the process, and not counted: #1; nothing", cap(50))
-        self.assertEqual(self.s["parked_tasks"]({"PROCESS_PARKED_TASKS": "157, 341,,x"}), {157, 341})
-        self.assertEqual(self.s["parked_tasks"]({}), set())
+            self.assertIn("Tasks are In Progress (cap 10)", cap(51))
         record = {"number": 50, "type": {"name": "Task"}}
         with self.patch_globals(cap_refusal=lambda n, timeout=None: "capped"):
             self.assertEqual(start(50, record=record, current="Planned"), "capped")

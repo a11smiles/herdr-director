@@ -497,6 +497,12 @@ def require_slot(state,occupied,cap,issue=None,*,behalf=None):
     from .seat_yield import resting
     if issue is not None and resting(state,issue,time.time()):
         raise CapacityFull("project issue cap reached: the Task yielded an idle seat and the queue and selection go first")
+    if issue is not None:
+        # The cap bounds the Tasks under way, not only the seats: a Task that has not started starts only while there is room.
+        from . import in_progress
+        why=in_progress.refusal(state,cap,issue)
+        if why:
+            raise CapacityFull(why)
     queue=launchable_queue(state,issue)
     free=cap-len(occupied)
     kept=kept_slots(state,set(occupied))

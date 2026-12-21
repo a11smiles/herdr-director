@@ -541,12 +541,19 @@ def register_once(ctx,issue,candidates):
                 check_files(binding,state,number,paths)
         except LaunchHeld:
             continue
+        if capacity and origin:
+            # The same wait as consider_row, read again on the journal as it now stands, siblings registered a moment ago included.
+            from .start_gate import waits_on
+            if waits_on(state,number,paths,selected.get("parent"),queue_parents(ctx.queue)):
+                continue
         observation=dict(project=binding["slug"],iteration=ctx.queue["iteration"],row=selected,scope=body)
         evidence=save_bytes(Path(cfg["witness"]).with_suffix(".scope-evidence"),canonical(observation))
         begin_task(state,number,written)
         entry=state["tasks"][str(number)]
         if paths:
             entry["declaredFiles"]=paths
+        if selected.get("parent") is not None:
+            entry["parent"]=selected["parent"]
         if origin:
             entry["registrationOrigin"]=str(uuid.uuid5(uuid.NAMESPACE_URL,f"{origin}/{number}")) if registered else origin
         entry.update(iteration_start(ctx.queue,selected))
@@ -573,6 +580,17 @@ def unready_gaps(ctx,issue):
         return task_readiness(ctx.binding["root"],issue,ancestors=True)["gaps"]
     except Exception as error:
         return [dict(issue=issue,reason=str(error) or fault(error))]
+
+
+def queue_parents(queue):
+    """{Task: its Requirement} for every row the project's queue lists."""
+    return {row["issue"]:row.get("parent") for field in ("others","existing","issues") for row in queue.get(field,[])}
+
+
+def start_waits(ctx,state,row,body):
+    """[(Task, why)] this candidate waits for among the Tasks under way (start_gate.waits_on)."""
+    from .start_gate import waits_on
+    return waits_on(state,row["issue"],declared_files(body.get("body","") or ""),row.get("parent"),queue_parents(ctx.queue))
 
 
 def consider_row(ctx,row):
@@ -663,6 +681,14 @@ def consider_row(ctx,row):
         if found["waits"]:
             ctx.passes(issue,"waits for "+", ".join(f"Task #{n}" for n in found["waits"])+" named in its description")
             return None
+    if ctx.capacity and ctx.origin:
+        # A Task is never started while another Task under way writes what it will write: it stays unstarted, costs no
+        # worktree, pull request or team, and the pass-over reason names the Task it waits for.
+        held=start_waits(ctx,ctx.store.read()[1],row,task)
+        if held:
+            from .start_gate import words
+            ctx.passes(issue,words(held))
+            return None
     latest=ctx.observe(ctx.binding,row)
     if latest!=(task,criteria):
         # Readiness writes the default lane onto a Task that has none. That is the process's own edit: the Task is
@@ -676,7 +702,7 @@ def consider_row(ctx,row):
     candidates=start_group(ctx,row,task,criteria) if grouped else [(row,task,criteria)]
     registered=register_candidates(ctx,issue,candidates)
     if registered is None:
-        ctx.passes(issue,"a file it declares is claimed by work under way")
+        ctx.passes(issue,"a file it declares is claimed by work under way, or a Task of its Requirement is under way")
     return registered
 
 
@@ -881,6 +907,17 @@ def _select_next(cfg,store,binding,queue,claimed,epoch,enabled,*,swept=None,obse
         if cap-len(occupied_issues(initial,live))<=len(queue_first()):
             print(f"Selection not run: the free seat goes to the slot queue head #{queue_first()[0]}",file=sys.stderr,flush=True)
             return dict(next="no-eligible-task",iteration=queue["iteration"],reason="the slot queue has the free seats")
+    if own and capacity:
+        # The cap bounds the Tasks under way. At the cap nothing new starts: only the Tasks that a Task under way is parked
+        # on are offered, and the seats go to the started Tasks (the slot queue).
+        from . import in_progress
+        cap,_=capacity()
+        if in_progress.room(initial,cap)<1:
+            waited=set(in_progress.blockers(initial))
+            in_progress.not_run(initial,cap,binding.get("slug"))
+            queue=dict(queue,**{field:[row for row in queue.get(field,[]) if row["issue"] in waited]
+                                for field in ("issues","existing","others") if field in queue})
+            listed={found["issue"]:found for found in [*queue.get("others",[]),*queue["issues"]]}
     def late():
         # A pass that measured longer than its budget stops measuring: what it measured is kept in SWEPT, so the next
         # pass goes on with the candidates nobody measured yet.
@@ -1064,10 +1101,18 @@ def free_slots(state,capacity,issue=None):
     count=cap-len(occupied)
     if count<1:
         raise CapacityFull("project issue cap reached")
+    from . import in_progress
+    room=in_progress.room(state,cap)
     if issue is None:
-        return count
+        if room<1:
+            raise CapacityFull(f"project Task cap reached: {in_progress.count(state)} Tasks are in progress and the cap is {cap}")
+        return min(count,room)
     require_slot(state,occupied,cap,issue)
+    exempted=in_progress.fresh(state,issue) and room<1
+    if exempted:
+        in_progress.say((state.get("project"),"exempt",issue),
+                        f"Task #{issue} starts at the cap: Task #{in_progress.exempt(state,issue)} waits on it")
     kept=kept_slots(state,set(occupied))
-    if any(issue in numbers for numbers in kept.values()):
+    if exempted or any(issue in numbers for numbers in kept.values()):
         return 1
-    return max(1,count-len(slot_queue(state))-len(kept))
+    return max(1,min(count-len(slot_queue(state))-len(kept),room))

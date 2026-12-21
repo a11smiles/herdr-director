@@ -3,24 +3,21 @@ from collections.abc import Mapping
 import os
 
 
-PARKED = "PROCESS_PARKED_TASKS"
+STARTS_AT_CAP = "PROCESS_STARTS_AT_CAP"
 
 
-def parked_tasks(environ=None):
-    """This repository's Tasks that the process reports as In Progress with nobody at work: parked for their owner,
-    held on a Question or on another Task, or held by the process. The broker names them when it runs the start
-    (task_start.parked_env). In Progress means agents are working on it now, and the limit bounds that work: a Task
-    that holds no team seat is not counted until it resumes. The limit itself stays where it is."""
-    text = (os.environ if environ is None else environ).get(PARKED, "")
-    return {int(part) for part in text.split(",") if part.strip().isdigit()}
+def starts_at_cap(environ=None):
+    """The one Task the process admitted at the project's cap because a Task under way is parked on it
+    (in_progress.exempt). Every other Task is counted against the cap with no exception: a started Task is a Task
+    under way whether or not anybody works it."""
+    text = (os.environ if environ is None else environ).get(STARTS_AT_CAP, "")
+    return int(text) if text.strip().isdigit() else None
 
 
-def refusal_text(number, working, waiting, cap=10):
+def refusal_text(number, working, cap=10):
     listed = ", ".join('#%d "%s"' % task for task in working[:cap])
-    left = ("; %d more %s In Progress, parked for the owner or held by the process, and not counted: %s"
-            % (len(waiting), "is" if len(waiting) == 1 else "are", ", ".join("#%d" % task for task, _ in waiting))) if waiting else ""
-    return ("Refused: #%d can't start: %d Tasks are In Progress (cap %d); the first %d by number: %s%s; "
-            "nothing was changed." % (number, len(working), cap, cap, listed, left))
+    return ("Refused: #%d can't start: %d Tasks are In Progress (cap %d); the first %d by number: %s; "
+            "nothing was changed." % (number, len(working), cap, cap, listed))
 
 
 ISSUE_PROJECTS = """
@@ -122,11 +119,11 @@ class TaskLimit:
 
     def cap_refusal(self, number, timeout=None):
         mine = self.REPOSITORY.casefold()
+        if starts_at_cap() == number:
+            return None
         rows = [(repo,issue,title) for repo,issue,title in self.in_progress_tasks(timeout) if (repo.casefold(),issue) != (mine,number)]
-        parked = parked_tasks()
-        working = [(issue,title) for repo,issue,title in rows if not (repo.casefold() == mine and issue in parked)]
-        waiting = [(issue,title) for repo,issue,title in rows if repo.casefold() == mine and issue in parked]
-        return refusal_text(number,working,waiting) if len(working) >= 10 else None
+        working = [(issue,title) for repo,issue,title in rows]
+        return refusal_text(number,working) if len(working) >= 10 else None
 
     def start_refusal(self, number, timeout=None):
         kind = self.issue(number,timeout).get("type")

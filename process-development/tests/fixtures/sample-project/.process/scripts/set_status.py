@@ -1090,30 +1090,25 @@ def in_progress_tasks(timeout=None):
             return sorted(found.values(), key=lambda record: (record[1], record[0]))
 
 
-def parked_tasks(environ=None):
-    """This repository's Tasks the broker names as In Progress with nobody at work (task_start.parked_env): parked
-    for their owner, held on a Question or on another Task, or held by the process."""
-    text = (os.environ if environ is None else environ).get("PROCESS_PARKED_TASKS", "")
-    return {int(part) for part in text.split(",") if part.strip().isdigit()}
+def starts_at_cap(environ=None):
+    """The one Task the process admitted at the project's cap because a Task under way is parked on it
+    (in_progress.exempt); no other Task is left out of the count."""
+    text = (os.environ if environ is None else environ).get("PROCESS_STARTS_AT_CAP", "")
+    return int(text) if text.strip().isdigit() else None
 
 
 def cap_refusal(number, timeout=None):
     """None when Task #number may start, otherwise the refusal text: TASK_CAP other Tasks, not counting
     this repository's #number, are already In Progress. It names that count and the TASK_CAP lowest-numbered of them.
     The count is read live; a Failure from reading it is the caller's to fail closed on."""
-    rows = [row for row in in_progress_tasks(timeout) if (row[0], row[1]) != (REPOSITORY, number)]
-    # A Task the process reports as parked for its owner or held holds no team seat: In Progress means agents are
-    # working on it now, and the cap bounds that work. It is counted again when it resumes; the cap is unchanged.
-    parked = parked_tasks()
-    working = [(task, title) for repository, task, title in rows if not (repository == REPOSITORY and task in parked)]
-    waiting = [(task, title) for repository, task, title in rows if repository == REPOSITORY and task in parked]
+    if starts_at_cap() == number:
+        return None
+    working = [(task, title) for repository, task, title in in_progress_tasks(timeout) if (repository, task) != (REPOSITORY, number)]
     if len(working) < TASK_CAP:
         return None
     listed = ", ".join('#%d "%s"' % task for task in working[:TASK_CAP])
-    left = ("; %d more %s In Progress, parked for the owner or held by the process, and not counted: %s"
-            % (len(waiting), "is" if len(waiting) == 1 else "are", ", ".join("#%d" % task for task, _ in waiting))) if waiting else ""
-    return ("Refused: #%d can't start: %d Tasks are In Progress (cap %d); the first %d by number: %s%s; "
-            "nothing was changed." % (number, len(working), TASK_CAP, TASK_CAP, listed, left))
+    return ("Refused: #%d can't start: %d Tasks are In Progress (cap %d); the first %d by number: %s; "
+            "nothing was changed." % (number, len(working), TASK_CAP, TASK_CAP, listed))
 
 
 def start_refusal(number, timeout=None, record=None, current=UNREAD):

@@ -169,7 +169,9 @@ class FreshPath(unittest.TestCase):
                 # the check is made again on every selection: the Task starts once the Question is closed
                 open_questions.clear()
                 failed = world.step(2)
-                self.assertEqual((failed, sorted(world.store.read()[1]["tasks"])), ([], ["456", str(FRESH)]))
+                # #456 is started and belongs to the same Requirement: the Task starts when #456 is delivered, not beside it
+                self.assertEqual((failed, sorted(world.store.read()[1]["tasks"])), ([], ["456"]))
+                self.assertTrue(any(line.startswith("Passed over #%d: waits for Task #456" % FRESH) for line in scope_intake.SELECTION_LOG["o/r"]))
 
     def test_a_new_task_whose_team_stops_at_any_stage_gives_up_its_seat_and_reaches_an_owner(self):
         from liveness_world import PATH, fresh_path
@@ -259,7 +261,9 @@ class EarliestIterationFirst(unittest.TestCase):
     def test_a_free_seat_goes_to_a_ready_task_of_the_earlier_iteration_and_else_to_the_queued_later_pull_request(self):
         import tempfile
         from liveness_world import FRESH, seated, two_iterations
-        for ready, taken in ((True, FRESH), (False, 451)):
+        # The cap is one Task under way and the pull request of #451 is started, so no new Task of the earlier iteration
+        # starts either way: the seat is its own (the earlier iteration starts again when the count is under the cap).
+        for ready, taken in ((True, 451), (False, 451)):
             with self.subTest(ready=ready), tempfile.TemporaryDirectory() as root:
                 world = two_iterations(root, ready=ready)
                 with world.installed():
@@ -268,7 +272,7 @@ class EarliestIterationFirst(unittest.TestCase):
                     self.assertEqual((failed, seated(world)), ([], (1, {taken})))
                     self.assertEqual(list(state["issueTeams"]), [str(taken)])
                     # the pull request of the later iteration keeps its place while the earlier Task has the seat
-                    self.assertEqual("slotWait" in state["migrationInventory"]["451"], ready)
+                    self.assertNotIn("slotWait", state["migrationInventory"]["451"])
 
 
     def test_a_pass_that_measures_past_its_budget_gives_the_free_seat_to_the_queued_pull_request(self):
@@ -333,7 +337,9 @@ class EarliestIterationFirst(unittest.TestCase):
         import tempfile
         from kit.runtime import scope_intake
         from liveness_world import FRESH, kept_later_slot, seated
-        for ready, taken in ((True, FRESH), (False, 601)):
+        # #157 waits on #601 and counts against the cap of one Task, so a new Task of the earlier iteration cannot start
+        # either way: the Task that #157 waits on is the one that starts at the cap.
+        for ready, taken in ((True, 601), (False, 601)):
             with self.subTest(ready=ready), tempfile.TemporaryDirectory() as root:
                 world = kept_later_slot(root, ready=ready)
                 with world.installed():
@@ -341,15 +347,17 @@ class EarliestIterationFirst(unittest.TestCase):
                     _, state = world.store.read()
                     self.assertEqual((seated(world), list(state["issueTeams"])), ((1, {taken}), [str(taken)]))
                     # the later blocker keeps its slot only when nothing of the earlier iteration can start
-                    self.assertEqual("601" in state.get("slotLent", {}), ready)
-                    self.assertEqual(scope_intake.SELECTION_LOG["o/r"][0].split(":")[0], f"Selected #{taken} from " + ("MVP1" if ready else "S2"))
+                    self.assertNotIn("601", state.get("slotLent", {}))
+                    self.assertEqual(scope_intake.SELECTION_LOG["o/r"][0].split(":")[0], f"Selected #{taken} from S2")
 
 
     def test_a_released_later_blocker_takes_the_seat_only_when_no_task_of_the_earlier_iteration_can_start(self):
         import tempfile
         from kit.runtime import director
         from liveness_world import FRESH, asks_seat, kept_later_slot, seated
-        for ready, taken in ((True, FRESH), (False, 601)):
+        # #157 waits on #601 and counts against the cap of one Task, so a new Task of the earlier iteration cannot start
+        # either way: the Task that #157 waits on is the one that starts at the cap.
+        for ready, taken in ((True, 601), (False, 601)):
             with self.subTest(ready=ready), tempfile.TemporaryDirectory() as root:
                 director.OFFERED.clear(), director.ASKED.clear()
                 world = kept_later_slot(root, ready=ready, registered=True)
@@ -357,9 +365,8 @@ class EarliestIterationFirst(unittest.TestCase):
                     # until the earlier iteration was offered the seat, the blocker is refused it
                     self.assertIn("the earliest open iteration is offered the free team slot first", asks_seat(world, 601))
                     world.step(1)
-                    asked = asks_seat(world, 601)
-                    # a released blocker stands in the slot queue: it is refused in its place, like any queued Task
-                    self.assertTrue(asked.startswith("project issue cap reached") if ready else asked is None, asked)
+                    # a released blocker that a parked Task waits on starts at the cap, so the seat is its own
+                    self.assertIsNone(asks_seat(world, 601))
                     world.step(3)
                     self.assertEqual((seated(world), list(world.store.read()[1]["issueTeams"])), ((1, {taken}), [str(taken)]))
 

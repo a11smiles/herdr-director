@@ -98,17 +98,20 @@ class TaskCapTests(unittest.TestCase):
         self.assertTrue(message.endswith("; nothing was changed."))
         limit, _ = self.limit({"id": "P"}, page(others[:9] + [row("me", 1, repo="Org/Repo")]))
         self.assertIsNone(limit.cap_refusal(1))
-        # Tasks of this repository the broker names as parked hold no seat and are left out of the count; the cap stays
+        # No Task is left out of the count: a started Task parked for its owner or held still costs what a working one costs.
         mine = [row("r%d" % n, n + 10, repo="ORG/REPO") for n in range(10)]
-        with patch.dict(os.environ, {"PROCESS_PARKED_TASKS": "10,13,x"}):
+        limit, _ = self.limit({"id": "P"}, page(mine))
+        message = limit.cap_refusal(1)
+        self.assertIn("10 Tasks are In Progress (cap 10)", message)
+        self.assertNotIn("not counted", message)
+        # only the Task the process admitted at the cap, because a Task under way is parked on it, starts over it
+        with patch.dict(os.environ, {"PROCESS_STARTS_AT_CAP": "1"}):
             limit, _ = self.limit({"id": "P"}, page(mine))
             self.assertIsNone(limit.cap_refusal(1))
-            limit, _ = self.limit({"id": "P"}, page(mine + [row("a", 30, repo="ORG/REPO"), row("b", 31, repo="ORG/REPO")]))
-            message = limit.cap_refusal(1)
-            self.assertTrue(message.startswith('Refused: #1 can\'t start: 10 Tasks are In Progress (cap 10); the first 10 by number: #11 "t11"'))
-            self.assertIn("; 2 more are In Progress, parked for the owner or held by the process, and not counted: #10, #13; nothing was changed.", message)
-            limit, _ = self.limit({"id": "P"}, page([row("r%d" % n, n + 10, repo="other/x") for n in range(10)]))
-            self.assertIn("10 Tasks are In Progress", limit.cap_refusal(1), "the same numbers in another repository are counted")
+            limit, _ = self.limit({"id": "P"}, page(mine))
+            self.assertIn("10 Tasks are In Progress", limit.cap_refusal(2))
+        limit, _ = self.limit({"id": "P"}, page([row("r%d" % n, n + 10, repo="other/x") for n in range(10)]))
+        self.assertIn("10 Tasks are In Progress", limit.cap_refusal(1), "the same numbers in another repository are counted")
 
         def start(issue, items, number=1):
             project = {"id": "P"}
