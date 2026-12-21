@@ -554,12 +554,12 @@ def scope_report(state,issue,observation):
     return observation.get("title","").strip().casefold().startswith(SCOPE_MARK) and issue in answered_tasks(state)
 
 
-PATH=re.compile(r"[\w.@-]+(?:/[\w.@{}-]+)+")
+FILE_NAME=re.compile(r"[\w.@-]+(?:/[\w.@{}-]+)+")
 
 
 def named_files(text):
     """The file paths a text names."""
-    return sorted({match.rstrip(".,;:)") for match in PATH.findall(text or "") if "." in match.rsplit("/",1)[-1]})
+    return sorted({match.rstrip(".,;:)") for match in FILE_NAME.findall(text or "") if "." in match.rsplit("/",1)[-1]})
 
 
 def task_files(state,issue):
