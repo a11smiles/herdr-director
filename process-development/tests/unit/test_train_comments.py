@@ -111,6 +111,18 @@ class AttributionTests(unittest.TestCase):
         self.assertEqual({pr: [item["thread"] for item in rows] for pr, rows in found.items()}, {440: ["T1"]})
         self.assertEqual(found[440][0]["train"], dict(pr=900))
 
+    def test_a_thread_holds_only_the_candidate_that_owns_it_never_an_innocent_first_member(self):
+        files = {440: {"api/push.ts"}, 621: {"infra/a.yml"}, 721: {"web/b.ts"}}
+        for path, held in (("api/push.ts", {}), ("infra/a.yml", {621: ["T1"]}), ("nobody.ts", {})):
+            node = dict(thread="T1", path=path, line=3, comment=1, url="u", body="x", author="copilot", lastAuthor="copilot", lastBody="x")
+            with patch.object(train_threads, "open_threads", return_value=[node]), \
+                    patch("kit.runtime.train_cleanup.open_trains", return_value=[dict(number=900, isDraft=True, body="b")]), \
+                    patch("kit.runtime.train_cleanup.members", return_value=[440, 621, 721]):
+                found = train_threads.owed_on_trains(dict(slug="o/r"), {621, 721}, files=lambda binding, pr, read=None: files[pr])
+            self.assertEqual({pr: [item["thread"] for item in rows] for pr, rows in found.items()}, held, path)
+        failing = Mock(side_effect=Refused("no files"))
+        self.assertIsNone(train_threads.owning_member(dict(slug="o/r"), [dict(pr=440)], "a.ts", {}, files=failing, fallback=False))
+
     def test_only_a_thread_on_a_file_the_train_still_carries_holds_it_and_an_unreadable_train_holds_on_every_thread(self):
         rows = [dict(thread="T1", path="api/push.ts"), dict(thread="T2", path="web/b.ts"), dict(thread="T3", path=None)]
         carried = lambda binding, pr: {"web/b.ts"}
