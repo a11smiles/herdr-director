@@ -15,9 +15,14 @@ UNLAUNCHED="its lead was not launched in this pass and no refusal was recorded"
 
 def words(error):
     """The refusal in words: its class and its own text, never the bare name."""
+    from .dispatch import Refused
+    from .journal import Conflict
+    from .seat_yield import fault
     text=" ".join(str(error).split())[:300]
-    name=type(error).__name__
-    return f"{name}: {text}" if text and not text.startswith(name) else (text or name)
+    name=fault(error)
+    # A refusal or a journal conflict is the process's own answer: its words are added here. Any other error is
+    # named by fault alone, with its place.
+    return f"{name}: {text}" if text and isinstance(error,(Refused,Conflict)) and not text.startswith(name) else name
 
 
 def refuse(state,issue,error=None):
