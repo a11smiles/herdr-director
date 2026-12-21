@@ -78,6 +78,7 @@ def launch_pending(channel,area,owner,epoch,key,row):
         return row["next"] != "recover-development"
     except LaunchHeld as held:
         record_admission_hold(channel,owner,epoch,key,row,str(held))
+        release_stale_reservation(channel,owner,epoch,key,row)
         return False
     except (Refused,Conflict,OSError,ValueError,subprocess.SubprocessError):
         return False
@@ -92,11 +93,43 @@ def record_admission_hold(channel,owner,epoch,key,row,reason):
             or record.get("admissionHold")==reason):
         return
     record["admissionHold"]=reason
+    record["admissionHoldAt"]=int(time.time())
     try:
         channel.store.append(tip,live)
     except Conflict:
         # The next observation measures the current assignment and its admission decision again.
         return
+
+
+HOLD_BOUND=600
+
+
+def release_stale_reservation(channel,owner,epoch,key,row,*,clock=None):
+    """A lead reserved and never sent that its admission has refused for HOLD_BOUND seconds gives its seat back: the
+    reservation is settled as not delivered and the Task takes its place in the slot queue, where the seat goes to
+    the head of the queue. A later admission sends a new lead."""
+    for _ in range(4):
+        tip,live=channel.store.read()
+        record=live.get("taskRecovery",{}).get(key) or {}
+        task=live.get("tasks",{}).get(key)
+        lead=live.get("actions",{}).get(live.get("issueTeams",{}).get(key),{})
+        now=int((clock or time.time)())
+        if (not owned(channel,live) or live["owner"]!=owner or live["epoch"]!=epoch or not task
+                or record.get("source")!=row["source"] or not record.get("admissionHoldAt")
+                or now-record["admissionHoldAt"]<HOLD_BOUND
+                or lead.get("status")!="reserved" or lead.get("transport")!="not-sent" or lead.get("epoch")!=epoch):
+            return False
+        lead.update(status="settled",disposition="not-delivered",transport="exec-refused",settledAt=now,
+                    launchError="admission refused for %d seconds: %s"%(HOLD_BOUND,record.get("admissionHold")))
+        task.setdefault("slotWait",now)
+        record.pop("admissionHold",None)
+        record.pop("admissionHoldAt",None)
+        try:
+            channel.store.append(tip,live)
+            return True
+        except Conflict:
+            continue
+    return False
 
 
 def recovery_capacity(channel, state):
@@ -236,6 +269,15 @@ def recover_task(channel,area,owner,epoch,key,row,now,deadline,attempted,send=No
     return True
 
 
+def launch_rank(queue,item):
+    """Where a Task stands in a recovery pass: work that already holds a seat first, then the slot queue in its own order
+    (earliest iteration, longest wait), then the rest by due time. The head of the queue is never launched after a Task
+    that waits behind it."""
+    key,row=item
+    place=queue.index(row["issue"]) if row["issue"] in queue else -1
+    return (place>=0,place,row["due"],int(key))
+
+
 def reconcile_task_actions(channel,*,clock=None,locate=None,send=None):
     tip,state=channel.store.read()
     if not owned(channel,state):
@@ -263,7 +305,9 @@ def reconcile_task_actions(channel,*,clock=None,locate=None,send=None):
             if not owned(channel,state) or state["owner"]!=owner or state["epoch"]!=epoch:
                 return
     launched=launch_admitted(channel,area,state,pending)
-    for key,row in sorted(pending.items(),key=lambda item:(item[1]["due"],int(item[0]))):
+    from .director import slot_queue
+    queue=slot_queue(state,now)
+    for key,row in sorted(pending.items(),key=lambda item:launch_rank(queue,item)):
         if launched.get(key):
             continue
         if not recover_task(channel,area,owner,epoch,key,row,now,deadline,key in launched,send):

@@ -298,6 +298,31 @@ class CorrectionTests(CorrectionCase):
         self.assertTrue(rc.stale({}, {}, dict(action="requirement-correction/32")))
         self.assertFalse(rc.stale({}, {}, dict(action="parent-capacity")))
 
+    def test_a_resolved_answer_cited_with_its_id_as_digits_and_a_wording_gap_on_it_hold_no_task(self):
+        from kit.runtime.requirement_review import question_routes
+        native = [dict(number=821, parent=32, resolved=True, ownerComments=[dict(id=77, body="Follow the pattern as is.")])]
+        row = dict(issue=821, criteria=[1], reason="Decides naming.",
+                   answer=dict(comment="77", quote="Follow the pattern as is.", incorporated=[dict(criterion=1, quote="Do it")]))
+        routes, failures = question_routes(native, [row], ["Do it, as written."], 2, "owner")
+        self.assertEqual((routes, failures), ([], []))  # the id written as digits is the id
+        row["answer"]["incorporated"] = []
+        _, failures = question_routes(native, [row], ["Do it, as written."], 2, "owner")
+        self.assertTrue(failures[0]["clerical"])
+        taken = dict(issue=480, reason="The criterion does not incorporate the owner's answer on #821 (comment 77)")
+        result = dict(requirement=32, gaps=[taken], resolvedQuestions=[821])
+        self.assertTrue(rc.blocking(result, 480, {"480": "d"}).get("ready"))
+        self.assertFalse(rc.blocking(dict(result, resolvedQuestions=[]), 480, {"480": "d"}).get("ready"))
+
+    def test_a_budget_is_recorded_on_a_task_a_team_has_taken_up_too(self):
+        self.store.state["tasks"]["601"] = dict(stage="refinement", dispatchWait=dict(kind="gate"))
+        self.store.state["stages"]["601/backlog-filing"] = ["x"]
+        row = dict(number=601, state="open", budget=dict(status="missing", observations=[]))
+        written = []
+        done = rc.record_budgets(self.cfg, self.store, self.binding, lambda: True, dict(context(), tasks=[row]), read=self.read,
+                                 write=lambda binding, issue, body, head, fence: written.append(issue), head=lambda binding: REVISION,
+                                 out=self.out)
+        self.assertEqual((done, written), ([601], [601]))
+
 
 class TaskVerdictTests(unittest.TestCase):
     def review(self, issue, result, state=None, file=None):
