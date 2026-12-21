@@ -61,13 +61,17 @@ class AlertLaunchTests(AlertHarness):
         # a live Alert that already has its terminal is returned unchanged
         with patch.object(alerts, "find_launch", return_value="a1"):
             self.assertEqual(advance_question(self.cfg, self.store, key, run)["terminal"], "a1")
-        # a terminal that changed or ended with a failure is refused
-        for terminal, info, text in (("other", dict(state="live"), "terminal changed"),
-                                     ("a1", dict(state="done", exit_code=1), "without a confirmed reply")):
-            with self.subTest(text), patch.object(alerts, "find_launch", return_value=terminal):
-                run = self.runner({"get --json": Mock(stdout=json.dumps(info))})
-                with self.assertRaisesRegex(Refused, text):
-                    advance_question(self.cfg, self.store, key, run)
+        # a terminal that changed is refused
+        with patch.object(alerts, "find_launch", return_value="other"):
+            run = self.runner({"get --json": Mock(stdout=json.dumps(dict(state="live")))})
+            with self.assertRaisesRegex(Refused, "terminal changed"):
+                advance_question(self.cfg, self.store, key, run)
+        # one that ended with a failure is asked again, never refused on every pass
+        with patch.object(alerts, "find_launch", return_value="a1"):
+            run = self.runner({"get --json": Mock(stdout=json.dumps(dict(state="done", exit_code=1)))})
+            self.assertEqual(advance_question(self.cfg, self.store, key, run)["state"], "pending")
+            self.assertTrue(any("rm" in c for c in run.calls))
+        self.row(key).update(state="open", terminal="a1")
         # an open Alert whose terminal is gone with no answer is owed: it is asked again
         with patch.object(alerts, "find_launch", return_value=None):
             self.assertEqual(advance_question(self.cfg, self.store, key, run)["state"], "pending")
@@ -134,8 +138,8 @@ class AlertAnswerTests(AlertHarness):
         self.row(key).update(state="open", parent="director", machine="m", terminal="t")
         self.alerts.joinpath(key + ".answer").write_text("garbage\n")
         run = self.runner({"get --json": Mock(stdout=json.dumps(dict(state="done", exit_code=0)))})
-        with patch.object(alerts, "find_launch", return_value="t"), self.assertRaisesRegex(Refused, "no correlated reply"):
-            advance_question(self.cfg, self.store, key, run)
+        with patch.object(alerts, "find_launch", return_value="t"):
+            self.assertEqual(advance_question(self.cfg, self.store, key, run)["state"], "pending")
         # coaching stop answers belong to the matching owner-decision job
         job = dict(state="owner-decision", stopEvidence="ev")
         _, row = self.answer("coaching-stop/ev", "a", issue=None, jobs=dict(j=dict(job, question="PENDING")))

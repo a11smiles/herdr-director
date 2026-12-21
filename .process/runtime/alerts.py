@@ -402,12 +402,21 @@ def advance_question(cfg,store,key,run=subprocess.run):
                 return rec
             rec.update(state="open",terminal=terminal)
         else:
-            if info.get("exit_code") != 0:
-                raise Refused("question ended without a confirmed reply")
-            log = (root/(key+".answer")).read_text()
-            match = re.fullmatch(r"\d\d:\d\d:\d\d EVENT ANSWER "+key[:20]+r": ([^\r\n]+)\n",log)
+            log=root/(key+".answer")
+            match=None
+            if info.get("exit_code") == 0:
+                try:
+                    match = re.fullmatch(r"\d\d:\d\d:\d\d EVENT ANSWER "+key[:20]+r": ([^\r\n]+)\n",log.read_text())
+                except OSError:
+                    match = None
             if not match:
-                raise Refused("question has no correlated reply")
+                # The Alert ended without a reply it can read (it failed, was closed, or its log is not an answer): the
+                # question is still owed, so its terminal is removed and it is asked again, never refused on every pass.
+                for verb in ("kill","rm"):
+                    run(["hc",verb,terminal],text=True,capture_output=True,timeout=15)
+                if reopen_vanished(store,tip,state,rec,key,root):
+                    return rec
+                continue
             answer = match[1]
             rec.update(state="answered",terminal=terminal,answer=save_bytes(root,answer.encode()))
             apply_answer(state,rec,key,json.loads(read_plan(root,rec["details"])),answer)
