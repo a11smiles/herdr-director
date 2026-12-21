@@ -399,8 +399,9 @@ def instruction(answer,parent):
         text=text[:2800]+" (shortened: read the full answer at its source)"
     return (f"The product owner answered Question #{answer['number']} ({answer['title']}), which this Task raised. The "
             "answer is a binding requirement of this Task and replaces the Question's recommended default. Build and "
-            "judge the Task against it. Work the answer needs outside this Task's written scope is never added to "
-            f"this Task: report it as a finding so it is filed as its own Task under #{parent} that blocks this one. "
+            "judge the Task against it. Work the answer needs on this Task's own files, its page, header, footer or styles, "
+            "is built in this Task. Only work on files outside this Task's files is never added to "
+            f"this Task: report it as a finding naming those files so it is filed as its own Task under #{parent} that blocks this one. "
             +WORDS+text)
 
 
@@ -505,18 +506,20 @@ def retell(state,identity,now):
 
 
 SCOPE_MARK="answer scope:"
-SCOPE_REPORT=("When the owner's answer needs work outside this Task's written scope (another layer, service or contract), "
-              "do not build it here and do not leave it unsaid. Report it before you settle with "
+SCOPE_REPORT=("When the owner's answer needs work on files outside the files this Task writes (another layer, service or contract; "
+              "never the Task's own page, its header, footer or styles, or any file of its app: that is built in this Task), "
+              "name those files in the report. Work on this Task's own files is never reported: do not build it here and do not leave it unsaid. Report it before you settle with "
               "/run/process-grant/process-worker incidental <file>: JSON with title starting \"Answer scope: \" and naming "
               "the missing outcome, observed saying what the answer requires, in which layer and area, and why this "
-              "Task's scope excludes it, and outcome giving the one verifiable result the missing work must reach. The "
+              "Task's files exclude it, and outcome giving the one verifiable result the missing work must reach. The "
               "process files that work as its own Task, links it as a blocker and holds this Task until it is delivered.")
 SCOPE_TASKS=5
 SCOPE_BRIEF=("Read /run/process-grant/packet.json and the project's issue templates. The product owner's answer in "
              "answerScope.answers needs work outside the written scope of the Task in answerScope.task. observation and "
              "every report in answerScope.alsoReported say what is missing: workers reported it several times and the "
              "reports may name different pieces of work, in different layers. Decide the complete set of outcomes the "
-             "answer needs that the Task itself does not deliver. First read answerScope.requirement.tasks, "
+             "answer needs that the Task itself does not deliver, on files outside answerScope.taskFiles and their app. Work on "
+             "those files or their app is corrected in the Task itself: file nothing for it and submit finding and notFiled. First read answerScope.requirement.tasks, "
              "answerScope.shortlisted (the open Tasks closest to the report, in full) and the titles of every open Task "
              "in answerScope.openTasks. When open Tasks already cover every missing outcome, in any words, file nothing "
              "and submit settle approved <filing.json> holding finding, existing (the number of the Task that covers "
@@ -524,7 +527,7 @@ SCOPE_BRIEF=("Read /run/process-grant/packet.json and the project's issue templa
              "<filing.json> with finding, milestone, labels and tasks: a list of one to five Tasks [{title, body, "
              "labels, after}], one for each missing outcome no open Task covers. Each Task is one independently "
              "deliverable outcome in one layer with its own observable acceptance criteria, in the normal Task body "
-             "template with the layer and area the work belongs to; it quotes the owner's answer and cites the Question "
+             "template with the layer and area the work belongs to and, in its Scope, the files it changes; it quotes the owner's answer and cites the Question "
              "and the Task. labels is optional and gives that Task's own labels when they differ from the filing's. "
              "List the Tasks in the order they must be delivered: when a Task cannot start until earlier Tasks of your "
              "list are done, give it after: [their positions, counted from 1]. The broker files them under the "
@@ -549,6 +552,40 @@ def scope_tasks(spec):
 def scope_report(state,issue,observation):
     """Whether a worker's report says the owner's answer needs work outside this Task's scope."""
     return observation.get("title","").strip().casefold().startswith(SCOPE_MARK) and issue in answered_tasks(state)
+
+
+PATH=re.compile(r"[\w.@-]+(?:/[\w.@{}-]+)+")
+
+
+def named_files(text):
+    """The file paths a text names."""
+    return sorted({match.rstrip(".,;:)") for match in PATH.findall(text or "") if "." in match.rsplit("/",1)[-1]})
+
+
+def task_files(state,issue):
+    """The files this Task writes: its plan's resources and its launch admission."""
+    task=state.get("tasks",{}).get(str(issue)) or {}
+    found=set((task.get("resources") or {}).get("files") or [])|set((task.get("launchAdmission") or {}).get("writeFiles") or [])
+    return sorted(str(name) for name in found)
+
+
+def inside_files(own,files):
+    """The named files that lie inside the Task's own files: the same file, or any file of the app those files belong to
+    (the first two folders), because the page, its header, footer and styles are one component of that app."""
+    roots={"/".join(name.split("/")[:2]) for name in own if name.count("/")>=2}|{name for name in own if name.count("/")<2}
+    return [name for name in files if name in own or any(name==root or name.startswith(root+"/") for root in roots)]
+
+
+INSIDE=("The work this report names is inside the files this Task already writes ({files}): correct it in this Task. "
+        "Build it here, or when you are QA or conformance return the Task to development with this finding. A blocking "
+        "Task is filed only for work on files outside this Task's files.")
+
+
+def scope_inside(state,issue,observation):
+    """The files a report names when every one of them is inside the Task's own files, else an empty list."""
+    files=named_files(" ".join(str(observation.get(key,"")) for key in ("title","observed","outcome")))
+    own=task_files(state,issue)
+    return files if files and own and len(inside_files(own,files))==len(files) else []
 
 
 def scope_packet(cfg,state,binding,item,*,read=None,size=None):
@@ -578,7 +615,7 @@ def scope_packet(cfg,state,binding,item,*,read=None,size=None):
     close=shortlist(" ".join(str(value) for value in report.values()),opened)
     measured=size(binding,parent["number"],adding="new")
     measured=dict(overLimit=bool(measured["overLimit"]),proposedCount=measured.get("proposedCount",1))
-    return dict(task=shown(read(["api",f"{base}/issues/{issue}"])),feature=feature,
+    return dict(task=shown(read(["api",f"{base}/issues/{issue}"])),feature=feature,taskFiles=task_files(state,issue),
                 requirement=dict(shown(parent),full=measured["overLimit"],room=max(0,11-measured["proposedCount"]),
                                  tasks=[dict(shown(row),state=row["state"]) for row in children]),
                 questions=[dict(title=row["title"],body=row["body"]) for row in questions],
@@ -632,6 +669,13 @@ def verify_scope(packet,action,spec,outcome):
             raise Refused(f"Task {position} needs title, body, registered labels when given, and after listing earlier positions")
         if not parser["parse"](task["body"]):
             raise Refused(f"the body of Task {position} needs its acceptance criteria in the normal template")
+        files=named_files(task["body"])
+        if not files:
+            raise Refused(f"Task {position} must name in its Scope the files it changes, so that they are shown to lie outside the Task's files")
+        held=inside_files(scope.get("taskFiles",[]),files) if scope.get("taskFiles") else []
+        if len(held)==len(files):
+            raise Refused(f"Task {position} changes only files inside the Task's own files ({', '.join(held)[:300]}): that work is "
+                          "corrected in the Task itself and no blocking Task is filed for it. Submit finding and notFiled saying so")
     if len({" ".join(task["title"].split()).casefold() for task in tasks})!=len(tasks):
         raise Refused("each Task of the filing is a different outcome with its own title")
 
@@ -667,7 +711,8 @@ def file_scope(cfg,store,binding,identity,enabled,*,write=None,child=None,link=N
         parent=read(["api",f"repos/{binding['slug']}/issues/{issue}/parent"])["number"]
         # The Tasks are needed for a criterion of a Task already under work, so they may join a Requirement of the
         # current iteration: the record of which Requirement they were assessed for is what the creation checks.
-        change(store,snapshot,enabled,lambda state:not state["incidentalFindings"][identity].update(scopeParent=parent))
+        outside={task["title"]:named_files(task["body"]) for task in tasks}
+        change(store,snapshot,enabled,lambda state:not state["incidentalFindings"][identity].update(scopeParent=parent,outsideFiles=outside))
         for task in tasks[len(numbers):]:
             number=(child or filing_child)(binding,parent,task["body"])
             if not number:
