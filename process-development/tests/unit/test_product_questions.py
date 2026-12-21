@@ -47,3 +47,34 @@ class QuestionFilingTests(unittest.TestCase):
             writer.assert_called_once()
             self.assertEqual((store.tip,store.state["productQuestions"]["key"]["number"]),(tip,31))
             self.assertFalse(store.state.get("questions"))
+
+
+class QuestionFilingDirtyDataTests(unittest.TestCase):
+    def setUp(self):
+        self.store = MemoryStore()
+        self.store.state["owner"] = {"machine": "m"}
+        self.binding = {"slug": "r", "project": {"labels": {"question": "question"}}}
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.cfg = dict(machine="m", witness=temp.name + "/head")
+        digest = save_bytes(Path(temp.name) / "head.incidental-evidence",
+                            json.dumps(dict(parent=20, title="Which?", body="### Question\nWhich?")).encode())
+        self.store.state["productQuestions"] = {"key": dict(status="pending", digest=digest, issue=7)}
+
+    def test_a_closed_parent_drops_the_question_and_it_holds_nothing(self):
+        read = lambda args: dict(number=20, state="closed", type={"name": "Requirement"}, labels=[])
+        advance_question_filing(self.cfg, self.store, self.binding, "key", lambda: True, self.fail, read=read)
+        row = self.store.state["productQuestions"]["key"]
+        self.assertEqual((row["status"], row["applied"]), ("dropped", True))
+        tip = self.store.tip
+        advance_question_filing(self.cfg, self.store, self.binding, "key", lambda: True, self.fail, read=read)
+        self.assertEqual(self.store.tip, tip)
+
+    def test_a_parent_without_a_milestone_takes_its_parents(self):
+        from kit.runtime.product_questions import question_spec
+        def read(args):
+            if args[-1].endswith("/parent"):
+                return dict(number=10, milestone={"title": "MVP1"})
+            return dict(number=20, state="open", type={"name": "Requirement"}, labels=[])
+        _, spec = question_spec(self.binding, dict(parent=20, title="t", body="### Question\nq"), read)
+        self.assertEqual(spec["milestone"], "MVP1")

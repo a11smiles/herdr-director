@@ -420,12 +420,16 @@ def with_ticking(body):
     return "\n".join([*lines[:start+1],"","\n\n".join(closed),"",*lines[end:]])
 
 
+from .lane_default import with_lane  # one Lane default for every filing path
+
+
 def file_native(binding,identity,spec,kind,parent,row,*,check_only=False,planning=False,recover=False):
     root=Path(binding["root"]).resolve(strict=True)
     writer=registered_program(binding, "newIssue")
     with tempfile.TemporaryDirectory() as tmp:
         body=Path(tmp)/"body.md"
-        body.write_text(with_ticking(row["body"]) if kind=="Task" and not planning else row["body"])
+        body.write_text(with_ticking(with_lane(row["body"])) if kind=="Task" and not planning else
+                        with_lane(row["body"]) if kind=="Task" else row["body"])
         args=[writer,row["title"],body,"Asked" if kind=="Question" else "Todo","--kind",kind,
               "--milestone",spec["milestone"],"--parent",str(parent)]
         if check_only:
@@ -473,6 +477,9 @@ def advance_filing(cfg,store,binding,identity,enabled,*,write=file_native,child=
     if initial["status"]!="ready-to-file":
         return
     spec=json.loads(read_plan(storage,initial["assessment"]))
+    if isinstance(spec.get("tasks"),list):
+        # A Task written without a valid Lane line gets the default lane: no filing is refused for it.
+        spec["tasks"]=[dict(row,body=with_lane(row["body"])) if isinstance(row,dict) and "body" in row else row for row in spec["tasks"]]
     def current():
         tip,state=owned_state(cfg,store,binding,enabled)
         item=state["incidentalFindings"][identity]
@@ -592,9 +599,15 @@ class DebtService:
                 ruling_faults(self.cfg,self.store.read()[1],self.__dict__.setdefault("rulingFaults",{}),time.time())
             except (OSError,ValueError,KeyError,TypeError,RuntimeError,subprocess.SubprocessError) as error:
                 print("Duplicate Question check pending",fault(error)," ".join(str(error).split())[:300],file=sys.stderr,flush=True)
+        try:
+            from .requirement_drive import drive
+            drive(self.cfg,self.store,project_binding(self.cfg["worktree"]),self.enabled,self.capacity,
+                  memory=self.__dict__.setdefault("driveAt",{}))
+        except (OSError,ValueError,KeyError,TypeError,RuntimeError,subprocess.SubprocessError) as error:
+            print("Requirement correction drive pending",fault(error)," ".join(str(error).split())[:300],file=sys.stderr,flush=True)
         refused=self.__dict__.setdefault("refusedQuestions",{})
         for identity,item in state.get("productQuestions",{}).items():
-            if item["status"]=="filed":
+            if item["status"] in ("filed","dropped"):
                 refused.pop(identity,None)
                 continue
             if time.time()<refused.get(identity,("",0))[1]:

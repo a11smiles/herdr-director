@@ -121,35 +121,22 @@ class TaskCreationTests(unittest.TestCase):
             self.submit()
         self.send.assert_called_once()
 
-    def test_full_native_parent_routes_creation_and_linking_to_one_owner_decision_before_any_write(self):
+    def test_full_native_parent_asks_nobody_and_files_one_finding_for_the_architect_before_any_write(self):
         self.cfg["project"]="r"
         ordinary=self.measure
         def full(binding,parent,*,adding):
             return dict(ordinary(binding,parent,adding=adding),iteration="current",
                         placementDecision=dict(parent=parent,children=100,limit=100,owner="product-owner"))
         self.measure=full
-        with self.assertRaisesRegex(Refused,"Requirement #90 already has 100"):
-            self.submit()
-        with self.assertRaisesRegex(Refused,"product owner's decision"):
-            link_task(self.cfg,self.db,self.binding,90,111,self.enabled,measure=full,write=self.fail)
-        question,=self.db.state["questions"].values()
-        self.assertEqual((question["issue"],question["state"]),(90,"pending"))
+        for attempt in (self.submit,lambda:link_task(self.cfg,self.db,self.binding,90,111,self.enabled,measure=full,write=self.fail)):
+            with self.assertRaisesRegex(Refused,"Requirement #90 already has 100.*nobody is asked"):
+                attempt()
+        self.assertFalse(self.db.state.get("questions"))
+        found,=self.db.state["incidentalFindings"].values()
+        self.assertEqual((found["issue"],found["status"],found["source"]),(90,"awaiting-architect","parent-capacity/90"))
         self.assertFalse(self.db.state.get("pendingTaskLinks"))
         self.assertFalse(self.db.state.get("pendingTaskCreates"))
         self.send.assert_not_called()
-        from kit.runtime.alerts import refresh_placement
-        key,=self.db.state["questions"]
-        resolved=dict(requirement=90,iteration="current",placementDecision=None,otherIteration=[],overLimit=False)
-        def refresh(result):
-            return refresh_placement(self.cfg,self.db,key,measure=lambda *args,**kw:result,binding=self.binding)
-        for changed in (dict(iteration="different"),dict(overLimit=True),dict(otherIteration=[111]),
-                        dict(placementDecision=dict(parent=90,children=100))):
-            self.assertEqual(refresh(dict(resolved,**changed))["state"],"pending")
-        self.assertEqual(refresh(resolved)["state"],"superseded")
-        self.assertIn("placementReadback",self.db.state["questions"][key])
-        with self.assertRaisesRegex(Refused,"product owner's decision"):
-            self.submit()
-        self.assertEqual(sorted(row["state"] for row in self.db.state["questions"].values()),["pending","superseded"])
         self.measure=ordinary
         self.assertEqual(self.submit()["number"],12)
 

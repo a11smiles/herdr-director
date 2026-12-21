@@ -70,12 +70,12 @@ def read_retrying(repo, number, *, read=None, tries=TRIES, pause=PAUSE, sleep=ti
 
 
 def require_readable(repo, own, criteria, *, read=None, sleep=time.sleep):
-    """Hold the dispatch while the Task's own issue, or one a criterion names, cannot be read. The hold is retried on
-    every pass and lifts when GitHub answers."""
+    """Hold the dispatch while the Task's own issue cannot be read; the hold is retried on every pass and lifts when GitHub
+    answers. An issue a criterion merely names holds nothing: one that was deleted, transferred or never existed (a number
+    in a sentence) would hold the Task for good. It is attached as unreadable, and the worker says it was not supplied."""
     from .admission import LaunchHeld
-    for number in dict.fromkeys([own, *numbers(*criteria)]):
-        if read_retrying(repo,number,read=read,sleep=sleep) is None:
-            raise LaunchHeld(f"issue #{number} could not be read")
+    if read_retrying(repo,own,read=read,sleep=sleep) is None:
+        raise LaunchHeld(f"issue #{own} could not be read")
 
 
 def render(number, issue):

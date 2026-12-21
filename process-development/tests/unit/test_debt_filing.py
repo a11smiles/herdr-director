@@ -147,3 +147,17 @@ class DebtFilingTests(unittest.TestCase):
             finally:
                 release.set()
                 service.close()
+
+
+class LaneDefaultTests(unittest.TestCase):
+    BODY = "### Context\n\n- Parent: #1\n%s- Budget: unmeasured\n\n### Acceptance criteria\n\n- [ ] 1. Given a, when b, then c.\n"
+
+    def test_a_task_body_always_leaves_with_exactly_one_valid_lane_line(self):
+        from kit.runtime.debt_filing import with_lane
+        good = self.BODY % "- Lane: High\n"
+        self.assertEqual(with_lane(good), good)
+        for lanes, want in (("", "Standard"), ("- Lane: Medium\n", "Standard"), ("- Lane: High\n- Lane: Trivial\n", "Standard")):
+            with self.subTest(lanes=lanes):
+                out = with_lane(self.BODY % lanes)
+                self.assertEqual([l for l in out.split("\n") if "Lane:" in l], ["- Lane: " + want])
+                self.assertIn("- Parent: #1\n- Lane: " + want + "\n", out)

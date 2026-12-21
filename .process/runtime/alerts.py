@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import re
 import subprocess
+import time
 
 from .authority import canonical
 from .dispatch import Refused, check_epoch
@@ -119,7 +120,10 @@ def reopen_vanished(store,tip,state,rec,key,root):
         rec.update(state="answered",answer=save_bytes(root,said[1].encode()))
         apply_answer(state,rec,key,json.loads(read_plan(root,rec["details"])),said[1])
     else:
-        rec.update(state="pending",reopened=rec.get("reopened",0)+1)
+        # Asked again after a wait that doubles from a minute to an hour: an ask that keeps failing raises one Alert in
+        # that time, never one a pass.
+        rec.update(state="pending",reopened=rec.get("reopened",0)+1,
+                   reopenAfter=int(time.time())+min(3600,60*2**min(rec.get("reopened",0),6)))
         rec.pop("terminal",None)
         log.unlink(missing_ok=True)
     try:
@@ -167,7 +171,7 @@ def question_is_stale(state,rec,details):
     from .host_refusal import stale as host_stale
     from .check_never_started import stale as started_stale
     from .requirement_correction import stale as correction_stale
-    return (correction_stale(state,rec,details) or bool(rec.get("withdrawn")) or details["action"].startswith(SELF_RECOVERED) or finished_by_owner(state,rec) or review_question_stale(state,rec,details)
+    return (details["action"]=="parent-capacity" or details["action"].startswith("task-description/") or correction_stale(state,rec,details) or bool(rec.get("withdrawn")) or details["action"].startswith(SELF_RECOVERED) or finished_by_owner(state,rec) or review_question_stale(state,rec,details)
             or stale(state,rec,details) or park_stale(state,rec,details) or gate_question_stale(state,rec,details)
             or scope_stale(state,rec,details) or verify_stale(state,rec,details)
             or choice_stale(state,rec,details) or host_stale(state,rec,details) or started_stale(state,rec,details))
@@ -345,6 +349,8 @@ def advance_question(cfg,store,key,run=subprocess.run):
             if released:
                 return released
             continue
+        if rec["state"] == "pending" and time.time() < rec.get("reopenAfter",0):
+            return rec
         if rec["state"] == "pending":
             details = json.loads(read_plan(root,rec["details"]))
             if details["action"]=="parent-capacity":
@@ -402,12 +408,21 @@ def advance_question(cfg,store,key,run=subprocess.run):
                 return rec
             rec.update(state="open",terminal=terminal)
         else:
-            if info.get("exit_code") != 0:
-                raise Refused("question ended without a confirmed reply")
-            log = (root/(key+".answer")).read_text()
-            match = re.fullmatch(r"\d\d:\d\d:\d\d EVENT ANSWER "+key[:20]+r": ([^\r\n]+)\n",log)
+            log=root/(key+".answer")
+            match=None
+            if info.get("exit_code") == 0:
+                try:
+                    match = re.fullmatch(r"\d\d:\d\d:\d\d EVENT ANSWER "+key[:20]+r": ([^\r\n]+)\n",log.read_text())
+                except OSError:
+                    match = None
             if not match:
-                raise Refused("question has no correlated reply")
+                # The Alert ended without a reply it can read (it failed, was closed, or its log is not an answer): the
+                # question is still owed, so its terminal is removed and it is asked again, never refused on every pass.
+                for verb in ("kill","rm"):
+                    run(["hc",verb,terminal],text=True,capture_output=True,timeout=15)
+                if reopen_vanished(store,tip,state,rec,key,root):
+                    return rec
+                continue
             answer = match[1]
             rec.update(state="answered",terminal=terminal,answer=save_bytes(root,answer.encode()))
             apply_answer(state,rec,key,json.loads(read_plan(root,rec["details"])),answer)

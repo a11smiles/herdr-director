@@ -23,8 +23,6 @@ SUBJECT="description"
 STAGE="requirement-review"
 ARCHIVE="requirement-evidence"
 ALERT="task-description/"
-FIXED="I corrected the description"
-SKIP="Leave this Task for now"
 CRITERION=re.compile(r"^- \[ \] ([1-9][0-9]*)\. \S")
 BRIEF="""Acknowledge your assignment with process-worker ack. Read /run/process-grant/packet.json. packet.task is a Task
 whose description the process cannot start work from, and packet.problem names the readiness condition that fails.
@@ -175,18 +173,27 @@ def waits_on_question(store,binding,enabled,state,issue,*,read=query,link=None,c
     return waits
 
 
-def alert_packet(state,issue,problem):
-    """The one Alert that tells the owner which readiness condition the Task still fails."""
-    evidence=(f"Task #{issue} cannot start: {problem}. The business analyst rewrote its description {ATTEMPTS} times and it "
-              f"still fails that condition. Correct the description on the Task; it starts once the condition holds.")
-    return dict(project=state["project"],issue=issue,action=ALERT+str(issue),category="implementation",criteria=[],
-                risk="unknown",options=[FIXED,SKIP],evidence=evidence,measurement=hashlib.sha256(str(issue).encode()).hexdigest())
-
-
 def ask_owner(cfg,store,state,issue,problem):
-    from .alerts import queue_question
-    return queue_question(cfg,store,state["epoch"],alert_packet(state,issue,problem),
-                          dict(route="owner",reason=f"Task #{issue} cannot start: {problem}"))
+    """The Task's description could not be corrected by the analyst. Nobody is asked: it is no product decision. The Task is
+    passed over and one backlog finding for the architect names the condition it still fails. Returns the finding's identity."""
+    observation=dict(title=f"Task #{issue}: its description cannot be read for work"[:200],
+                     observed=f"Task #{issue} cannot start: {problem}. The business analyst rewrote its description {ATTEMPTS} times "
+                              "and it still fails that condition.",
+                     outcome=f"Correct the description of Task #{issue} so that it meets that condition.")
+    digest=save_bytes(Path(cfg["witness"]).with_suffix(".incidental-evidence"),canonical(observation))
+    identity=hashlib.sha256(canonical([issue,digest])).hexdigest()
+    for _ in range(8):
+        tip,live=owned_state(cfg,store,{"slug":state["project"]},lambda:True)
+        findings=live.setdefault("incidentalFindings",{})
+        if identity in findings:
+            return identity
+        findings[identity]=dict(issue=issue,source=ALERT+str(issue),status="awaiting-architect",digest=digest)
+        try:
+            store.append(tip,live)
+            return identity
+        except Conflict:
+            continue
+    return identity
 
 
 def rewrite(cfg,store,binding,issue,problem,enabled,capacity,*,observe=context,review=None,write=None,ask=ask_owner,
@@ -210,13 +217,13 @@ def rewrite(cfg,store,binding,issue,problem,enabled,capacity,*,observe=context,r
     current=bool(last and (last["status"]!="settled" or (last["contextDigest"]==packet["digest"] and last.get("assessment"))))
     if len([row for row in tried if row["status"]=="settled"])>=ATTEMPTS and not current:
         ask(cfg,store,state,issue,problem)
-        raise Refused(f"{problem}; {ATTEMPTS} analyst rewrites did not correct it and its owner was asked")
+        raise Refused(f"{problem}; {ATTEMPTS} analyst rewrites did not correct it and nobody is asked: it is filed for the architect")
     result=review(cfg,store,binding,packet,enabled,capacity,subject=SUBJECT,stage=STAGE,archive_name=ARCHIVE,brief=BRIEF,
                   report_fields=("body","question"))
     if result["next"]!="reviewed":
         if result["next"].startswith("resolve-"):
             ask(cfg,store,state,issue,problem)
-            raise Refused(f"{problem}; the analyst could not rewrite it and its owner was asked")
+            raise Refused(f"{problem}; the analyst could not rewrite it and nobody is asked: it is filed for the architect")
         raise Refused(f"{problem}; the business analyst is rewriting its description")
     if "question" in result:
         raise_question(cfg,store,binding,enabled,issue,result["receipt"],packet,result["question"])

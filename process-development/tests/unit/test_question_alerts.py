@@ -141,6 +141,14 @@ class QuestionAlertTests(unittest.TestCase):
             self.assertEqual(answered_board(bare, "Answered", read=self.tracker.read, queue=self.tracker.queue)["items"], [])
         self.assertIn("Owner Alert answers not read this pass", said.getvalue())
 
+    def test_an_answer_the_owner_writes_on_the_question_himself_is_assessed_like_one_from_an_alert(self):
+        from kit.runtime.question_sweep import answered_board
+        self.tracker.add(123)
+        self.tracker.comments[123].append(dict(id=300, user=dict(login="po"), body="Keep them.", created_at="x", updated_at="x",
+                                               issue_url=f"https://api.github.com/repos/{SLUG}/issues/123"))
+        board = answered_board(self.binding, "Answered", read=self.tracker.read, queue=self.tracker.queue)
+        self.assertEqual([(row["issue"], row["ownerAnswer"]) for row in board["items"]], [(123, 300)])
+
     def test_an_answer_that_cannot_be_written_never_stops_the_other_questions_or_the_withdrawals_and_is_tried_again_later(self):
         self.tracker.add(123)
         self.tracker.add(456)
@@ -192,3 +200,13 @@ class QuestionAlertTests(unittest.TestCase):
         self.sweep()
         self.assertTrue(self.rows()[pointer]["withdrawn"])
         self.assertEqual(len([r for r in self.rows().values() if not r.get("withdrawn")]), 1)
+
+
+class AssessmentShapeTests(unittest.TestCase):
+    def test_a_route_that_is_not_a_string_is_refused_not_raised(self):
+        from kit.runtime.dispatch import Refused
+        from kit.runtime.question_sweep import verify_answer
+        packet = dict(issue=5, answer=dict(id=9, body="yes"))
+        for route in (["resolve"], {"a": 1}, 3, None):
+            with self.subTest(route=route), self.assertRaisesRegex(Refused, "route must be resolve or follow-up"):
+                verify_answer(packet, dict(issue=5), dict(issue=5, answer=9, route=route, text="t", evidence="yes"), "approved")

@@ -73,11 +73,31 @@ def complete_body(body,parent,issue=None,title=""):
     return "\n\n".join(f"### {name}\n\n{text}" for name,text in rows)+"\n"
 
 
+class ParentGone(Refused):
+    """The Feature, Requirement or Bug a product Question hangs under is closed: nothing is left for the Question to decide."""
+
+
+def inherited_milestone(source,slug,read):
+    """The milestone of an issue, else the nearest parent's that has one (a Question's parent may carry none): never a refusal
+    for a field the process can read from the hierarchy."""
+    for _ in range(3):
+        title=(source.get("milestone") or {}).get("title")
+        if title:
+            return title
+        up=read(["api",f"repos/{slug}/issues/{source['number']}/parent"])
+        if not isinstance(up,dict) or not up.get("number"):
+            return None
+        source=up
+    return None
+
+
 def question_spec(binding,report,read=query,*,issue=None):
     parent=report["parent"]
     report=dict(report,body=complete_body(report["body"],parent,issue,report.get("title","")))
     source=read(["api",f'repos/{binding["slug"]}/issues/{parent}'])
     kind=(source.get("type") or {}).get("name")
+    if source.get("number")==parent and source.get("state")=="closed":
+        raise ParentGone(f"#{parent} is closed")
     if source.get("number")!=parent or source.get("state")!="open" or kind not in {"Requirement","Feature","Bug"}:
         raise Refused("product Question requires an open Feature, Requirement or Bug")
     labels=binding["project"].get("labels",{})
@@ -85,7 +105,7 @@ def question_spec(binding,report,read=query,*,issue=None):
     names={item["name"] for item in source["labels"]} & inherited
     if labels.get("question"):
         names.add(labels["question"])
-    milestone=(source.get("milestone") or {}).get("title")
+    milestone=inherited_milestone(source,binding["slug"],read)
     if not milestone:
         raise Refused("project issue writer requires a milestone for this Question")
     return kind,dict(report,labels=sorted(names),milestone=milestone)
@@ -208,9 +228,23 @@ def open_question(cfg,store,binding,identity,proposal,enabled,*,read=query,prepa
 def advance_question_filing(cfg,store,binding,identity,enabled,write,*,read=query):
     _,state=owned_state(cfg,store,binding,enabled)
     pending=state["productQuestions"][identity]
-    if pending["status"]=="filed":
+    if pending["status"] in ("filed","dropped"):
         return
-    _,spec=question_spec(binding,report_for(cfg,pending),read,issue=pending.get("issue"))
+    try:
+        _,spec=question_spec(binding,report_for(cfg,pending),read,issue=pending.get("issue"))
+    except ParentGone as gone:
+        # The Requirement the Question belongs to is closed: there is nothing to ask. It is dropped, holds nothing, and says so.
+        for _ in range(8):
+            tip,state=owned_state(cfg,store,binding,enabled)
+            state["productQuestions"][identity].update(status="dropped",applied=True,reason=str(gone))
+            try:
+                store.append(tip,state)
+                break
+            except Conflict:
+                continue
+        print(f"Product Question for Task #{pending.get('issue')} is dropped: {gone}, so it has nothing left to decide",
+              file=sys.stderr,flush=True)
+        return
     number=write(binding,identity,spec,"Question",spec["parent"],spec)
     for _ in range(8):
         tip,state=owned_state(cfg,store,binding,enabled)
