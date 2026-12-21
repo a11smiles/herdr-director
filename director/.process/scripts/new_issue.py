@@ -1372,6 +1372,10 @@ def create_requirement_task(spec, expected, target):
     root = Path(set_status.PROJECT_FILE).parent.parent
     payload = dict(title=spec.title, body=spec.body, milestone=spec.milestone, labels=spec.labels, blockers=spec.blockers,
                    expectedIteration=target[1] if target else None)
+    gap = os.environ.get("PROCESS_ACCEPTANCE_GAP")
+    if gap:
+        identity, criterion = gap.rsplit(":", 1)
+        payload["acceptanceGap"] = dict(identity=identity, criterion=int(criterion))
     try:
         response = subprocess.run([KIT/"bin/process", "create-task", "--project", root,
                                    "--requirement", str(spec.parent)], input=json.dumps(payload), capture_output=True,

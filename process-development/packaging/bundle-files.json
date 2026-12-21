@@ -61,6 +61,7 @@
   "runtime/kept_seat.py",
   "runtime/lane_default.py",
   "runtime/read_faults.py",
+  "runtime/requirement_acceptance.py",
   "runtime/requirement_drive.py",
   "runtime/head_refusal.py",
   "runtime/seat_chain.py",

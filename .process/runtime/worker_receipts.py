@@ -551,6 +551,7 @@ def assess_provenance(env):
 VALIDATED_STAGES = {
     "iteration-conflict-review":(".requirement-evidence",".iteration_conflicts","verified_conflicts"),
     "question-sweep":(".question-evidence",".question_sweep","verify_answer"),
+    "requirement-acceptance":(".acceptance-evidence",".requirement_acceptance","verify_acceptance"),
     "coaching-metadata":(".coaching-evidence",".coaching_metadata","verify_metadata"),
     "native-review":(".native-reviews",".native_review_worker","verify_verdict"),
     "backlog-filing":(".incidental-evidence",".debt_filing","verify_filing")}

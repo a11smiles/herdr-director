@@ -32,6 +32,7 @@ STAGE_TARGETS = {
     "question-sweep":("claude","business-analyst","Assess the owner's answer to a backlog Question."),
     "coaching":("claude","performance-coach","Review the assigned project window and return evidence-based coaching."),
     "requirement-review":("claude","business-analyst","Verify Requirement scope, child coverage and owner decisions."),
+    "requirement-acceptance":("claude","business-analyst","Verify a Requirement's own criteria after its Tasks landed, and mark it done."),
     "prior-work-review":("claude","business-analyst","Compare each Task criterion to pinned delivered and in-flight work."),
     "iteration-conflict-review":("claude","business-analyst","Check the selected iteration for conflicting Task ownership or scope."),
     "governor":("codex","governor","Decide the implementation dispute from the supplied evidence."),

@@ -17,6 +17,7 @@ STAGE_SKILLS = {
     "question-sweep": ("questions",),
     "coaching": ("team-performance-review",),
     "requirement-review": ("requirement-selection","questions"),
+    "requirement-acceptance": ("requirement-selection",),
     "prior-work-review": ("requirement-selection",),
     "iteration-conflict-review": ("requirement-selection",),
     "governor": ("questions",),

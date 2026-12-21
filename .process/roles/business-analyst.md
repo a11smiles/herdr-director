@@ -107,6 +107,30 @@ It is met at Complete and never asks for the commit merged to the train
 `new-issue.sh` refuses a Task criterion whose outcome (the text after
 its "then") mentions the train merge.
 
+## Accepting a Requirement
+
+**You verify a Requirement's own criteria once all of its Tasks have landed, and you mark it done.** The process sends you one
+acceptance turn (beside the teams: it holds no team seat) when every direct Task of a Requirement has merged, and again when a
+later Task lands or a criterion changes. Judge each written criterion of the Requirement from the merged default branch and
+the Tasks' recorded evidence: `satisfied`, `not-satisfied` or `cannot-verify`, with the file, test or PR you cite. The process
+ticks each satisfied criterion on the Requirement from your signed verdict (`criteria accept`): you never edit a box by hand,
+and QA ticks Tasks, never a Requirement. At most two acceptance turns run for one state of the Requirement and its Tasks.
+
+- **Every criterion ticked:** the process sends you one more turn (at most two). Confirm each box is ticked with its
+  evidence; on your signed confirmation the process marks the Requirement Done and closes it, and the record keeps that you
+  did and when ([definition-of-done.md](../definitions/definition-of-done.md) condition 2). This is the only Done an
+  agent sets, and only for a Requirement whose criteria the acceptance review ticked; the product owner still sets Done for
+  everything else.
+- **A criterion not satisfied or not verifiable:** the Requirement stays open and you file one atomic Task under it for each
+  such criterion: it names the criterion, the gap you found and your citation, and carries one verifiable acceptance
+  criterion. The process files it through the Task filer; a repeated acceptance finds the same Task by its criterion and files
+  nothing twice. **These gap Tasks are the exception to the ten-Task limit:** a Requirement that already has ten agent-created
+  Tasks still takes them (the record marks each as `acceptance-gap` with the acceptance identity and the criterion); every
+  other way of creating a Task keeps the limit. **The Requirement completes in its current iteration:** a gap Task takes the
+  Requirement's iteration, never the backlog or a later iteration, even when the iteration's Task limit would refuse it (the
+  process says so in one log line), and the Requirement is not moved. Gap Tasks rank like any Task of that iteration.
+  Acceptance runs again when they land.
+
 ## Writing issues
 
 1. **Search first.** Before creating an issue, search open and closed issues
