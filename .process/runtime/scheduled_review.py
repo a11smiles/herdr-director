@@ -10,7 +10,7 @@ from .authority import canonical
 from .config import project_binding
 from .dispatch import BudgetExhausted,Refused,check_epoch
 from .delivery_review import review_cause
-from .journal import Conflict
+from .journal import Conflict,waited
 from .process_text import exempt_recorded
 from .job_cli import review_inventory
 from .jobs import finish_review_inventory
@@ -26,7 +26,7 @@ PREPARED = {"await-ci":"prepare_row","review-evidence":"continue_prepared",
 
 
 def record_preparation(store,machine,epoch,slot,inventory,issue,receipt,*,previous=None):
-    for _ in range(8):
+    for _ in waited():
         revision,state = store.read()
         check_epoch(state,epoch)
         if (state.get("owner") or {}).get("machine") != machine:
@@ -52,7 +52,7 @@ def record_preparation(store,machine,epoch,slot,inventory,issue,receipt,*,previo
             return
         except Conflict:
             continue
-    raise Conflict("hourly review journal busy")
+    raise Conflict("the hourly review result could not be recorded: the journal was busy for every try; it is recorded on the next tick")
 
 
 class ScheduledReview:
