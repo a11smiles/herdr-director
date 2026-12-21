@@ -17,6 +17,10 @@ from .journal import Conflict
 
 GRACE = 120     # seconds a launch has to bring its container up before its absence counts
 ASK = 8         # seconds Docker has to answer
+START_EVERY = 300   # seconds between two starts of Docker Desktop
+ALERT_AFTER = 600   # seconds of no answer after which the owner is told
+DOCKER_APP = "/Applications/Docker.app"
+ALERT = "docker-down"
 ENDED = ("plan", "conformance", "qa", "development", "security", "delivery-review")
 
 
@@ -99,7 +103,50 @@ def end(state, row, now):
     return "turn"
 
 
-def sweep(cfg, store, memory, *, enabled=lambda: True, clock=time.time, run=subprocess.run, out=None, close=None):
+def start_docker(memory, now, say, *, start=subprocess.run, platform=sys.platform, app=DOCKER_APP):
+    """Start Docker Desktop (macOS only, once its app is installed) at most every five minutes, without waiting for it."""
+    if platform != "darwin" or not Path(app).exists() or now - memory.get("startedAt", -START_EVERY) < START_EVERY:
+        return
+    memory["startedAt"] = now
+    memory["attempts"] = memory.get("attempts", 0) + 1
+    try:
+        start(["open", "-g", "-a", "Docker"], check=True, capture_output=True, text=True, timeout=10)
+        say(f"Docker does not answer: started Docker Desktop, attempt {memory['attempts']}")
+    except (OSError, subprocess.SubprocessError) as error:
+        say(f"Docker does not answer: starting Docker Desktop failed, attempt {memory['attempts']}: {' '.join(str(error).split())[:200]}")
+
+
+def find_alert(cfg, hc):
+    reply = hc(["hc", "ls", "--json"], capture_output=True, text=True, timeout=15, check=True).stdout
+    return [row["address"] for row in json.loads(reply)["terminals"]
+            if row.get("name") == "ask-" + ALERT and row.get("state") == "live" and "/" not in str(row.get("address"))]
+
+
+def raise_alert(cfg, state, memory, now, say, *, hc=subprocess.run):
+    """The one owner Alert for a Docker that stays down; the Alert already open is the same one."""
+    from .herdr import ask
+    minutes = int((now - memory["down"]) // 60)
+    if not find_alert(cfg, hc):
+        hc(ask(cfg["installedHerdr"], state["owner"]["terminal"], ALERT, "Docker is not running",
+               f"Docker has not answered for {minutes} minutes, so no worker can start. The process started Docker Desktop "
+               f"{memory.get('attempts', 0)} times and keeps trying every 5 minutes; if Docker Desktop will not come up, open it and "
+               "check it. This Alert closes when Docker answers.", ["Acknowledged"]),
+           capture_output=True, text=True, timeout=30, check=True)
+    memory["alerted"] = True
+    say(f"Docker does not answer: still down after {minutes} minutes, the owner is told")
+
+
+def withdraw_alert(cfg, memory, say, *, hc=subprocess.run):
+    """Close the Docker Alert once Docker answers (also after a restart of the broker that forgot it)."""
+    for terminal in find_alert(cfg, hc):
+        for verb in ("kill", "rm"):
+            hc(["hc", verb, terminal], capture_output=True, text=True, timeout=15)
+        say("Docker answers again: its Alert is withdrawn")
+    memory.pop("alerted", None)
+
+
+def sweep(cfg, store, memory, *, enabled=lambda: True, clock=time.time, run=subprocess.run, out=None, close=None,
+          start=subprocess.run, platform=sys.platform, app=DOCKER_APP, hc=subprocess.run):
     """One pass. Returns False when Docker did not answer, else True. `memory` keeps what was seen gone last pass."""
     say = out or (lambda text: print(text, file=sys.stderr, flush=True))
     now = int(clock())
@@ -111,9 +158,24 @@ def sweep(cfg, store, memory, *, enabled=lambda: True, clock=time.time, run=subp
         if not memory.get("down"):
             memory["down"] = now
             say("Docker does not answer: no worker container can be checked and none is treated as gone until it answers")
+        start_docker(memory, now, say, start=start, platform=platform, app=app)
+        if now - memory["down"] >= ALERT_AFTER and not memory.get("alerted"):
+            try:
+                raise_alert(cfg, state, memory, now, say, hc=hc)
+            except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
+                say(f"Docker does not answer: the owner Alert could not be raised ({' '.join(str(error).split())[:200]}); it is tried again")
         return False
     if memory.pop("down", None):
         say("Docker answers again")
+        memory.pop("startedAt", None)
+        memory.pop("attempts", None)
+        memory["settled"] = False
+    if not memory.get("settled"):
+        memory["settled"] = True
+        try:
+            withdraw_alert(cfg, memory, say, hc=hc)
+        except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+            memory["settled"] = False
     known = seen_before(cfg, memory, alive, state)
     missing = {row["id"] for row in gone(state, alive, now, known)}
     seen, memory["missing"] = memory.get("missing", set()), missing
