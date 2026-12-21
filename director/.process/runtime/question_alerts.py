@@ -153,19 +153,36 @@ def set_answered(binding,number,*,read=query,queue=status_queue,write=None):
         raise Refused("Question status awaits readback")
 
 
-def record(cfg,store,binding,state,enabled,*,read=query,queue=status_queue,write=None):
-    """Write each answer the owner gave in an Alert onto its Question, then mark the Alert's answer recorded."""
+RETRY=(30,60,120,300,600)
+
+
+def record(cfg,store,binding,state,enabled,*,read=query,queue=status_queue,write=None,memory=None,clock=time.time):
+    """Write each answer the owner gave in an Alert onto its Question as the owner's own comment, then mark the Alert's
+    answer recorded. The comment, with its marker, is the Question's answer for every reader: the board status is not
+    written here, because the program that sets statuses never sets Answered; the Question moves from Asked when its
+    assessment is published. Each Question is handled alone: one that cannot be written is said once for each reason and
+    tried again after a growing wait, and never stops the others or the withdrawals."""
     from .question_hold import change
+    memory=memory if memory is not None else {}
     root=Path(cfg["witness"]).with_suffix(".alerts")
     for key,rec in sorted(state.get("questions",{}).items()):
         if rec.get("state")!="answered" or rec.get("recorded") or not str(rec.get("action") or "").startswith(PREFIX):
             continue
+        failed,due,said=memory.get(key,(0,0,None))
+        if clock()<due:
+            continue
         number=int(rec["issue"])
-        live=read(["api",f"repos/{binding['slug']}/issues/{number}"])
-        if live.get("state")=="open":
-            comment_answer(binding,number,read_plan(root,rec["answer"]).decode(),key,read)
-            set_answered(binding,number,read=read,queue=queue,write=write)
-        change(store,state,enabled,lambda live_state,key=key:not live_state["questions"][key].update(recorded=True))
+        try:
+            live=read(["api",f"repos/{binding['slug']}/issues/{number}"])
+            if live.get("state")=="open":
+                comment_answer(binding,number,read_plan(root,rec["answer"]).decode(),key,read)
+            change(store,state,enabled,lambda live_state,key=key:not live_state["questions"][key].update(recorded=True))
+            memory.pop(key,None)
+        except (OSError,KeyError,TypeError,ValueError,RuntimeError,Refused,subprocess.SubprocessError) as error:
+            reason=fault(error)+": "+" ".join(str(error).split())[:200]
+            memory[key]=(failed+1,clock()+RETRY[min(failed,len(RETRY)-1)],reason)
+            if said!=reason:
+                print(f"Question #{number} Alert answer pending: {reason}",file=sys.stderr,flush=True)
 
 
 def withdraw(cfg,store,state,enabled,wanted,unread=()):
@@ -200,6 +217,7 @@ class QuestionAlerts(OwnerStops):
         super().__init__(cfg,store,enabled,clock=clock,work=work)
         self.read,self.queue,self.write=read,queue,write
         self.due=0
+        self.pending={}
 
     def poll(self):
         if self.clock()<self.due or (self.thread and self.thread.is_alive()):
@@ -225,10 +243,10 @@ class QuestionAlerts(OwnerStops):
         binding=project_binding(self.cfg["worktree"])
         if binding["slug"]!=state["project"]:
             raise Refused("Question Alerts belong to another registered checkout")
-        sweep_once(self.cfg,self.store,state,binding,self.enabled,read=self.read,queue=self.queue,write=self.write)
+        sweep_once(self.cfg,self.store,state,binding,self.enabled,read=self.read,queue=self.queue,write=self.write,memory=self.pending)
 
 
-def sweep_once(cfg,store,state,binding,enabled,*,read=query,queue=status_queue,write=None):
+def sweep_once(cfg,store,state,binding,enabled,*,read=query,queue=status_queue,write=None,memory=None):
     """Raise each Asked Question's Alert, record answers, withdraw what is over. Returns the Alerts now wanted by key."""
     wanted,unread={},set()
     for item in queue(binding,"Asked",read=read)["items"]:
@@ -242,6 +260,8 @@ def sweep_once(cfg,store,state,binding,enabled,*,read=query,queue=status_queue,w
             unread.add(number)
             print(f"Question #{number} Alert pending: {fault(error)}: {' '.join(str(error).split())[:300]}",file=sys.stderr,flush=True)
     _,state=store.read()
+    # Withdrawals come first and never wait on an answer being written: a Question closed for any reason is no longer
+    # asked, whatever else is pending.
     withdraw(cfg,store,state,enabled,wanted,unread)
-    record(cfg,store,binding,store.read()[1],enabled,read=read,queue=queue,write=write)
+    record(cfg,store,binding,store.read()[1],enabled,read=read,queue=queue,write=write,memory=memory)
     return wanted

@@ -972,13 +972,14 @@ class QuestionHolds(OwnerStops):
         if self.clock()-self.looked<60 and self.looked:
             return None
         self.looked=self.clock()
-        from .tracker import query,status_queue
+        from .tracker import query
+        from .question_sweep import answered_board
         read=self.read or query
         rows=[row for found in waiting(state).values() for row in found.values() if row["status"]=="filed"]
         self.closed={row["number"] for row in rows
                      if read(["api",f"repos/{binding['slug']}/issues/{row['number']}"]).get("state")=="closed"}
         numbers={row["number"] for row in rows}-self.closed
-        board=(self.queue or status_queue)(binding,"Answered") if numbers else None
+        board=(self.queue or answered_board)(binding,"Answered") if numbers else None
         self.answered={item["issue"] for item in board["items"]}&numbers if board else set()
         self.answered_at={item["issue"]:item["statusUpdatedAt"] for item in board["items"]
                           if item["issue"] in self.answered and item.get("statusUpdatedAt")} if board else {}

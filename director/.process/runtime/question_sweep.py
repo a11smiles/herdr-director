@@ -177,6 +177,43 @@ def repair_candidates(binding,state,*,read=query,queue=status_queue,say=None):
     return found
 
 
+ALERT_ANSWER=re.compile(r"<!-- process-owner-alert-answer:[0-9a-f]+ -->")
+
+
+def answered_board(binding,status,*,read=query,queue=status_queue):
+    """The Questions of a board status. For Answered it is the board's own, plus each open Asked Question whose latest
+    word is the owner's answer written from an Alert (the comment carrying the process's answer marker): the program
+    that sets statuses never sets Answered, so such an answer is the Question's answer whatever the board says. Its
+    status moves from Asked when its assessment is published."""
+    if status!="Answered":
+        return queue(binding,status,read=read)
+    asked=[]
+    try:
+        asked=queue(binding,"Asked",read=read)["items"]
+    except (OSError,KeyError,TypeError,ValueError,RuntimeError,subprocess.SubprocessError) as error:
+        print("Owner Alert answers not read this pass:",type(error).__name__,file=sys.stderr,flush=True)
+    board=queue(binding,status,read=read)
+    seen={item["issue"] for item in board["items"]}
+    extra=[]
+    try:
+        for item in asked:
+            number=item["issue"]
+            if number in seen:
+                continue
+            issue=read(["api",f"repos/{binding['slug']}/issues/{number}"])
+            if issue.get("number")!=number or issue.get("state")!="open":
+                continue
+            thread=read_comments(binding,number,read)
+            last=next((row for row in reversed(thread) if row["role"]=="process-follow-up" or (row["role"]=="owner" and row["body"].strip())),None)
+            if last and last["role"]=="owner" and ALERT_ANSWER.search(last["body"]):
+                extra.append(dict(item,statusUpdatedAt=last["at"],ownerAnswer=last["id"]))
+    except (OSError,KeyError,TypeError,ValueError,RuntimeError,subprocess.SubprocessError) as error:
+        # An Asked Question could not be read: the board's own Answered Questions stand, and the rest are read next time.
+        print("Owner Alert answers not read this pass:",type(error).__name__,file=sys.stderr,flush=True)
+        extra=[]
+    return dict(board,items=[*board["items"],*extra])
+
+
 def question_evidence(binding,number,*,read=query,repair=None):
     slug=binding["slug"]
     issue=read(["api",f"repos/{slug}/issues/{number}"])
@@ -329,7 +366,7 @@ def publish_answer(binding,packet,report,action,fence,claim,*,read=query,write_s
     return destination
 
 
-def advance_sweep(cfg,store,binding,slot,enabled,capacity,*,observe=question_evidence,queue=status_queue,publish=publish_answer,
+def advance_sweep(cfg,store,binding,slot,enabled,capacity,*,observe=question_evidence,queue=answered_board,publish=publish_answer,
                   locate=find_launch):
     from .reviewer_launch import send_reviewer
     _,state=owned_state(cfg,store,binding,enabled)
