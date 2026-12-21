@@ -176,13 +176,24 @@ def before_security(task):
             and check.get("head")==(task.get("publication") or {}).get("head"))
 
 
+def own_heads(state,task):
+    """The heads of this registered Task whose comments are its own to answer: the head its artifact (the last approved
+    development turn) made, and, for a finished Task, the head its completion check delivered. A finished Task's
+    artifact is older than its published head whenever a later round (a security review, a refused change) moved
+    the head without a new development turn; the comments on that delivered head are still the Task's."""
+    heads={(state.get("actions",{}).get(task.get("artifact")) or {}).get("head")}
+    check=task.get("completionCheck") or {}
+    if task.get("stage")=="complete" and check.get("next")=="complete":
+        heads.add(check.get("head"))
+    return heads-{None}
+
+
 def owed_registered(state,key,task):
     """The recorded comments on a registered Task's published head that nobody is correcting."""
     published=task.get("publication") or {}
-    artifact=state.get("actions",{}).get(task.get("artifact")) or {}
     if (not published.get("pr") or published.get("merged") or task.get("active") or task.get("ownerDecision")
             or task.get("gateCorrection") or task.get("correction") or task.get("gateDecision")
-            or not (task.get("stage") in WAITING or before_security(task)) or published.get("head")!=artifact.get("head")):
+            or not (task.get("stage") in WAITING or before_security(task)) or published.get("head") not in own_heads(state,task)):
         return []
     return recorded(state,published["pr"],published["head"])
 
