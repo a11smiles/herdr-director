@@ -289,6 +289,7 @@ def selection_queue(binding,today,*,streams=(),active=(),read=query,include_item
     existing = []
     finished = []
     active_parents = set()
+    stamps = {}
     closed = {item["id"] for item in config["completedIterations"]}
     for row in rows:
         issue,parent = row["content"],row["content"].get("parent")
@@ -298,6 +299,9 @@ def selection_queue(binding,today,*,streams=(),active=(),read=query,include_item
             if issue["number"] in active:
                 active_parents.add(parent_number)
         status = (row["status"] or {}).get("name")
+        if include_items:
+            # What each issue of the board read like in this scan: what a measurement of another issue that names it depends on.
+            stamps[issue["number"]] = [issue.get("state"),issue.get("updatedAt"),status]
         if (issue["number"] in tracked and (issue["issueType"] or {}).get("name")=="Task" and
                 status in {binding["project"]["tracker"]["doneStatus"],binding["project"]["train"]["mergedStatus"]}):
             finished.append(issue["number"])
@@ -343,7 +347,7 @@ def selection_queue(binding,today,*,streams=(),active=(),read=query,include_item
                                                   [*config["iterations"],*config["completedIterations"]] if item.get("title")}) else {}),
                 **({"starts":starts} if include_items and (starts:={item["id"]:item["startDate"] for item in
                                                   [*config["iterations"],*config["completedIterations"]] if item.get("id")}) else {}),
-                **({"existing":existing,"finished":finished,"others":others} if include_items else {}))
+                **({"existing":existing,"finished":finished,"others":others,"stamps":stamps} if include_items else {}))
 
 
 def recommend(queue, claimed, ready):

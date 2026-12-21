@@ -1,8 +1,10 @@
 """Register the tracker-selected written scope after governance cutover, preserving older task budgets."""
 from datetime import datetime,timezone
+import copy
 import hashlib
 import json
 from pathlib import Path
+import re
 import runpy
 import subprocess
 import sys
@@ -183,6 +185,7 @@ class _Intake:
 
     def __init__(self,**fields):
         self.unreadable={}
+        self.reused=0
         self.unready=[]
         self.passed=[]
         self.__dict__.update(fields)
@@ -575,6 +578,70 @@ def unready_gaps(ctx,issue):
         return [dict(issue=issue,reason=str(error) or fault(error))]
 
 
+VERDICTS={}           # project -> {Task: what its last measurement found while it could not start, and what that depends on}
+VERDICT_TTL=600       # seconds a kept verdict stands even when nothing it depends on shows a change
+
+
+def verdict_key(ctx,row,named):
+    """What a verdict about one Task depends on: the Task's row, and the state, last update and board status of the
+    Task, its parent and every issue its reasons name (blockers, Questions). None when the scan gave no stamps."""
+    stamps=(ctx.queue or {}).get("stamps")
+    if not stamps or row["issue"] not in stamps:
+        return None
+    numbers=sorted({row["issue"],*named,*([row["parent"]] if row.get("parent") else [])})
+    return json.dumps([row,[[number,stamps.get(number)] for number in numbers]],sort_keys=True,default=str)
+
+
+def named_issues(reasons):
+    return sorted({int(number) for reason in reasons for number in re.findall(r"#(\d+)",str(reason))})
+
+
+def keep_verdict(ctx,row,kind,named,**found):
+    """Keep what measuring a Task found while it could not start, to be reused in the next pass until something it depends on changes."""
+    key=verdict_key(ctx,row,named)
+    if key is not None:
+        VERDICTS.setdefault(ctx.binding.get("slug"),{})[(kind,row["issue"])]=dict(key=key,named=named,at=ctx.clock(),**found)
+
+
+def kept_verdict(ctx,row,kind):
+    """The kept verdict for this Task if nothing it depends on has changed since, and it is not older than VERDICT_TTL."""
+    entry=VERDICTS.get(ctx.binding.get("slug"),{}).get((kind,row["issue"]))
+    if entry and entry["key"]==verdict_key(ctx,row,entry["named"]) and 0<=ctx.clock()-entry["at"]<VERDICT_TTL:
+        return entry
+    return None
+
+
+def hold_unready(ctx,issue):
+    """A Task whose readiness check failed is passed over: it is counted unready unless it only waits on an ancestor."""
+    from .tracker import ANCESTOR_ONLY,unready_words
+    if (str(ctx.binding.get("root")),issue) not in ANCESTOR_ONLY or issue in ctx.unreadable:
+        ctx.unready.append(issue)
+    # A Task that only waits on a blocked Requirement or Feature is not defective: it is passed over.
+    ctx.passes(issue,ctx.unreadable.get(issue) or unready_words(ctx.binding.get("root"),issue))
+
+
+def hold_review(ctx,issue,review):
+    ctx.pending.append(review)
+    gaps="; ".join(str(gap.get("reason")) for gap in review.get("gaps",[])[:2])
+    ctx.passes(issue,f"{review.get('next')}"+(f" ({gaps or review.get('waits')})" if gaps or review.get("waits") else ""))
+
+
+def replay_verdict(ctx,row,entry):
+    """Pass a Task over again for a verdict kept from an earlier pass, as that pass did, without measuring it."""
+    from .tracker import ANCESTOR_ONLY,MEASURED
+    issue=row["issue"]
+    if entry["kind"]=="ready":
+        key=(str(ctx.binding.get("root")),issue)
+        MEASURED[key]=list(entry["reasons"])
+        ANCESTOR_ONLY.discard(key)
+        if entry["ancestorOnly"]:
+            ANCESTOR_ONLY.add(key)
+        hold_unready(ctx,issue)
+    else:
+        hold_review(ctx,issue,copy.deepcopy(entry["review"]))
+    ctx.reused+=1
+
+
 def consider_row(ctx,row):
     """Decide one queued Task: a result to return, or None to move on to the next row."""
     issue=row["issue"]
@@ -582,6 +649,12 @@ def consider_row(ctx,row):
         # Its lead is at work in this epoch: selecting it again starts nothing and hides the next startable Task.
         ctx.passes(issue,"its team is already at work")
         return None
+    for kind in ("ready","coverage"):
+        # What an earlier pass measured about this Task while it could not start stands until something it depends on changes.
+        kept=kept_verdict(ctx,row,kind)
+        if kept:
+            replay_verdict(ctx,row,dict(kept,kind=kind))
+            return None
     try:
         try:
             task,criteria=ctx.observe(ctx.binding,row)
@@ -633,11 +706,12 @@ def consider_row(ctx,row):
             ctx.unreadable[issue]=str(error)
             startable=False
         if not startable:
-            from .tracker import ANCESTOR_ONLY,unready_words
-            if (str(ctx.binding.get("root")),issue) not in ANCESTOR_ONLY or issue in ctx.unreadable:
-                ctx.unready.append(issue)
-            # A Task that only waits on a blocked Requirement or Feature is not defective: it is passed over.
-            ctx.passes(issue,ctx.unreadable.get(issue) or unready_words(ctx.binding.get("root"),issue))
+            hold_unready(ctx,issue)
+            if (getattr(ctx.ready,"__wrapped__",ctx.ready) is ready_in_checkout and issue not in ctx.unreadable):
+                from .tracker import ANCESTOR_ONLY,MEASURED
+                key=(str(ctx.binding.get("root")),issue)
+                reasons=list(MEASURED.get(key,[]))
+                keep_verdict(ctx,row,"ready",named_issues(reasons),reasons=reasons,ancestorOnly=key in ANCESTOR_ONLY)
             return None
     if ctx.coverage and not adopted:
         try:
@@ -648,9 +722,10 @@ def consider_row(ctx,row):
             ctx.passes(issue,f"its Requirement review could not be sent: {' '.join(str(busy).split())[:120]}")
             return None
         if not review["ready"]:
-            ctx.pending.append(review)
-            gaps="; ".join(str(gap.get("reason")) for gap in review.get("gaps",[])[:2])
-            ctx.passes(issue,f"{review.get('next')}"+(f" ({gaps or review.get('waits')})" if gaps or review.get("waits") else ""))
+            hold_review(ctx,issue,review)
+            if review.get("next")=="correct-task-readiness" and review.get("gaps") and not review.get("requirement"):
+                # A Task that fails its written readiness is measured again only when what it names changes.
+                keep_verdict(ctx,row,"coverage",named_issues([gap.get("reason") for gap in review["gaps"]]),review=review)
             return None
     if ctx.stated:
         # The tracker's dependencies are what orders the work: a Task whose description names blockers the tracker does not
@@ -814,9 +889,10 @@ SWEPT={}              # project -> the candidates measured unstartable since the
 
 
 def select_next(cfg,store,binding,queue,claimed,epoch,enabled,**options):
-    """Select the project's next Task. What an earlier pass of this project measured before it ran out of time is
-    handed to this one (SWEPT) and is kept again only if this pass runs out of time too."""
-    return _select_next(cfg,store,binding,queue,claimed,epoch,enabled,swept=SWEPT.pop(binding.get("slug"),None),**options)
+    """Select the project's next Task. What earlier passes of this project measured before one ran out of time is
+    handed to this one (SWEPT). Passes that end early, on a Task chosen or on a seat the queue takes, leave it as it was;
+    it ends when a pass has measured every candidate, and it is replaced when a pass runs out of time again."""
+    return _select_next(cfg,store,binding,queue,claimed,epoch,enabled,swept=SWEPT.get(binding.get("slug")),**options)
 
 
 def _select_next(cfg,store,binding,queue,claimed,epoch,enabled,*,swept=None,observe=observe_scope,ready=ready_in_checkout,
@@ -843,6 +919,18 @@ def _select_next(cfg,store,binding,queue,claimed,epoch,enabled,*,swept=None,obse
                 ctx.steps[name]=max(ctx.steps.get(name,0),clock()-begun)
         run.__wrapped__=step   # what the step is stays readable (unready_gaps asks whether it is the checkout's own readiness check)
         return run
+    if ctx.blockers:
+        # The open blockers of a held Task are read from the tracker again only when the Task or one of them changed.
+        asked=ctx.blockers
+        def kept_blockers(binding,issue):
+            found=kept_verdict(ctx,dict(issue=issue),"blockers")
+            if found:
+                ctx.reused+=1
+                return list(found["numbers"])
+            numbers=asked(binding,issue)
+            keep_verdict(ctx,dict(issue=issue),"blockers",list(numbers),numbers=list(numbers))
+            return numbers
+        ctx.blockers=kept_blockers
     for name in ("observe","ready","coverage","blockers"):
         if getattr(ctx,name,None):
             setattr(ctx,name,timed(name,getattr(ctx,name)))
@@ -991,8 +1079,11 @@ def _select_next(cfg,store,binding,queue,claimed,epoch,enabled,*,swept=None,obse
         SWEPT[binding.get("slug")]=swept
         result=None if queue_first() else queued(True)
         slow=max(ctx.steps.items(),key=lambda step:step[1],default=("none",0))
+        left=[row["issue"] for row in queue["issues"] if row["issue"] not in swept and row["issue"] not in claimed
+              and row["issue"] not in seen and not behind(row)]
         print(f"Selection pass ran {int(clock()-started)} s measuring {len(swept)} candidates, slowest step {slow[0]} {int(slow[1])} s; seat given to "
-              +(f"#{result['issue']}" if result else f"the slot queue head #{queue_first()[0]}" if queue_first() else "nobody (nothing known to start)")+" meanwhile",file=sys.stderr,flush=True)
+              +(f"#{result['issue']}" if result else f"the slot queue head #{queue_first()[0]}" if queue_first() else "nobody (nothing known to start)")+" meanwhile"+(f" ({ctx.reused} answers came from the record)" if ctx.reused else "")
+              +(f"; {len(left)} candidates of the earliest open iteration are not measured yet (first #{left[0]}) and the next pass goes on with them" if left else ""),file=sys.stderr,flush=True)
         return selection_log(ctx,result or dict(next="no-eligible-task",iteration=queue["iteration"],reason="the selection pass ran out of time"))
     # Nothing of the earliest open iteration can start now: the later blockers come first among the later work, and
     # one that asks for a seat by itself is no longer put off.
@@ -1013,6 +1104,8 @@ def _select_next(cfg,store,binding,queue,claimed,epoch,enabled,*,swept=None,obse
     result=queued(True) or rows(True)
     if result:
         return selection_log(ctx,result)
+    if own:
+        SWEPT.pop(binding.get("slug"),None)   # every candidate was measured: the next pass starts over in the queue's own order
     result=settle_scan(ctx)
     return selection_log(ctx,dict(next="no-eligible-task",iteration=queue["iteration"]) if waiting(result) else result)
 
