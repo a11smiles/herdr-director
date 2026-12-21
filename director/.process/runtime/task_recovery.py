@@ -11,7 +11,8 @@ from .broker import CapacityFull,require_capacity
 from .context import stop_guidance
 from .directions import dispatch_hold
 from .dispatch import Refused
-from .director import note_head_refused,occupied_issues
+from .director import occupied_issues
+from .head_refusal import hold_unlaunched,refuse
 from .journal import Conflict
 from .reviews import current_assignment
 
@@ -91,24 +92,26 @@ def _launch_pending(channel,area,owner,epoch,key,row):
             # replaces one for a Task that holds its seat. Its replacement is the team service's, as for a queued Task.
             if not replace_ended_lead(channel,key,sent["id"]):
                 # Nothing launched and nothing replaced: this Task takes no seat in this pass, and the one behind it does.
-                note_head_refused(live,issue)
+                refuse(live,issue,"its lead ended with its Ready and nothing replaced it")
         return bool(sent)
     except CapacityFull:
         # A first dispatch can wait for its slot. An interrupted developer
         # already owns an outstanding recovery deadline.
         return row["next"] != "recover-development"
     except LaunchHeld as held:
-        note_head_refused(live,issue)
+        refuse(live,issue,held)
         record_admission_hold(channel,owner,epoch,key,row,str(held))
         release_stale_reservation(channel,owner,epoch,key,row)
         return False
-    except Refused:
-        note_head_refused(live,issue)
+    except Refused as held:
+        refuse(live,issue,held)
         return False
     except Conflict:
         raise
-    except (OSError,ValueError,subprocess.SubprocessError):
-        # Not a refusal: the launch is asked again, and the Task keeps the place it has in the queue.
+    except (OSError,ValueError,KeyError,TypeError,RuntimeError,subprocess.SubprocessError) as error:
+        # Not a refusal of the Task, but its lead was not launched: it is asked again on the next pass, keeps its place in
+        # the queue, and does not keep the free seat from the Task behind it meanwhile.
+        refuse(live,issue,error)
         return False
 
 
@@ -378,6 +381,27 @@ def reconcile_task_actions(channel,*,clock=None,locate=None,send=None):
             continue
         if not recover_task(channel,area,owner,epoch,key,row,now,deadline,key in launched,send):
             return
+    serve_behind_refused(channel,area,owner,epoch,pending,now)
+
+
+def serve_behind_refused(channel,area,owner,epoch,pending,now):
+    """A Task that stands at a free seat and got no lead in this pass, for any reason, is held back from it, and the next
+    Tasks in the queue are launched now: a free seat is never left for the next pass because the head could not use it."""
+    held_back=set()
+    for _ in range(len(pending)+1):
+        tip,state=channel.store.read()
+        if not owned(channel,state) or state["owner"]!=owner or state["epoch"]!=epoch:
+            return
+        held=hold_unlaunched(channel,state,now,{row["issue"] for row in pending.values()})
+        held_back.update(held)
+        from .director import launchable_queue
+        # Those behind the Task just held back: asked once more, in queue order, for the seats now free to them.
+        behind=[(key,row) for key,row in pending.items() if row["issue"] in launchable_queue(state,None,now)
+                and row["issue"] not in held_back and row["next"] in {"dispatch","recover-development"}]
+        if not held or not behind:
+            return
+        for key,row in sorted(behind,key=lambda item:launchable_queue(state,None,now).index(item[1]["issue"])):
+            launch_pending(channel,area,owner,epoch,key,row)
 
 
 def stage_name(row):
