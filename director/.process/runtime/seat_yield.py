@@ -177,6 +177,14 @@ def file_wait(state, lead):
                          f"{' '.join(str(wait.get('reason') or '').split())[:200]}; the release of those files ends the wait")
 
 
+def process_step_held(task):
+    """Whether the Governor's ruling returned this Task to a step the process itself refused (stop_rulings): the process runs
+    it again, and no lead is called for it until its measurement is recorded (task_publication clears the mark)."""
+    mark = task.get("processStep") or {}
+    return bool(mark and mark.get("head") == (task.get("publication") or {}).get("head")
+                and task.get("stage") == mark.get("step") == "verify-task-completion")
+
+
 def gates_measured(state, issue):
     """Why a registered Task whose published head the process is measuring needs no team, or None. Its failed
     delivery gates each have an owner outside the team's seat (gate_findings.OWNERS): the process returns the Task to
@@ -191,6 +199,11 @@ def gates_measured(state, issue):
         return None
     if not published.get("pr"):
         return "the process takes this Task's completion check itself, which needs no team"
+    if (task.get("publicationError") or {}).get("stage") == "verify-task-completion" or process_step_held(task):
+        # The process's own step is refused and it runs it again every pass (task_publication): no step is left to the team,
+        # whatever the recorded check says is next, and no ruling that resumes the Task changes whose step it is.
+        return (f"the process's own completion step of PR #{published['pr']} was refused and it runs it again, which needs "
+                "no team")
     if check.get("head") != published.get("head"):
         # No completion check of the published head yet (none, or one of an older head): the process measures it on its
         # own pass (task_publication, the process lane) and takes no seat for that. What the check then says decides.

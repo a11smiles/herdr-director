@@ -100,6 +100,27 @@ def release_leaderless(task, now):
     task.update(slotWait=now, slotYielded=now, slotResumed=True)
 
 
+def process_holds_lead(state, key, task):
+    """Whether a lead is seated for a Task whose owed step is the process's own (seat_yield.gates_measured): it holds a team
+    seat for nothing, as no worker of the Task is out."""
+    lead = team_lead(state, key)
+    if (task.get("active") or key in state.get("landedTasks", {}) or lead.get("epoch") != state.get("epoch")
+            or lead.get("status") not in ("reserved", "launched", "acknowledged")):
+        return False
+    from .seat_yield import gates_measured, process_step_held
+    if task.get("stage") != "verify-task-completion" or not (
+            (task.get("publicationError") or {}).get("stage") == "verify-task-completion" or process_step_held(task)):
+        return False
+    return bool(gates_measured(state, key))
+
+
+def release_process_lead(state, key):
+    """Stand the lead down, and give its place in the seat queue back with the seat."""
+    for field in ("slotWait", "slotYielded", "slotResumed"):
+        state["tasks"][key].pop(field, None)
+    team_lead(state, key).update(status="settled", disposition=STOOD_DOWN)
+
+
 def returned_to_work(state, key, task):
     """Whether a Task whose lead was stood down has been sent back to a stage that needs a team."""
     stage = str(task.get("stage") or "")
@@ -148,6 +169,12 @@ def sweep(store, snapshot, enabled, *, write=None, clock=time.time, out=None, se
             if write(store, snapshot, enabled, key, task,
                      lambda state, live, key=key: waits_for_review(state, key, live) and stand_down(state, key)):
                 say(f"Task #{key} is complete and waits for its delivery review: its lead is stood down and its seat is free")
+                changed = True
+        elif process_holds_lead(snapshot, key, task):
+            if write(store, snapshot, enabled, key, task,
+                     lambda state, live, key=key: process_holds_lead(state, key, live) and release_process_lead(state, key)):
+                say(f"Task #{key} waits at {task['stage']} for a step the process runs itself: its lead is stood down and its seat "
+                    "is free")
                 changed = True
         elif returned_to_work(snapshot, key, task):
             if write(store, snapshot, enabled, key, task,
