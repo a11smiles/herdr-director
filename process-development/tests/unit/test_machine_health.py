@@ -188,7 +188,7 @@ class Guard(unittest.TestCase):
         task = dict(tasks={"1": {}})
         with mock.patch.object(mh, "held", return_value="the machine's kernel memory is at 1 buffers"):
             with self.assertRaisesRegex(admission.LaunchHeld, "kernel memory"):
-                broker.require_project_resources(task, 1, "plan", admission.project_admission, None)
+                broker.require_project_resources(task, 1, "plan", lambda state, issue: admission.project_admission({}, state, issue), None)
 
 
 if __name__ == "__main__":
