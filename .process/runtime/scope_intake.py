@@ -170,6 +170,7 @@ class _Intake:
     """One registration pass: the project, the queue, the cutover and the collaborators the pass may call."""
     refresh_pr=None
     blockers=None
+    stated=None
     repair=None
     seated=frozenset()
     hold_later=None
@@ -651,6 +652,14 @@ def consider_row(ctx,row):
             gaps="; ".join(str(gap.get("reason")) for gap in review.get("gaps",[])[:2])
             ctx.passes(issue,f"{review.get('next')}"+(f" ({gaps or review.get('waits')})" if gaps or review.get("waits") else ""))
             return None
+    if ctx.stated:
+        # The tracker's dependencies are what orders the work: a Task whose description names blockers the tracker does not
+        # record starts after the process records them, never ahead of them.
+        missing=ctx.stated(ctx.binding,issue,task.get("body") or "")
+        if missing:
+            ctx.passes(issue,"its description says Blocked by "+", ".join(f"#{n}" for n in missing)
+                       +" but the tracker records no such dependency; held until the process records it")
+            return None
     latest=ctx.observe(ctx.binding,row)
     if latest!=(task,criteria):
         # Readiness writes the default lane onto a Task that has none. That is the process's own edit: the Task is
@@ -809,7 +818,7 @@ def select_next(cfg,store,binding,queue,claimed,epoch,enabled,**options):
 
 def _select_next(cfg,store,binding,queue,claimed,epoch,enabled,*,swept=None,observe=observe_scope,ready=ready_in_checkout,
                       inspect=inspect_existing_task,import_merge=import_landed_task,clock=time.time,origin=None,coverage=None,
-                      repair_issue=None,capacity=None,refresh_pr=None,blockers=None,repair=None,lent=None):
+                      repair_issue=None,capacity=None,refresh_pr=None,blockers=None,repair=None,lent=None,stated=None):
     from .ancestor_blockers import begin_pass
     begin_pass(binding,{row["issue"]:row.get("parent") for field in ("others","existing","issues") for row in queue.get(field,[])
                         if row.get("parent") is not None})
@@ -818,7 +827,7 @@ def _select_next(cfg,store,binding,queue,claimed,epoch,enabled,*,swept=None,obse
     _,initial=store.read()
     ctx=_Intake(cfg=cfg,store=store,binding=binding,queue=queue,claimed=claimed,epoch=epoch,enabled=enabled,observe=observe,
                 ready=ready,inspect=inspect,import_merge=import_merge,clock=clock,origin=origin,coverage=coverage,
-                repair_issue=repair_issue,capacity=capacity,refresh_pr=refresh_pr,blockers=blockers,repair=repair,cutoff=cutoff,legacy=[],pending=[],unready=[],lent=lent,
+                repair_issue=repair_issue,capacity=capacity,refresh_pr=refresh_pr,blockers=blockers,stated=stated,repair=repair,cutoff=cutoff,legacy=[],pending=[],unready=[],lent=lent,
                 initial=initial,receipts=initial.get("migrationInventory",{}))
     # How long each step of measuring a candidate takes at most in this pass, to name the slow one when the pass overruns.
     ctx.steps={}

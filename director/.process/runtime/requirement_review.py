@@ -328,9 +328,13 @@ def citation_lacks(n,applies,citations,criteria,root):
     written criterion, or must come out of the list. Nothing when the quotes cover the list exactly."""
     good=set()
     bad=[]
+    seen=set()
     for c in citations:
+        # Several distinct verbatim quotes of one criterion are fine (a criterion may state the answer in two places); the
+        # same quote twice is not.
         if (isinstance(c,dict) and set(c)=={"criterion","quote"} and type(c["criterion"])==int and c["criterion"] in applies
-                and description(c["quote"]) and c["quote"] in criteria[c["criterion"]-1]):
+                and description(c["quote"]) and c["quote"] in criteria[c["criterion"]-1] and (c["criterion"],c["quote"]) not in seen):
+            seen.add((c["criterion"],c["quote"]))
             good.add(c["criterion"])
         else:
             bad.append(c)
@@ -346,7 +350,7 @@ def citation_lacks(n,applies,citations,criteria,root):
         parts.append(f"{len(bad)} citation(s) are not exactly {{\"criterion\":<a number in its criteria list>,\"quote\":<text copied verbatim from that written criterion>}}")
     return (f"Question #{n} lists criteria {', '.join(map(str,applies))} as applying, but {'; '.join(parts)}. For each listed criterion "
             f"cite a verbatim quote, for example {{\"criterion\":{first},\"quote\":\"<words copied from criterion {first} of "
-            f"#{number}>\"}} in answer.incorporated, or remove that criterion from this Question's \"criteria\" because the "
+            f"{number}>\"}} in answer.incorporated, or remove that criterion from this Question's \"criteria\" because the "
             "answer does not govern it, or leave answer.incorporated out to say the answer is written into no criterion.")
 
 
@@ -387,7 +391,7 @@ def question_routes(native,assessment,criteria,feature,owner,root=None):
             lacking=citation_lacks(n,applies,citations,criteria,root)
             if lacking:
                 raise Refused(lacking)
-        if (not applies or not isinstance(citations,list) or len(citations)!=len(applies) or
+        if (not applies or not isinstance(citations,list) or not citations or
                 any(not isinstance(c,dict) or set(c)!={"criterion","quote"} or type(c["criterion"])!=int
                     or c["criterion"] not in applies or not description(c["quote"])
                     or c["quote"] not in criteria[c["criterion"]-1] for c in citations)

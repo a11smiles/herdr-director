@@ -335,6 +335,17 @@ def assess(cfg,store,binding,number,enabled,capacity,*,observe=requirement_conte
         if filled:
             # The process recorded the budgets itself: the Requirement is reviewed as it reads now, never as budgetless.
             context=observe(binding,number)
+    if observe is requirement_context:
+        # A blocker a Task's description states and the tracker lacks is the process's to record, never a turn of the analyst.
+        from .blockers import record_stated_blockers
+        try:
+            wrote=record_stated_blockers(binding,context)
+        except (Refused,Conflict,OSError,KeyError,TypeError,ValueError,subprocess.SubprocessError) as error:
+            import sys
+            print(f"Requirement #{number} stated dependencies not recorded: {fault(error)} {str(error)[:200]}",file=sys.stderr,flush=True)
+            wrote=[]
+        if wrote:
+            context=observe(binding,number)
     if state.get("requirementSplits"):
         from .sibling_hierarchy import sizing_gaps
         gaps=sizing_gaps(state,binding,number,context,observe)

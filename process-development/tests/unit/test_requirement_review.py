@@ -65,7 +65,8 @@ class RequirementReviewTests(unittest.TestCase):
         both=[dict(criterion=1,quote="Return the recorded value."),dict(criterion=2,quote="Archive an expired record.")]
         for name,citations,outcome in (("each affected criterion cited",both,"reconciled"),
                                        ("one affected criterion missing",both[:1],"refused"),
-                                       ("an extra repeated citation",both+[dict(both[0])],"failed"),
+                                       ("the same quote cited twice",both+[dict(both[0])],"refused"),
+                                       ("two distinct quotes of one criterion (live #131 Question #802)",both+[dict(both[0],quote="Return")],"reconciled"),
                                        ("a criterion cited twice for another",[both[0],dict(both[0])],"refused"),
                                        ("an unaffected criterion cited",[both[0],dict(criterion=3,quote="Return")],"refused"),
                                        ("a quote the criterion does not hold",[both[0],dict(both[1],quote="Delete it")],"refused")):
