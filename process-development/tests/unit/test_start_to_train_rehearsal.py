@@ -149,6 +149,12 @@ class Journey(unittest.TestCase):
             self.assertEqual([row["pr"] for row in inventory["candidates"]], [101, 102, 103])
             self.assertEqual([row["issues"] for row in inventory["candidates"]], [[21], [12], [11]])
             now = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=3)
+            # A build within the lead of a promotion slot leaves its train alone: the clock is moved off those hours.
+            from kit.runtime.train_slots import next_promotion
+            def build_at(instant):
+                return instant.replace(minute=17, second=0, microsecond=0) - datetime.timedelta(hours=instant.minute < 17)
+            while next_promotion(binding, build_at(now))[1] - build_at(now) < datetime.timedelta(hours=2):
+                now += datetime.timedelta(hours=1)
             collected = collect_due(cfg, rh.store, now, job_name="train-build", since=now - datetime.timedelta(hours=4))
         self.assertEqual(len(collected), 1)
         self.assertEqual(collected[0]["job"], "train-build")

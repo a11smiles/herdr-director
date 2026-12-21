@@ -101,7 +101,7 @@ class AssemblyServiceTests(unittest.TestCase):
             (root/".process/project.json").write_text(json.dumps(dict(repository=dict(slug="o/r",defaultBranch="main"))))
             cfg = dict(machine="host",worktree=tmp,witness=str(root/"witness"),workerImage="image")
             store = MemoryStore()
-            slot = "o/r/train-build/2026-12-03T06:17:00+00:00"
+            slot = "o/r/train-build/2026-12-03T02:17:00+00:00"
             store.state.update(project="o/r",owner=dict(machine="host"),jobs={slot:dict(job="train-build",state="reserved",
                                candidates=[{"pr":2}])})
             record = dict(head="a"*40,base="b"*40,included=[dict(pr=2)])

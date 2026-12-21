@@ -24,6 +24,7 @@ from .pull_review import review_checkout,ReviewEvidenceChanged
 from .train_source import git
 from .train_provenance import draft_provenance, SCRIPTED_PROVENANCE_STEPS, script_verdict
 from .promotion_record import member_failures
+from .train_slots import build_deferral,UNPUBLISHED
 from .train_report import publish_report,report_confirmed
 from .train_bisect import train_prefixes,next_probe
 
@@ -158,6 +159,10 @@ class AssemblyService:
             for index,(slot,job) in enumerate(pending):
                 turn = _Turn(binding=binding,storage=storage,slot=slot,job=job,state=state,lock=lock,fns=fns)
                 step = job.get("next","screen-train")
+                deferred = self._defer(turn,step)
+                if deferred:
+                    _,state = self.store.read()
+                    continue
                 try:
                     handler = self._handler(step)
                     if not handler:
@@ -187,6 +192,22 @@ class AssemblyService:
                 return self._commit_kept(turn,step,update)
             if failed:
                 raise failed
+
+    def _defer(self,turn,step):
+        """End a build that has not yet written to its train when the promotion of the slot it feeds has reserved its
+        slot: that promotion rebuilds from the Ready inventory itself, and a train changed under it makes it start over.
+        Its pull requests stay Ready for the next train. The deferral update, or None."""
+        if step not in UNPUBLISHED:
+            return None
+        _,live = self.store.read()
+        why = build_deferral(turn.binding,live or {},turn.slot)
+        if not why:
+            return None
+        print(f"Train build {turn.slot.rsplit('/',1)[-1]} deferred: {why}; its Ready pull requests are for the next train",
+              file=sys.stderr,flush=True)
+        update = dict(state="complete",result="deferred-for-promotion",reason=why)
+        self._commit(turn,update)
+        return update
 
     def _handler(self,step):
         """The method that performs one named build step, or None for a name that is not a build step."""
@@ -339,6 +360,12 @@ class AssemblyService:
         packet = turn.fns["capture"](turn.binding,turn.slot,turn.job["candidates"])
         if not self._still_owned(turn):
             return _STOP
+        _,live = self.store.read()
+        why = build_deferral(turn.binding,live,turn.slot)
+        if why:
+            print(f"Train build {turn.slot.rsplit('/',1)[-1]} deferred: {why}; its Ready pull requests are for the next train",
+                  file=sys.stderr,flush=True)
+            return dict(state="complete",result="deferred-for-promotion",reason=why)
         published = turn.fns["publish"](turn.binding,packet,turn.storage,turn.job,turn.slot,turn.lock.fileno())
         return dict(publication=published,next="verify-train-metadata")
 

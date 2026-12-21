@@ -295,6 +295,7 @@
   "runtime/build_checks.py",
   "runtime/train_candidates.py",
   "runtime/train_fault.py",
+  "runtime/train_slots.py",
   "runtime/train_source.py",
   "runtime/journal.py",
   "runtime/kit_refresh.py",

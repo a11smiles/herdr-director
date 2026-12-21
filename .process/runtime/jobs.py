@@ -210,7 +210,9 @@ def collect_delivery_queue(store, machine, epoch, job, slot, load):
         else:
             if "candidates" in observed:
                 record.update(candidates=observed["candidates"],excluded=observed["excluded"])
-            if not items or observed.get("candidates") == []:
+            if observed.get("deferred"):
+                record.update(state="complete",receipt=digest,result="deferred-for-promotion",reason=observed["deferred"])
+            elif not items or observed.get("candidates") == []:
                 record.update(state="complete",receipt=digest,result="empty-train")
         try:
             store.append(tip,state)
