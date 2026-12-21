@@ -488,6 +488,11 @@ class DeliveryWatch:
                         reap_worker(self.cfg,self.store,owner,receipt,enabled=self.enabled)
             except (ValueError,RuntimeError,OSError,subprocess.SubprocessError) as error:
                 print("Worker cleanup pending",fault(error),file=sys.stderr,flush=True)
+        if self.director is not None and self.enabled() and not state.get("retirement"):
+            from .terminal_sweep import sweep as remove_finished
+            # Finished terminals are removed a few at a time; a pass that fails ends this step only.
+            self.step("Finished terminals",lambda:remove_finished(self.cfg,self.store,self.__dict__.setdefault("terminals",{}),
+                                                                  enabled=self.enabled))
         for key,row in state["actions"].items():
             try:
                 if row.get("rateHolds") and row["status"] == "acknowledged":

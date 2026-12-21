@@ -1,5 +1,6 @@
 """A worker container that no longer exists ends its turn in the next pass; a missing verdict is no review receipt."""
 import copy
+import json
 import subprocess
 import unittest
 
@@ -53,6 +54,7 @@ class ContainerWatch(unittest.TestCase):
         memory, said, closed = {} if memory is None else memory, [], []
         cfg = dict(project="o/r", machine="m", checkoutRoot="/nonexistent")
         results = [container_watch.sweep(cfg, store, memory, clock=lambda: 1000 + 60 * n, run=Docker(answer), out=said.append,
+                                         start=lambda *a, **k: None, platform="linux", hc=lambda *a, **k: subprocess.CompletedProcess(a, 0, '{"terminals":[]}', ""),
                                          close=lambda cfg, state, row: closed.append(row["id"]))
                    for n, answer in enumerate(answers)]
         return results, said, closed
@@ -117,6 +119,45 @@ class ContainerWatch(unittest.TestCase):
         self.assertFalse(broker.plan_reviewed(state, 7, "p"))
         state["actions"][REVIEW]["finding"] = "f"                               # a verdict that was recorded stands
         self.assertTrue(broker.plan_reviewed(state, 7, "p"))
+
+
+class Down(unittest.TestCase):
+    """Docker Desktop was not running after a restart: the broker started it and, past ten minutes, told the owner."""
+
+    def run_passes(self, minutes, answers=None, app="/Applications", terminals=()):
+        store, memory, said, calls = Store(journal()), {}, [], []
+        cfg = dict(project="o/r", machine="m", installedHerdr="/home/.config/herdr-app")
+
+        def hc(argv, **how):
+            calls.append(argv)
+            return subprocess.CompletedProcess(argv, 0, json.dumps(dict(terminals=list(terminals))), "")
+
+        def start(argv, **how):
+            calls.append(argv)
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        for n, minute in enumerate(minutes):
+            container_watch.sweep(cfg, store, memory, clock=lambda: 1000 + 60 * minute, run=Docker(answers[n] if answers else None),
+                                  out=said.append, start=start, platform="darwin", app=app, hc=hc)
+        return said, calls
+
+    def test_docker_is_started_every_five_minutes_and_never_when_it_is_not_installed(self):
+        said, calls = self.run_passes(range(0, 12), app="/")
+        self.assertEqual([c for c in calls if c[0] == "open"], [["open", "-g", "-a", "Docker"]] * 3)
+        self.assertEqual([line for line in said if "started Docker Desktop" in line],
+                         [f"Docker does not answer: started Docker Desktop, attempt {n}" for n in (1, 2, 3)])
+        said, calls = self.run_passes(range(0, 12), app="/nonexistent/Docker.app")
+        self.assertEqual([c for c in calls if c[0] == "open"], [])
+
+    def test_the_owner_is_told_once_after_ten_minutes_and_the_alert_goes_when_docker_answers(self):
+        said, calls = self.run_passes(range(0, 14), app="/")
+        asks = [c for c in calls if c[:2] == ["hc", "run"]]
+        self.assertEqual(len(asks), 1)
+        self.assertIn("ask-docker-down", asks[0])
+        self.assertEqual(sum("the owner is told" in line for line in said), 1)
+        up = dict(name="ask-docker-down", state="live", address="t9")
+        said, calls = self.run_passes([0, 1, 2], answers=[None, [], []], app="/", terminals=[up])
+        self.assertEqual([c for c in calls if c[:2] in (["hc", "kill"], ["hc", "rm"])], [["hc", "kill", "t9"], ["hc", "rm", "t9"]])
+        self.assertIn("Docker answers again", said)
 
 
 if __name__ == "__main__":
