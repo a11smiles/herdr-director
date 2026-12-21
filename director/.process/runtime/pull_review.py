@@ -15,6 +15,7 @@ from .delivery import SHA
 from .exemptions import review_exemptions
 from .dispatch import Refused
 from .tracker import query,status_queue
+from .launch_argv import argv_for
 
 
 def hosted_checks_failed(pull):
@@ -326,7 +327,7 @@ def metadata_comment(binding,number,read=query):
 def refresh_attribution(binding,number,head,*,derived_domains=False,derived_security=False):
     """Repair derived attribution from remote notes and verify it at the same head."""
     command = Path(__file__).resolve().parents[1] / "scripts/pr-metadata"
-    args = [command,str(number),"--notes-only","--expected-head",head]
+    args = [*argv_for(command),str(number),"--notes-only","--expected-head",head]
     options = dict(cwd=binding["root"],env=dict(os.environ,PROCESS_PROJECT_ROOT=binding["root"]),
                    capture_output=True,stdin=subprocess.DEVNULL,text=True,timeout=180)
     checked = subprocess.run([*args,"--check"],**options)
@@ -342,7 +343,7 @@ def refresh_attribution(binding,number,head,*,derived_domains=False,derived_secu
 
 def _read_metadata(binding,number,head):
     command = Path(__file__).resolve().parents[1] / "scripts/pr-metadata"
-    args = [command, str(number), "--notes-only", "--expected-head", head]
+    args = [*argv_for(command), str(number), "--notes-only", "--expected-head", head]
     env = dict(os.environ, PROCESS_PROJECT_ROOT=binding["root"])
     def read(flag):
         result = subprocess.run([*args, flag], cwd=binding["root"], env=env, text=True,
@@ -459,7 +460,7 @@ def review_qa_gate(binding,pr,head,*,run=subprocess.run):
         return dict(required=False)
     root = binding["root"]
     command = Path(__file__).resolve().parents[1]/"scripts/qa-gate-check"
-    result = run([command,"--expected-head",head,str(pr),"--no-delivery-check"],cwd=root,
+    result = run([*argv_for(command),"--expected-head",head,str(pr),"--no-delivery-check"],cwd=root,
                  env=dict(os.environ,PROCESS_PROJECT_ROOT=root),stdin=subprocess.DEVNULL,
                  text=True,capture_output=True,timeout=300)
     if result.returncode not in (0,1):
@@ -472,7 +473,7 @@ def review_trunk(binding,issue,pr,head,*,run=subprocess.run):
         return dict(required=False)
     command = Path(__file__).resolve().parents[1]/"scripts/trunk-check"
     with tempfile.TemporaryDirectory(prefix="review-trunk-") as scratch:
-        result = run([command,str(pr),"--task",str(issue),"--json"],cwd=binding["root"],
+        result = run([*argv_for(command),str(pr),"--task",str(issue),"--json"],cwd=binding["root"],
                      env=dict(os.environ,PROCESS_PROJECT_ROOT=binding["root"],TMPDIR=scratch),
                      stdin=subprocess.DEVNULL,text=True,capture_output=True,timeout=1200)
     if result.returncode not in (0,2,4):
@@ -488,7 +489,7 @@ def review_provenance(binding,pr,head,body,*,run=subprocess.run,required=False):
     if not required and not binding["project"].get("codex",{}).get("reviewer"):
         return dict(required=False)
     checker = Path(__file__).resolve().parents[1]/"scripts/provenance-check"
-    result = run([checker,"--pr",str(pr),"--json"],cwd=binding["root"],
+    result = run([*argv_for(checker),"--pr",str(pr),"--json"],cwd=binding["root"],
                  env=dict(os.environ,PROCESS_PROJECT_ROOT=binding["root"]),
                  stdin=subprocess.DEVNULL,capture_output=True,text=True,timeout=600)
     if result.returncode not in (0,2):
@@ -528,7 +529,7 @@ def review_packet(binding,issue,pr,head,since=None,archive=None):
         scope = None
         if "scopes" in source["project"].get("review",{}):
             program = Path(__file__).resolve().parents[1]/"scripts/review-scope"
-            args = [program,str(pr),"--json"]+(["--since",since] if since else [])
+            args = [*argv_for(program),str(pr),"--json"]+(["--since",since] if since else [])
             reply = subprocess.run(args,cwd=root,env=dict(os.environ,PROCESS_PROJECT_ROOT=str(root),TMPDIR=str(root.parent)),
                                    text=True,capture_output=True,timeout=180)
             if reply.returncode not in (0,2):

@@ -7,6 +7,7 @@ import tempfile
 
 from .delivery import SHA
 from .dispatch import Refused
+from .launch_argv import argv_for
 
 
 def verifier_path(binding):
@@ -38,7 +39,7 @@ def review_exemptions(binding,pr,head):
     if type(pr) is not int or pr < 1 or not SHA.fullmatch(head):
         raise Refused("delivery exemption verification requires an exact PR head")
     root = Path(binding["root"])
-    reply = subprocess.run([program,"verify-train",str(pr)],cwd=root,
+    reply = subprocess.run([*argv_for(program),"verify-train",str(pr)],cwd=root,
                            env=dict(os.environ,PROCESS_PROJECT_ROOT=str(root)),capture_output=True,
                            stdin=subprocess.DEVNULL,text=True,timeout=300)
     lines = reply.stdout.splitlines()
@@ -57,7 +58,7 @@ def screen_train(binding,branch,prs,lock,*,run=subprocess.run):
     expected = {row["pr"]:row["head"] for row in prs}
     with tempfile.TemporaryDirectory(prefix="train-screen-") as tmp:
         report = Path(tmp)/"exemptions.md"
-        result = run([program,"verify-train",*(str(pr) for pr in expected),"--apply","--train",branch,"--report",report],
+        result = run([*argv_for(program),"verify-train",*(str(pr) for pr in expected),"--apply","--train",branch,"--report",report],
                      cwd=binding["root"],env=dict(os.environ,PROCESS_PROJECT_ROOT=binding["root"],TMPDIR=tmp),
                      pass_fds=(lock,),stdin=subprocess.DEVNULL,capture_output=True,text=True,timeout=900)
         lines = result.stdout.splitlines()

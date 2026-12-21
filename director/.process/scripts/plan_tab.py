@@ -51,11 +51,18 @@ def herdr_terminal(environ):
     return environ.get("HC_TERMINAL_ID") or None
 
 
+def argv_for(*parts):
+    """[interpreter..., path, *args] for a kit script (see launch_argv.py): a `#!` file is never exec'd, so the process
+    started is not one with a shebang history (a macOS kernel leak)."""
+    import runpy
+    return runpy.run_path(os.path.join(os.path.dirname(os.path.realpath(__file__)), "launch_argv.py"))["argv_for"](*parts)
+
+
 def run_director_plan(number, where, args):
     """Run director-plan with `args` (an argv list, no shell); a missing binary or a nonzero exit stops the run as
     `failed at <where>` with exit 3."""
     try:
-        done = subprocess.run([DIRECTOR_PLAN, *args], capture_output=True, encoding="utf-8", errors="replace")
+        done = subprocess.run(argv_for(DIRECTOR_PLAN, *args), capture_output=True, encoding="utf-8", errors="replace")
     except OSError as error:
         raise Stop("plan-tab: #%d failed at %s: %s" % (number, where, error), 3)
     if done.returncode != 0:

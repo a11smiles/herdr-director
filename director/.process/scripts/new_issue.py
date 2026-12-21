@@ -210,6 +210,13 @@ USAGE = ("usage: new-issue.sh <title> <body-file> <Todo|Planned|Asked> --kind <%
 SETTABLE = ("Todo", "Planned", "Asked")
 # The folder of the per-kind body templates (tests point it at a copy), and each kind's file in it.
 KIT = Path(__file__).resolve().parents[1]
+
+
+def argv_for(*parts):
+    """[interpreter..., path, *args] for a kit script (see launch_argv.py): a `#!` file is never exec'd, so the process
+    started is not one with a shebang history (a macOS kernel leak)."""
+    import runpy
+    return runpy.run_path(os.path.join(os.path.dirname(os.path.realpath(__file__)), "launch_argv.py"))["argv_for"](*parts)
 TEMPLATES = str(KIT / "templates")
 TEMPLATE_FILES = {"Feature": "feature-issue.md", "Requirement": "requirement-issue.md", "Task": "task-issue.md",
                   "Bug": "bug-issue.md", "Question": "question-issue.md"}
@@ -348,7 +355,7 @@ Child = collections.namedtuple("Child", "repository number iteration item")
 BOUNDARY = {"Task": "Requirement", "Requirement": "Feature"}
 NO_BLOCKERS = "The new Requirement is created with no blockers"
 def link_advice(issue, blocker):
-    command = shlex.join([str(KIT / "scripts/edit-issue.sh"), "blocked-by", str(issue), str(blocker)])
+    command = shlex.join(["bash", str(KIT / "scripts/edit-issue.sh"), "blocked-by", str(issue), str(blocker)])
     return "add the link with " + command
 MOVE = ("Needed move (product owner, by hand on the project): #%d (%s, %s) is blocked by #%d (%s, %s): move %s")
 
@@ -1377,8 +1384,8 @@ def create_requirement_task(spec, expected, target):
         identity, criterion = gap.rsplit(":", 1)
         payload["acceptanceGap"] = dict(identity=identity, criterion=int(criterion))
     try:
-        response = subprocess.run([KIT/"bin/process", "create-task", "--project", root,
-                                   "--requirement", str(spec.parent)], input=json.dumps(payload), capture_output=True,
+        response = subprocess.run(argv_for(KIT/"bin/process", "create-task", "--project", root,
+                                   "--requirement", str(spec.parent)), input=json.dumps(payload), capture_output=True,
                                   text=True, timeout=390)
     except OSError as error:
         raise set_status.Failure("Requirement Task creation could not start the installed process command") from error
@@ -1415,7 +1422,7 @@ def broker_requirement(spec,iteration,receipt,operation):
     proposal=dict(title=spec.title,body=spec.body,feature=spec.parent,milestone=spec.milestone,
                   labels=spec.labels,tasks=spec.tasks,iteration=iteration)
     root=Path(set_status.PROJECT_FILE).parent.parent
-    result=subprocess.run([KIT/"bin/process",operation,"--project",root],
+    result=subprocess.run(argv_for(KIT/"bin/process",operation,"--project",root),
                           input=json.dumps(dict(finding=receipt,proposal=proposal)),text=True,capture_output=True,timeout=390)
     if result.returncode:
         raise set_status.Failure(result.stderr.strip() or "debt Requirement creation needs readback")
@@ -1430,7 +1437,7 @@ def broker_question(spec,identity):
         raise Refusal("worker product questions require Asked with no proposed dependencies")
     root=Path(set_status.PROJECT_FILE).parent.parent
     proposal=dict(title=spec.title,body=spec.body,parent=spec.parent,milestone=spec.milestone,labels=spec.labels)
-    result=subprocess.run([KIT/"bin/process","create-question","--project",root],
+    result=subprocess.run(argv_for(KIT/"bin/process","create-question","--project",root),
                           input=json.dumps(dict(question=identity,proposal=proposal)),text=True,capture_output=True,timeout=390)
     if result.returncode:
         raise set_status.Failure(result.stderr.strip() or "Question creation needs readback")
@@ -1662,7 +1669,7 @@ def settle(number, url, spec, expected, project_id, target):
             and set_status.TRACKER.get("requirementCoverage")):
         guarded(number,url,CHECK % "Iteration",lambda:set_iteration(project_id,number,target))
         target=None
-    command = shlex.join([str(KIT / "scripts/set-status.sh"), str(number), spec.status])
+    command = shlex.join(["bash", str(KIT / "scripts/set-status.sh"), str(number), spec.status])
     code = guarded(number, url, "finish it with " + command,
                    lambda: set_status.set_status(number, spec.status))
     return code or check_fields(number, url, expected, project_id, target)

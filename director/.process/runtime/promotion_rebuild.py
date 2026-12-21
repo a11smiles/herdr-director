@@ -16,6 +16,7 @@ from .seat_yield import fault
 from .plans import read_plan,save_bytes
 from .pull_review import review_checkout
 from .train_source import git
+from .launch_argv import argv_for
 
 
 STEPS = {"refresh-train-assembly","assemble-promotion","check-promotion-build","isolate-promotion-build",
@@ -84,7 +85,7 @@ def publish_drops(binding,record,train,candidate,storage,at,lock):
         request,detail = root/"record.json",root/"drops.json"
         request.write_bytes(canonical(empty_record))
         detail.write_bytes(canonical(evidence))
-        result = subprocess.run([tool,request,"--repo",trusted["root"],"--run",stamp,"--json","--empty-drops-only",
+        result = subprocess.run([*argv_for(tool),request,"--repo",trusted["root"],"--run",stamp,"--json","--empty-drops-only",
                                  "--promotion-drops",detail],cwd=trusted["root"],stdin=subprocess.DEVNULL,capture_output=True,
                                 env=dict(os.environ,PROCESS_PROJECT_ROOT=trusted["root"],TMPDIR=tmp),pass_fds=(lock,),timeout=900)
         log = save_bytes(storage,result.stdout+b"\n"+result.stderr)

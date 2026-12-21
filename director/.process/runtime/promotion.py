@@ -35,6 +35,7 @@ from .promotion_baseline import baseline_bugs,compare_baseline,file_baseline_bug
 from .tracker import query
 from .train_source import git,train_source
 from .seat_yield import fault
+from .launch_argv import argv_for
 
 
 TRAINS = """query($owner:String!,$repo:String!,$head:String!,$base:String!,$cursor:String) {
@@ -111,7 +112,7 @@ def observe_train(binding, slot, *, read=query):
 def read_record(binding,train):
     program = Path(__file__).resolve().parents[1]/"scripts/train-record"
     with tempfile.TemporaryDirectory(prefix="process-train-record-") as scratch:
-        reply = subprocess.run([program,"read",str(train["pr"]),"--json"],cwd=binding["root"],
+        reply = subprocess.run([*argv_for(program),"read",str(train["pr"]),"--json"],cwd=binding["root"],
                                env=dict(os.environ,PROCESS_PROJECT_ROOT=binding["root"],TMPDIR=scratch),
                                stdin=subprocess.DEVNULL,capture_output=True,text=True,timeout=120)
     if reply.returncode:
@@ -262,7 +263,7 @@ def reconcile_train(binding, observation, lock):
                                 capture_output=True,timeout=240,pass_fds=(lock,))
         if create.returncode:
             raise Refused("unable to create the train verification checkout")
-        run = subprocess.run([command,str(train["pr"]),"--json","--reconcile-only"],
+        run = subprocess.run([*argv_for(command),str(train["pr"]),"--json","--reconcile-only"],
                              cwd=clone,env=dict(os.environ,PROCESS_PROJECT_ROOT=binding["root"]),
                              stdin=subprocess.DEVNULL,capture_output=True,text=True,timeout=900,pass_fds=(lock,))
     if run.returncode:

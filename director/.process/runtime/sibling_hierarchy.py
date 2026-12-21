@@ -18,6 +18,7 @@ from .requirement_split import file_siblings,pinned_writer,signed_siblings
 from .task_links import owned_state,requirement_lock
 from .tracker import query
 from .train_source import git
+from .launch_argv import argv_for
 
 
 def native_issue(binding,n):
@@ -104,7 +105,7 @@ def retained_text(raw,scope,groups,receipt):
 def project_edit(source,verb,n,value):
     root=Path(source["root"]).resolve(strict=True)
     script=registered_program(source, "editIssue")
-    args=[script,verb,str(n)]
+    args=[*argv_for(script),verb,str(n)]
     if verb=="scope":
         args.append("-")
     else:
