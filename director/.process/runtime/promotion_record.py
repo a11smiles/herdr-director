@@ -227,7 +227,36 @@ class TrainRejected(Refused):
     """A measured final failure ends this promotion slot."""
 
 
-def current_train_checks(binding, train, run=subprocess.run, *, member=False):
+def rerun_failed_checks(slug, rows, run, read):
+    """A failed required hosted check on the train head is run again, not rejected: its run's failed jobs are re-run until
+    VALIDATION_RERUNS attempts have failed. Returns True while a re-run is running or was just started (the train waits),
+    False when the checks can be judged, and raises TrainRejected when the attempts are used up. A run that is still
+    running is waited for, and a job GitHub never started is the caller's host_refused wait, never a rejection."""
+    import re
+    pattern = r"https://github\.com/"+re.escape(slug)+r"/actions/runs/([0-9]+)/job/[0-9]+"
+    runs = {}
+    for row in rows:
+        match = re.fullmatch(pattern, row.get("link") or "", re.IGNORECASE)
+        if not match:
+            return False
+        runs.setdefault(match[1], []).append(row["name"])
+    waiting_on = False
+    for run_id, names in runs.items():
+        info = read(["api", f"repos/{slug}/actions/runs/{run_id}"])
+        if info.get("status") != "completed":
+            waiting_on = True
+        elif (info.get("run_attempt") or 1) > VALIDATION_RERUNS:
+            raise TrainRejected(f"failed hosted checks after {VALIDATION_RERUNS} re-runs: "+", ".join(names))
+        else:
+            reply = run(["gh", "api", "-X", "POST", f"repos/{slug}/actions/runs/{run_id}/rerun-failed-jobs"],
+                        text=True, capture_output=True, timeout=90)
+            if reply.returncode:
+                raise Refused("the failed hosted checks could not be run again: "+(reply.stderr or "").strip()[:300])
+            waiting_on = True
+    return waiting_on
+
+
+def current_train_checks(binding, train, run=subprocess.run, *, member=False, read=None):
     """Use the train PR's current job results. The commit rollup also counts superseded runs."""
     gate = runpy.run_path(str(Path(__file__).resolve().parents[1]/"scripts/qa-gate-check.py"))
     fields = "name,bucket,workflow,link"
@@ -252,6 +281,10 @@ def current_train_checks(binding, train, run=subprocess.run, *, member=False):
     if failed and host_refused(binding["slug"],[row for row in checks if row["bucket"] in {"fail","cancel"}]):
         # GitHub did not start these jobs (an account condition): the train and its members wait; nothing is rejected.
         return False
+    if failed and not member:
+        # The train's own checks are run again before the train is rejected (a flake must not cost the slot).
+        if rerun_failed_checks(binding["slug"],[row for row in checks if row["bucket"] in {"fail","cancel"}],run,read or query):
+            return False
     if failed:
         raise TrainRejected("failed hosted checks: "+", ".join(failed))
     if scanning:
