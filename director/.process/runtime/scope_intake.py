@@ -423,7 +423,7 @@ def measured(ctx,issue,measure):
     except CapacityFull:
         raise
     except UNMEASURED as error:
-        ctx.passes(issue,f"could not be measured in this pass ({type(error).__name__}: {' '.join(str(error).split())[:160]})")
+        ctx.passes(issue,f"could not be measured in this pass ({fault(error)}: {' '.join(str(error).split())[:160]})")
         return None
 
 
