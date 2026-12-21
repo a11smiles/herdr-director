@@ -17,7 +17,7 @@ from test_effects import MemoryStore
 # existing PR that waits for a slot), an existing PR row, an unstarted Task, and the blocker of a later iteration.
 LENT, HEAD, EXISTING, UNSTARTED, LATER = ORDER = [123, 456, 789, 321, 654]
 NOW = 10_000
-STATES = ["startable", "notready", "parked", "missing", "stale-age", "stale-inputs"]
+STATES = ["startable", "notready", "parked", "missing", "stale-inputs"]
 KIND = {LENT: "row", EXISTING: "existing", UNSTARTED: "row", LATER: "row"}
 
 
@@ -45,7 +45,7 @@ def world(states):
         if issue == HEAD or how == "missing":
             continue
         fact = dict(kind=KIND[issue], startable=how == "startable", next="x", reason="" if how == "startable" else how,
-                    blockedBy=[], measuredAt=NOW - (5000 if how == "stale-age" else 1), held=False,
+                    blockedBy=[], measuredAt=NOW - 1, held=False,
                     inputs=fact_inputs(rows[issue], state["migrationInventory"], issue))
         if how == "stale-inputs":
             fact["inputs"] = dict(row="other", receipt="other")
@@ -92,9 +92,25 @@ class PureDecisionTests(unittest.TestCase):
                 facts = {str(issue): dict(parts) for issue in ORDER}
                 self.assertEqual(len(decide(dict(state, candidateFacts=facts), queue, claimed, None, NOW, own=True, blockers=True)), 4)
                 self.assertEqual(len(decide(state, queue, value, None, value, own=True, blockers=True, seated=value, tried=value)), 4)
-        # whatever the record says, a malformed key is dropped from the facts the decision reads
-        facts = dict(state["candidateFacts"], **{"x": 1, "123": dict(state["candidateFacts"]["123"], measuredAt="late")})
+        # a fact measured from a row or receipt that has moved is stale, whatever else it says
+        facts = dict(state["candidateFacts"], **{"x": 1, "123": dict(state["candidateFacts"]["123"], inputs="late")})
         self.assertEqual(decide(dict(state, candidateFacts=facts), queue, claimed, None, NOW, own=True, blockers=True)[0]["issue"], HEAD)
+        # a part of the record that cannot be read is named and left out; the rest of the decision stands
+        bad = decide(dict(state, slotLent={"x": {}, "123": dict(reason="r", at=1)}), queue, claimed, None, NOW, own=True, blockers=True)
+        self.assertEqual(bad[0]["issue"], LENT)
+        self.assertTrue(any("'x'" in text and "ignored" in text for text in bad.faults), bad.faults)
+        mixed = dict(stage="owner-decision", ownerDecision=dict(waitsOnTasks=[1, "a"], ask=False))
+        wrong = decide(dict(state, tasks=dict(state["tasks"], **{"902": mixed})), queue, claimed, None, NOW, own=True, blockers=True)
+        self.assertEqual(wrong[0]["issue"], HEAD)
+        self.assertEqual(len(wrong.faults), 1)
+        self.assertTrue(wrong.faults[0].startswith("the Tasks a held Task waits on could not be read"), wrong.faults)
+        broken = decide(dict(state, tasks=None), queue, claimed, 7, "now", own=True, blockers=True)
+        self.assertEqual((broken[0]["issue"], len(broken.faults)), (EXISTING, 2), broken.faults)
+        # whatever else fails inside is said as one fault and selects nothing
+        with patch.object(scope_intake, "_decide", side_effect=KeyError("x")):
+            lost = decide(state, queue, claimed, None, NOW, own=True)
+        self.assertEqual((lost[0], len(lost.faults)), (None, 1))
+        self.assertTrue(lost.faults[0].startswith("decision failed on ") and lost.faults[0].endswith("nothing is selected this pass"))
 
     def test_the_pick_is_the_first_startable_candidate_in_documented_order_whatever_the_facts_of_the_others(self):
         for states in itertools.product(STATES, repeat=len(KIND)):
@@ -106,7 +122,7 @@ class PureDecisionTests(unittest.TestCase):
                 with self.subTest(how=how):
                     self.assertEqual((found[0] or {}).get("issue"), expected)
                     ahead = ORDER[:ORDER.index(expected)] if expected else ORDER
-                    owed = {issue for issue in ahead if issue != HEAD and how[issue] in ("missing", "stale-age", "stale-inputs")}
+                    owed = {issue for issue in ahead if issue != HEAD and how[issue] in ("missing", "stale-inputs")}
                     self.assertEqual({w["issue"] for w in found.wanted}, owed)
 
 

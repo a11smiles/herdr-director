@@ -819,9 +819,6 @@ def register_selected(cfg,store,binding,queue,claimed,epoch,enabled,**options):
                   file=sys.stderr,flush=True)
 
 
-FACT_TTL=30            # seconds a fact is read by decide when the caller did not measure it itself in this pass
-
-
 def _dict(value):
     return value if isinstance(value,dict) else {}
 
@@ -857,7 +854,8 @@ WAITING=dict(kind="waiting")   # what a candidate whose existing PR waits for it
 class Decision(tuple):
     """(pick or None, [(issue, reason)] passed over, [measurements] wanted, {issue: reason or None} loans). The lists
     selection reports from are attributes: unready, pending, legacy, unreadable, `events` (the loans in the order they were
-    decided), `after` (the loans that end once the pick was handed out) and `marks`: how many measurements were wanted
+    decided), `after` (the loans that end once the pick was handed out), `faults` (what in the record was skipped, in
+    words) and `marks`: how many measurements were wanted
     when the walk got past the blockers ("past") and past the earliest open iteration ("offered")."""
     pick=property(lambda self:self[0])
     passed=property(lambda self:self[1])
@@ -866,7 +864,7 @@ class Decision(tuple):
 
     def __new__(cls,pick,passed,wanted,loans,**extra):
         found=super().__new__(cls,(pick,passed,wanted,loans))
-        found.unready,found.pending,found.legacy,found.unreadable,found.after,found.firm,found.marks,found.events=[],[],[],{},[],None,{},[]
+        found.unready,found.pending,found.legacy,found.unreadable,found.after,found.firm,found.marks,found.events,found.faults=[],[],[],{},[],None,{},[],[]
         found.__dict__.update(extra)
         return found
 
@@ -874,13 +872,20 @@ class Decision(tuple):
 def decide(state,queue,claimed,capacity,now,*,own=False,blockers=False,refresh_pr=None,seated=(),tried=None,measured_now=(),known_working=None):
     """Which Task selection hands out next, decided from the recorded facts alone. It reads the state, the queue and the
     clock it is given and nothing else: it reads no file and no tracker, starts nothing and writes nothing (the
-    `capacity` of the caller is never called). A candidate with no fresh fact is not startable ("not measured yet") and
-    is returned in `wanted` for the act phase to measure; a fact the caller measured itself in this pass (`measured_now`)
-    is fresh whatever the clock says. A record that cannot be read is a reason for the candidate, never an error."""
+    `capacity` of the caller is never called). A candidate with no fresh fact (none, or one measured from a row or receipt that
+    has moved since) is not startable ("not measured yet") and is returned in `wanted` for the act phase to measure; a fact
+    the caller measured itself in this pass (`measured_now`) is fresh. A record that cannot be read is a reason for the
+    candidate, or a named fault in `faults` that skips just that element; it is never an error.
+
+    Two things differ on purpose from the loop this replaced (select_next_reference): the slot queue is read from the
+    receipts as this pass's own measurements left them, so a slot-queued existing PR that the pass's re-measurement parks
+    for its owner is not seated; and the stale-receipt refresh at the end of a pass does not measure a row that was
+    reconciled in this pass again."""
     try:
         return _decide(state,queue,claimed,capacity,now,own,blockers,refresh_pr,seated,tried,measured_now,known_working)
     except Exception as error:
-        return Decision(None,[(None,f"the record could not be read ({fault(error)})")],[],{})
+        text=f"decision failed on {fault(error)} {' '.join(str(error).split())[:160]}; nothing is selected this pass"
+        return Decision(None,[(None,text)],[],{},faults=[text])
 
 
 def _decide(state,queue,claimed,capacity,now,own,blockers,refresh_pr,seated,tried,measured_now,known_working):
@@ -897,6 +902,13 @@ def _decide(state,queue,claimed,capacity,now,own,blockers,refresh_pr,seated,trie
     working=starts.get(queue.get("iteration"))
     passed,wanted,loans,seen,put_rows,events=[],[],{},set(),[],[]
     out=Decision(None,passed,wanted,loans,events=events)
+    def safe(what,call,default):
+        # A part of the record that cannot be read is named and left out: the rest of the decision stands.
+        try:
+            return call()
+        except Exception as error:
+            out.faults.append(f"{what} could not be read ({fault(error)} {' '.join(str(error).split())[:120]}) and is ignored")
+            return default
     def lend(number,reason):
         # What a slot kept for a blocker is lent for, or None when it is its own again; the events keep the order they were decided in.
         loans[number]=reason
@@ -912,9 +924,7 @@ def _decide(state,queue,claimed,capacity,now,own,blockers,refresh_pr,seated,trie
             return None
         if issue in measured_now:
             return fact
-        at=fact.get("measuredAt")
-        if (fact.get("kind") not in ("row","existing") or fact.get("inputs")!=fact_inputs(row,receipts,issue)
-                or not isinstance(at,(int,float)) or isinstance(at,bool) or abs(now-at)>FACT_TTL):
+        if fact.get("kind") not in ("row","existing") or fact.get("inputs")!=fact_inputs(row,receipts,issue):
             return None
         return fact
     def listing(fact):
@@ -993,7 +1003,7 @@ def _decide(state,queue,claimed,capacity,now,own,blockers,refresh_pr,seated,trie
         return bool(record) and day is not None and str(record.get("iterationStart") or NO_ITERATION)>day
     def queued(after):
         # An existing pull request that waits for a free team slot is next in its turn: no measurement is owed to it.
-        for number in slot_queue(state,now) if own else ():
+        for number in safe("the slot queue",lambda:slot_queue(state,now),[]) if own else ():
             entry=_dict(receipts.get(str(number)))
             if (number not in claimed and str(number) not in tasks and later(entry.get("iterationStart"))==after
                     and entry.get("next")=="resume-existing-pr" and not parked(entry)):
@@ -1011,15 +1021,19 @@ def _decide(state,queue,claimed,capacity,now,own,blockers,refresh_pr,seated,trie
     def finish(pick):
         done=Decision(pick,passed,wanted,loans,events=events)
         done.__dict__.update(unready=out.unready,pending=out.pending,legacy=out.legacy,unreadable=out.unreadable,
-                             after=out.after,firm=out.firm,marks=out.marks)
+                             after=out.after,firm=out.firm,marks=out.marks,faults=out.faults)
         return done
+    waited=safe("the Tasks a held Task waits on",lambda:task_blockers(state),[])
+    for key in lent:
+        if not str(key).isdigit():
+            out.faults.append(f"the lent slot {key!r} is not a Task number and is ignored")
     if own:
-        for number in spent_loans(state,task_blockers(state)):
+        for number in spent_loans(state,waited):
             # Nothing waits on it any more, or it is delivered: the record of its lent slot goes with its reason.
             lend(number,None)
     put_off,registered=[],[]
-    teamed=teamed_issues(state) if own else set()
-    for number in task_blockers(state):
+    teamed=safe("the teams at work",lambda:teamed_issues(state),set()) if own else set()
+    for number in waited:
         if number in listed and number not in claimed and number not in seen:
             if own and behind(listed[number]):
                 put_off.append(number)
@@ -1044,6 +1058,7 @@ def _decide(state,queue,claimed,capacity,now,own,blockers,refresh_pr,seated,trie
             if str(number) not in lent:
                 lend(number,f"#{number} belongs to a later iteration and {name} is offered the seat first")
     out.marks["past"]=len(wanted)     # the blockers are done: the pass goes on to the rest of the queue
+    out.marks["pastEvents"]=len(events)
     found=queued(False)
     if found:
         return finish(found)
@@ -1114,6 +1129,25 @@ def measure_candidate(ctx,want):
     return found
 
 
+def with_extras(passed,extras):
+    """The Tasks passed over, with what a failed hand-out said of the Tasks around it put in front of its own line."""
+    if not extras:
+        return list(passed)
+    found=[]
+    for entry in passed:
+        found.extend(extra for extra in extras.get(entry[0],()) if extra not in found and extra not in passed)
+        found.append(entry)
+    return found
+
+
+def say_fault(ctx,text):
+    """A fault of selection itself, said once for each cause. It is a line of the log and never a journal write."""
+    key=(ctx.binding.get("slug"),"fault",text)
+    if key not in LOAN_FAULTS:
+        LOAN_FAULTS.add(key)
+        print(f"Selection fault: {text}",file=sys.stderr,flush=True)
+
+
 def say_once(ctx,issue,text):
     key=(ctx.binding.get("slug"),issue,text)
     if key not in LOAN_FAULTS:
@@ -1157,19 +1191,15 @@ def hand_out(ctx,pick):
         return pick["result"]
     found=ctx.results.pop(issue,None)
     if found is None:
-        before=len(ctx.passed)
-        found=measured(ctx,issue,lambda:measure_candidate(ctx,pick))
-        if found is None:
-            ctx.tried[issue]=next((why for number,why in ctx.passed[before:] if number==issue),"could not be measured in this pass")
-            return RETRY
-        ctx.results.pop(issue,None)
-        if not (ctx.facts.get(str(issue)) or {}).get("startable"):
-            ctx.tried[issue]="not startable now"
-            return RETRY
+        ctx.tried[issue]="its measurement is not at hand"
+        return RETRY
     before=len(ctx.passed)
     result=measured(ctx,issue,lambda:found.result if found.done else hand_out_row(ctx,row,found.task,found.criteria))
     if result is None:
-        ctx.tried[issue]=next((why for number,why in ctx.passed[before:] if number==issue),"could not be measured in this pass")
+        said=ctx.passed[before:]
+        ctx.tried[issue]=next((why for number,why in said if number==issue),"could not be measured in this pass")
+        # What the failed hand-out said of the other Tasks it looked at (its start group) is kept for the report.
+        ctx.extras.setdefault(issue,[]).extend(entry for entry in said if entry[0]!=issue)
         return RETRY
     return result
 
@@ -1179,7 +1209,12 @@ def select_next(cfg,store,binding,queue,claimed,epoch,enabled,*,observe=observe_
                       repair_issue=None,capacity=None,refresh_pr=None,blockers=None,repair=None,lent=None):
     """The project's next Task. The decision (decide) is made from facts alone; this is the act phase around it: it
     measures what the decision has no fact for, records the loans, hands the pick out, and keeps the books. Within one
-    pass a candidate is measured at most once, and nothing is written to the journal for a fact."""
+    pass a candidate is measured at most once, and nothing is written to the journal for a fact.
+
+    Two things differ on purpose from the loop this replaced (select_next_reference): the slot queue is read from the
+    receipts as this pass's own measurements left them, so a slot-queued existing PR that the pass's re-measurement parks
+    for its owner is not seated; and the stale-receipt refresh at the end of a pass does not measure a row that was
+    reconciled in this pass again."""
     from .ancestor_blockers import begin_pass
     from .broker import CapacityFull
     begin_pass(binding,{row["issue"]:row.get("parent") for field in ("others","existing","issues") for row in queue.get(field,[])
@@ -1190,7 +1225,7 @@ def select_next(cfg,store,binding,queue,claimed,epoch,enabled,*,observe=observe_
     ctx=_Intake(cfg=cfg,store=store,binding=binding,queue=queue,claimed=claimed,epoch=epoch,enabled=enabled,observe=observe,
                 ready=ready,inspect=inspect,import_merge=import_merge,clock=clock,origin=origin,coverage=coverage,
                 repair_issue=repair_issue,capacity=capacity,refresh_pr=refresh_pr,blockers=blockers,repair=repair,cutoff=cutoff,legacy=[],pending=[],unready=[],lent=lent,
-                initial=initial,receipts=initial.get("migrationInventory",{}),facts={},results={},tried={},measured_now=set(),applied=set())
+                initial=initial,receipts=initial.get("migrationInventory",{}),facts={},results={},tried={},measured_now=set(),applied=set(),extras={})
     imported=import_finished_merge(ctx)
     if imported:
         return imported
@@ -1203,16 +1238,21 @@ def select_next(cfg,store,binding,queue,claimed,epoch,enabled,*,observe=observe_
     offered,stamped=False,False
     known=director.WORKING.get(initial.get("project")) or (initial.get("boardOrder") or {}).get("working")     # what was known of the board before the pass
     result,decision=None,None
-    for _ in range(4*(len(queue.get("issues",[]))+len(queue.get("existing",[]))+len(queue.get("others",[])))+8):
+    bound=4*(len(queue.get("issues",[]))+len(queue.get("existing",[]))+len(queue.get("others",[])))+8
+    for _ in range(bound):
         _,state=store.read()
         ctx.initial,ctx.receipts=state,state.get("migrationInventory",{})
         decision=decide(dict(state,candidateFacts=ctx.facts),queue,claimed,capacity,clock(),own=own,blockers=blockers is not None,refresh_pr=refresh_pr,
                         seated=ctx.seated,tried=ctx.tried,measured_now=ctx.measured_now,known_working=known)
-        ctx.passed,ctx.unready,ctx.pending,ctx.legacy,ctx.unreadable=list(decision.passed),decision.unready,decision.pending,decision.legacy,decision.unreadable
+        ctx.passed,ctx.unready,ctx.pending,ctx.legacy,ctx.unreadable=with_extras(decision.passed,ctx.extras),decision.unready,decision.pending,decision.legacy,decision.unreadable
+        for text in decision.faults:
+            say_fault(ctx,text)
         # The loans of what was measured so far are recorded before anything else is measured or handed out, so a seat
         # that ends the pass later never leaves a blocker's slot empty.
-        record_loans(ctx,(decision.firm or []) if decision.wanted else decision.events)
         marks=decision.marks
+        due=(decision.firm or []) if decision.wanted else decision.events
+        # The iterations are stamped after the loans of the blockers and before the loans of the rest of the queue.
+        record_loans(ctx,due[:marks.get("pastEvents",len(due))] if own and not stamped and marks.get("past")==0 else due)
         if own and not stamped and marks.get("past")==0:
             # Every blocker was offered the seat: the iterations the journal does not know yet are stamped, and the queue
             # is read again with them.
@@ -1224,6 +1264,7 @@ def select_next(cfg,store,binding,queue,claimed,epoch,enabled,*,observe=observe_
                 raise
             except Exception as error:
                 say_once(ctx,0,f"iterations could not be stamped ({fault(error)})")
+            record_loans(ctx,due)
         if not offered and marks.get("offered")==0:
             # The earliest open iteration was offered the free seat: a later one waits no longer for a selection to run.
             offered=True
@@ -1245,6 +1286,8 @@ def select_next(cfg,store,binding,queue,claimed,epoch,enabled,*,observe=observe_
             record_loans(ctx,decision.after)
             break
         result=None
+    else:
+        say_fault(ctx,f"pass bound reached after {bound} rounds")
     if result is not None:
         return selection_log(ctx,result)
     result=settle_scan(ctx)
@@ -1402,11 +1445,19 @@ def select_next_reference(cfg,store,binding,queue,claimed,epoch,enabled,*,observ
 
 
 def spent_loans(state,blockers):
-    """The lent-slot records that no longer describe anything: the Task is delivered, or no held Task waits on it."""
+    """The lent-slot records that no longer describe anything: the Task is delivered, or no held Task waits on it. A record
+    that is not a Task number describes nothing selection can act on and is left alone."""
     waited=set(blockers)
-    return [int(key) for key in state.get("slotLent",{})
-            if int(key) not in waited or key in state.get("landedTasks",{})
-            or state.get("tasks",{}).get(key,{}).get("stage") in ("complete","done")]
+    found=[]
+    for key in state.get("slotLent",{}):
+        try:
+            number=int(key)
+        except (TypeError,ValueError):
+            continue
+        if (number not in waited or key in state.get("landedTasks",{})
+                or state.get("tasks",{}).get(key,{}).get("stage") in ("complete","done")):
+            found.append(number)
+    return found
 
 
 def lend_slot(ctx,number,reason,*,out=None):
