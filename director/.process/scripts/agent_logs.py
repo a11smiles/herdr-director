@@ -612,12 +612,22 @@ def conversation_hints():
                         role = target.get("role") if isinstance(target, dict) else None
                         found[(harness, meta["session"])] = {"project": project, "issue": int(parts.group(1)),
                                                              "role": role if isinstance(role, str) else None, "stage": parts.group(2)}
-                except (OSError, ValueError, AttributeError) as error:
+                except (OSError, ValueError, AttributeError, TypeError) as error:
                     print("agent-ledger: conversation %s not read (%s)" % (folder, fault(error)), file=sys.stderr)
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
             if not isinstance(error, (FileNotFoundError, NotADirectoryError)):
                 print("agent-ledger: broker config %s not read (%s)" % (name, fault(error)), file=sys.stderr)
     return found
+
+
+def settled(turns):
+    """What the turns that name or cover a session agree on: turns of different projects name none (None); one project
+    but turns that disagree on Task, role or automation give the project alone, the rest is not guessed."""
+    if len({turn["project"] for turn in turns}) != 1:
+        return None
+    if len({(turn["issue"], turn["stage"], turn["role"], turn["automation"]) for turn in turns}) == 1:
+        return turns[-1]
+    return {"project": turns[-1]["project"], "issue": None, "stage": None, "role": None, "automation": None}
 
 
 def hosted_hint(harness, session, item, turns, stores):
@@ -628,19 +638,14 @@ def hosted_hint(harness, session, item, turns, stores):
     project alone. The folder alone never decides: slots are reused."""
     named = [turn for turn in turns if session in turn["sessions"] and HOSTED_HARNESS.get(turn["harness"], harness) == harness]
     if named:
-        return named[-1]
+        return settled(named)
     first = min((day["started"] for day in item["days"].values()), default=None)
     cwd = os.path.realpath(item["cwd"]) if isinstance(item["cwd"], str) and item["cwd"] else None
     if first is not None and cwd:
         covering = [turn for turn in turns if turn["cwd"] == cwd and turn["start"] - TURN_SLACK <= first <= turn["bound"] + TURN_SLACK
                     and HOSTED_HARNESS.get(turn["harness"], harness) == harness]
         if covering:
-            if len({turn["project"] for turn in covering}) != 1:
-                return None
-            # One project but turns that disagree on Task, role or automation: the project is certain, the rest is not guessed.
-            if len({(turn["issue"], turn["stage"], turn["role"], turn["automation"]) for turn in covering}) == 1:
-                return covering[-1]
-            return {"project": covering[-1]["project"], "issue": None, "stage": None, "role": None, "automation": None}
+            return settled(covering)
     return stores.get((harness, session))
 
 

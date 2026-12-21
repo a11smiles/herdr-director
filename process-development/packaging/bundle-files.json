@@ -532,5 +532,9 @@
   "skills/pr-metadata/SKILL.md",
   "skills/questions/SKILL.md",
   "skills/record-exemption/SKILL.md",
-  "skills/requirement-selection/SKILL.md"
+  "skills/requirement-selection/SKILL.md",
+  "runtime/blocked_seat.py",
+  "runtime/manual_job.py",
+  "runtime/spend_brake.py",
+  "runtime/validator_threads.py"
 ]

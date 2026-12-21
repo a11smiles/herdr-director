@@ -127,7 +127,10 @@ def sweep(channel, memory, *, clock=time.time, out=None, read=read_rows, write=w
     if binding is None:
         from .config import project_binding
         binding = project_binding(channel.cfg["worktree"])
-    tracker, merged = binding["project"]["tracker"], binding["project"]["train"]["mergedStatus"]
+    project = binding.get("project") or {}
+    if not project.get("tracker") or not (project.get("train") or {}).get("mergedStatus"):
+        return []  # a project with no tracker board or no train has no Merged status to keep
+    tracker, merged = project["tracker"], project["train"]["mergedStatus"]
     done = tracker["doneStatus"]
     for n in due:
         last[n] = now

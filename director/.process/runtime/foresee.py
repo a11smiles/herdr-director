@@ -112,10 +112,12 @@ def standing(state, issue, now, seated):
         return "queued", "position %d of %d in the slot queue%s%s" % (queue.index(issue) + 1, len(queue), ": " + said(chain) if chain else "",
                                                                   "; its lead is refused (%s) and the Task behind it takes the free seat" % refused if refused else "")
     from .seat_chain import claim_wait, count, said
-    waits = claim_wait(state, issue, queue) if task and task.get("stage") == "development" else None
+    waits = claim_wait(state, issue, queue) if task and task.get("stage") in ("development", "recover-development") else None
     if waits:
+        from .seat_chain import claim_edges
         chain = count(state, issue)
-        return "claimant-wait", "waits for Task #%d, which claimed the same files first%s" % (waits[0], "; " + said(chain) if chain else "")
+        how = "claimed the same files first" if waits[0] in claim_edges(state).get(int(issue), ()) else "blocks it"
+        return "claimant-wait", "waits for Task #%d, which %s%s" % (waits[0], how, "; " + said(chain) if chain else "")
     owned = task and task.get("stage") == "verify-task-completion" and no_team_reason(state, issue, now)
     if owned:
         return "process", owned
@@ -395,6 +397,10 @@ def waiting_row(state, key, now, cap):
             detail = queue_reason(state, record, detail, cap, int(key), now)
         if place == "unseated" and stage in PROCESS_STAGES:
             detail = "the process takes its %s step itself" % stage
+        elif place == "unseated" and task and not task.get("active") and type(cap) is int and cap >= 1 and seats_taken(state) >= cap:
+            # Every seat is taken: selection seats it when one is free, and a Requirement review or hold that is out passes it over.
+            detail = ("waits for a free seat (%d of %d taken): selection seats it when one is free, and passes it over while its "
+                      "Requirement's review or correction is out" % (seats_taken(state), cap))
     if place == "claimant-wait":
         who = "Task #" + detail.split("#")[1].split(",")[0]
     if task and place not in ("parked", "claimant-wait") and stage == "development" and not task.get("active"):

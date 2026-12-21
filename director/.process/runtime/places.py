@@ -437,7 +437,7 @@ class PlaceAudit(OwnerStops):
         except Exception as error:
             print("Place audit pending",fault(error)," ".join(str(error).split())[:300],file=sys.stderr,flush=True)
 
-    def sweep(self,*,queue=None,pulls=open_pulls,assign=None,hosted=None,update=None):
+    def sweep(self,*,queue=None,pulls=open_pulls,assign=None,hosted=None,update=None,threads=None):
         from .config import project_binding
         if not self.enabled():
             return
@@ -469,9 +469,16 @@ class PlaceAudit(OwnerStops):
                 _,live=self.store.read()
                 if not self.enabled() or (live.get("owner") or {}).get("machine")!=self.cfg["machine"] or live["epoch"]!=state["epoch"]:
                     raise Refused("the validator update belongs to the owning, enabled Director")
-            (update or validator_update.advance)(self.cfg,binding,self.hostedSeen,fence=fence)
+            updated=(update or validator_update.advance)(self.cfg,binding,self.hostedSeen,fence=fence)
         except Exception as error:
+            updated=None
             say("Hosted validator update pending "+fault(error)+" "+" ".join(str(error).split())[:200])
+        try:
+            # After the update pass, so a finding the new files fixed is answered and resolved in the same sweep.
+            from . import validator_threads
+            (threads or validator_threads.advance)(self.cfg,binding,self.hostedSeen,fence=fence,force=bool(updated))
+        except Exception as error:
+            say("Validator update review comments pending "+fault(error)+" "+" ".join(str(error).split())[:200])
         if not binding["project"].get("tracker"):
             return
         if queue is None:

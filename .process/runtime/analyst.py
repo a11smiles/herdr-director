@@ -15,7 +15,7 @@ from .harness import launch_argv
 from .plans import read_plan,save_bytes
 from .pull_review import review_checkout
 from .requirement_context import requirement_context
-from .requirement_review import evaluate,verify_source,SourceChanged
+from .requirement_review import evaluate,verify_source,SourceChanged,numbered_criteria
 from .split_coverage import current_sources,task_sources
 from .task_links import owned_state
 from .train_source import git
@@ -265,7 +265,8 @@ decisions pending an owner answer, uncertain scope, or a Requirement needing a s
 Treat a closure stamp or an unanswered request as insufficient evidence. Do not change the tracker or checkout.
 Return an object with digest (context.digest), outcomes (each Requirement and Task as {issue,results:
 [independent outcome strings]}), criteria (each Requirement criterion as {criterion,expected,
-implementation:[{task,criterion}],verification:[{task,criterion}],existing:{implementation:[],
+implementation:[{task,criterion}],verification:[{task,criterion}] (task and criterion are whole numbers; criterion is the
+number of the Task's written criterion as listed in packet.numberedTaskCriteria, never its text),existing:{implementation:[],
 verification:[]}}), questions (one {issue,criteria:[applicable Requirement criterion numbers],reason,answer:
 {comment:owner comment ID,quote:verbatim decision,incorporated:[{criterion,quote}]} or null} per Question), and gaps ([{issue,reason}]).
 For each affected Requirement criterion cite its current wording that implements the owner's actual decision.
@@ -482,7 +483,7 @@ def assess(cfg,store,binding,number,enabled,capacity,*,observe=requirement_conte
     # so it never takes the slot kept for the Task a held Task waits on.
     with checkout(binding) as source:
         head=git(source["root"],"rev-parse","HEAD")
-        packet=dict(context=context,head=head)
+        packet=dict(context=context,head=head,numberedTaskCriteria=numbered_criteria(context))
         sources=current_sources(task_sources(state,history,archive),context,binding)
         if sources:
             packet["splitSources"]=sources

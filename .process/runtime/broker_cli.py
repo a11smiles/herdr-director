@@ -43,7 +43,7 @@ from .handoff_transport import restore_retirement
 from .effects import reconcile_launch,send_herdr,NotDelivered
 from .journal import Conflict, Journal, SignedJournal, turns
 from .machine_capacity import MachineJournal
-from .job_cli import collect_due
+from .job_cli import collect_due, collect_now, slot_rows
 from .receipts import ObservedHead
 from .worker import worker_argv
 from .hosted_worker import describe_conversation, governed_command
@@ -615,6 +615,8 @@ def _parse(argv):
     from .jobs import MANAGED_JOBS
     parser.add_argument("--job", choices=MANAGED_JOBS)
     parser.add_argument("--since-ms",type=int)
+    parser.add_argument("--now",action="store_true",help="inventory-due: start this job now, as one manual slot")
+    parser.add_argument("--slot",help="inventory-due: read the state of this slot of the job")
     parser.add_argument("--terminal")
     parser.add_argument("--chain",action="append",default=[],help="rebalance-iterations: the iterations to pour into, first to last, comma-separated")
     parser.add_argument("--apply",action="store_true",help="rebalance-iterations: perform the printed plan (the default changes nothing)")
@@ -670,8 +672,12 @@ def _check_arguments(parser,args):
         parser.error("--chain, --apply, --repair and the caps belong to rebalance-iterations")
     if any(cap is not None and cap<1 for cap in (args.requirement_cap,args.task_cap)):
         parser.error("a cap is a whole number of at least 1")
-    if (args.job is not None or args.since_ms is not None) and args.operation != "inventory-due":
+    if (args.job is not None or args.since_ms is not None or args.now or args.slot) and args.operation != "inventory-due":
         parser.error("job selection belongs to inventory-due")
+    if args.operation == "inventory-due" and args.now + (args.slot is not None) + (args.since_ms is not None) > 1:
+        parser.error("--now, --slot and --since-ms are alternatives")
+    if (args.now or args.slot is not None) and not args.job:
+        parser.error("--now and --slot name a job")
 
 
 def _stdin_json(limit,message):
@@ -1259,6 +1265,10 @@ def _ancestor_blockers(rt, args):
 
 
 def _inventory_due(rt, args):
+    if args.now:
+        return collect_now(rt.cfg,rt.store,datetime.now(timezone.utc),args.job)
+    if args.slot is not None:
+        return slot_rows(rt.cfg,rt.store,args.job,args.slot)
     since = datetime.fromtimestamp(args.since_ms/1000,timezone.utc) if args.since_ms is not None else None
     return collect_due(rt.cfg,rt.store,datetime.now(timezone.utc),job_name=args.job,since=since)
 

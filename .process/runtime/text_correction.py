@@ -1,7 +1,7 @@
 """A review rejection answered unchanged on its head, because the tracker issue TEXTS are what is wrong, is corrected in
 the texts by the business analyst.
 
-Task #759 (glory): the conformance review rejected a head whose code was right because seven other issues did not yet
+A conformance review rejected a head whose code was right because other issues did not yet
 hold the criterion line the Task's criterion requires. A development turn could change no issue (it has no tracker), so it
 answered the head unchanged; the review refused the same head as already judged; nothing was left that could end it.
 
@@ -82,7 +82,7 @@ def texts(cfg, state, task, stop):
 
 def named(task, issue, finding, ruling):
     """The issues the finding or the ruling names as having wrong text, that the Task's own criteria name: an issue it only
-    refers to ("the #342 EmptyState") is no text to correct."""
+    refers to ("the #12 widget") is no text to correct."""
     said = f"{finding} {ruling}"
     criteria = " ".join(task.get("criteria") or [])
     refers = {int(n) for n in REFERENCE.findall(f"{said} {criteria}")}

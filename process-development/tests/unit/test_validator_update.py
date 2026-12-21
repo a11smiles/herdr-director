@@ -75,6 +75,20 @@ class UpdatePullRequest(unittest.TestCase):
         files.start()
         self.addCleanup(files.stop)
 
+    def test_the_pull_request_carries_its_head_line_and_one_opened_without_it_is_brought_to_that_form_once(self):
+        hosted = self.hosted
+        made = validator_update.plan(hosted.binding, hosted.root, hosted.base, RELEASE)
+        first = validator_update.publish(hosted.binding, hosted.root, made, read=hosted.read, fence=hosted.fence)
+        self.assertEqual(hosted.pulls[0]["body"].splitlines()[:2], ["Lane: High", "Head: " + first["head"]])
+        self.assertEqual(validator_update.stamp("Lane: High\n\nx", "a" * 40), validator_update.stamp(validator_update.stamp("Lane: High\n\nx", "b" * 40), "a" * 40))
+        hosted.pulls[0]["body"] = made["body"]  # as the process opened it before it wrote the Head line
+        before = len(hosted.writes())
+        again = validator_update.publish(hosted.binding, hosted.root, made, read=hosted.read, fence=hosted.fence)
+        self.assertEqual((again["pr"], again["updated"], len(hosted.writes()) - before), (50, True, 1))
+        self.assertEqual(hosted.pulls[0]["body"].splitlines()[:2], ["Lane: High", "Head: " + first["head"]])
+        validator_update.publish(hosted.binding, hosted.root, made, read=hosted.read, fence=hosted.fence)
+        self.assertEqual(len(hosted.writes()) - before, 1)
+
     def test_the_plan_is_exactly_the_init_project_files_that_differ_with_the_projects_own_risk_and_lane(self):
         hosted = self.hosted
         made = validator_update.plan(hosted.binding, hosted.root, hosted.base, RELEASE)

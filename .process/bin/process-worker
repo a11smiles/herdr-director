@@ -388,7 +388,10 @@ try {
     }
     git("merge-base","--is-ancestor",base,request.head);
     const notes = {};
-    const commits = git("rev-list",base+".."+request.head).split("\n").filter(Boolean);
+    // The default branch the process carried (refs/process/main) belongs to main, not to this Task: what the developer
+    // merged from it is no commit of the Task, so its commits carry no Lane or attribution of the Task's own.
+    const carried = spawnSync("git", ["--no-replace-objects","rev-parse","--verify","--quiet","refs/process/main^{commit}"], {encoding:"utf8", timeout:30000});
+    const commits = git("rev-list",base+".."+request.head,...(carried.status === 0 ? ["^"+carried.stdout.trim()] : [])).split("\n").filter(Boolean);
     const laneFile = path.join(grant,"commit-lane");
     if (fs.existsSync(laneFile)) {
       const expected = fs.readFileSync(laneFile,"utf8");

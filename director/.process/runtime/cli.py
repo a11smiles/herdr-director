@@ -185,7 +185,10 @@ def main(argv=None):
     tick = commands.add_parser("job-tick")
     tick.add_argument("--project",type=Path,required=True)
     tick.add_argument("--job",choices=MANAGED_JOBS,required=True)
-    tick.add_argument("--since-ms",type=int,required=True)
+    when=tick.add_mutually_exclusive_group(required=True)
+    when.add_argument("--since-ms",type=int)
+    when.add_argument("--now",action="store_true",help="start the job now as one manual slot")
+    when.add_argument("--slot",help="read the state of one slot of the job")
     start = commands.add_parser("start")
     start.add_argument("--project", type=Path, required=True)
     resume = commands.add_parser("resume")
@@ -364,10 +367,10 @@ def main(argv=None):
             cfg = private_configuration(broker_config(binding["slug"]))
             result = automation_window(cfg, broker_request(binding["slug"], "state")["state"])
         elif args.operation == "job-tick":
-            if args.since_ms < 0:
+            if args.since_ms is not None and args.since_ms < 0:
                 raise Refused("invalid scheduler checkpoint")
-            result = broker_request(binding["slug"],"inventory-due",flags=["--job",args.job,
-                                    "--since-ms",str(args.since_ms)],timeout=360)
+            when = ["--since-ms",str(args.since_ms)] if args.since_ms is not None else ["--now"] if args.now else ["--slot",args.slot]
+            result = broker_request(binding["slug"],"inventory-due",flags=["--job",args.job,*when],timeout=360)
         elif args.operation in {"start", "resume"}:
             raw = director_packet(binding["slug"], args.operation)
             if os.environ.get("HC_TERMINAL_ID"):

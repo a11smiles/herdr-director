@@ -67,6 +67,8 @@ def sweep(channel, memory, *, clock=time.time, out=None, page=read_page, project
     if binding is None:
         from .config import project_binding
         binding = project_binding(channel.cfg["worktree"])
+    if not (binding.get("project") or {}).get("tracker") or not ((binding.get("project") or {}).get("train") or {}).get("mergedStatus"):
+        return []  # a project with no tracker board or no train has nothing to backfill
     tracker = binding["project"]["tracker"]
     if "id" not in memory:
         memory["id"] = project(binding)

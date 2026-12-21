@@ -110,6 +110,16 @@ class PrMetadataTrainTests(unittest.TestCase):
             self.assertEqual(code, 1)
             self.assertIn("#9's block is out of compliance", err)
             self.assertIn(said, err)
+        for dropped in ("missing", None, "C9", ["C2"]):
+            weak = json.loads(json.dumps(meta))
+            if dropped == "missing":
+                del weak["assessments"]["confidence"]["level"]
+            else:
+                weak["assessments"]["confidence"]["level"] = dropped
+            code, _, err, _ = self.invoke({9: pull(self.fixture, body=block(weak)), 20: self.train_pr()},
+                                          "--train", "20", "--notes-only")
+            self.assertEqual(code, 1)
+            self.assertIn("#9's block is out of compliance: assessments.confidence.level is", err)
         meta["attribution"]["retained"] = dict.fromkeys(meta["attribution"]["retained"], 0)
         merged = dict(pull(self.fixture, body=block(meta)))
         merged["body"] = merged["body"].replace('"agents": [', '"agents": ["skip", {"noid": 1}, ', 1)

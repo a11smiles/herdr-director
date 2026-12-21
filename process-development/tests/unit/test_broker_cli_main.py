@@ -200,6 +200,11 @@ class MainOperationTests(unittest.TestCase):
                      "kit.runtime.broker_cli.collect_due", b"",
                      lambda m: self.assertEqual((m.call_args.kwargs["job_name"], m.call_args.kwargs["since"].timestamp()),
                                                 ("progress", 2.0))),
+                    ("now", ["inventory-due", "--job", "progress", "--now"], "kit.runtime.broker_cli.collect_now", b"",
+                     lambda m: self.assertEqual(m.call_args.args[3], "progress")),
+                    ("slot", ["inventory-due", "--job", "progress", "--slot", "p/progress/x"],
+                     "kit.runtime.broker_cli.slot_rows", b"",
+                     lambda m: self.assertEqual(m.call_args.args[2:], ("progress", "p/progress/x"))),
                     ("due-all", ["inventory-due"], "kit.runtime.broker_cli.collect_due", b"",
                      lambda m: self.assertIsNone(m.call_args.kwargs["since"])),
                     ):

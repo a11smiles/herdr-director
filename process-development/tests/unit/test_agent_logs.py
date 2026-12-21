@@ -560,6 +560,26 @@ class HostedSessionTests(AgentLogsCase):
         self.assertIn("y.json not read", stderr.getvalue())
         self.assertIn("conversation 124-qa-0123456789abcdef not read", stderr.getvalue())
 
+    def test_a_conversation_record_with_an_unhashable_harness_is_skipped_and_later_sessions_are_still_placed(self):
+        witness = self.root / "state" / "projects" / "abc" / "head"
+        for folder, harness, session in (("123-development-0123456789abcdef", ["claude"], "bad-1"),
+                                         ("124-development-0123456789abcdef", "claude", "good-1")):
+            meta = witness.parent / "head.conversations" / folder / "meta.json"
+            meta.parent.mkdir(parents=True, exist_ok=True)
+            meta.write_text(json.dumps({"harness": harness, "session": session}))
+        write_lines(self.root / "brokers" / "x.json", [{"project": "o/one", "witness": str(witness), "targets": {}}])
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual((self.row(session="good-1")["repo"], self.row(session="good-1")["task"]), ("o/one", 124))
+
+    def test_turns_that_name_one_session_but_disagree_give_only_what_they_agree_on(self):
+        named = lambda turn, at, project, **extra: [self.start(turn, at, project, **extra),  # noqa: E731
+                                                    {"event": "session", "turn": turn, "at": at + 1, "session": "shared", "schema": 1}]
+        self.turns(*named("a", T0 + 10, "o/one", issue=1), *named("b", T0 + 20, "o/one", issue=2))
+        row = self.row(session="shared", cwd="/nonexistent/other")
+        self.assertEqual((row["repo"], row["task"], row["role"]), ("o/one", None, "unknown"))
+        self.turns(*named("a", T0 + 10, "o/one", issue=1), *named("b", T0 + 20, "o/one", issue=2), *named("c", T0 + 30, "o/two"))
+        self.assertIsNone(self.row(session="shared", cwd="/nonexistent/other")["repo"])
+
 
 class CollectAndMainTests(AgentLogsCase):
     def transcript(self, name, stamp="2026-11-20T10:00:00Z", model="claude-x"):
