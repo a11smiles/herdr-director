@@ -11,8 +11,8 @@ and is recorded on the Task (`baseRefreshed`). A conflicting merge is not forced
 head with main's commit as the local ref `refs/process/main`, and merges and resolves it offline (`baseConflict`).
 The developer's delivered head contains the merge, so the reviewers, built from it, see what main has.
 
-A plan or criteria that name repository paths the refreshed head lacks are not sent to a worker to find out: the
-dispatch is held as a named wait that lists them (`baseHold`)."""
+Paths the criteria or plan name that the refreshed head lacks are recorded (`baseMissing`) and said to the developer in
+one sentence of the brief; nothing is held."""
 import fcntl
 import hashlib
 import os
@@ -180,10 +180,15 @@ def brief(task, revision):
             "else on account of main.")
 
 
-def wait_text(base, absent):
-    return (f"process wait: the files this Task needs are not at {base[:7]}, the default branch's head, after the "
-            f"process brought the Task's base up to it: {', '.join(absent)}. The dispatch is held until they exist; "
-            "no worker is sent to find them missing")
+def missing_note(task, revision):
+    """The one sentence a developer is told when paths the criteria or plan name are not in the repository the turn
+    starts on, or "". Nothing is held: the developer reports a blocker only if its work needs them."""
+    found = task.get("baseMissing") or {}
+    if not found.get("paths") or revision not in (found.get("head"), found.get("start")):
+        return ""
+    return (f"\nThese paths named by the criteria or plan are not in the repository at {found['main'][:7]}: "
+            f"{', '.join(found['paths'])}; if your work needs them and does not create them, report that as a blocker "
+            "naming the Task that should create them.")
 
 
 
@@ -256,12 +261,12 @@ def refresh_task(cfg, state, issue, main, now, *, make=measure, plain=plain_sour
                 turns = dict(task.get("ownerTurns", {}))
                 turns["development"] = turns.get("development", 0) + 1
                 changes["ownerTurns"] = turns
-    absent = []
+    absent, tip = [], source
     if absent_of is not None:
         tip = apply(cfg, dict(task, stage="development", baseRefreshed=changes["baseRefreshed"],
                               baseConflict=changes["baseConflict"]), source)
         absent = absent_of(tip, inputs(cfg, task, text_of(task) if text_of else "", writes_of(task)))
-    changes["baseHold"] = dict(base=main, paths=absent, reason=wait_text(main, absent)) if absent else None
+    changes["baseMissing"] = dict(main=main, head=head, start=tip["revision"], paths=absent) if absent else None
     changes["_refreshed"] = bool(made)
     return changes
 
@@ -288,7 +293,3 @@ def record(state, issue, changes, now):
         task.update(slotWait=now)
     return refreshed
 
-
-def held(task):
-    """The named wait that holds this Task's development dispatch, or None (broker.admitted_stage)."""
-    return (task.get("baseHold") or {}).get("reason") or None

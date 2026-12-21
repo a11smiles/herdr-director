@@ -371,9 +371,11 @@ def destination(config,store,stage):
         if action.get("interruptedWork"):
             brief+="\nResume the previous developer's scoped work from /run/process-grant/interrupted-work.tar. Read its manifest and compare the files with the approved plan before committing. Keep the required tests, attribution and review gates."
         source = source_for(config, state, action["issue"])
-        if stage=="development" and isinstance(source,dict) and source.get("refreshedFrom"):
-            from .base_refresh import brief as refresh_brief
-            brief+=refresh_brief(task,source["refreshedFrom"])
+        if stage=="development" and isinstance(source,dict):
+            from .base_refresh import brief as refresh_brief,missing_note
+            if source.get("refreshedFrom"):
+                brief+=refresh_brief(task,source["refreshedFrom"])
+            brief+=missing_note(task,source.get("revision"))
         risk = None
         if stage=="conformance" and task.get("artifact") and (task.get("started") or {}).get("head"):
             # The approval records the change's risk: the matrix gives the floor, the reviewer confirms or raises it.

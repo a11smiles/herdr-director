@@ -48,6 +48,12 @@ def turn_start(task,action,head):
     merge=pending(task)
     if merge and action.get("stage")=="development" and action.get("gateEvidence")==merge["digest"] and merge["head"]==head:
         return merge["merge"]
+    from .base_refresh import record_for
+    refreshed=record_for(task,head) if action.get("stage")=="development" else None
+    if refreshed and refreshed["clean"]:
+        # The process merged the default branch into this head: the turn starts on that merge. Reviews recorded on `head`
+        # stay bound to it (they are matched by exact head); the merge is a different head.
+        return refreshed["merge"]
     return head
 
 

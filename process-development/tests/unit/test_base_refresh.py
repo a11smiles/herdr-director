@@ -97,7 +97,7 @@ class DispatchTests(unittest.TestCase):
             task.update(changes)
             self.assertEqual((task["baseRefreshed"]["main"], task["baseRefreshed"]["at"]), (world.base, 1000))
             self.assertIsNone(task["baseConflict"])
-            self.assertIsNone(task["baseHold"])
+            self.assertIsNone(task["baseMissing"])
             source = base_refresh.apply(world.cfg, task, world.source)
             self.assertEqual(source["revision"], task["baseRefreshed"]["merge"])
             target = checkout(world.cfg["checkoutRoot"], source["repository"], "p", "a"*64, source["revision"],
@@ -162,8 +162,8 @@ class DispatchTests(unittest.TestCase):
             self.assertFalse(base_refresh.scope_involved(["a/b.txt"], ["ab"]))
 
 
-class HoldTests(unittest.TestCase):
-    def test_inputs_the_plan_does_not_write_must_exist_at_the_refreshed_head_or_the_dispatch_is_held(self):
+class MissingPathTests(unittest.TestCase):
+    def test_inputs_the_plan_does_not_write_that_are_absent_at_the_refreshed_head_are_recorded_and_said_never_held(self):
         with tempfile.TemporaryDirectory() as tmp:
             world = World(tmp)
             text = "Step P1: read `design/prototypes/website/SiteFeatures.dc.html` and write `app.txt`."
@@ -172,9 +172,13 @@ class HoldTests(unittest.TestCase):
                              [PROTOTYPE, "design/prototypes/website/SiteFeatures.dc.html"])
             changes = world.refresh(state, text_of=lambda task: text,
                                     absent_of=lambda tip, paths: base_refresh.missing(tip["repository"], tip["revision"], paths))
-            self.assertEqual(changes["baseHold"]["paths"], ["design/prototypes/website/SiteFeatures.dc.html"])
-            self.assertIn("design/prototypes/website/SiteFeatures.dc.html", changes["baseHold"]["reason"])
-            self.assertIn("process wait", changes["baseHold"]["reason"])
+            self.assertNotIn("baseHold", changes)
+            self.assertEqual(changes["baseMissing"]["paths"], ["design/prototypes/website/SiteFeatures.dc.html"])
+            task = dict(state["tasks"]["123"], baseMissing=changes["baseMissing"])
+            said = base_refresh.missing_note(task, changes["baseMissing"]["start"])
+            self.assertIn(f"not in the repository at {world.base[:7]}: design/prototypes/website/SiteFeatures.dc.html", said)
+            self.assertIn("report that as a blocker naming the Task that should create them", said)
+            self.assertEqual(base_refresh.missing_note(task, "f"*40), "")
 
     def test_the_hold_lifts_when_every_named_path_exists_and_a_missing_path_is_not_found_by_a_worker(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -184,12 +188,23 @@ class HoldTests(unittest.TestCase):
             self.assertEqual(base_refresh.missing(tip["repository"], world.head, [PROTOTYPE]), [PROTOTYPE])
             changes = world.refresh(world.state(), absent_of=lambda tip, paths: base_refresh.missing(
                 tip["repository"], tip["revision"], paths))
-            self.assertIsNone(changes["baseHold"])
+            self.assertIsNone(changes["baseMissing"])
 
-    def test_a_dispatch_for_a_held_task_is_a_named_launch_hold(self):
-        hold = dict(reason=base_refresh.wait_text("a"*40, ["design/x.html"]))
-        self.assertRegex(base_refresh.held(dict(baseHold=hold)), "process wait: the files this Task needs are not at aaaaaaa.*design/x.html")
-        self.assertIsNone(base_refresh.held(dict(baseHold=None)))
+    def test_a_turn_on_a_delivered_head_starts_on_the_merge_and_reviews_stay_bound_to_the_old_head(self):
+        from kit.runtime.base_merge import turn_start
+        with tempfile.TemporaryDirectory() as tmp:
+            world = World(tmp)
+            state = world.state(artifact="dev")
+            changes = world.refresh(state)
+            changes.pop("_refreshed")
+            task = state["tasks"]["123"]
+            task.update(changes)
+            merge = task["baseRefreshed"]["merge"]
+            repo = base_refresh.store(world.cfg)/("refresh-"+task["baseRefreshed"]["key"]+".git")
+            self.assertEqual(git(repo, "log", "-1", "--format=%P", merge).split(), [world.head, world.base])
+            self.assertEqual(turn_start(task, dict(stage="development"), world.head), merge)
+            self.assertEqual(turn_start(task, dict(stage="qa"), world.head), world.head)
+            self.assertEqual(turn_start(dict(task, stage="qa"), dict(stage="development"), world.head), world.head)
 
 
 class RetroactiveTests(unittest.TestCase):

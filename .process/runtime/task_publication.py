@@ -792,6 +792,7 @@ class TaskPublication:
         if not changes:
             return False
         fence = self._fence(state,key,task)
+        earlier = dict(task.get("baseMissing") or {})
         for _ in range(8):
             try:
                 tip,live = fence()
@@ -805,9 +806,11 @@ class TaskPublication:
             except Conflict:
                 continue
             found = live["tasks"][key]
-            if found.get("baseHold"):
-                print(f"Task #{key} dispatch held: "+found["baseHold"]["reason"][:300],file=sys.stderr,flush=True)
-            elif refreshed:
+            missing = found.get("baseMissing")
+            if missing and (earlier.get("paths"),earlier.get("main"))!=(missing["paths"],missing["main"]):
+                print(f"Task #{key} names paths not in {binding['branch']} {missing['main'][:12]}: "
+                      +", ".join(missing["paths"])[:300]+" (the developer is told; nothing is held)",file=sys.stderr,flush=True)
+            if refreshed:
                 what = found.get("baseRefreshed") or found.get("baseConflict")
                 print(f"Task #{key} base brought up to {binding['branch']} {what['base'][:12]}: "
                       +("merged by the process" if found.get("baseRefreshed") else "conflict in "+", ".join(what["files"])[:300]
