@@ -4,7 +4,9 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
+
+from kit.runtime.journal import WAIT_TRIES
 
 from kit.runtime.authority import canonical
 from kit.runtime.context import recovery_brief
@@ -137,9 +139,9 @@ class ScheduledReviewTests(unittest.TestCase):
         self.assertEqual(len(calls),2)
         self.assertEqual(self.db.state["jobs"][self.slot]["preparations"]["19"],receipt)
         self.db.append = Mock(side_effect=Conflict())
-        with self.assertRaisesRegex(Conflict,"journal busy"):
+        with patch("kit.runtime.journal.time.sleep"), self.assertRaisesRegex(Conflict,"could not be recorded: the journal was busy"):
             record(None,previous=receipt)
-        self.assertEqual(self.db.append.call_count,8)
+        self.assertEqual(self.db.append.call_count,WAIT_TRIES)
         self.db.append = real
         record(dict(next="other"),previous="not the saved value")
         self.assertEqual(self.db.state["jobs"][self.slot]["preparations"]["19"],receipt)

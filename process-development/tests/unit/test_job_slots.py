@@ -4,12 +4,12 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from kit.runtime.dispatch import Refused
 from kit.runtime.jobs import (collect_delivery_queue, collect_progress, finish_review_inventory,
                               finish_slot, report_bytes, start_slot)
-from kit.runtime.journal import Conflict
+from kit.runtime.journal import WAIT_TRIES, Conflict
 from test_effects import MemoryStore
 from test_effects_edges import ConflictingStore
 
@@ -46,7 +46,7 @@ class ProgressTests(unittest.TestCase):
         self.assertEqual(again["receipt"], record["receipt"])
         busy = ConflictingStore(conflicts=50)
         busy.state.update(project="r", owner=dict(machine="m"), stages={}, actions={}, jobs={"r/progress/h2": dict(state="reserved")})
-        with self.assertRaisesRegex(Conflict, "progress journal changed"):
+        with patch("kit.runtime.journal.time.sleep"), self.assertRaisesRegex(Conflict, "progress journal changed"):
             collect_progress(busy, "m", 1, "r/progress/h2", NOW, lambda: {})
         busy.conflicts = 1
         busy.state["stallWatch"] = dict(epoch=0, workers={"old": 1})
@@ -116,11 +116,13 @@ class SlotConflictTests(unittest.TestCase):
         finish_slot(store, 1, slot, "ok")
         self.assertEqual(store.state["jobs"][slot], dict(job="build", slot=slot, state="complete", epoch=1, receipt="ok"))
         store.conflicts = 50
-        with self.assertRaisesRegex(Conflict, "scheduler journal busy"):
-            start_slot(store, 1, "build", "r/build/s2", {"build"})
-        store.state["jobs"][slot]["state"] = "reserved"
-        with self.assertRaisesRegex(Conflict, "scheduler journal busy"):
-            finish_slot(store, 1, slot, "ok")
+        with patch("kit.runtime.journal.time.sleep"):
+            with self.assertRaisesRegex(Conflict, "the schedule record could not be written: the journal was busy"):
+                start_slot(store, 1, "build", "r/build/s2", {"build"})
+            store.state["jobs"][slot]["state"] = "reserved"
+            store.conflicts = 50
+            with self.assertRaisesRegex(Conflict, "the schedule record could not be written: the journal was busy"):
+                finish_slot(store, 1, slot, "ok")
 
     def test_review_inventory_completes_only_when_every_candidate_has_a_verdict_or_is_set_aside(self):
         job = dict(candidates=[dict(issue=1), dict(issue=2)], inventory="i", preparations={}, verdicts={"1": {}})
@@ -173,8 +175,23 @@ class DeliveryQueueTests(unittest.TestCase):
         self.assertEqual((listed["state"], listed["candidates"]), ("reserved", [dict(issue=5)]))
         self.store.conflicts = 50
         self.store.state["jobs"]["r/train-build/s3"] = dict(job="train-build", slot="r/train-build/s3", state="reserved", epoch=1)
-        with self.assertRaisesRegex(Conflict, "inventory busy"):
-            self.collect("train-build", dict(scanned=1, items=[dict(issue=6)]), "r/train-build/s3")
+        with patch("kit.runtime.journal.time.sleep") as sleep:
+            with self.assertRaises(Conflict) as caught:
+                self.collect("train-build", dict(scanned=1, items=[dict(issue=6)]), "r/train-build/s3")
+        text = str(caught.exception)
+        self.assertEqual(sleep.call_count, WAIT_TRIES-1)
+        self.assertIn("train-build queue for this hour could not be recorded: the journal was busy", text)
+        self.assertIn("recorded on the next tick", text)
+        self.assertNotIn("delivery slot", text)
+        # A journal that loses twenty writes in a row is waited out, with growing pauses and no failure.
+        self.store.conflicts = 20
+        self.store.state["jobs"]["r/train-build/s4"] = dict(job="train-build", slot="r/train-build/s4", state="reserved", epoch=1)
+        with patch("kit.runtime.journal.time.sleep") as sleep:
+            waited_out = self.collect("train-build", dict(scanned=1, items=[dict(issue=7)]), "r/train-build/s4")
+        self.assertEqual(waited_out["issues"], [7])
+        delays = [call.args[0] for call in sleep.call_args_list]
+        self.assertEqual(len(delays), 20)
+        self.assertTrue(all(0.05 <= d <= 1.5 for d in delays) and delays[-1] > delays[0])
 
 
 if __name__ == "__main__":

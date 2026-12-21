@@ -221,7 +221,7 @@ class StampPromotionTests(unittest.TestCase):
         stuck = Stuck()
         stuck.state = copy.deepcopy(racing.state)
         stuck.state["jobs"][SLOT] = dict(job="train-promotion", state="reserved", epoch=1)
-        with self.assertRaisesRegex(Conflict, "journal busy"):
+        with patch("kit.runtime.journal.time.sleep"), self.assertRaisesRegex(Conflict, "the journal was busy for every try"):
             stamp_promotion(stuck, "local", 1, SLOT, self.open, None)
 
 
