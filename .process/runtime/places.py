@@ -437,7 +437,7 @@ class PlaceAudit(OwnerStops):
         except Exception as error:
             print("Place audit pending",fault(error)," ".join(str(error).split())[:300],file=sys.stderr,flush=True)
 
-    def sweep(self,*,queue=None,pulls=open_pulls,assign=None,hosted=None,update=None,threads=None):
+    def sweep(self,*,queue=None,pulls=open_pulls,assign=None,hosted=None,update=None,threads=None,job=None):
         from .config import project_binding
         if not self.enabled():
             return
@@ -473,6 +473,12 @@ class PlaceAudit(OwnerStops):
         except Exception as error:
             updated=None
             say("Hosted validator update pending "+fault(error)+" "+" ".join(str(error).split())[:200])
+        try:
+            # One assessed-and-reviewed job for the open update pull request's head; its wording feeds the next step.
+            from . import validator_job
+            (job or validator_job.ensure)(self.cfg,self.store,binding,self.hostedSeen)
+        except Exception as error:
+            say("Validator update job pending "+fault(error)+" "+" ".join(str(error).split())[:200])
         try:
             # After the update pass, so a finding the new files fixed is answered and resolved in the same sweep.
             from . import validator_threads
