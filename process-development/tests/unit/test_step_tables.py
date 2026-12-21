@@ -43,7 +43,7 @@ class PromotionSteps(unittest.TestCase):
 
 
 class BuildSteps(unittest.TestCase):
-    OTHER = {"empty-train", "rejected-train", "verified-draft", "train-under-test", "superseded-build",   # results
+    OTHER = {"empty-train", "rejected-train", "verified-draft", "train-under-test", "superseded-build", "deferred-for-promotion",   # results
              "build-fails-before-members", "failure-predates-selection", "reject-train",                        # the last step of a rejected build
              "train-build", "train-promotion", "train-metadata", "train-publish", "train-record",
              "drop-failed-member-checks", "resolve-matrix-failures",               # promotion's names, passed to shared code

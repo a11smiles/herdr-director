@@ -289,6 +289,13 @@ class AdvanceSlotTests(StepCase):
             self.assertEqual((receipt["step"], receipt["reason"], receipt["pr"]), (step, why, 17))
             self.assertIn("train PR #17 rejected at " + step, said.getvalue())
 
+    def test_what_the_rebuild_left_out_stays_recorded_when_the_rebuilt_record_is_prepared_again(self):
+        left = [dict(pr=621, head="6" * 40, issue=432, reason="hosted-validator-cannot-verify")]
+        run = self.run_for(prepare=Mock(return_value=dict(next="reload-rebuilt-record")))
+        self.saved["preparation"] = dict(next="reload-rebuilt-record", excluded=left)
+        self.assertTrue(self.service.prepare_train(run))
+        self.assertEqual(run.preparation, dict(next="reload-rebuilt-record", excluded=left))
+
     def test_a_slot_that_cannot_advance_does_not_keep_a_later_slot_from_its_train(self):
         later = SLOT.replace("06:30", "18:30")
         self.store.state["jobs"][later] = dict(self.saved, slot=later)

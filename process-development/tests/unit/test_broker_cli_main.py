@@ -11,6 +11,18 @@ from kit.runtime.dispatch import BudgetExhausted, Refused
 from kit.runtime.reviews import ReviewStopped
 
 
+def setUpModule():
+    """Every BrokerRuntime binds the journal the hosted-validator screening reads: leave no test's journal behind."""
+    from kit.runtime import hosted_validator
+    global _JOURNAL
+    _JOURNAL = hosted_validator.JOURNAL
+
+
+def tearDownModule():
+    from kit.runtime import hosted_validator
+    hosted_validator.JOURNAL = _JOURNAL
+
+
 class Stdin:
     def __init__(self, data):
         self.buffer = io.BytesIO(data)
@@ -125,6 +137,16 @@ class MainArgumentTests(unittest.TestCase):
 
 
 class MainOperationTests(unittest.TestCase):
+    def test_the_hourly_build_collection_reads_the_journal_the_promotion_screening_reads(self):
+        from kit.runtime import hosted_validator, job_cli, promotion
+        from kit.runtime.train_candidates import train_inventory
+        self.assertIs(job_cli.collect_due.__defaults__[0], train_inventory)
+        self.assertIs(promotion.promotion_screen.__kwdefaults__["queue"], train_inventory)
+        with patch.object(hosted_validator, "JOURNAL", None):
+            h = Harness()
+            h.runtime(["inventory-due", "--job", "train-build"])
+            self.assertIs(hosted_validator.JOURNAL, h.machine)
+
     def test_read_and_creation_operations_forward_their_inputs_and_return_the_result(self):
         binding = dict(slug="p", project={})
         def stdin(**value):

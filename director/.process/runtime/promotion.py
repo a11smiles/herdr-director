@@ -686,6 +686,9 @@ class PromotionService:
             if run.seam.prepare is prepare_open_train:
                 options["unrecorded"] = self.unrecorded_for(run)
             run.preparation = run.seam.prepare(run.binding,run.observation,**options)
+            if "excluded" in run.current and "excluded" not in run.preparation:
+                # What the rebuild left out of this train is recorded with it, whichever step the preparation is at.
+                run.preparation = dict(run.preparation,excluded=run.current["excluded"])
             if run.preparation.get("next")=="repair-included-metadata":
                 # Each refused block has an owner, and the train waits on it for a bounded number of passes.
                 from .metadata_owners import settle

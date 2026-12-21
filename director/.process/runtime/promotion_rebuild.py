@@ -139,11 +139,23 @@ def _refresh_step(run):
     elsewhere = held_elsewhere(run)
     rows = [r for r in checked["ready"]["candidates"] if (r["pr"],r["head"]) in allowed and r["pr"] not in elsewhere and
             drops.get(str(r["pr"]),{}).get("head")!=r["head"] and held.get(str(r["pr"]),{}).get("head")!=r["head"]]
+    left = []
+    for r in checked["ready"]["candidates"]:
+        why = ("screening" if (r["pr"],r["head"]) not in allowed else "riding" if r["pr"] in elsewhere else
+               "dropped" if drops.get(str(r["pr"]),{}).get("head")==r["head"] else
+               "held" if held.get(str(r["pr"]),{}).get("head")==r["head"] else None)
+        if why:
+            left.append(dict(pr=r["pr"],head=r["head"],issues=r.get("issues",[]),reason=why))
+    # What the inventory itself kept out (a head that moved, unresolved comments, a validator that cannot verify it).
+    left.extend(dict(pr=r["pr"],head=r.get("head"),issue=r.get("issue"),reason=r["reason"])
+                for r in checked["ready"].get("excluded",[]) if "pr" in r and "reason" in r)
+    for row in left:
+        print(f"Promotion {getattr(run,'at','slot')} leaves PR #{row['pr']} out of its train: {row['reason']}",file=sys.stderr,flush=True)
     packet = run.capture(run.binding,run.slot,rows,promotion=run.observation)
     if packet["prs"]!=[dict(pr=r["pr"],head=r["head"]) for r in rows]:
         raise Refused("promotion Ready inventory changed during capture")
     changes = dict(next="assemble-promotion",rebuildInput=save_bytes(storage,canonical(packet)),
-                   screening=screened["evidence"])
+                   screening=screened["evidence"],excluded=left)
     return run.observation,dict(candidate,**changes)
 
 
@@ -226,7 +238,8 @@ def _metadata_step(run):
     updated = run.observe(run.binding,run.slot)
     if not updated["train"] or any(updated["train"][k]!=train[k] for k in ("pr","head","base","merge")):
         raise Refused("promotion refs changed while publishing rebuilt metadata")
-    return updated,dict(next="reload-rebuilt-record",metadata=digest)
+    kept = {"excluded":run.candidate["excluded"]} if "excluded" in run.candidate else {}
+    return updated,dict(next="reload-rebuilt-record",metadata=digest,**kept)
 
 
 _STEP_HANDLERS = {"drop-principal-findings":_drop_step,"drop-matrix-failure":_drop_step,
