@@ -100,6 +100,8 @@ def authors(rows):
 def observe(store,binding,snapshot,enabled,read_at,*,read=read_threads,clock=time.time,out=None,extra=None):
     """Read each owned pull request's unresolved comments, record them against the head, and say once what is new."""
     changed=False
+    from .train_fault import say as fault_say
+    fault_say(snapshot,clock(),out=out)
     # The open threads of the draft train each member Task owes, as that member's own (train_threads).
     train_rows=extra(binding,snapshot) if extra else {}
     for key,pr in owned(snapshot):

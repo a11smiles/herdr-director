@@ -19,11 +19,12 @@ class TrainCandidateTests(unittest.TestCase):
                     closedByPullRequestsReferences=dict(nodes=pulls,totalCount=len(pulls),
                                                         pageInfo=dict(hasNextPage=False,endCursor=None)))
 
-    def snapshot(self,nodes,more=(),commented=(),**fields):
+    def snapshot(self,nodes,more=(),commented=(),trains=None,**fields):
         board = dict(items=[dict(issue=node["number"],node=node["id"],**fields) for node in nodes],project="P",status="Ready")
         with patch("kit.runtime.train_candidates.status_queue",return_value=board):
             return train_inventory(self.binding,"Ready",read=Mock(side_effect=[dict(data=dict(nodes=nodes)),*more]),
-                                   comments=lambda binding,pr,read:2 if pr in commented else 0)
+                                   comments=lambda binding,pr,read:2 if pr in commented else 0,
+                                   on_trains=lambda binding,prs,read:trains or {})
 
     def test_a_pull_request_whose_comments_cannot_be_read_is_held_out_and_the_inventory_goes_on(self):
         a,b = self.pull(9),self.pull(3)
@@ -60,6 +61,25 @@ class TrainCandidateTests(unittest.TestCase):
         from kit.runtime.promotion import promotion_screen
         import tempfile
         with tempfile.TemporaryDirectory() as tmp, patch("kit.runtime.promotion.review_checkout") as checkout:
+            screened = promotion_screen(self.binding | dict(project=dict(train=dict(readyStatus="Ready"))),"train",
+                                        [dict(pr=9,head=a["headRefOid"]),dict(pr=3,head=b["headRefOid"])],None,tmp,
+                                        queue=lambda binding,ready:result,screen=lambda source,branch,selected,lock:dict(joined=selected))
+        self.assertFalse(screened["matched"])
+
+    def test_a_pull_request_that_owes_a_comment_of_a_draft_train_joins_no_train_and_the_train_is_rebuilt_without_it(self):
+        a,b = self.pull(9),self.pull(3)
+        nodes = [self.task(1,[a],["Ready at "+a["headRefOid"]]),self.task(2,[b],["Ready at "+b["headRefOid"]])]
+        owed = {9:[dict(thread="T1",train=dict(pr=77)),dict(thread="T2",train=dict(pr=77))]}
+        out = io.StringIO()
+        with patch("sys.stderr",out):
+            result = self.snapshot(nodes,trains=owed)
+            self.snapshot(nodes,trains=owed)
+        self.assertEqual([row["pr"] for row in result["candidates"]],[3])
+        self.assertEqual(result["excluded"],[dict(issue=1,pr=9,head=a["headRefOid"],reason="unresolved-review-comments",comments=2,train=[77])])
+        self.assertEqual(out.getvalue().count("PR #9 is held out of the train"),1)
+        from kit.runtime.promotion import promotion_screen
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp, patch("kit.runtime.promotion.review_checkout"):
             screened = promotion_screen(self.binding | dict(project=dict(train=dict(readyStatus="Ready"))),"train",
                                         [dict(pr=9,head=a["headRefOid"]),dict(pr=3,head=b["headRefOid"])],None,tmp,
                                         queue=lambda binding,ready:result,screen=lambda source,branch,selected,lock:dict(joined=selected))

@@ -534,7 +534,7 @@ def thread_rider(cfg,binding,state,issue,pull,*,comments=None,inspect=None):
     from .review_threads import ANSWER_FORMS
     if not owed_threads(state,issue,pull):
         return None
-    threads=(comments or thread_comments)(binding,(inspect or inspect_pull)(binding,pull["pr"],pull["head"])["unresolved"])
+    threads=(comments or thread_comments)(binding,with_train_rows(state,pull,(inspect or inspect_pull)(binding,pull["pr"],pull["head"])["unresolved"]))
     if not threads:
         return None
     numbered=[dict(row,number=index) for index,row in enumerate(threads,1)]
@@ -543,6 +543,14 @@ def thread_rider(cfg,binding,state,issue,pull,*,comments=None,inspect=None):
     return digest,numbered,(" The PR also has review comments nobody resolved. packet.json lists each under threads "
                             "with its number, file, line, author and text. Answer every one in the same commit. "
                             +ANSWER_FORMS)
+
+
+def with_train_rows(state,pull,unresolved):
+    """The PR's own unresolved threads and the draft-train threads recorded as this PR's (review_threads.observe),
+    each train thread once: they are answered where they sit, on the train."""
+    from .review_threads import recorded
+    have={row["thread"] for row in unresolved}
+    return [*unresolved,*(row for row in recorded(state,pull["pr"],pull["head"]) if row.get("train") and row["thread"] not in have)]
 
 
 def delegate_thread_repair(channel,issue,*,comments=None):
@@ -574,7 +582,7 @@ def delegate_thread_repair(channel,issue,*,comments=None):
     if prior and prior.get("transport")!="not-sent":
         return dict(next="await-existing-pr-thread-correction",issue=issue,pr=pull["pr"],head=pull["head"],
                     receipt=prior["id"],status=prior["status"],terminal=prior.get("terminal"))
-    threads=(comments or thread_comments)(binding,inspect_pull(binding,pull["pr"],pull["head"])["unresolved"])
+    threads=(comments or thread_comments)(binding,with_train_rows(state,pull,inspect_pull(binding,pull["pr"],pull["head"])["unresolved"]))
     if not threads:
         raise Refused("no unresolved review comment remains on the PR; the process measures it again by itself")
     storage=Path(cfg["witness"]).with_suffix(".pr-evidence")

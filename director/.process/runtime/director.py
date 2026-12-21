@@ -350,8 +350,20 @@ def slot_queue(state,now=None):
     # A Task whose dispatch the process holds takes no seat until the hold lifts.
     from .seat_yield import no_team_reason
     # A Task with no team step owed holds no place in the queue: a lead seated for it would idle and yield again.
-    return [issue for _,issue in sorted(slot_rows(state)) if not resting(state,issue,now) and not unseated(state,issue)
+    rows=sorted(slot_rows(state),key=lambda row:(queue_rank(state,row[1]),row[0]))
+    return [issue for _,issue in rows if not resting(state,issue,now) and not unseated(state,issue)
             and not no_team_reason(state,issue,now)]
+
+
+def queue_rank(state,issue):
+    """0 for a Task that owes the review comments of a draft train, 1 for every other: the train merges at its slot,
+    so the Task that owes its comments takes a free seat before the rest of the queue, which keeps its own order
+    (wait_order)."""
+    from .review_threads import recorded
+    task=state.get("tasks",{}).get(str(issue))
+    entry=state.get("migrationInventory",{}).get(str(issue)) or {}
+    pr=((task or {}).get("publication") or {}).get("pr") if task else entry.get("pr")
+    return 0 if pr and any(row.get("train") for row in recorded(state,pr)) else 1
 
 
 def waiting_routes(state):
