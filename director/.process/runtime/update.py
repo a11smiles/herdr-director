@@ -32,7 +32,28 @@ def export_worker_payload(root, destination):
         return _export_worker_payload(root, destination)
 
 
-def _export_worker_payload(root, destination):
+# The top-level entries of a release that a worker or a snapshot carries.
+PUBLIC = frozenset({"adapters", "bin", "definitions", "guide", "policy", "roles", "runtime", "scripts",
+                    "skills", "templates", "workflows", "pr-metadata-rubric.md", "security-review.md", "config.json"})
+
+
+def public_name(name, root=None):
+    """Whether a manifest name is a plain relative path under a public entry (and, with `root`, a real file there)."""
+    path = PurePosixPath(name)
+    if not path.parts or path.parts[0] not in PUBLIC or ".." in path.parts or path.as_posix() != name:
+        return False
+    if root is None:
+        return True
+    source = Path(root) / path
+    try:
+        return source.resolve(strict=True) == source and source.is_file()
+    except OSError:
+        return False
+
+
+def _export_worker_payload(root, destination, *, soft=False, say=None):
+    """Copy the public release files. With `soft` a name the release lists outside the public set is skipped and said
+    once, never raised: a broker's startup snapshot must not fail for a file it never hands out."""
     manifest = root / "release-manifest.json"
     if manifest.exists():
         raw = manifest.read_bytes()
@@ -45,23 +66,30 @@ def _export_worker_payload(root, destination):
         files = json.loads((packaging / "bundle-files.json").read_bytes())
         raw = None
 
-    public = {"adapters", "bin", "definitions", "guide", "policy", "roles", "runtime", "scripts",
-              "skills", "templates", "workflows", "pr-metadata-rubric.md", "security-review.md", "config.json"}
     destination.mkdir(parents=True, exist_ok=False)
+    skipped = []
     for name in files:
         path = PurePosixPath(name)
         source = root / path
-        if (not path.parts or path.parts[0] not in public or ".." in path.parts or path.as_posix() != name
-                or source.resolve(strict=True) != source or not source.is_file()):
-            raise ValueError("unexpected worker payload path: " + name)
+        if not public_name(name, root):
+            if not soft:
+                raise ValueError("unexpected worker payload path: " + name)
+            skipped.append(name)
+            continue
         target = destination / path
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(source, target)
         target.chmod(stat.S_IMODE(source.stat().st_mode))
+    if skipped:
+        import sys
+        (say or (lambda text: print(text, file=sys.stderr, flush=True)))(
+            f"Release lists {len(skipped)} file(s) outside the public set, {skipped[0]} among them: left out of the "
+            "snapshot, and the broker goes on")
     if raw is not None:
         (destination / manifest.name).write_bytes(raw)
         (destination / manifest.name).chmod(0o644)
-        verify_payload(destination, raw)
+        if not skipped:
+            verify_payload(destination, raw)
     for folder, _, _ in os.walk(destination):
         os.chmod(folder, 0o755)
     return destination

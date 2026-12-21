@@ -844,7 +844,11 @@ class SnapshotWatch:
         self.files = None
         if self.kit is not None:
             try:
-                self.files = json.loads((self.kit/"release-manifest.json").read_bytes())["files"]
+                from .update import public_name
+                # Names the snapshot never carries (a file outside the public set) are not its to verify.
+                self.files = {name: row for name, row in
+                              json.loads((self.kit/"release-manifest.json").read_bytes())["files"].items()
+                              if public_name(name)}
             except (OSError, ValueError, KeyError, TypeError):
                 self.kit = None  # a checkout or a release without a manifest has nothing to verify against
         self.next_check = clock() + interval

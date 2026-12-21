@@ -39,7 +39,7 @@ def _installed_snapshot():
         snapshot = _Snapshot(str(made))
         try:
             export = runpy.run_path(str(root/"runtime/update.py"))["_export_worker_payload"]
-            export(root, made/"kit")
+            export(root, made/"kit", soft=True)
         except BaseException:
             snapshot.cleanup()
             raise
