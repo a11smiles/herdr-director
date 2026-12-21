@@ -604,6 +604,17 @@ class DeliveryWatch:
                             if said.get(slot)!=words:
                                 said[slot]=words
                                 print("Coaching window pending",slot,fault(error),file=sys.stderr,flush=True)
+                    elif job["job"]=="validator-update" and job["state"]=="checking-publication":
+                        from .validator_job import advance as advance_validator
+                        # Seatless and bounded: the job counts its own failed passes; whatever leaks past it is said once.
+                        try:
+                            advance_validator(self.director,slot,lambda:self.director.enabled() and self.session_timers())
+                        except Exception as error:
+                            said=self.__dict__.setdefault("validatorSaid",{})
+                            words=f"{fault(error)} {str(error)[:200]}"
+                            if said.get(slot)!=words:
+                                said[slot]=words
+                                print("Validator update job pending",slot,fault(error),file=sys.stderr,flush=True)
 
     def advance_coaching(self,slot,job):
         from .coaching import launch_coaching_qa,launch_window

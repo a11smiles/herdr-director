@@ -195,7 +195,7 @@ def issue_grant(cfg, action, argv, *, base=None, plan=None, criteria=(), correct
     assigned_stage = action.get("reviewStage",action["stage"]) if action["stage"]=="native-review" else action["stage"]
     if assigned_stage=="coaching-qa":
         assigned_stage="qa"
-    if assigned_stage=="coaching-metadata":
+    if assigned_stage in {"coaching-metadata","validator-metadata"}:
         assigned_stage="completion"
     if assigned_stage=="issue-team":
         assigned_stage="refinement"
@@ -556,6 +556,7 @@ VALIDATED_STAGES = {
     "question-sweep":(".question-evidence",".question_sweep","verify_answer"),
     "requirement-acceptance":(".acceptance-evidence",".requirement_acceptance","verify_acceptance"),
     "coaching-metadata":(".coaching-evidence",".coaching_metadata","verify_metadata"),
+    "validator-metadata":(".coaching-evidence",".coaching_metadata","verify_metadata"),
     "native-review":(".native-reviews",".native_review_worker","verify_verdict"),
     "backlog-filing":(".incidental-evidence",".debt_filing","verify_filing")}
 
