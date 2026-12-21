@@ -152,7 +152,7 @@ def action_evidence_members(state):
     required=set()
     for action in state["actions"].values():
         required.update("coaching-evidence/"+digest for digest in action.get("coachingSnapshots",{}).values())
-        if action.get("stage") in {"coaching","coaching-qa","coaching-metadata"} and action.get("evidence"):
+        if action.get("stage") in {"coaching","coaching-qa","coaching-metadata","validator-metadata"} and action.get("evidence"):
             required.add("coaching-evidence/"+action["evidence"])
             if action.get("feedback"):
                 required.add("coaching-evidence/"+action["feedback"])

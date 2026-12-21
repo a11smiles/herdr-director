@@ -1,0 +1,265 @@
+"""The process's own validator update pull request is assessed and reviewed by a journal job, like any process change."""
+import runtime_loaded  # noqa: F401  (before anything here replaces a runtime name)
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from kit.runtime import coaching_metadata, hosted_validator, task_security, validator_job, validator_threads
+from kit.runtime.authority import canonical
+from kit.runtime.broker import CapacityFull
+from kit.runtime.dispatch import Refused
+from kit.runtime.plans import save_bytes
+from test_effects import MemoryStore
+
+HEAD, OTHER = "a" * 40, "b" * 40
+SLOT = "o/r/validator-update/50/" + HEAD
+ACTOR = dict(id="architect-docs", role="architect", model="docs", harness="Codex")
+PROSE = "Lane: High\nHead: " + HEAD + "\n\nProcess validator update.\n"
+
+
+def block():
+    meta = dict(agents=[], assessments=dict(risk=dict(level="unknown", assessor=None, domains=["ci-cd"], securityReview="completed"),
+                                            confidence=dict(level="unknown", assessor=None, basis=[], limitations=[])))
+    return "<!-- pr-metadata:\n" + json.dumps(meta) + "\n-->"
+
+
+class Host:
+    """A fake GitHub holding one open update pull request."""
+    def __init__(self, head=HEAD, body=PROSE):
+        self.pr = dict(number=50, head=dict(ref="process/validator-abc", sha=head, repo=dict(full_name="o/r")),
+                       user=dict(login="writer"), body=body)
+
+    def read(self, args):
+        if args == ["api", "user"]:
+            return dict(login="writer", id=7)
+        return [self.pr] if self.pr else []
+
+
+def journal():
+    store = MemoryStore()
+    store.state["project"], store.state["owner"] = "o/r", dict(machine="m", terminal="t")
+    return store
+
+
+def binding(on=True):
+    return dict(slug="o/r", branch="main", root="/nowhere",
+                project=dict(hostedValidator=dict(processUpdates=True)) if on else dict())
+
+
+class Ensure(unittest.TestCase):
+    cfg = dict(machine="m")
+
+    def jobs(self, store):
+        return {slot: job for slot, job in store.state["jobs"].items() if job["job"] == "validator-update"}
+
+    def test_a_bare_open_pull_request_gets_one_job_and_an_unchanged_head_is_never_given_another(self):
+        store, host, seen = journal(), Host(), {}
+        self.assertEqual(validator_job.ensure(self.cfg, store, binding(), seen, read=host.read, clock=lambda: 10), SLOT)
+        job = self.jobs(store)[SLOT]
+        self.assertEqual((job["state"], job["published"], job["lane"]), ("checking-publication", dict(pr=50, head=HEAD), "High"))
+        self.assertEqual(seen["jobPhase"]["phase"], "reviewing")
+        tip = store.tip
+        validator_job.ensure(self.cfg, store, binding(), seen, read=host.read, clock=lambda: 10_000)
+        self.assertEqual((store.tip, len(self.jobs(store))), (tip, 1))
+
+    def test_a_new_head_supersedes_the_old_job_and_a_closed_pull_request_closes_it(self):
+        store, host, seen = journal(), Host(), {}
+        validator_job.ensure(self.cfg, store, binding(), seen, read=host.read, clock=lambda: 10)
+        host.pr["head"]["sha"] = OTHER
+        validator_job.ensure(self.cfg, store, binding(), seen, read=host.read, clock=lambda: 1000)
+        rows = self.jobs(store)
+        self.assertEqual((rows[SLOT]["state"], rows[SLOT]["result"], rows["o/r/validator-update/50/" + OTHER]["state"]),
+                         ("complete", "superseded", "checking-publication"))
+        host.pr = None
+        validator_job.ensure(self.cfg, store, binding(), seen, read=host.read, clock=lambda: 2000)
+        self.assertEqual({row["result"] for row in self.jobs(store).values() if row["state"] == "complete"},
+                         {"superseded", "closed"})
+        self.assertNotIn("jobPhase", seen)
+
+    def test_a_project_without_the_setting_does_nothing_and_reads_nothing(self):
+        store, seen = journal(), {}
+        before = (store.tip, json.dumps(store.state, sort_keys=True))
+        self.assertIsNone(validator_job.ensure(self.cfg, store, binding(False), seen,
+                                               read=lambda args: self.fail("no host read without the setting")))
+        self.assertEqual((store.tip, json.dumps(store.state, sort_keys=True), seen), (*before, {}))
+
+
+class Advance(unittest.TestCase):
+    """The job's turns with the pull request, the reviews and the architect faked."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.cfg = dict(machine="m", project="o/r", worktree=folder.name, witness=str(Path(folder.name) / "head"))
+        self.archive = Path(self.cfg["witness"]).with_suffix(".coaching-evidence")
+        self.store, self.now, self.said, self.calls = journal(), [1000], [], []
+        self.store.state["jobs"] = {SLOT: dict(job="validator-update", slot=SLOT, state="checking-publication", epoch=1,
+                                               published=dict(pr=50, head=HEAD), lane="High", tries={})}
+        self.body = PROSE
+        self.observed = dict(current=True, valid=True, malformed=False, validationReport="",
+                             evidence=dict(risk=dict(floor="R2", securityReview="completed",
+                                                     intermediate=dict(verdict="passed")),
+                                           confidence=dict(ceiling="C2"), lane=dict(value="High")))
+        self.director = SimpleNamespace(cfg=self.cfg, store=self.store, broker=SimpleNamespace(capacity=None))
+
+    def job(self):
+        return self.store.read()[1]["jobs"][SLOT]
+
+    def pull(self, *args, **kwargs):
+        return dict(pr=50, head=HEAD, state="OPEN", base="main", baseOid="c" * 40, body=self.body, unresolved=[])
+
+    def run_pass(self, security=None, launch=None):
+        """One pass of the job as a restarted broker would make it: nothing is remembered but the journal."""
+        def refresh(source, pr, head, **flags):
+            self.calls.append(("refresh", flags))
+            if "<!-- pr-metadata:" not in self.body:
+                self.body += "\n" + block()
+
+        def describe(binding, pr, text):
+            self.calls.append(("describe",))
+            self.body = text
+        with patch("kit.runtime.pull_review.inspect_pull", self.pull), \
+                patch("kit.runtime.pull_review.review_checkout") as checkout, \
+                patch("kit.runtime.pull_review._read_metadata", lambda source, pr, head: dict(self.observed)), \
+                patch("kit.runtime.pull_review.refresh_attribution", refresh), \
+                patch("kit.runtime.pull_review.review_patch", lambda *a: dict(sha256=save_bytes(self.archive, b"diff"))), \
+                patch("kit.runtime.train_source.git", lambda *a: "c" * 40), \
+                patch("kit.runtime.config.project_binding",
+                      lambda worktree: dict(slug="o/r", branch="main", root=worktree, project={})), \
+                patch("kit.runtime.reviewer_launch.run_task_security", security or (lambda *a, **k: {})) as run, \
+                patch("kit.runtime.coaching_metadata.launch_metadata", launch or (lambda *a, **k: None)), \
+                patch("kit.runtime.task_publication.update_description", describe):
+            checkout.return_value.__enter__.return_value = dict(root=self.cfg["worktree"])
+            validator_job.advance(self.director, SLOT, lambda: True, clock=lambda: self.now[0], say=self.said.append)
+            return run
+
+    def security(self, verdict="pass"):
+        def run(cfg, store, capacity, enabled, binding, state, issue, storage, fence, **kwargs):
+            self.calls.append(("security", kwargs))
+            return dict(securityReview=dict(action="s", head=HEAD, base="c" * 40, verdict=verdict, review="r1", issue=None))
+        return run
+
+    def test_a_bare_pull_request_is_given_its_block_reviewed_assessed_and_the_block_written_into_the_description(self):
+        self.run_pass(security=self.security())
+        self.assertEqual(self.calls[0], ("refresh", dict(derived_domains=True)))
+        self.assertIn("<!-- pr-metadata:", self.body)
+        self.assertEqual(self.calls[1][1], dict(coaching_slot=SLOT, job_kind="validator-update", turn_limit=2))
+        self.assertEqual(self.job()["securityReview"]["verdict"], "pass")
+        launched = []
+        self.run_pass(launch=lambda *a, **k: launched.append(k))
+        self.assertEqual(self.job()["tries"], {}, self.said)
+        self.assertEqual(launched, [dict(kind="validator-update", limit=2)])
+        # The architect settles; the process writes the assessed block, keeping the Lane and Head lines and the prose.
+        packet = dict(slot=SLOT, pr=50, head=HEAD, body=self.body, actor=ACTOR, evidence=self.observed["evidence"])
+        report = dict(pr=50, head=HEAD, risk="R2", confidence="C2", rationale="Copies of the kit's own validators.",
+                      limitations=["no tests exercise the hosted copies"])
+        self.store.state["actions"]["m1"] = dict(id="m1", status="settled", disposition="approved", inputHead=HEAD, pr=50,
+                                                 cause=SLOT, evidence=save_bytes(self.archive, canonical(packet)),
+                                                 assessment=save_bytes(self.archive, canonical(report)))
+        self.store.state["jobs"][SLOT]["metadataAction"] = "m1"
+        self.run_pass()
+        self.assertIn(("describe",), self.calls)
+        for line in ("Lane: High", "Head: " + HEAD, "Process validator update."):
+            self.assertIn(line, self.body)
+        self.assertTrue(validator_threads.assessed(self.body))
+        self.run_pass()
+        self.assertEqual((self.job()["state"], self.job()["result"]), ("complete", "assessed"))
+        self.assertEqual(validator_job.phase(self.job()), ("untrained", None))
+
+    def test_each_step_is_tried_twice_then_ends_in_one_process_fault_line_and_a_security_block_ends_the_job(self):
+        def broken(*a, **k):
+            raise Refused("reviewer unavailable")
+        self.run_pass(security=broken)
+        self.assertEqual((self.job()["tries"], self.job()["retryAt"]), (dict(security=1), 1300))
+        self.run_pass(security=broken)
+        self.assertEqual(self.job()["tries"], dict(security=1))  # inside the wait: nothing is tried
+        self.now[0] = 1301
+        self.run_pass(security=broken)
+        job = self.job()
+        self.assertEqual((job["state"], job["result"], job["faultStep"]), ("complete", "faulted", "security"))
+        self.assertEqual(len(self.said), 1)
+        self.assertIn("security step failed 2 times", self.said[0])
+        self.run_pass(security=broken)
+        self.assertEqual(len(self.said), 1)
+        self.assertEqual(validator_job.phase(job), ("faulted", "security"))
+        self.store.state["jobs"][SLOT].update(state="checking-publication")
+        self.store.state["jobs"][SLOT].pop("result")
+        self.run_pass(security=self.security("fail"))
+        self.assertEqual(self.job()["result"], "blocked")
+
+    def test_a_wait_for_a_seat_is_no_failed_try_and_a_job_that_is_not_in_its_turn_is_left_alone(self):
+        asked = []
+
+        def full(*a, **k):
+            asked.append(1)
+            raise CapacityFull("project issue cap reached")
+        self.run_pass(security=full)
+        self.assertEqual((self.job()["tries"], self.job().get("retryAt")), ({}, None))
+        self.store.state["jobs"][SLOT]["state"] = "complete"
+        tip = self.store.tip
+        self.run_pass(security=full)
+        self.assertEqual((self.store.tip, len(asked)), (tip, 1))
+
+
+class Generalised(unittest.TestCase):
+    def test_security_admission_takes_the_job_kind_and_its_turn_limit(self):
+        state = journal().state
+        state["jobs"] = {SLOT: dict(job="validator-update", state="checking-publication", published=dict(pr=50, head=HEAD))}
+        packet = dict(slot=SLOT, issue=None, pr=50, head=HEAD, base="c" * 40)
+        args = (state, None, "security", "security/e", 1)
+        with self.assertRaisesRegex(Refused, "requires the published coaching PR"):
+            task_security.admit_coaching_security(*args, packet=packet, evidence="e")
+        action = task_security.admit_coaching_security(*args, packet=packet, evidence="e", kind="validator-update", limit=2)
+        self.assertEqual((action["slot"], action["ordinal"]), (SLOT, 1))
+        state["stages"][SLOT + "/security"] = ["x", "y"]
+        state["actions"].update(x=dict(head="d" * 40), y=dict(head="d" * 40))
+        with self.assertRaisesRegex(Refused, "validator-update security reached its 2-turn limit"):
+            task_security.admit_coaching_security(state, None, "security", "security/f", 1, packet=dict(packet, base="e" * 40),
+                                                  evidence="f", kind="validator-update", limit=2)
+
+    def test_the_architect_assessment_is_a_validator_stage_beside_the_teams(self):
+        store = journal()
+        store.state["jobs"] = {SLOT: dict(job="validator-update", state="checking-publication", published=dict(pr=50, head=HEAD))}
+        director = SimpleNamespace(cfg=dict(targets=dict(completion=dict(harness="codex", role="architect", model="docs"))),
+                                   store=store, broker=SimpleNamespace(capacity=None))
+        pull = dict(pr=50, head=HEAD, body=PROSE + block())
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch("kit.runtime.reviewer_launch.deliver_train_review", return_value="sent") as deliver:
+            coaching_metadata.launch_metadata(director, {}, SLOT, dict(store.state, owner=store.state["owner"]), pull,
+                                              dict(evidence={}), Path(tmp), "diff", lambda: None, lambda: True,
+                                              kind="validator-update", limit=2)
+        self.assertEqual(deliver.call_args.args[5][1], "validator-metadata")
+        admit = deliver.call_args.args[6]
+        _, live = store.read()
+        action = admit(live, None, "validator-metadata", SLOT, 1)
+        self.assertEqual((action["stage"], action["ordinal"]), ("validator-metadata", 1))
+        with self.assertRaisesRegex(Refused, "requires the current published PR"):
+            admit(live, None, "coaching-metadata", SLOT, 1)
+        from kit.runtime import director as seats
+        self.assertIn("validator-metadata", seats.BESIDE_TEAMS)
+
+
+class Wording(unittest.TestCase):
+    def test_the_defect_line_never_waits_on_the_owner_whatever_the_job_is_doing(self):
+        said = {phase: hosted_validator.text("o/r", "main", ["a.py"], 50, 0, phase, "security")
+                for phase in ("assessing", "reviewing", "faulted", "untrained")}
+        self.assertIn("its metadata is being assessed", said["assessing"])
+        self.assertIn("its security review is out", said["reviewing"])
+        self.assertIn("its security step failed and is reported as a process fault", said["faulted"])
+        self.assertIn("assessed, reviewed and comment-free", said["untrained"])
+        self.assertIn("the train assembler skips a pull request with no Ready issue", said["untrained"])
+        self.assertIn("3 review comments are being answered",
+                      hosted_validator.text("o/r", "main", ["a.py"], 50, 3, "reviewing"))
+        for words in said.values():
+            self.assertNotIn("owner", words)
+
+    def test_the_review_pass_words_the_job_it_reads_and_an_assessed_job_stands_only_with_an_assessed_block(self):
+        seen = dict(jobPhase=dict(pr=50, head=HEAD, phase="reviewing", step=None))
+        self.assertEqual(validator_threads.job_phase(seen, 50, HEAD, PROSE), ("reviewing", None))
+        seen["jobPhase"]["phase"] = "untrained"
+        self.assertEqual(validator_threads.job_phase(seen, 50, HEAD, PROSE), ("assessing", None))
+        self.assertEqual(validator_threads.job_phase(seen, 50, OTHER, PROSE), ("assessing", None))
+        self.assertEqual(validator_threads.job_phase({}, 50, HEAD, PROSE), ("assessing", None))

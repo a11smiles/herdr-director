@@ -92,7 +92,7 @@ class ValidatorThreads(unittest.TestCase):
     def test_with_no_unresolved_thread_the_pull_request_may_wait_on_the_owner_and_a_stale_head_waits_for_the_update(self):
         host = Host([])
         self.assertEqual(self.run_pass(host), 0)
-        self.assertIn("its metadata is not assessed yet", self.words())
+        self.assertIn("its metadata is being assessed", self.words())
         self.assertNotIn("merged by the project's own review", self.words())
         host.body = BLOCK
         self.assertEqual(self.run_pass(host), 0)
