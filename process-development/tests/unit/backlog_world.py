@@ -145,7 +145,17 @@ class GH:
             nodes = [dict(number=q["number"], state="OPEN", createdAt="2026-12-20T00:00:00Z", isDraft=False, headRefOid=q["head"],
                           headRefName=q.get("branch", "b%d" % q["number"]), baseRefName="main",
                           headRepository=dict(nameWithOwner="o/r"), baseRepository=dict(nameWithOwner="o/r"), mergeCommit=None)
-                     for q in self.prs.values() if q.get("issue") == n and q.get("state", "open") == "open"]
+                     for q in self.prs.values() if q.get("issue") == n and not q.get("merged")]
+            if "baseRefOid" in text:
+                # pull_review.task_evidence: the one open closing PR with its exact head and base, the Task's body and parent
+                base = self.main
+                links = [dict(number=q["number"], headRefOid=q["head"], baseRefOid=base, baseRef=dict(target=dict(oid=base)),
+                              repository=dict(nameWithOwner="o/r")) for q in self.prs.values() if q.get("issue") == n and not q.get("merged")]
+                t = self.tasks.get(n, dict(title="t", parent=None))
+                return dict(data=dict(repository=dict(nameWithOwner="o/r", issue=dict(
+                    id="I%d" % n, number=n, body="### Acceptance criteria\n- [ ] 1. It works.\n- Lane: Standard\n", issueType=dict(name="Task"),
+                    parent=dict(number=t["parent"], repository=dict(nameWithOwner="o/r")) if t.get("parent") else None,
+                    closedByPullRequestsReferences=dict(totalCount=len(links), nodes=links)))))
             return dict(data=dict(repository=dict(nameWithOwner="o/r", defaultBranchRef=dict(name="main"),
                 issue=dict(id="I%d" % n, number=n, state="OPEN", issueType=dict(name="Task"),
                            closedByPullRequestsReferences=dict(totalCount=len(nodes), pageInfo=dict(hasNextPage=False, endCursor=None), nodes=nodes)))))
@@ -186,7 +196,7 @@ class GH:
             def issue_json(num):
                 r = self.tasks.get(num, dict(title="t", parent=None))
                 o = dict(number=num, state="closed" if num in self.closed or num in self.merged else "open", title=r.get("title", "t"),
-                         body="## Acceptance criteria\n1. It works.\n- Lane: Standard\n", type=dict(name="Task"), labels=[],
+                         body="### Acceptance criteria\n- [ ] 1. It works.\n- Lane: Standard\n", type=dict(name="Task"), labels=[],
                          url="https://api.github.com/repos/o/r/issues/%d" % num, repository_url="https://api.github.com/repos/o/r")
                 if r.get("parent"):
                     o["parent_issue_url"] = "https://api.github.com/repos/o/r/issues/%d" % r["parent"]
@@ -197,7 +207,7 @@ class GH:
                 return []
             row = self.tasks.get(number, dict(title="t", parent=None))
             out = dict(number=number, state="closed" if number in self.closed else "open", title=row.get("title", "t"),
-                       body="## Acceptance criteria\n1. It works.\n" + ("" if row.get("nolane") else "- Lane: Standard\n"),
+                       body="### Acceptance criteria\n- [ ] 1. It works.\n" + ("" if row.get("nolane") else "- Lane: Standard\n"),
                        type=dict(name="Task"), labels=[], url="https://api.github.com/repos/o/r/issues/%d" % number,
                        repository_url="https://api.github.com/repos/o/r")
             if row.get("parent"):
@@ -300,7 +310,7 @@ class BacklogWorld(lw.World):
                             reviewDecision="", statusCheckRollup=[], labels=[], commits=[], author=dict(login="process-bot"))
                 return done(0, json.dumps(body))
             if argv[1:3] == ["issue", "view"]:
-                return done(0, json.dumps(dict(title="t", body="## Acceptance criteria\n1. It works.\n- Lane: Standard\n", state="OPEN", comments=[], labels=[], number=int(argv[3]))))
+                return done(0, json.dumps(dict(title="t", body="### Acceptance criteria\n- [ ] 1. It works.\n- Lane: Standard\n", state="OPEN", comments=[], labels=[], number=int(argv[3]))))
             answer = self.model.gh(argv[1:], self.now)
             if answer is None:
                 return done(1, "", "fake gh: unsupported")
@@ -365,7 +375,7 @@ class BacklogWorld(lw.World):
         register = scope_intake.register_selected
         def observe(binding, row):
             t = model.tasks[row["issue"]]
-            return (dict(number=t["n"], title=t["title"], body="## Acceptance criteria\n1. It works.\n" + ("" if t.get("nolane") else "- Lane: Standard\n"),
+            return (dict(number=t["n"], title=t["title"], body="### Acceptance criteria\n- [ ] 1. It works.\n" + ("" if t.get("nolane") else "- Lane: Standard\n"),
                          state="OPEN", createdAt="2026-12-01T00:00:00Z", updatedAt="2026-12-01T00:00:00Z",
                          closedByPullRequestsReferences=dict(totalCount=0)), ["It works."])
         def registered(cfg, store, binding, queue_, claimed, epoch, enabled, **options):
@@ -386,6 +396,15 @@ class BacklogWorld(lw.World):
                 reason = self.bad_heads.get(action["id"])
                 if reason:
                     raise Refused(reason)
+                # what the kit's receipt verification leaves behind: the developer's head in a bare repository of its own in the action's area
+                head = a[0] if a and isinstance(a[0], str) else action.get("head")
+                if model.remote and head:
+                    from kit.runtime.worker_receipts import action_area
+                    import pathlib
+                    target = pathlib.Path(action_area(self.cfg, action["id"])) / ("verified-" + head + ".git")
+                    if not target.exists():
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        model.remote.git(target.parent, "clone", "-q", "--bare", str(model.remote.bare), str(target))
             broker = self.channel.broker
             broker.verify_assessment, broker.verify_head = assessed, verify_head
             def measured(state, issue):
