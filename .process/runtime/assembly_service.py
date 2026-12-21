@@ -4,6 +4,7 @@ from contextlib import contextmanager
 import fcntl
 import json
 import os
+import random
 from pathlib import Path
 import sys
 import tempfile
@@ -105,6 +106,11 @@ def isolate_build_failure(binding,storage,job,image,run=verify_build):
 
 _STOP = object()
 
+# Tries to write one receipt, the first pause between them in seconds and the longest one: about a minute of waiting.
+COMMIT_TRIES, COMMIT_PAUSE, COMMIT_PAUSE_MAX = 12, 0.5, 8
+# Steps that take long to run: their computed update is kept when its receipt write loses, not computed again.
+KEPT_STEPS = {"verify-build","identify-build-failure"}
+
 
 class _Turn:
     """One pending build job as seen by a step: where it lives and which collaborators the step may call."""
@@ -113,8 +119,10 @@ class _Turn:
 
 
 class AssemblyService:
-    def __init__(self,cfg,store,enabled,assess=None):
+    def __init__(self,cfg,store,enabled,assess=None,sleep=time.sleep):
         self.cfg,self.store,self.enabled = cfg,store,enabled
+        self.sleep = sleep
+        self.kept = {}
         self.pool = ThreadPoolExecutor(max_workers=1)
         self.future = None
         self.next_at = 0
@@ -155,7 +163,9 @@ class AssemblyService:
                     if not handler:
                         raise Refused(f"train build step {step} has no handler")
                     try:
-                        update = handler(turn)
+                        update = self._kept_update(turn,step)
+                        if update is None:
+                            update = handler(turn)
                     except Stale as moved:
                         # What the train was assembled from has moved: it is assembled again from what is there now.
                         print(f"Train build {slot.rsplit('/',1)[-1]} assembled again: {moved}",file=sys.stderr,flush=True)
@@ -174,7 +184,7 @@ class AssemblyService:
                     continue
                 if update is _STOP:
                     return
-                return self._commit(turn,update)
+                return self._commit_kept(turn,step,update)
             if failed:
                 raise failed
 
@@ -200,7 +210,9 @@ class AssemblyService:
                 and live["jobs"][turn.slot]==turn.job)
 
     def _commit(self,turn,update):
-        for _ in range(8):
+        """Write one step's receipt. A journal the broker keeps writing is waited for with a growing, jittered pause
+        between tries, about a minute in all; the job no longer owned or changed ends the wait at once."""
+        for attempt in range(COMMIT_TRIES):
             revision,current = self.store.read()
             check_epoch(current,turn.state["epoch"])
             if (not self.enabled() or current["owner"]["machine"]!=self.cfg["machine"]
@@ -211,8 +223,32 @@ class AssemblyService:
                 self.store.append(revision,current)
                 return True
             except Conflict:
-                continue
+                if attempt+1<COMMIT_TRIES:
+                    self.sleep(min(COMMIT_PAUSE*2**attempt,COMMIT_PAUSE_MAX)*random.uniform(0.75,1.25))
         raise Conflict("train build receipt needs reconciliation")
+
+    def _kept_key(self,turn,step):
+        job = turn.job
+        return (turn.slot,job.get("base"),job.get("head"),self.cfg["workerImage"],step)
+
+    def _kept_update(self,turn,step):
+        """The update an earlier pass computed for this very job and step but could not write, or None. A kept
+        update of a job that has since changed is dropped."""
+        held = self.kept.get(turn.slot)
+        if held and held[0]!=self._kept_key(turn,step):
+            del self.kept[turn.slot]
+            held = None
+        return held[1] if held else None
+
+    def _commit_kept(self,turn,step,update):
+        """Commit a step's update; the update of a long step is kept when the write loses, so the next pass writes
+        it instead of running the step again."""
+        if step not in KEPT_STEPS:
+            return self._commit(turn,update)
+        self.kept[turn.slot] = (self._kept_key(turn,step),update)
+        written = self._commit(turn,update)
+        self.kept.pop(turn.slot,None)
+        return written
 
     def _screened_packet(self,turn,drops,reported):
         """The captured inventory of PRs not yet dropped, narrowed to those a saved screening still allows."""
@@ -347,6 +383,12 @@ class AssemblyService:
             try:
                 progressed = self.future.result()
                 self.repeated.passed()
+            except Conflict as error:
+                # A receipt write that lost to a busy journal is not a defect of the step: its result is kept and
+                # the next pass writes it within seconds.
+                print("Train build pending",*failure_words(error),file=sys.stderr,flush=True)
+                progressed = False
+                pace = 5
             except Exception as error:
                 # The same failure is said once, tried less often as it repeats, and raised as a process defect when
                 # it lasts, as a failing promotion is.

@@ -29,6 +29,7 @@ class AdvanceTests(unittest.TestCase):
         self.store = MemoryStore()
         self.enabled = Mock(return_value=True)
         self.project = dict(train={})
+        self.sleep = Mock()
 
     def start(self, job, **state):
         job = dict(dict(job="train-build", state="reserved", candidates=[dict(pr=2, head=HEAD)]), **job)
@@ -36,7 +37,7 @@ class AdvanceTests(unittest.TestCase):
         return job
 
     def advance(self, **injected):
-        service = AssemblyService(self.cfg, self.store, self.enabled)
+        service = self.service = AssemblyService(self.cfg, self.store, self.enabled, sleep=self.sleep)
         self.addCleanup(service.close)
         injected.setdefault("member_checks", lambda *_: {})
         binding = dict(slug="o/r", root=str(self.root), project=self.project)
@@ -85,7 +86,7 @@ class AdvanceTests(unittest.TestCase):
                    provenance=Mock(), isolate=Mock(), empty=Mock(), member_checks=lambda *_: {})
         fns.update(injected)
         binding = dict(slug="o/r", root=str(self.root), project=self.project)
-        service = AssemblyService(self.cfg, self.store, self.enabled)
+        service = AssemblyService(self.cfg, self.store, self.enabled, sleep=self.sleep)
         self.addCleanup(service.close)
         self.storage.mkdir(mode=0o700, exist_ok=True)
         return service, service_module._Turn(binding=binding, storage=self.storage, slot=SLOT, job=job, state=state,
@@ -296,15 +297,85 @@ class AdvanceTests(unittest.TestCase):
         service, turn = self.turn(dict(next="report-empty-assembly"))
         with self.assertRaisesRegex(Conflict, "needs reconciliation"):
             service._commit(turn, update)
-        self.assertEqual(self.store.append.call_count, 8)
+        self.assertEqual(self.store.append.call_count, service_module.COMMIT_TRIES)
         self.store.append = real
         service, turn = self.turn(dict(next="report-empty-assembly"))
         self.enabled.side_effect = [False]
         self.assertIsNone(service._commit(turn, update))
         self.assertNotIn("result", self.job)
 
+    def test_a_busy_journal_is_waited_for_with_growing_pauses_and_the_step_runs_once(self):
+        update = dict(state="complete", result="empty-train", receipt="e" * 64)
+        service, turn = self.turn(dict(next="report-empty-assembly"))
+        real = self.store.append
+        lost = []
+        def busy(base, state):
+            lost.append(base)
+            if len(lost) <= 9:
+                raise Conflict()
+            return real(base, state)
+        self.store.append = busy
+        self.assertTrue(service._commit(turn, update))
+        pauses = [call.args[0] for call in self.sleep.call_args_list]
+        self.assertEqual(len(pauses), 9)
+        self.assertGreater(sum(pauses), 30)
+        self.assertGreater(pauses[3], pauses[0])
+        self.assertEqual(self.job["result"], "empty-train")
+
+    def verify_job(self, **fields):
+        return self.start(dict(next="verify-build", base=BASE, head=HEAD, **fields))
+
+    def build_result(self):
+        return dict(project="o/r", base=BASE, head=HEAD, image="image", passed=True)
+
+    def test_a_passed_build_check_whose_receipt_write_lost_is_written_next_pass_without_building_again(self):
+        self.verify_job()
+        build = Mock(return_value=self.build_result())
+        real = self.store.append
+        self.store.append = Mock(side_effect=Conflict())
+        service = AssemblyService(self.cfg, self.store, self.enabled, sleep=self.sleep)
+        self.addCleanup(service.close)
+        binding = dict(slug="o/r", root=str(self.root), project=self.project)
+        with patch.object(service_module, "project_binding", return_value=binding):
+            with self.assertRaisesRegex(Conflict, "needs reconciliation"):
+                service.advance(build=build, member_checks=lambda *_: {})
+            self.store.append = real
+            self.assertTrue(service.advance(build=build, member_checks=lambda *_: {}))
+        self.assertEqual(build.call_count, 1)
+        self.assertEqual(self.job["next"], "publish-train")
+        self.assertEqual(service.kept, {})
+
+    def test_a_kept_build_result_is_dropped_when_the_job_it_was_computed_for_changed(self):
+        self.verify_job()
+        build = Mock(return_value=self.build_result())
+        real = self.store.append
+        self.store.append = Mock(side_effect=Conflict())
+        service = AssemblyService(self.cfg, self.store, self.enabled, sleep=self.sleep)
+        self.addCleanup(service.close)
+        binding = dict(slug="o/r", root=str(self.root), project=self.project)
+        with patch.object(service_module, "project_binding", return_value=binding):
+            with self.assertRaises(Conflict):
+                service.advance(build=build, member_checks=lambda *_: {})
+            self.store.append = real
+            self.job["head"] = "c" * 40
+            build.return_value = dict(self.build_result(), head="c" * 40)
+            self.assertTrue(service.advance(build=build, member_checks=lambda *_: {}))
+        self.assertEqual(build.call_count, 2)
+        self.assertEqual(self.job["next"], "publish-train")
+
 
 class PollTests(unittest.TestCase):
+    def test_a_receipt_conflict_is_retried_within_seconds_and_is_not_counted_as_a_repeated_defect(self):
+        service = AssemblyService({}, None, lambda: True)
+        self.addCleanup(service.close)
+        done = Future()
+        done.set_exception(Conflict("train build receipt needs reconciliation"))
+        service.future, service.next_at = done, 0
+        with patch.object(service.pool, "submit"), patch("sys.stderr"):
+            service.poll()
+        self.assertLess(service.next_at, time.monotonic() + 10)
+        self.assertFalse(hasattr(service, "repeated") and service.repeated.count)
+
     def test_a_finished_step_schedules_the_next_while_failure_or_idleness_backs_off_a_minute(self):
         service = AssemblyService({}, None, lambda: True)
         self.addCleanup(service.close)
