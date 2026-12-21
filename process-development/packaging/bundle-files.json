@@ -63,6 +63,7 @@
   "runtime/read_faults.py",
   "runtime/requirement_drive.py",
   "runtime/in_progress.py",
+  "runtime/landed_worktrees.py",
   "runtime/seat_chain.py",
   "runtime/start_gate.py",
   "runtime/settings.py",
