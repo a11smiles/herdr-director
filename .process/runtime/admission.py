@@ -157,12 +157,15 @@ def turn_out(state,number):
 
 def line_key(state,number):
     """Where a Task stands in the line for files, by the order every Task without a seat follows (director.wait_order):
-    the earliest iteration, then what its owner or a ruling resumed, then the longest wait, then the lowest number.
+    the earliest iteration, then the Task that others wait on (a blocker goes before its dependents), then what its owner or a ruling resumed, then the longest wait, then the lowest number.
     One total order, so two Tasks never both stand ahead of each other."""
     from .director import wait_order
     record=state.get("tasks",{}).get(str(number)) or state.get("migrationInventory",{}).get(str(number)) or {}
     wait=state.get("fileWaits",{}).get(str(number)) or {}
-    return wait_order(record,wait.get("since") or record.get("slotWait") or 0,int(number))
+    key=wait_order(record,wait.get("since") or record.get("slotWait") or 0,int(number))
+    # Inside its iteration the Task that other Tasks wait on stands first: the claim follows the dependency, not the clock.
+    from .seat_chain import precedence
+    return precedence(state,number)+key[1:]
 
 
 def behind_by_order(state,holder,issue):
@@ -244,6 +247,13 @@ def claim_conflict(state,issue):
         if (action.get("repairPr") and action["status"]!="settled" and action["issue"]!=issue
                 and mine.intersection(action.get("repairFiles") or [])):
             raise FilesHeld(f"write scope overlaps repair for task #{action['issue']}",mine)
+    from .seat_chain import claim_edges, dependency_counts, precedence
+    held=dependency_counts(state)
+    first=[number for number in claim_edges(state).get(int(issue),())
+           if precedence(state,number,held)<precedence(state,issue,held)]
+    if first:
+        # The Task whose claim goes first (a blocker, the earlier claimant) has not delivered: its dependent never gets the files before it.
+        raise FilesHeld(f"write scope overlaps task #{min(first)}",mine)
     ahead=waiting_ahead(state,issue,mine)
     if ahead:
         raise FilesHeld(f"write scope is next for task #{ahead}, which has waited for it longer",mine)

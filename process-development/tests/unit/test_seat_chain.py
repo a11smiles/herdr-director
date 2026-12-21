@@ -125,7 +125,8 @@ class ClaimOrderTests(unittest.TestCase):
         claimed(state, 794, ["_base.scss", "athletes.html"], 20, slotWait=500)
         claimed(state, 826, ["features.html", "main.scss"], 30, slotWait=400)
         for key in (792, 346, 347):
-            state["tasks"][str(key)] = dict(state["tasks"].pop(str(key)))
+            # Every Task of the chain waits on #345 itself: it is the one they wait for, so it claims the files first.
+            state["tasks"][str(key)] = parked(345)
         state["tasks"]["794"]["slotWait"], state["tasks"]["826"]["slotWait"] = 500, 400
         for key in ("794", "826"):
             state["tasks"][key].pop("ownerDecision", None)

@@ -37,41 +37,83 @@ def past_development(task):
     return task.get("stage") in CARRIED and not task.get("active")
 
 
+def unlanded(state, number):
+    """Whether this Task has not merged: a Task that is complete, with its pull request open, still has the files."""
+    task = (state.get("tasks") or {}).get(str(number))
+    return str(number) not in (state.get("landedTasks") or {}) and (task is None or task.get("stage") != "done")
+
+
+def progress(task):
+    """How near a Task is to merging, for the order of seats and of files (0 first): its pull request is published (it was
+    returned by its review or by a base conflict, or waits on its checks), then an interrupted development, then a
+    development, then anything before it. Published work is finished before new work begins."""
+    if (task.get("publication") or {}).get("pr"):
+        return 0
+    return {"recover-development": 1, "development": 2}.get(task.get("stage"), 3)
+
+
+def precedence(state, number, held=None):
+    """The one order of Tasks that overlap or wait on each other, for the seat (director.seat_order), the claim of files
+    (claim_order) and the dispatch line (admission.line_key): inside an iteration the Task that other Tasks wait on
+    (dependency_counts) goes first, then the one nearest to merge (progress)."""
+    from .director import NO_ITERATION
+    task = (state.get("tasks") or {}).get(str(number))
+    entry = (state.get("migrationInventory") or {}).get(str(number)) or {}
+    held = dependency_counts(state) if held is None else held
+    # An existing pull request that holds no registered Task is published work.
+    return (str((task or entry).get("iterationStart") or NO_ITERATION), -held.get(int(number), 0), progress(task) if task else 0)
+
+
+def claim_order(state):
+    """{Task: its place in the claim of overlapping files}: its precedence, and between equals the Task that started first
+    claims first. A total order, so two Tasks never both stand before each other."""
+    held = dependency_counts(state)
+    return {number: precedence(state, number, held) + place for number, place in started_at(state).items()}
+
+
+def owner_held(task):
+    """Whether this Task is parked for its owner's answer (a Question, a choice): it holds no files from others meanwhile."""
+    own = task.get("ownerDecision") if isinstance(task.get("ownerDecision"), dict) else {}
+    return task.get("stage") == "owner-decision" and bool(own) and not (own.get("governor") or own.get("process") or own.get("waitsOnTasks")) and bool(
+        own.get("waitsOn") or own.get("productQuestion") or own.get("ownerChoice") or own.get("ask"))
+
+
 def claim_edges(state):
-    """{waiter: the earlier claimants of its files}: a development that has no turn out waits for every unfinished started
-    Task whose recorded claim (launchAdmission) overlaps its own and was taken before it, whether that Task is seated,
-    queued, resting or parked. What a Task holds now or releases for a moment is no part of it."""
+    """{waiter: the earlier claimants of its files}: a development that has no turn out waits for every Task that has not
+    merged whose recorded claim (launchAdmission) overlaps its own and goes before it (claim_order), whether that Task is
+    seated, queued, resting, parked, or complete with its pull request open: a Task never develops on a main that lacks
+    the work of the Task whose files it shares. A Task parked for its owner's answer holds nothing."""
     from .admission import claimed_files
     claims = {}
     for key, task in (state.get("tasks") or {}).items():
-        if isinstance(task, dict) and str(key).isdigit() and open_task(state, key):
+        if isinstance(task, dict) and str(key).isdigit() and unlanded(state, key):
             try:
                 names = set(claimed_files(task))
             except (TypeError, AttributeError):
                 names = set()
             if names:
                 claims[int(key)] = names
-    order = started_at(state)
+    order = claim_order(state)
     out = {}
     for waiter, names in claims.items():
         task = state["tasks"][str(waiter)]
-        if task.get("stage") != "development" or task.get("active") or task.get("ownerDecision"):
+        if task.get("stage") not in ("development", "recover-development") or task.get("active") or task.get("ownerDecision"):
             continue
         earlier = {other for other, theirs in claims.items() if other != waiter and names & theirs
-                   and not past_development(state["tasks"][str(other)])
+                   and not owner_held(state["tasks"][str(other)])
                    and order.get(other, (float("inf"), other)) < order.get(waiter, (float("inf"), waiter))}
         if earlier:
             out[waiter] = earlier
     return out
 
 
-def edges(state):
-    """{waiter: the open Tasks it waits on}, from the journal alone."""
+def edges(state, claims=True):
+    """{waiter: the open Tasks it waits on}, from the journal alone; without `claims`, the waits that are no file claim."""
     out = {}
-    def add(waiter, blockers):
+    def add(waiter, blockers, still=open_task):
         waiter = int(waiter)
         for number in blockers:
-            if number != waiter and open_task(state, number) and open_task(state, waiter):
+            if number != waiter and still(state, number) and open_task(state, waiter):
                 out.setdefault(waiter, set()).add(number)
     for key, entry in (state.get("migrationInventory") or {}).items():
         if key not in state.get("tasks", {}) and isinstance(entry, dict) and str(key).isdigit():
@@ -93,9 +135,9 @@ def edges(state):
                     seen.add(number)
                     todo.append(number)
         return False
-    for waiter, blockers in claim_edges(state).items():
+    for waiter, blockers in (claim_edges(state).items() if claims else ()):
         # An earlier claimant that itself waits (parked) for this Task cannot be waited for: no wait can end by waiting.
-        add(waiter, [number for number in blockers if not reaches(number, waiter)])
+        add(waiter, [number for number in blockers if not reaches(number, waiter)], unlanded)
     for key, lent in (state.get("slotLent") or {}).items():
         found = NATIVE.search(str((lent or {}).get("reason") if isinstance(lent, dict) else ""))
         if found and str(key).isdigit():
@@ -103,10 +145,19 @@ def edges(state):
     return out
 
 
-def held_up(state):
+def held_up(state, claims=True):
     """{Task: how many open Tasks wait on it, transitively}; a Task nothing waits on is absent."""
+    return counted(edges(state, claims))
+
+
+def dependency_counts(state):
+    """held_up by the waits that are no file claim: what decides which of two Tasks that write the same files goes first."""
+    return held_up(state, False)
+
+
+def counted(graph):
     waiting = {}
-    for waiter, blockers in edges(state).items():
+    for waiter, blockers in graph.items():
         for number in blockers:
             waiting.setdefault(number, set()).add(waiter)
     counts = {}
@@ -120,6 +171,37 @@ def held_up(state):
         if seen:
             counts[start] = len(seen)
     return counts
+
+
+def reaches(graph, start, target):
+    seen, todo = set(), [start]
+    while todo:
+        for number in graph.get(todo.pop(), ()):
+            if number == target:
+                return True
+            if number not in seen:
+                seen.add(number)
+                todo.append(number)
+    return False
+
+
+def resolved(graph):
+    """(the waits with every ring broken, the waits dropped to break one): edges are taken in Task order and one that
+    would close a ring through the waits already kept is dropped, so that some Task of every ring is launchable."""
+    kept, dropped = {}, []
+    for waiter in sorted(graph):
+        for number in sorted(graph[waiter]):
+            if reaches(kept, number, waiter):
+                dropped.append((waiter, number))
+            else:
+                kept.setdefault(waiter, set()).add(number)
+    return kept, dropped
+
+
+def waiting(state):
+    """{Task: the open Tasks that must be delivered before it can work}, rings broken (resolved): a tracker blocker, a
+    recorded park on Tasks, or the Task whose claim on the same files goes first (claim_order)."""
+    return resolved(edges(state))[0]
 
 
 def count(state, issue, held=None):
@@ -173,8 +255,7 @@ def queue_leadless(channel, clock=None):
     return []
 
 
-def claim_wait(state, issue, queue):
-    """The earlier claimants of this Task's files that move (seated, or standing in the launchable queue) and so keep it
-    out of the queue; empty when none does."""
-    from .dispatch_wait import seated_lead
-    return sorted(n for n in claim_edges(state).get(int(issue), ()) if n in queue or seated_lead(state, n))
+def claim_wait(state, issue, queue=None):
+    """The open Tasks this Task waits on: the Task that claimed its files before it (claim_order), a blocker, a park on
+    Tasks. Where they stand (seated, queued, parked) is no matter: the Task is launchable only once they are delivered."""
+    return sorted(waiting(state).get(int(issue), ()))

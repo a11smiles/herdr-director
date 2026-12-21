@@ -360,11 +360,11 @@ def slot_queue(state,now=None):
     rows=sorted(slot_rows(state),key=lambda row:seat_order(state,row,held))
     queue=[issue for _,issue in rows if not resting(state,issue,now) and not unseated(state,issue)
            and not no_team_reason(state,issue,now)]
-    # Of two Tasks that write the same files the earlier claimant takes the seat: the later one is not launched into a wait
-    # for it while the earlier one stands in this queue.
-    from .seat_chain import claim_edges
-    later=claim_edges(state)
-    return [issue for issue in queue if not later.get(issue,set()).intersection(queue)]
+    # A Task that waits for another open Task (a blocker, a park on Tasks, the earlier claimant of its files) cannot work: it
+    # stands in no queue and takes no seat while that Task is undelivered, whoever it is ranked behind.
+    from .seat_chain import waiting
+    blocked=waiting(state)
+    return [issue for issue in queue if not blocked.get(issue)]
 
 
 HEADS_REFUSED={}   # (project, issue) -> when the launch of this queued Task was last refused
@@ -399,8 +399,8 @@ def seat_order(state,row,held=None):
     record=state.get("tasks",{}).get(str(issue))
     stage=(record or {}).get("stage")
     near=next((place for place,names in enumerate(NEARNESS) if stage in names),len(NEARNESS) if record else len(NEARNESS)-1)
-    from .seat_chain import count
-    return (queue_rank(state,issue),order[0],-count(state,issue,held),order[1],near)+tuple(order[2:])
+    from .seat_chain import count,progress
+    return (queue_rank(state,issue),order[0],-count(state,issue,held),order[1],near,progress(record) if record else 0)+tuple(order[2:])
 
 
 def queue_rank(state,issue):
@@ -513,6 +513,11 @@ def require_slot(state,occupied,cap,issue=None,*,behalf=None):
     from .seat_yield import resting
     if issue is not None and resting(state,issue,time.time()):
         raise CapacityFull("project issue cap reached: the Task yielded an idle seat and the queue and selection go first")
+    if issue is not None and int(issue) not in occupied:
+        from .seat_chain import waiting
+        blockers=sorted(waiting(state).get(int(issue),()))
+        if blockers:
+            raise CapacityFull("project issue cap reached: Task #%d waits for Task #%d, which is delivered first and takes no seat from it"%(int(issue),blockers[0]))
     queue=launchable_queue(state,issue)
     free=cap-len(occupied)
     kept=kept_slots(state,set(occupied))
