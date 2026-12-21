@@ -391,7 +391,7 @@ def release_lost_send(cfg,store,receipt,*,find=find_launch,clock=time.time,grace
         action=state["actions"].get(receipt,{})
         if (action.get("status")!="reserved" or action.get("transport")!="send-claimed" or action.get("terminal")
                 or action.get("epoch")!=state["epoch"] or type(action.get("issue")) is not int
-                or action.get("stage") in {"governor","issue-team"}
+                or action.get("stage")=="governor"
                 or clock()<action.get("sendClaimedAt",0)+grace):
             return False
         # A stage the lead runs itself is attached in the lead's own terminal; every other worker has its own.
