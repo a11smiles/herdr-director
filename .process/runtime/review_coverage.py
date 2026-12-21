@@ -13,14 +13,26 @@ def from_evidence(evidence):
     return ((evidence or {}).get("risk") or {}).get("principalCovered") is True
 
 
+def hosted_counts(binding):
+    """Whether a covered PR's pass stands for its head where the train is validated: the hosted validator on the default
+    branch must count it (hosted_validator.reads_standing). An older copy counts it only on the default branch head it
+    was made on, so the pass is made again on the current one. A copy that cannot be read counts it."""
+    try:
+        from .hosted_validator import reads_standing
+        return bool(reads_standing(binding))
+    except (OSError, KeyError, TypeError, ValueError, AttributeError, subprocess.SubprocessError):
+        return True
+
+
 def covered(binding, pr, head, *, run=subprocess.run):
-    """Ask the kit's validator, for this PR at this head. An answer that cannot be had is not covered."""
+    """Ask the kit's validator, for this PR at this head, and whether the hosted validator counts a pass of it on a moved
+    base. An answer that cannot be had is not covered."""
     tool = Path(__file__).resolve().parents[1] / "scripts/pr-metadata"
     try:
         reply = run([tool, str(pr), "--notes-only", "--expected-head", head, "--evidence"], cwd=binding["root"],
                     env=dict(os.environ, PROCESS_PROJECT_ROOT=binding["root"]), stdin=subprocess.DEVNULL,
                     capture_output=True, text=True, timeout=180)
         found = json.loads(reply.stdout)
-        return reply.returncode == 0 and found.get("head") == head and from_evidence(found)
+        return reply.returncode == 0 and found.get("head") == head and from_evidence(found) and hosted_counts(binding)
     except (OSError, KeyError, TypeError, ValueError, AttributeError, subprocess.SubprocessError):
         return False
