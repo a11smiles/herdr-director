@@ -64,6 +64,7 @@ class ProcessStageTests(unittest.TestCase):
 class QueueHeadTests(unittest.TestCase):
     def test_a_head_that_admission_refuses_never_keeps_selection_from_the_free_seat(self):
         from liveness_world import two_iterations
+        self.addCleanup(director.HEADS_REFUSED.clear)
         real, select, asked = director.launchable_queue, scope_intake.select_next, director.require_slot
         self.addCleanup(setattr, director, "launchable_queue", real)
         self.addCleanup(setattr, director, "require_slot", asked)
@@ -121,7 +122,9 @@ class SecurityEvidenceTests(unittest.TestCase):
                               "b": dict(gateEvidence="d2", disposition="approved", inputHead="aaaa")})
         from unittest.mock import patch
         with patch.object(ts, "read_plan", lambda storage, digest: json.dumps(evidence[digest]).encode()):
-            found = ts.prior_security_findings(state, 367, None)
+            found = ts.prior_security_findings(state, 367, None, tolerant=True)
+            with self.assertRaisesRegex(Refused, "another correction"):
+                ts.prior_security_findings(state, 367, None)
         self.assertEqual([(row["head"], row["review"]) for row in found], [("59b9", 1)])
 
 

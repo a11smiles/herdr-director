@@ -572,7 +572,7 @@ def run_task_security(cfg,store,capacity,enabled,binding,state,issue,storage,fen
     packet = dict(issue=issue,pr=pr,head=head,base=base,model=model,harness=spec["harness"],patch=patch,blockAtLevel=settings.get("blockAtLevel","R3"))
     if coaching_slot:
         packet["slot"] = coaching_slot
-    prior=([row for row in adopted.get("securityFindings",[]) if row["head"]!=head] if adopted else prior_security_findings(state,issue,storage) if coaching_slot is None else
+    prior=([row for row in adopted.get("securityFindings",[]) if row["head"]!=head] if adopted else prior_security_findings(state,issue,storage,tolerant=True) if coaching_slot is None else
            state["jobs"][coaching_slot].get("securityRechecks",[]))
     if prior:
         packet["rechecks"]=prior

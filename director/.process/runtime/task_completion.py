@@ -316,7 +316,7 @@ def complete_task(binding,state,issue,storage,qa_storage,fence,*,inspect=inspect
         if current_review and recorded.get("verdict")=="fail":
             return dict(next="resolve-task-gates",head=head,failed=["security"],review=recorded["review"])
         needs_review=review["verdict"]!="not required"
-        followup=prior_security_findings(state,issue,storage)
+        followup=prior_security_findings(state,issue,storage,tolerant=True)
         if (needs_review and review["verdict"]!="passed") or ((needs_review or followup) and
                 (not current_review or recorded.get("verdict")!="pass")):
             return dict(next="review-task-security",head=head,pr=pr)
