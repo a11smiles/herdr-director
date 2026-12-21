@@ -1091,6 +1091,13 @@ def restart_on_release(services, *, wait=RELOAD_WAIT, uncut_wait=UNCUT_WAIT, ste
     leave(RELEASE_RELOAD_EXIT)
 
 
+def uncut_left(release, clock=time.monotonic):
+    """The seconds an uncut step may still be waited for. The release watch served on while it waited and has used
+    part of UNCUT_WAIT already; the restart that follows, which serves nothing, gets only what is left."""
+    since = getattr(release, "since", None)
+    return UNCUT_WAIT if since is None else max(0, UNCUT_WAIT-(clock()-since))
+
+
 def _serve(rt, args):
     # The serving loop's services read the journal every second each; they share one remote read.
     for signed in (rt.store,getattr(rt.store,"store",None)):
@@ -1106,7 +1113,7 @@ def _serve(rt, args):
             if stop.code != RELEASE_RELOAD_EXIT:
                 services.close()
                 raise
-            restart_on_release(services,steps=lambda:train_steps(rt.store))
+            restart_on_release(services,steps=lambda:train_steps(rt.store),uncut_wait=uncut_left(services.release))
             raise
         except BaseException:
             services.close()

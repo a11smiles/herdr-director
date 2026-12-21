@@ -74,5 +74,13 @@ class ServePollIsolationTests(unittest.TestCase):
             watch.close()
 
 
+class UncutWaitTests(unittest.TestCase):
+    def test_a_restart_that_already_waited_while_serving_waits_only_for_what_is_left(self):
+        release = Mock(since=1000.0)
+        self.assertEqual(broker_cli.uncut_left(release, clock=lambda: 1000.0 + 7000), 200)
+        self.assertEqual(broker_cli.uncut_left(release, clock=lambda: 1000.0 + 9000), 0)
+        self.assertEqual(broker_cli.uncut_left(Mock(since=None)), broker_cli.UNCUT_WAIT)
+
+
 if __name__ == "__main__":
     unittest.main()
