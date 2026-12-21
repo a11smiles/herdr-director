@@ -48,15 +48,15 @@ def iteration_capacity(binding,iteration,tasks,read):
             continue
         issue=row["content"]
         if issue is None:
-            raise Refused("unreadable item in iteration capacity inventory")
+            # A draft or an item the token cannot read is no Task to count: dirty board data never stops a review.
+            continue
         finished=issue.get("state")=="CLOSED" or str((row.get("status") or {}).get("name") or "").casefold()==done
         if issue["__typename"]=="Issue" and (issue["issueType"] or {}).get("name")=="Task":
             key=(issue["repository"]["nameWithOwner"].casefold(),issue["number"])
             if finished:
                 finished_keys.add(key)
                 continue
-            if key in assigned:
-                raise Refused("duplicate Task in iteration capacity inventory")
+            # A Task listed twice on the board counts once.
             assigned.add(key)
     additional=sorted(n for n in tasks if (binding["slug"].casefold(),n) not in assigned|finished_keys)
     room=max(0,limit-len(assigned))

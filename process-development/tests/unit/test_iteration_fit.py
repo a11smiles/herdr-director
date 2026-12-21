@@ -113,9 +113,13 @@ class IterationFitTests(unittest.TestCase):
                 ("unknown iteration",3,reader(iterations=[]),"cannot verify the duration"),
                 ("zero duration",3,reader(duration=0),"cannot verify the duration"),
                 ("duration changes",3,reader(pages=[[task(1)],[task(2)]]),"duration changed"),
-                ("unreadable item",3,reader(pages=[[dict(id="I1",iteration=dict(iterationId="a"),content=None)]]),"unreadable item"),
-                ("task listed twice",3,reader(pages=[[task(1),task(1,"I1b")]]),"duplicate Task")):
+                ):
             with self.subTest(name),self.assertRaisesRegex(Refused,message):
                 iteration_capacity(binding(cap),"a",[1],read)
+        # Dirty board data is dealt with, not refused: an unreadable item is skipped and a Task listed twice counts once.
+        skipped=iteration_capacity(binding(3),"a",[1],reader(pages=[[dict(id="I1",iteration=dict(iterationId="a"),content=None)]]))
+        self.assertEqual((skipped["assigned"],skipped["additionalTasks"]),(0,[1]))
+        twice=iteration_capacity(binding(3),"a",[1],reader(pages=[[task(1),task(1,"I1b")]]))
+        self.assertEqual((twice["assigned"],twice["additionalTasks"]),(1,[]))
         other=iteration_capacity(binding(),"a",[1],reader(pages=[[task(1,repo="other/repo")]]))
         self.assertEqual((other["assigned"],other["additionalTasks"]),(1,[1]))
