@@ -64,7 +64,7 @@ class ProcessStageTests(unittest.TestCase):
 class QueueHeadTests(unittest.TestCase):
     def test_a_head_that_admission_refuses_never_keeps_selection_from_the_free_seat(self):
         from liveness_world import two_iterations
-        self.addCleanup(director.HEADS_REFUSED.clear)
+        self.addCleanup(lambda: [memory.clear() for memory in (director.HEADS_REFUSED, director.WORKING, director.BOARD, director.OFFERED, director.ASKED)])
         real, select, asked = director.launchable_queue, scope_intake.select_next, director.require_slot
         self.addCleanup(setattr, director, "launchable_queue", real)
         self.addCleanup(setattr, director, "require_slot", asked)
