@@ -323,32 +323,22 @@ def close_registered(binding,state,issue,task,storage,fence,live_head,*,answers=
     return result
 
 
-REVIEW_ASKS=3
-
-
 def ask_review(asked,head,now,request,say,what):
-    """Ask the code reviewer for its review of this head. The repository reviews every push by itself, so the first
-    request is made only once REVIEW_WAIT has passed with no review. It is asked again every REVIEW_WAIT, REVIEW_ASKS
-    times in all. After one more REVIEW_WAIT without a review the process records, once, that the reviewer did not
-    answer: the record is `waived`, which the completion check counts as the review of this head (task_completion), so
-    no Governor case, developer or owner is waiting for a review that will not come. Returns the record to keep."""
-    asked=asked if (asked or {}).get("head")==head else dict(head=head,count=0,at=int(now),first=int(now))
-    asked.setdefault("first",asked.get("at") or int(now))
-    if asked.get("waived"):
+    """Ask the code reviewer for its review of this head: once, once more after REVIEW_WAIT, and after another
+    REVIEW_WAIT say that the reviewer never answered. Ready stays held throughout. Returns the record to keep."""
+    asked=asked if (asked or {}).get("head")==head else dict(head=head,count=0,at=0)
+    if asked["count"]>=2:
+        if not asked.get("defect") and now-asked["at"]>=REVIEW_WAIT:
+            say(f"Process defect: {what} head {head[:12]} has no code review {int((now-asked['first'])//60)} minutes "
+                "after two requests. Ready stays held until the reviewer answers")
+            return dict(asked,defect=True)
         return asked
-    if asked["count"]>=REVIEW_ASKS:
-        if now-asked["at"]>=REVIEW_WAIT:
-            say(f"{what} head {head[:12]} has no code review {int((now-asked['first'])//60)} minutes after "
-                f"{asked['count']} requests: the process records that the reviewer did not answer, and the head goes on "
-                "without it")
-            return dict(asked,defect=True,waived=int(now))
-        return asked
-    if now-asked["at"]<REVIEW_WAIT:
+    if asked["count"] and now-asked["at"]<REVIEW_WAIT:
         return asked
     try:
         name=request()
-        say(f"{what} head {head[:12]} has no review by {name} after {int((now-asked['first'])//60)} minutes; the process "
-            f"requested it"+(" again" if asked["count"] else ""))
+        say(f"{what} head {head[:12]} has no review by {name}; the process requested it"
+            +(" again" if asked["count"] else ""))
     except FAILURES as error:
         say(f"{what} head {head[:12]} has no review by its code reviewer and the request failed: {error}")
-    return dict(asked,count=asked["count"]+1,at=int(now))
+    return dict(asked,count=asked["count"]+1,at=int(now),first=asked.get("first") or int(now))
