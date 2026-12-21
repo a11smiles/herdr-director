@@ -592,6 +592,12 @@ class DebtService:
                 ruling_faults(self.cfg,self.store.read()[1],self.__dict__.setdefault("rulingFaults",{}),time.time())
             except (OSError,ValueError,KeyError,TypeError,RuntimeError,subprocess.SubprocessError) as error:
                 print("Duplicate Question check pending",fault(error)," ".join(str(error).split())[:300],file=sys.stderr,flush=True)
+        try:
+            from .requirement_drive import drive
+            drive(self.cfg,self.store,project_binding(self.cfg["worktree"]),self.enabled,self.capacity,
+                  memory=self.__dict__.setdefault("driveAt",{}))
+        except (OSError,ValueError,KeyError,TypeError,RuntimeError,subprocess.SubprocessError) as error:
+            print("Requirement correction drive pending",fault(error)," ".join(str(error).split())[:300],file=sys.stderr,flush=True)
         refused=self.__dict__.setdefault("refusedQuestions",{})
         for identity,item in state.get("productQuestions",{}).items():
             if item["status"]=="filed":
