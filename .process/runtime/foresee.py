@@ -107,7 +107,10 @@ def standing(state, issue, now, seated):
     if issue in queue:
         from .seat_chain import count, said
         chain = count(state, issue)
-        return "queued", "position %d of %d in the slot queue%s" % (queue.index(issue) + 1, len(queue), ": " + said(chain) if chain else "")
+        from .head_refusal import reason
+        refused = reason(state, issue, now)
+        return "queued", "position %d of %d in the slot queue%s%s" % (queue.index(issue) + 1, len(queue), ": " + said(chain) if chain else "",
+                                                                  "; its lead is refused (%s) and the Task behind it takes the free seat" % refused if refused else "")
     from .seat_chain import claim_wait, count, said
     waits = claim_wait(state, issue, queue) if task and task.get("stage") == "development" else None
     if waits:
