@@ -259,7 +259,8 @@ def reexamine(state,issue,record,now,*,entry=False,declares=None):
     a new name, so the Governor is asked afresh within the same bounds. Returns what changed, or None."""
     own=record.get("ownerDecision") or {}
     if not entry:
-        lifted=lift_held_defect(state,issue,record,now)
+        from .refreshed_handoff import lift
+        lifted=lift_held_defect(state,issue,record,now) or lift(state,issue,record,now)
         if lifted:
             return lifted
     if not entry:
