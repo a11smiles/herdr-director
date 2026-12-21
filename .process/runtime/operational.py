@@ -435,10 +435,6 @@ def draft_brief(cfg,action,*,read=None):
         return ("\nThe process held this Task on a draft that was referred, and returned it for this turn after a kit "
                 "release. Read the drafting rules above again before you refer it: a plan may now say what an earlier "
                 "release refused, such as a ## Scope that declares no repository change.",None)
-    if back.get("kind")=="unstuck":
-        return ("\nThe process found this Task stuck and returned it to plan from its last accepted head, with a fresh team. "
-                "What it tried before, in order: "+"; ".join(str(item) for item in back.get("tried") or [])+". Draft the plan "
-                "again from the criteria and the work already delivered; do not repeat what was tried.",None)
     if back.get("kind")=="owner":
         words=(read or read_plan)(Path(cfg["witness"]).with_suffix(".alerts"),back["answer"]).decode("utf-8","replace")
         return ("\nThe product owner checked this Task by hand against the plan at /run/process-grant/plan.md and answered "

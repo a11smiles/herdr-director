@@ -550,6 +550,11 @@ class Units(unittest.TestCase):
 
 
 class DryRunShape(unittest.TestCase):
+    def test_no_brief_tells_a_worker_the_process_returned_its_task_to_plan(self):
+        from kit.runtime import operational
+        self.assertEqual(operational.draft_brief({}, dict(planReturn=dict(kind="unstuck", tried=["reexamine"]))), ("", None))
+
+
     def test_the_only_rung_is_a_re_examination(self):
         self.assertEqual((unstuck.RUNGS, set(unstuck.DO)), (("reexamine",), {"reexamine"}))
 
