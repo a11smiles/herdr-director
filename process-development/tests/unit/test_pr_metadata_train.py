@@ -12,6 +12,8 @@ from test_pr_metadata_pipeline import META, PROJECT, Fixture, FakeGitHub, pull
 
 HIGH = json.loads(json.dumps(PROJECT))
 HIGH["prMetadata"]["riskRules"][0]["minLevel"] = "R3"
+ENFORCED = json.loads(json.dumps(PROJECT))
+ENFORCED["prMetadata"]["enforceAttribution"] = True
 
 
 class PrMetadataTrainTests(unittest.TestCase):
@@ -20,7 +22,7 @@ class PrMetadataTrainTests(unittest.TestCase):
         cls.folder = tempfile.TemporaryDirectory()
         root = Path(cls.folder.name)
         cls.fixture = Fixture(root)
-        for name, data in (("project.json", PROJECT), ("high.json", HIGH)):
+        for name, data in (("project.json", PROJECT), ("high.json", HIGH), ("enforced.json", ENFORCED)):
             (root / name).write_text(json.dumps(data))
         (root / "state").mkdir()
         cls.root = root
@@ -128,6 +130,28 @@ class PrMetadataTrainTests(unittest.TestCase):
         self.assertEqual((retained["totalLines"], len(agents)), (0, 3))
         self.assertEqual(sorted(next(iter(agents.values()))), sorted(["id", "role", "harness", "model", "sessions", "commits",
                                                                       "wallSeconds", "activeSeconds", "tokens", "lines"]))
+
+    def test_an_enforced_train_member_must_record_a_band_of_the_rubric(self):
+        code, out, _, _ = self.invoke({9: pull(self.fixture)}, "9", "--notes-only", "--json")
+        member = json.loads(out)
+        member["assessments"]["confidence"]["level"] = "C2"
+        block = lambda value: "Lane: Standard\n<!-- pr-metadata:\n%s\n-->" % json.dumps(value)  # noqa: E731
+        other = "50-74%" if member["attribution"]["contributionBand"] != "50-74%" else "25-49%"
+        for project, dropped, refused in (("enforced.json", other, True), ("project.json", other, False), ("enforced.json", "missing", True), ("enforced.json", None, True),
+                                          ("enforced.json", "99%", True), ("enforced.json", ["0%"], True),
+                                          ("enforced.json", "unknown", True), ("project.json", "missing", False),
+                                          ("project.json", None, False)):
+            weak = json.loads(json.dumps(member))
+            if dropped == "missing":
+                del weak["attribution"]["contributionBand"]
+            else:
+                weak["attribution"]["contributionBand"] = dropped
+            code, _, err, _ = self.invoke({9: pull(self.fixture, body=block(weak)), 20: self.train_pr()},
+                                          "--train", "20", "--notes-only", project=project)
+            with self.subTest(project=project, band=dropped):
+                self.assertEqual(code, 1 if refused else 0, err)
+                if refused:
+                    self.assertIn("#9's block is out of compliance: attribution.contributionBand", err)
 
 
 class PrMetadataLaneAndReviewTests(unittest.TestCase):
