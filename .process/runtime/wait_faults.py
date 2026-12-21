@@ -9,6 +9,7 @@ import json,os,sys,threading,time
 from pathlib import Path
 
 from .owner_stop import OwnerStops
+from .seat_yield import fault
 
 # Bounds in minutes by kind of wait.
 BOUNDS={
@@ -143,7 +144,7 @@ class WaitFaults(OwnerStops):
         try:
             self.work()
         except Exception as error:
-            text=one_line("%s %s"%(type(error).__name__,error),300)
+            text=one_line("%s %s"%(fault(error),error),300)
             if text not in self.failed:
                 self.failed.add(text)
                 self.out("Wait fault check failed: "+text)

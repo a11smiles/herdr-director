@@ -124,7 +124,9 @@ class WaitFaultTests(unittest.TestCase):
         world = self.world([row()], tasks={"123": {}})
         world.store.read.side_effect = RuntimeError("journal unreadable")
         service = world.check()
-        self.assertEqual(self.at(world, service, 40), ["Wait fault check failed: RuntimeError journal unreadable"])
+        said = self.at(world, service, 40)
+        self.assertEqual(len(said), 1)
+        self.assertRegex(said[0], r"^Wait fault check failed: RuntimeError at \S+ in \S+ journal unreadable$")
         self.assertEqual(self.at(world, service, 41), [])
 
     def test_the_check_writes_nothing_to_the_journal(self):

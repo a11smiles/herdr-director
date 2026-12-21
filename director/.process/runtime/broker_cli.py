@@ -963,7 +963,8 @@ class ServeServices:
         except Exception as error:
             if not getattr(self,"wait_failed",False):
                 self.wait_failed=True
-                print("Wait fault check failed:"," ".join(f"{type(error).__name__} {error}".split())[:300],file=sys.stderr,flush=True)
+                from .seat_yield import fault
+                print("Wait fault check failed:",fault(error)," ".join(str(error).split())[:300],file=sys.stderr,flush=True)
         self.cleanup.poll()
 
     def close(self):
