@@ -59,3 +59,38 @@ class TrackerReadIsUnreadableWhenTheTransportFails(unittest.TestCase):
         binding = dict(project=dict(tracker=dict(kind="github-project", number=1, owner="o", statusField="Status")), slug="o/r")
         with self.assertRaises(Unreadable):
             project_items(binding, "q", lambda args: {"id": "P"} if args[0] == "project" else {"data": {}})
+
+
+class AFailedReadIsSaidLateAndOnceAndCountsNothing(unittest.TestCase):
+    def test_a_fault_is_said_only_after_it_has_lasted_and_not_again_until_its_words_change(self):
+        from kit.runtime.read_faults import clear, note
+        owner, said, now = type("O", (), {})(), [], [0]
+        def tick(error, at):
+            now[0] = at
+            return note(owner, "Lead service of #7", error, clock=lambda: now[0], out=said.append)
+        self.assertFalse(tick(OSError("x"), 0))
+        self.assertFalse(tick(OSError("x"), 200))
+        self.assertTrue(tick(OSError("x"), 400))
+        self.assertFalse(tick(OSError("x"), 900))
+        self.assertTrue(tick(OSError("x"), 2300))
+        self.assertEqual(len(said), 2)
+        self.assertIn("fault:", said[0])
+        clear(owner, "Lead service of #7")
+        self.assertFalse(tick(OSError("x"), 2400))
+
+    def test_a_lead_whose_wake_fails_is_retried_and_the_leads_after_it_are_served(self):
+        from kit.runtime import issue_team
+        channel = type("C", (), {})()
+        channel.cfg = {}
+        calls = []
+        def wake(channel, area, state, lead):
+            calls.append(lead["id"])
+            raise subprocess.CalledProcessError(1, ["hc"])
+        with mock.patch.object(issue_team, "reconcile_lead_exit", lambda *a, **k: False), \
+                mock.patch.object(issue_team, "action_area", lambda *a: "/x"), \
+                mock.patch.object(issue_team, "service_request", lambda *a: None), \
+                mock.patch.object(issue_team, "wake_architect", wake), \
+                mock.patch.object(issue_team, "_idle_check", lambda *a: None):
+            for key in ("a", "b"):
+                issue_team.service_lead(channel, {}, {"id": key, "issue": 7, "status": "acknowledged"})
+        self.assertEqual(calls, ["a", "b"])
