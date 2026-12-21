@@ -314,8 +314,8 @@ def earlier_first(state,issue,now=None):
     the Task waits for one selection to run to its end after the seat came free. A seat is never kept empty for
     that: after OFFER_WAIT seconds without a selection the Task takes it. An existing pull request is seated by
     selection itself and waits for nothing here."""
-    if not of_later(state,issue):
-        # The board's iterations are not known here, or the Task is of the earliest open one.
+    if not of_later(state,issue) or aged(state,issue):
+        # The board's iterations are not known here, the Task is of the earliest open one, or it was passed over enough.
         return None
     now=time.time() if now is None else now
     at=OFFERED.get(state.get("project"),0)
@@ -350,9 +350,32 @@ def slot_queue(state,now=None):
     # A Task whose dispatch the process holds takes no seat until the hold lifts.
     from .seat_yield import no_team_reason
     # A Task with no team step owed holds no place in the queue: a lead seated for it would idle and yield again.
-    rows=sorted(slot_rows(state),key=lambda row:(queue_rank(state,row[1]),row[0]))
+    rows=sorted(slot_rows(state),key=lambda row:(queue_rank(state,row[1]),not aged(state,row[1]),row[0]))
     return [issue for _,issue in rows if not resting(state,issue,now) and not unseated(state,issue)
             and not no_team_reason(state,issue,now)]
+
+
+# How many seats may be given to other Tasks while a queued one waits before it comes ahead of them all (after the
+# Tasks that owe a draft train's comments). Without it a Task of a later iteration, or one with no iteration, is
+# passed again and again by Tasks of the earliest iteration that yield their seat and return to the queue.
+PASSED_OVER_LIMIT=3
+
+
+def aged(state,issue):
+    record=state.get("tasks",{}).get(str(issue)) or state.get("migrationInventory",{}).get(str(issue)) or {}
+    return record.get("passedOver",0)>=PASSED_OVER_LIMIT
+
+
+def note_seated(state,issue):
+    """A seat was given to `issue`: every other row that waits in the queue was passed over once more, and `issue`
+    starts afresh."""
+    for number in slot_queue(state):
+        if number!=issue:
+            record=state.get("tasks",{}).get(str(number)) or state.get("migrationInventory",{}).get(str(number))
+            if record is not None:
+                record["passedOver"]=record.get("passedOver",0)+1
+    for table in ("tasks","migrationInventory"):
+        state.get(table,{}).get(str(issue),{}).pop("passedOver",None)
 
 
 def queue_rank(state,issue):

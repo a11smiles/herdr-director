@@ -890,10 +890,10 @@ def select_next(cfg,store,binding,queue,claimed,epoch,enabled,*,observe=observe_
     def queued(after):
         # An existing pull request that waits for a free team slot is next in its turn. Its measurement has not
         # changed, so nothing below would hand it out: it is taken from the slot queue itself.
-        from .director import slot_queue
+        from .director import aged,slot_queue
         for number in slot_queue(initial) if own else ():
             entry=ctx.receipts.get(str(number),{})
-            if (number not in claimed and str(number) not in initial.get("tasks",{}) and later(entry.get("iterationStart"))==after
+            if (number not in claimed and str(number) not in initial.get("tasks",{}) and (later(entry.get("iterationStart")) and not aged(initial,number))==after
                     and entry.get("next")=="resume-existing-pr" and not parked(entry)):
                 return dict(issue=number,**{k:v for k,v in entry.items() if k!="row"})
     def rows(after):

@@ -90,7 +90,9 @@ def admit_team(channel,state,issue,epoch):
             if held:
                 raise held
             require_slot(state,occupied,limit,issue)
-        # The lead being admitted takes the slot the Task waited for.
+        # The lead being admitted takes the slot the Task waited for; the rows still queued were passed over once more.
+        from .director import note_seated
+        note_seated(state,issue)
         for waited in (task,prior):
             waited.pop("slotWait",None)
             waited.pop("slotResumed",None)
