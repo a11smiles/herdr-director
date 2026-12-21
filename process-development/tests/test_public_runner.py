@@ -74,7 +74,7 @@ class RetainedCommandTests(unittest.TestCase):
             (base/".process/policy").mkdir(parents=True)
             (base/".process/policy/executables.json").write_text("{}")
             (dev/"packaging").mkdir()
-            for name in ("audit-executables.py","model-check.py"):
+            for name in ("audit-executables.py","model-check.py","replay-gate.py"):
                 (dev/name).touch()
             runner=dev/"run-tests.py"
             shutil.copy2(Path(__file__).resolve().parents[1]/runner.name, runner)

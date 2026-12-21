@@ -159,7 +159,7 @@ def main():
             (root/"director/bin").mkdir(parents=True)
             for helper in ("director-start", "director-session", "director-ask"):
                 shutil.copy2(source.parent/"director/bin"/helper, root/"director/bin"/helper)
-        for helper in ("audit-executables.py","model-check.py"):
+        for helper in ("audit-executables.py","model-check.py","replay-gate.py"):
             shutil.copy2(source/helper,root/helper)
         home = root/"home"
         home.mkdir(mode=0o700)
