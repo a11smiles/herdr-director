@@ -153,6 +153,27 @@ class DirectorDutiesTests(WatchFixture):
         skipped.assert_not_called()
         quiet.assert_not_called()
 
+    def test_a_coaching_window_that_raises_anything_stops_no_other_window_and_is_said_once(self):
+        director = SimpleNamespace(cfg=self.cfg, enabled=lambda: True, store=self.store)
+        self.store.state["jobs"] = {"c1": dict(job="coaching", state="reserved"), "c2": dict(job="coaching", state="reserved")}
+        watch = self.watch(director=director, cfg=dict(automaticSources=True), session_timers=lambda: True)
+        watch.next_stall_check = float("inf")
+        with patch("kit.runtime.refill.needs_exit_observation", return_value=False), \
+                patch("kit.runtime.refill.dependency_waits", return_value=[]), \
+                patch("kit.runtime.refill.refill"), patch("kit.runtime.director_channel.mailbox", return_value="box"), \
+                patch("kit.runtime.herdr.find_director", return_value="t"), \
+                patch("kit.runtime.task_recovery.reconcile_task_actions"), patch("kit.runtime.review_repair.route_existing"), \
+                patch("kit.runtime.guard_sessions.cleanup_candidates", return_value=[]), \
+                patch.object(watch, "advance_coaching", side_effect=[KeyError("assessment"), None] * 3) as coaching:
+            try:
+                with redirect_stderr(self.errors):
+                    for _ in range(3):
+                        watch.advance()
+            finally:
+                watch.close()
+        self.assertEqual(coaching.call_count, 6)
+        self.assertEqual(self.errors.getvalue().count("Coaching window pending c1 KeyError"), 1)
+
     def test_coaching_windows_advance_only_through_the_step_their_state_allows(self):
         director = SimpleNamespace(cfg=self.cfg, enabled=lambda: True, store=self.store)
         watch = self.watch(director=director, cfg=dict(automaticSources=True), session_timers=lambda: True)
