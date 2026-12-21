@@ -249,7 +249,50 @@ def release_repairs(cfg, store, snapshot, enabled, *, write=None, clock=time.tim
     changed = park_stopped(cfg, store, snapshot, enabled, write=write, clock=clock, out=out)
     changed = lift_no_file_stops(cfg, store, snapshot if not changed else store.read()[1], enabled, write=write, out=out) or changed
     changed = withdraw_void(cfg, store, snapshot if not changed else store.read()[1], enabled, write=write, clock=clock, out=out) or changed
-    return settle_gates(cfg, store, snapshot if not changed else store.read()[1], enabled, write=write, out=out) or changed
+    changed = settle_gates(cfg, store, snapshot if not changed else store.read()[1], enabled, write=write, out=out) or changed
+    return reroute_referred(store, snapshot if not changed else store.read()[1], enabled, write=write, out=out) or changed
+
+
+def referred_target(state, key, task):
+    """The stage a Task whose completion worker referred the delivered head goes to instead of completion, for a Task parked
+    to resume at completion or registered there with no turn out, else None. A Task registered at completion is moved only
+    to a review that never judged its head: the process measures a published pull request again only from a resume."""
+    from .workflow import referred_route
+    if task.get("active") or key in state.get("landedTasks", {}):
+        return None
+    if task.get("stage") == "owner-decision" and (task.get("ownerDecision") or {}).get("resume") == "completion":
+        return referred_route(state, int(key), task)
+    if task.get("stage") == "completion":
+        route = referred_route(state, int(key), task)
+        return route if route in ("conformance", "qa") else None
+    return None
+
+
+def reroute_referred(store, snapshot, enabled, *, write=None, out=None):
+    """Take a Task off a completion stage its worker referred without a change and no review of its head allows: a Task
+    parked for that referral is resumed at the stage that can move it (workflow.referred_route) with one turn more in each
+    used-up stage, a Task registered at completion is registered there. The Governor is not asked: the loop is the
+    process's routing, not the work."""
+    from .owner_stop import _write, resume
+    from .workflow import route_referred
+    say = out or (lambda text: print(text, file=sys.stderr, flush=True))
+    changed = False
+    for key, task in snapshot.get("tasks", {}).items():
+        target = referred_target(snapshot, key, task)
+        if not target:
+            continue
+
+        def change(state, live, key=key):
+            if live.get("stage") == "owner-decision":
+                resume(state, int(key), live, grant=1)
+            else:
+                route_referred(state, int(key), live)
+
+        if (write or _write)(store, snapshot, enabled, key, task, change):
+            changed = True
+            say(f"Task #{key} is not sent back to completion: its worker referred the delivered head without a change and "
+                f"no turn of anyone can deliver it there; the Task goes to {target}")
+    return changed
 
 
 def withdraw_void(cfg, store, snapshot, enabled, *, write=None, clock=time.time, out=None):

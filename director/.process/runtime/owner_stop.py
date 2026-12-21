@@ -383,6 +383,11 @@ def resume(state,issue,task,*,grant=5):
     kept=[key for key in task.get("ownerReopened",[]) if key not in reopened] if own.get("resume")=="conformance" else []
     task.update(stage=own.get("resume",own["stage"]),active=None,ownerReopened=[*reopened,*kept],slotWait=int(time.time()),
                 slotResumed=True)
+    if task["stage"]=="completion":
+        # A completion worker that referred the delivered head is not sent the same head again: the review that never judged
+        # it, or the process's own measurement of the published pull request, comes first.
+        from .workflow import route_referred
+        route_referred(state,issue,task)
     task.pop("exhaustedLaunch",None)
     task.pop("spentStage",None)
     for key in (own["receipt"],own.get("asked")):

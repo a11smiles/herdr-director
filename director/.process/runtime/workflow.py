@@ -396,6 +396,14 @@ def close_correction(task,action_id):
         task["rechecks"]["completion"]=action_id
 
 
+def gate_heads(task,gate):
+    """The heads a turn given this delivery gate correction may have started on: the head the finding was found on, and the
+    head the process made of it by merging the default branch before the turn was sent (base_refresh records both). A turn
+    started on that merge answers the finding as much as one started on the head itself."""
+    refreshed=task.get("baseRefreshed") or {}
+    return {gate.get("head"),*([refreshed["merge"]] if refreshed.get("merge") and refreshed.get("head")==gate.get("head") else [])}
+
+
 def answered_gate(state,task):
     """The development turn that answered this Task's delivery gate correction with a new head, or None. Its head is the
     Task's delivered one, it was given the head the finding was found on and the finding itself, and it settled approved:
@@ -405,7 +413,7 @@ def answered_gate(state,task):
     last=state.get("actions",{}).get(task.get("artifact")) or {}
     if (not gate.get("digest") or task.get("stage")!="development" or task.get("active") or last.get("stage")!="development"
             or last.get("status")!="settled" or last.get("disposition")!="approved" or not last.get("head")
-            or last.get("gateEvidence")!=gate["digest"] or last.get("inputHead")!=gate.get("head")
+            or last.get("gateEvidence")!=gate["digest"] or last.get("inputHead") not in gate_heads(task,gate)
             or last["head"]==gate.get("head") or task.get("correction") not in (None,gate["digest"])):
         return None
     return last
@@ -629,6 +637,39 @@ def carried_review(state,issue,task):
     head=(state["actions"].get(task.get("artifact")) or {}).get("head")
     rows=[row for row in task.get("unverifiedChecks",[]) if row["receipt"]==receipt and row.get("head")==head]
     return dict(stage=stage,head=head,receipt=receipt,checks=rows) if rows and not task.get("active") else None
+
+
+def referred_route(state,issue,task):
+    """Where a Task goes instead of back to completion when its last completion turn referred the delivered head without a
+    change. Completion judges and publishes a head the reviews approved: while conformance or QA holds no settled, approved
+    turn whose input head is this head, completion has nothing it can deliver, and that review is the stage owed. When both
+    approved it, the referral was about the published pull request, which the process measures again and returns to
+    completion only once, as the same stage and head are never sent the same referral twice. None when the last completion
+    turn is no referral of this head (or there is no delivered head), so every other route stays as it is."""
+    head=(state["actions"].get(task.get("artifact")) or {}).get("head")
+    history=state.get("stages",{}).get(f"{issue}/completion",[])
+    last=state["actions"].get(history[-1]) if history else None
+    if (not head or not last or last.get("status")!="settled" or last.get("disposition")!="referred-to-owner"
+            or last.get("inputHead")!=head):
+        return None
+    for stage in ("conformance","qa"):
+        if not any(row.get("inputHead")==head and row.get("disposition")=="approved" for _,row in review_receipts(state,issue,stage)):
+            return stage
+    return "verify-task-completion" if (task.get("publication") or {}).get("pr") else None
+
+
+def route_referred(state,issue,task):
+    """Register the stage referred_route names for a Task about to go back to completion, with the rechecks of the review
+    stages that judge the delivered head again (as close_correction records them), and return it; None changes nothing."""
+    stage=referred_route(state,issue,task)
+    if not stage:
+        return None
+    if stage in ("conformance","qa"):
+        owed=("qa",) if stage=="qa" else ("conformance","qa")
+        owed+=("completion",) if task.get("publication") else ()
+        task["rechecks"]={**task.get("rechecks",{}),**{name:task["artifact"] for name in owed}}
+    task["stage"]=stage
+    return stage
 
 
 def finish_stage(state,issue,action_id,epoch,outcome):
