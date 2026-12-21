@@ -216,7 +216,13 @@ def member_request(channel,area,state,lead,packet):
                 raise Refused("published security review requires the configured security role")
             result=delegate_security(channel,state,issue)
         else:
-            result=channel.dispatch_member(area,packet,state)
+            from .lead_calls import record
+            try:
+                result=channel.dispatch_member(area,packet,state)
+            except Refused as refused:
+                record(area,packet,error=refused)
+                raise
+            record(area,packet,result=result)
         if result.get("next") in {"await-existing-pr-ci","await-existing-pr-ci-correction"}:
             from .worker_receipts import publish_grant_reply
             publish_grant_reply(area/"waiting-ci",dict(pr=result["pr"],head=result["head"],nonce=packet["nonce"]))

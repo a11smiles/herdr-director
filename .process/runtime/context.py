@@ -44,7 +44,9 @@ def stop_guidance(state, issue):
         # A finding rejected twice on one head is the Governor's to rule on; the broker falls back by itself.
         next_step = "await-governor-receipt"
     elif not proposed or proposed == reviewed:
-        next_step = correction
+        from .answered_correction import WAIT,held_step
+        held = held_step(state, task, stop, case) if stage != "plan" else None
+        next_step = WAIT if held else correction
     elif route == "return-for-correction":
         next_step = "submit-corrected-plan" if stage == "plan" else "supply-current-head-evidence"
         measurement = task.get("currentMeasurement") or {}
@@ -58,6 +60,9 @@ def stop_guidance(state, issue):
               "finding": stop["finding"], "candidate": proposed}
     if route and task.get("reviewRouteReason"):
         result["reason"] = task["reviewRouteReason"]
+    if next_step=="await-governor-receipt" and stage!="plan" and not route:
+        from .answered_correction import held_step
+        result["reason"] = held_step(state, task, stop, case) or result.get("reason")
     if case.get("receipt")==stop["receipt"] and case.get("state")=="change":
         result["reason"] = ("The developer disputed this finding and the review rejected it again on the same head. "
                             +(case.get("instruction") or "The Governor did not rule.")

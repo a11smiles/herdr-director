@@ -310,6 +310,10 @@ def authorize_stage(state,issue,stage,epoch):
         if stage=="conformance" and recheck==(task.get("riskRecheck") or {}).get("digest"):
             action["riskRecheck"]=recheck
         task.get("rechecks",{}).pop(stage,None)
+    if stage in RECHECKED and task.get("textDigest"):
+        # The digest of the issue texts this review judges (text_correction): the same head and plan are judged again once
+        # those texts changed, and never otherwise.
+        action["texts"]=task["textDigest"]
     task["active"]=action["id"]
     return action
 
@@ -360,7 +364,7 @@ def held_receipt(state,issue,stage,task):
         if prior in task.get("ownerReopened",()):
             # A turn the owner resumed never closes its head to review.
             continue
-        if reviewed.get("inputHead") == head and reviewed.get("plan") == plan:
+        if reviewed.get("inputHead") == head and reviewed.get("plan") == plan and reviewed.get("texts") == task.get("textDigest"):
             # A check the developer could not show sends the same head to review once more, with the check named.
             if ((not proof or reviewed.get("proofEvidence")==proof)
                     and reviewed.get("unverifiedChecks",[])==unshown):
