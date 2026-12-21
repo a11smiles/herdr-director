@@ -212,7 +212,9 @@ that postcondition still fails is another outcome. A positive and negative test 
 behavior are one outcome. Name independent outcomes even if the wording omits 'and'. Quote evidence for
 already implemented work from the tracked files. Distinguish an unrelated Feature Question from a
 decision governing this Requirement. Record vague criteria, missing Tasks and rulings without a
-recorded answer in gaps. Inspect the owner's dated comments and the quoted rulings in decisionContext.
+recorded answer in gaps. When a native dependency edge of a Task is unsupported (its written criterion uses nothing the blocker
+delivers), report that finding as a gap with kind "unsupported-dependency" and edge {"task": N, "blocker": B}, naming
+only an edge the context lists; the process then ends that edge. Inspect the owner's dated comments and the quoted rulings in decisionContext.
 When context.checkConflicts is true, compare the Requirement and sibling Task criteria for actual contradictions,
 duplicate delivery ownership, and conflicting dependency instructions. Include conflicts: an array of
 {kind,reason,citations:[{issue,criterion,quote}]} with verbatim quotes from every affected criterion.

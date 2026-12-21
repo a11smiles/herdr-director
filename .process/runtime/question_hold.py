@@ -1154,6 +1154,27 @@ DISPUTES=("await-product-question","await-requirement-correction","await-require
           "resolve-requirement-correction")
 
 
+UNSUPPORTED=re.compile(r"unsupported dependency #(\d+) -> #(\d+):")
+NEGATION=re.compile(r"\bbut\b|\bno input\b|no registered source|not used|unsupported|\bnone\b|no tracked",re.I)
+
+
+def disputed_by(reason,issue,waits,linked):
+    """The blockers of Task #issue that a review's words say are unsupported. The kit writes a finding the reviewer
+    reported as an unsupported dependency edge in a fixed form, and that is read first. Findings stored in the
+    reviewer's own words are read by their meaning: a sentence that names the Task and a blocker, speaks of a dependency
+    or of being blocked, and says something is missing or unused. The review names the whole group of edges it finds
+    unsupported in one sentence, so every one of them goes."""
+    candidate=lambda n:n!=issue and n in waits and n in linked
+    found={int(b) for t,b in UNSUPPORTED.findall(reason) if int(t)==issue and candidate(int(b))}
+    sentences=re.split(r"(?<=[.;])\s+",reason)
+    for at,sentence in enumerate(sentences):
+        numbers={int(n) for n in re.findall(r"#(\d+)",sentence)}
+        said=" ".join(sentences[at:at+2])
+        if issue in numbers and re.search(r"depend|blocked by",sentence,re.I) and NEGATION.search(said):
+            found|={n for n in numbers if candidate(n)}
+    return found
+
+
 def disputed_edges(state):
     """[(Task, blocker)] for each Task parked on a blocker the process itself linked (a filing or a referral) where the
     blocker's Requirement review says that very edge is unsupported: it names the parked Task as blocked by it and finds
@@ -1166,21 +1187,15 @@ def disputed_edges(state):
         for number in task["ownerDecision"].get("waitsOnTasks") or []:
             if number not in task.get("answerBlockers",[]):
                 continue
-            reason=((state.get("slotLent",{}).get(str(number)) or {}).get("reason")
-                    or (state.get("taskRecovery",{}).get(str(number)) or {}).get("admissionHold") or "")
-            if not reason.startswith(DISPUTES) and not any(f"requires {name}" in reason for name in DISPUTES):
+            reason=" ".join(str(text) for text in (
+                (state.get("slotLent",{}).get(str(number)) or {}).get("reason"),
+                (state.get("taskRecovery",{}).get(str(number)) or {}).get("admissionHold"),
+                ((state.get("tasks",{}).get(str(number)) or {}).get("dispatchWait") or {}).get("reason")) if text)
+            if not any(name in reason for name in DISPUTES):
                 continue
-            said=(re.search(rf"#{issue} (?:is )?(?:natively )?blocked by\b[^;]*?(?:\bbut\b|unsupported|no tracked)",reason,re.I)
-                  or re.search(rf"#{issue} lists [^.;]*as dependenc[^;]*?(?:no tracked|not|nothing)",reason,re.I)
-                  or re.search(rf"#{issue} (?:is registered as depending on|has a native [\w-]+ dependency on|depends on)[^;]*?"
-                               r"(?:\bbut\b|no input|no tracked|not used|unsupported)",reason,re.I))
-            if said:
-                # The review names the whole group of edges it finds unsupported, so every one of them goes.
-                group={number,*(int(n) for n in re.findall(r"#(\d+)",said.group(0)))}
-                for other in sorted(group):
-                    if (other!=issue and other in task["ownerDecision"]["waitsOnTasks"]
-                            and other in task.get("answerBlockers",[]) and (issue,other) not in found):
-                        found.append((issue,other))
+            for other in sorted(disputed_by(reason,issue,task["ownerDecision"]["waitsOnTasks"],task.get("answerBlockers",[]))):
+                if (issue,other) not in found:
+                    found.append((issue,other))
     return found
 
 
