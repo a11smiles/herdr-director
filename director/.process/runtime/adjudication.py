@@ -131,6 +131,32 @@ def repair_published(cfg,task):
     return True
 
 
+def forward_gate(task,decision,now):
+    """A gate that would end as a hold goes forward instead, once for each published head and in this order: its counts are
+    reset and the completion check measures it again on the head (the failure may be one the measurement already left
+    behind, or a provenance claim it rebuilds itself); if the gate still fails on that head, one correction turn within the
+    approved scope carries the exact finding (every stage has a turn for it). Returns what was done, or None when both steps
+    were taken for this head: only then is the gate held."""
+    from .gate_findings import STAGES
+    head=decision.get("head")
+    mark=task.get("gateForward") or {}
+    turns=dict(task.get("ownerTurns",{}))
+    if mark.get("head")!=head:
+        task.pop("gateDecision",None)
+        task.update(stage="verify-task-completion",gateFindings=[],resolved=[],active=None,gateForward=dict(head=head,step="measured",at=now))
+        return "its finding counts are reset and the completion check measures it again on head "+str(head)[:12]
+    if mark.get("step")=="measured" and decision.get("digest") and decision.get("gate")!="provenance":
+        for stage in STAGES:
+            turns[stage]=turns.get(stage,0)+1
+        task.pop("gateDecision",None)
+        task.update(stage="development",gateCorrection=dict(head=head,digest=decision["digest"]),correction=decision["digest"],
+                    ownerTurns=turns,gateForward=dict(head=head,step="corrected",at=now))
+        if decision["digest"] not in task.get("gateFindings",[]):
+            task["gateFindings"]=[*task.get("gateFindings",[]),decision["digest"]]
+        return "one correction turn carries the exact finding on head "+str(head)[:12]
+    return None
+
+
 def adjudicate_gate(cfg,store,state,issue,authority,evaluate,*,repair=repair_published,clock=time.time,binding=None):
     task=state["tasks"][str(issue)]
     decision=task["gateDecision"]
@@ -273,6 +299,15 @@ def adjudicate_gate(cfg,store,state,issue,authority,evaluate,*,repair=repair_pub
                 current["ownerTurns"]={**current.get("ownerTurns",{}),
                                        **{stage:current.get("ownerTurns",{}).get(stage,0)+1 for stage in STAGES}}
         else:
+            # No route is left that the process can take on this head's first findings: it goes forward before it holds.
+            forward=forward_gate(current,decision,int(clock())) if not metadata else None
+            if forward:
+                try:
+                    store.append(tip,fresh)
+                    print(f"Task #{issue} delivery gate does not end as a hold: {forward}",file=sys.stderr,flush=True)
+                    return
+                except Conflict:
+                    continue
             # No route is left that the process can take: the Task is held without a team and the Governor rules on
             # the stop (owner_stop.describe gives it a case).
             from .stop_rulings import kit_release

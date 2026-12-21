@@ -91,8 +91,13 @@ def standing(state, issue, now, seated):
         who = ("the Governor" if own.get("governor") else "the process" if own.get("process") else
                "the Tasks that block it" if own.get("waitsOnTasks") or own.get("waitsOnFiling") else
                "the answer to its Question" if own.get("waitsOn") else "the owner")
-        return "parked", "waits for %s%s: %s" % (who, " (process defect)" if own.get("defect") else "",
-                                                " ".join(str(own.get("reason") or own.get("stopped") or own.get("question") or "").split())[:240])
+        text=" ".join(str(own.get("reason") or own.get("stopped") or own.get("question") or "").split())[:240]
+        for number in own.get("waitsOnTasks") or []:
+            # Each blocker names the step that owns its wait: the review, correction or Question that holds it back.
+            step=" ".join(str(((state.get("slotLent") or {}).get(str(number)) or {}).get("reason") or "").split())[:160]
+            if step:
+                text+=f" [#{number} waits on {step}]"
+        return "parked", "waits for %s%s: %s" % (who, " (process defect)" if own.get("defect") else "", text)
     if seated_lead(state, issue):
         return "seated", "lead %s" % seated_lead(state, issue)["id"][:12]
     if unseated(state, issue):

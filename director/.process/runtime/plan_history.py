@@ -25,19 +25,21 @@ def progress(state,issue):
     task=state.get("tasks",{}).get(key,{})
     inventory=state.get("migrationInventory",{}).get(key,{})
     baseline=task.get("historyBaseline") or inventory.get("registration",{}).get("historyBaseline",{})
-    history=state["stages"].get(key+"/plan",[])
+    stages=state.get("stages") or {}
+    history=[receipt for receipt in stages.get(key+"/plan",[]) if receipt in state.get("actions",{})]
     initial=native.get("initial")
     completed=set(native.get("completed",[]))
     known=native.get("turns",0)
     minimum=max(known,inventory.get("minimumSpent",{}).get("plan",0))
-    limit_used=max(minimum,5-baseline["remaining"].get("plan",0) if baseline else 0)
+    remaining=baseline.get("remaining") if isinstance(baseline,dict) else None
+    limit_used=max(minimum,5-remaining.get("plan",0) if isinstance(remaining,dict) else 0)
     last=native.get("latest")
     complete=limit_used==known and not native.get("ambiguous")
-    native_workers=state["stages"].get("native/"+key+"/plan",[])
+    native_workers=[receipt for receipt in stages.get("native/"+key+"/plan",[]) if receipt in state.get("actions",{})]
     combined=sorted([*history,*native_workers],key=lambda receipt:state["actions"][receipt].get("ordinal",0))
     for receipt in combined:
         action=state["actions"][receipt]
-        candidate=action["subject"]["candidate"] if action.get("stage")=="native-review" else action.get("plan")
+        candidate=(action.get("subject") or {}).get("candidate") if action.get("stage")=="native-review" else action.get("plan")
         if candidate and not initial:
             initial=candidate
         if action.get("status")=="settled" and action.get("disposition") in {"approved","revision-required","exhausted"}:

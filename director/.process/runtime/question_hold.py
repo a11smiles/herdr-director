@@ -935,6 +935,10 @@ class QuestionHolds(OwnerStops):
         if not self.enabled():
             return
         _,state=self.store.read()
+        if state and (state.get("owner") or {}).get("machine")==self.cfg["machine"] and (disputed_edges(state) or cyclic_edges(state)):
+            from .config import project_binding as _binding
+            release_disputed(self.store,state,self.enabled,_binding(self.cfg["worktree"]))
+            _,state=self.store.read()
         if (not state or (state.get("owner") or {}).get("machine")!=self.cfg["machine"]
                 or not (waiting(state) or answered_tasks(state))):
             # Nothing waits on a Question and no Task carries an answer: there is nothing to hold, release or adopt.
@@ -1082,4 +1086,98 @@ def advance(cfg,store,binding,snapshot,enabled,*,closed=(),answered=(),write=edi
             changed|=stop_task(cfg,store,snapshot,enabled,issue,rows,quiet=quiet,clock=clock,run=run)
         except (OSError,KeyError,TypeError,ValueError,RuntimeError,subprocess.SubprocessError) as error:
             print(f"Task #{issue} Question hold pending: {fault(error)}: {error}",file=sys.stderr,flush=True)
+    return changed
+
+
+DISPUTES=("await-product-question","await-requirement-correction","await-requirement-review","correct-requirement",
+          "resolve-requirement-correction")
+
+
+def disputed_edges(state):
+    """[(Task, blocker)] for each Task parked on a blocker the process itself linked (a filing or a referral) where the
+    blocker's Requirement review says that very edge is unsupported: it names the parked Task as blocked by it and finds
+    the criterion uses nothing the blocker delivers. The wait has no owner that could end it, so the process ends it."""
+    found=[]
+    for key,task in state.get("tasks",{}).items():
+        if not blocked(task) or key in state.get("landedTasks",{}):
+            continue
+        issue=int(key)
+        for number in task["ownerDecision"].get("waitsOnTasks") or []:
+            if number not in task.get("answerBlockers",[]):
+                continue
+            reason=((state.get("slotLent",{}).get(str(number)) or {}).get("reason")
+                    or (state.get("taskRecovery",{}).get(str(number)) or {}).get("admissionHold") or "")
+            if not reason.startswith(DISPUTES) and not any(f"requires {name}" in reason for name in DISPUTES):
+                continue
+            said=(re.search(rf"#{issue} (?:is )?(?:natively )?blocked by\b[^;]*?(?:\bbut\b|unsupported|no tracked)",reason,re.I)
+                  or re.search(rf"#{issue} lists [^.;]*as dependenc[^;]*?(?:no tracked|not|nothing)",reason,re.I)
+                  or re.search(rf"#{issue} (?:is registered as depending on|has a native [\w-]+ dependency on|depends on)[^;]*?"
+                               r"(?:\bbut\b|no input|no tracked|not used|unsupported)",reason,re.I))
+            if said:
+                # The review names the whole group of edges it finds unsupported, so every one of them goes.
+                group={number,*(int(n) for n in re.findall(r"#(\d+)",said.group(0)))}
+                for other in sorted(group):
+                    if (other!=issue and other in task["ownerDecision"]["waitsOnTasks"]
+                            and other in task.get("answerBlockers",[]) and (issue,other) not in found):
+                        found.append((issue,other))
+    return found
+
+
+def cyclic_edges(state):
+    """[(Task, blocker)]: Tasks parked on each other in a ring can never be delivered by waiting. The edge of the Task
+    parked last, to the blocker that closes the ring, is the one the process ends (when it linked it itself)."""
+    waits={}
+    for key,task in state.get("tasks",{}).items():
+        if blocked(task) and key not in state.get("landedTasks",{}):
+            waits[int(key)]=[n for n in task["ownerDecision"].get("waitsOnTasks") or []]
+    found=[]
+    def reach(start,goal,seen):
+        for nxt in waits.get(start,[]):
+            if nxt==goal or (nxt not in seen and not seen.add(nxt) and reach(nxt,goal,seen)):
+                return True
+        return False
+    for issue in sorted(waits):
+        for number in waits[issue]:
+            task=state["tasks"][str(issue)]
+            if number in task.get("answerBlockers",[]) and (number==issue or reach(number,issue,{number})):
+                found.append((issue,number))
+    if not found:
+        return []
+    # One edge for each ring: the Task parked last gives its edge up first; the rest are measured again next pass.
+    last=max({issue for issue,_ in found},key=lambda n:(state["tasks"][str(n)]["ownerDecision"].get("at",0),n))
+    return [(issue,number) for issue,number in found if issue==last]
+
+
+def release_disputed(store,snapshot,enabled,binding,*,write=None,clock=time.time):
+    """Unlink each disputed edge on the tracker, then drop it from the Task's record; a Task left with no blocker
+    returns to delivery in the same pass. True when the journal changed."""
+    write=write or edit
+    changed=False
+    for issue,number in [*disputed_edges(snapshot),*(e for e in cyclic_edges(snapshot) if e not in disputed_edges(snapshot))]:
+        try:
+            write(binding,"unblock",issue,number)
+        except Refused as error:
+            print(f"Task #{issue} still waits on Task #{number}: the tracker did not drop the unsupported edge: "
+                  f"{' '.join(str(error).split())[:200]}",file=sys.stderr,flush=True)
+            continue
+        def drop(state):
+            task=state.get("tasks",{}).get(str(issue))
+            if task is None or not blocked(task) or number not in (task["ownerDecision"].get("waitsOnTasks") or []):
+                return False
+            task["answerBlockers"]=[n for n in task.get("answerBlockers",[]) if n!=number]
+            left=[n for n in task["ownerDecision"]["waitsOnTasks"] if n!=number]
+            if left:
+                task["ownerDecision"].update(waitsOnTasks=left,reason=blocker_reason(left))
+                return True
+            own=task["ownerDecision"]
+            task.pop("ownerDecision")
+            if task.get("dependencyWait"):
+                task["dependencyWait"]=dict(task["dependencyWait"],waitingOn=[])
+            rejoin(state,issue,task,own["resume"],int(clock()))
+            return True
+        if change(store,snapshot,enabled,drop):
+            changed=True
+            print(f"Task #{issue} no longer waits on Task #{number}: the link is unsupported or closes a ring of Tasks waiting on each other, "
+                  "so the process removed it; no owner is asked",
+                  file=sys.stderr,flush=True)
     return changed

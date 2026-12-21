@@ -384,6 +384,6 @@ def park_exhausted(cfg,store,binding,snapshot,enabled,*,post=post_notice,head=li
                 if lead and lead["epoch"]==state["epoch"] and lead["status"]!="settled":
                     lead.update(status="settled",disposition="owner-decision")
             changed|=_write(store,snapshot,enabled,key,entry,park)
-        except (OSError,KeyError,TypeError,ValueError,RuntimeError,subprocess.SubprocessError) as error:
+        except Exception as error:  # one malformed entry never stops the others
             print(f"Existing Task #{key} owner decision pending: {fault(error)}: {error}",file=sys.stderr,flush=True)
     return changed

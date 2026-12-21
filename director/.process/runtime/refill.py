@@ -87,7 +87,7 @@ def observe_release(cfg,store,receipt,enabled,*,read=None):
     if finished:
         try:
             evidence=capture(cfg,area,prior,task)
-        except (OSError,ValueError,KeyError):
+        except Exception:
             pass
     for _ in range(8):
         tip,state=store.read()
@@ -194,7 +194,7 @@ def recover_evidence(cfg,store,receipt,terminal,enabled):
         try:
             action["interruptedEvidence"]=capture(cfg,action_area(cfg,receipt),action,task)
             state["workerRefills"][receipt]["evidenceState"]="captured"
-        except (ValueError,KeyError,OSError) as error:
+        except Exception as error:
             raise LaunchHeld("original developer files or approved scope could not be verified") from error
         try:
             store.append(tip,state)
@@ -223,7 +223,7 @@ def refresh_dependencies(channel,receipt,owner,epoch,*,clock=time.time,observe=N
         raise Refused("dependency check belongs to another project")
     try:
         graph=(observe or dependency_graph)(binding,refill["issue"])
-    except (OSError,ValueError,RuntimeError,subprocess.SubprocessError) as error:
+    except Exception as error:
         graph=dict(issue=refill["issue"],unknown=fault(error),leaves=[],cycles=[],edges={})
     evidence=hashlib.sha256(canonical(graph)).hexdigest()
     interval=channel.cfg.get("acknowledgmentDeadlineSeconds") or 1800
@@ -290,7 +290,7 @@ def dependency_delivery(channel,receipt,owner,epoch,*,clock=time.time,run=subpro
     terminal=address(owner["terminal"])
     try:
         verified=launch.get("id") and find_director(launch["id"],channel.cfg["worktree"])==terminal
-    except (OSError,ValueError,RuntimeError,subprocess.SubprocessError):
+    except Exception:
         verified=False
     if not verified:
         dep["delivery"]=dict(state="delivery-failed",at=now,reason="registered Director terminal unavailable")
