@@ -35,5 +35,16 @@ class GatewayPriorityTests(unittest.TestCase):
         shared.hold_under_floor.assert_called_once()
 
 
+class GatewayRetryAfterBoundTests(unittest.TestCase):
+    def test_a_limit_that_keeps_naming_a_retry_after_is_returned_to_the_caller(self):
+        slept = []
+        shared = gateway.Shared(tempfile.mkdtemp(), clock=lambda: 1000.0, sleep=slept.append, spacing=dict.fromkeys(gateway.SPACING, 0))
+        refused = Mock(returncode=1, stderr=b"HTTP 403: API rate limit exceeded. retry-after: 1")
+        run = Mock(return_value=refused)
+        done = gateway.send(["gh", "pr", "list"], ("core", "read"), shared, None, run=run, sleep=slept.append, clock=lambda: 1000.0)
+        self.assertIs(done, refused)
+        self.assertEqual(run.call_count, gateway.STATED_TRIES + 1)
+
+
 if __name__ == "__main__":
     unittest.main()
