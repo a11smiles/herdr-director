@@ -343,6 +343,24 @@ def confirm_merge(reply,storage,train,observation):
     return result
 
 
+def train_checks_wait(binding,train,pull,storage,*,read=None,now=None):
+    """Why the train's hosted checks have not passed. "Still running" is said only of a required check that has a run
+    queued or in progress on the current head; a required check with no run at all is started again and then asked
+    of the owner (check_never_started)."""
+    from . import check_never_started as started
+    slug,pr,head = binding["slug"],train["pr"],train["head"]
+    since = max(filter(None,(started.epoch_of(pull.get("lastEditedAt")),started.epoch_of(pull.get("readyAt")))),default=None)
+    why = started.evaluate(slug,binding["branch"],pr,head,storage,kind="train",since=since,read=read,now=now,
+                           reopen=lambda:started.train_reopen(slug,pr,storage))
+    if why:
+        return why
+    try:
+        live = started.running(started.required_contexts(slug,binding["branch"],read=read),started.runs_on(slug,head,read=read))
+    except (Refused,OSError,ValueError,KeyError,TypeError):
+        live = True
+    return "the train's hosted checks are still running" if live else "the train's required checks have not all passed"
+
+
 def promote_verified(binding,observation,prepared,storage,lock,*,run=subprocess.run):
     train = observation["train"]
     require_verified_provenance(train,prepared,storage)
@@ -351,6 +369,8 @@ def promote_verified(binding,observation,prepared,storage,lock,*,run=subprocess.
         if git(source["root"],"rev-parse","HEAD")!=train["base"]:
             raise ReviewEvidenceChanged("default branch advanced before the merge")
         branch = observation["branch"]
+        from . import check_never_started
+        check_never_started.finish_reopen(binding["slug"],train["pr"],storage)
         pull = inspect_open_train(binding,branch,train)
         if pull["unresolved"]:
             # A thread opened after the service last read the train: the merge waits for it to be resolved.
@@ -361,7 +381,7 @@ def promote_verified(binding,observation,prepared,storage,lock,*,run=subprocess.
             run(ready,**hosted)
             return waiting("the train was marked ready; its hosted validation starts now")
         if not current_train_checks(binding,train):
-            return waiting("the train's hosted checks are still running")
+            return waiting(train_checks_wait(binding,train,pull,storage))
         if pull["mergeState"] not in ("CLEAN","HAS_HOOKS","UNSTABLE"):
             return waiting("GitHub reports the train as "+str(pull["mergeState"]))
         changed = max(filter(None,(pull["lastEditedAt"],pull["readyAt"])),default=None)

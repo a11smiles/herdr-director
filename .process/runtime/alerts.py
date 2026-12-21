@@ -165,10 +165,11 @@ def question_is_stale(state,rec,details):
     from .operational import stale as verify_stale
     from .choice_ruling import stale as choice_stale
     from .host_refusal import stale as host_stale
+    from .check_never_started import stale as started_stale
     return (bool(rec.get("withdrawn")) or details["action"].startswith(SELF_RECOVERED) or finished_by_owner(state,rec) or review_question_stale(state,rec,details)
             or stale(state,rec,details) or park_stale(state,rec,details) or gate_question_stale(state,rec,details)
             or scope_stale(state,rec,details) or verify_stale(state,rec,details)
-            or choice_stale(state,rec,details) or host_stale(state,rec,details))
+            or choice_stale(state,rec,details) or host_stale(state,rec,details) or started_stale(state,rec,details))
 
 
 def question_text(rec,details,root):
@@ -177,6 +178,9 @@ def question_text(rec,details,root):
     from .operational import PREFIX,alert_text
     from .question_alerts import PREFIX as ASKED
     from .host_refusal import PREFIX as HOST,alert_text as host_text
+    from .check_never_started import PREFIX as STARTED,alert_text as started_text
+    if str(details.get("action")).startswith(STARTED):
+        return started_text(details)
     if str(details.get("action")).startswith(HOST):
         # The one Alert of the project when GitHub does not start hosted jobs.
         return host_text(details)
