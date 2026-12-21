@@ -150,6 +150,13 @@ def task_review(cfg,store,binding,issue,enabled,capacity,*,ready=task_readiness,
         if (recorded.get("stage") and not untouched(state,issue)
                 and not any(gap.get("conflict")=="contradiction" for gap in result.get("gaps",[]))):
             result=dict(result,ready=True,next="ready",gaps=[])
+        elif result.get("next") in OUT and str(issue) in digests:
+            # A review of the corrected text is out. It holds only the Tasks the last settled verdict holds (the Task itself, a
+            # criterion it delivers, a Question that governs one) and the Tasks its correction may rewrite: a Task that verdict
+            # leaves alone, with the criteria that review read, starts now. A first review, with no verdict before it, holds all.
+            from .requirement_correction import unheld
+            if unheld(cfg,store.read()[1],parent["requirement"],issue,digests[str(issue)]):
+                result=dict(result,ready=True,next="ready",gaps=[])
     if result["ready"]:
         _,state=store.read()
         previous=amendment(state) or transferred(state)
@@ -297,6 +304,7 @@ WAITS={"await-requirement-review":"Requirement #%(requirement)d: its review %(re
        "resolve-requirement-review":("Requirement #%(requirement)d: five reviews of its present text ended without a verdict; "
                                      "nobody is asked, its Tasks start on their own readiness, and any change to it or its "
                                      "Tasks is reviewed anew")}
+OUT=("await-requirement-review","refresh-requirement-review")
 SPENT="requirement-review/"
 
 
@@ -400,8 +408,10 @@ def assess(cfg,store,binding,number,enabled,capacity,*,observe=requirement_conte
         if before and same_writing(before,context):
             present,context,reviewed=context,dict(context,digest=last["contextDigest"]),before
     def pending(action,reason):
+        # The Tasks' criteria as they read now go with the wait: a Task the last verdict leaves unheld need not wait for this one.
         return dict(requirement=number,ready=False,next=reason,receipt=action["id"],digest=context["digest"],
-                    waits=WAITS[reason]%dict(requirement=number,review=action["id"][:12]))
+                    waits=WAITS[reason]%dict(requirement=number,review=action["id"][:12]),
+                    taskCriteria={str(r["number"]):hashlib.sha256(canonical(r["criteria"])).hexdigest() for r in context["tasks"]})
     def spent(action):
         # Five reviews of this text ended without a verdict: nothing is left that the review can say. It is logged once
         # and it holds no Task: each Task starts on its own readiness, and a change to the Requirement or its Tasks

@@ -56,6 +56,42 @@ def faulted(cfg,state,clock):
     return rows
 
 
+STALL=3600
+
+
+def stalled(cfg,state,now):
+    """One line for each Requirement whose review or correction has been out longer than STALL with Tasks still waiting on
+    it: the Requirement, the gap, the Tasks held and the step the process has taken. A Task the last verdict leaves alone
+    is not waiting (requirement_correction.unheld). Returns [(identity of the saying, line)]."""
+    import hashlib
+    from .authority import canonical
+    from .requirement_correction import DAY,ROUNDS,STAGE,standing,unheld,unstarted_tasks
+    lines=[]
+    for number,row in sorted((state.get("requirementCorrections") or {}).items(),key=lambda item:int(item[0])):
+        history=state.get("stages",{}).get(f"{number}/{STAGE}",[])
+        last=(state.get("actions") or {}).get(history[-1]) if history else None
+        review_out=bool(last and last.get("status")!="settled")
+        if not isinstance(row,dict) or not (row.get("status") in DRIVEN or review_out):
+            continue
+        turns=[at for at in row.get("dispatches",[]) if now-at<DAY]
+        since=min([*turns,row.get("at") or now,*([last.get("reservedAt") or now] if review_out else [])])
+        found=standing(cfg,state,number)
+        if now-since<STALL or not found:
+            continue
+        context,verdict=found
+        held=[n for n in unstarted_tasks(state,context)
+              if not unheld(cfg,state,number,n,hashlib.sha256(canonical(next(r["criteria"] for r in context["tasks"] if r["number"]==n))).hexdigest())]
+        if not held:
+            continue
+        gap=" ".join(str(row.get("items") or next((g["reason"] for g in verdict.get("gaps",[])),"its review")).split())[:200]
+        step=(f"correction stopped after {len(turns)} turns in a day; its gaps are filed for the architect and hold no Task"
+              if len(turns)>=ROUNDS else f"correction under way, turn {len(turns)} of {ROUNDS}; a Task no open gap names starts without it")
+        lines.append(((number,len(turns),tuple(held)),
+                      f"Requirement fault: Requirement #{number} has had its review or correction out for {int((now-since)//60)} min with "
+                      f"{len(held)} Task(s) waiting ({', '.join(f'#{n}' for n in held)}): {gap}. Step: {step}"))
+    return lines
+
+
 def drive(cfg,store,binding,enabled,capacity,*,memory,review=None,clock=time.time,out=None):
     """Advance each Requirement correction once per EVERY seconds. A failure of one never stops the others. Returns the
     Requirement numbers driven."""
@@ -71,6 +107,16 @@ def drive(cfg,store,binding,enabled,capacity,*,memory,review=None,clock=time.tim
         rows+=[row for row in faulted(cfg,state or {},clock) if row[0] not in {n for n,_ in rows}]
     except (OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError) as error:
         print(f"Ruling faults not read for their corrections: {' '.join(str(error).split())[:200]}",file=out,flush=True)
+    try:
+        for said,line in stalled(cfg,state or {},clock()):
+            if memory.get(("stall",said[0]))!=said:
+                memory[("stall",said[0])]=said
+                print(line,file=out,flush=True)
+    except (*FAILURES,StopIteration) as error:
+        said=' '.join(str(error).split())[:200]
+        if memory.get(("stall","error"))!=said:
+            memory[("stall","error")]=said
+            print(f"Requirement stalls not read: {said}",file=out,flush=True)
     for requirement,anchor in rows:
         if clock()<memory.get(requirement,0):
             continue
