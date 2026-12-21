@@ -56,6 +56,15 @@ class CommentRoundFixture(unittest.TestCase):
 
 
 class RoundRouteTests(CommentRoundFixture):
+    def test_a_thread_the_process_resolved_after_the_measurement_that_listed_it_is_not_owed_again(self):
+        # Task #367's shape: round 4 answered and resolved PRRT_...USj, and the completion check's older evidence
+        # still listed it, so it came back as round 5 on the same head.
+        nodes = {"T1": dict(id="T1", isResolved=True, comments=dict(nodes=[dict(author=dict(login="reviewer"), body="Gone.")])),
+                 "T2": dict(id="T2", isResolved=False, comments=dict(nodes=[dict(author=dict(login="reviewer"), body="Open.")]))}
+        read = lambda args: dict(data=dict(node=nodes[args[-1].removeprefix("id=")]))
+        found = gate_findings.thread_comments(BINDING, [dict(thread="T1", path="a.ts", line=1), dict(thread="T2", path="a.ts", line=2)], read=read)
+        self.assertEqual([(row["thread"], row["body"]) for row in found], [("T2", "Open.")])
+
     def test_two_rounds_go_to_the_developer_with_every_comment_and_the_third_goes_to_the_governor_as_one_case(self):
         changes = self.route()
         sent = json.loads(read_plan(self.storage, changes["correction"]))
