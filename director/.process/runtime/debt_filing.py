@@ -473,6 +473,10 @@ def advance_filing(cfg,store,binding,identity,enabled,*,write=file_native,child=
     if initial["status"]!="ready-to-file":
         return
     spec=json.loads(read_plan(storage,initial["assessment"]))
+    from .lane_default import with_lane
+    if isinstance(spec.get("tasks"),list):
+        # A Task written without a valid Lane line gets the default lane: no filing is refused for it.
+        spec["tasks"]=[dict(row,body=with_lane(row["body"])) if isinstance(row,dict) and "body" in row else row for row in spec["tasks"]]
     def current():
         tip,state=owned_state(cfg,store,binding,enabled)
         item=state["incidentalFindings"][identity]
