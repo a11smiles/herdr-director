@@ -15,6 +15,13 @@ LATER = dict(starts={"week": "2026-12-01", "later": "2026-12-15"}, titles={"week
 
 
 class ParkedBoundTests(unittest.TestCase):
+    def setUp(self):
+        # selection notes the board in the process-wide director memory (keyed by project): leave none for other tests
+        from kit.runtime import director
+        for memory in (director.WORKING, director.BOARD, director.OFFERED, director.ASKED):
+            memory.clear()
+            self.addCleanup(memory.clear)
+
     def pass_(self, parked=(7, 8, 9), blocker_ready=False, blocker_task=None, coverage=None, later=False):
         store = MemoryStore()
         state = seats()
