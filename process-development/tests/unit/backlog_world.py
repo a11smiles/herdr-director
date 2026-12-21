@@ -9,7 +9,7 @@ STUBBED (each is a hole in the guarantee; the report lists them):
   S1 tracker.selection_queue / selected_iteration: the board's rows come from the model (blockers, merged, Question filter)
   S2 scope_intake.register_selected observe/ready: a Task's text and its readiness are the model's; Lane/budget gaps are not measured
   S3 broker.verify_assessment / verify_head / project_admission: plans, heads and file claims are the model's
-  S4 TaskPublication seams publish / start / materialize / complete: the pull request, its checks, threads and Copilot review
+  S4 TaskPublication seams publish / start / materialize (and `complete` unless FI_REAL_COMPLETE=1 is set): the pull request, its checks, threads and Copilot review
      are the model's (GH below); `complete` translates the model's pull request into the answers the real function gives
   S5 the fake `gh` and `git ls-remote` that the real routing reads (check runs, jobs, annotations, review threads, rules)
   S6 the train: a build every hour and a promotion every 12 h are played by the model, not by the kit
@@ -40,11 +40,20 @@ class GH:
 
     def __init__(self, rng, tasks):
         self.rng, self.tasks, self.prs, self.merged, self.unfaked = rng, tasks, {}, set(), {}
-        self.main = sha("main", 0)
+        self.remote = None
+        self._main = sha("main", 0)
         self.silent = self.zero = False
         self.closed = set()
         self.runs = 0
         self.asked = {}
+
+    @property
+    def main(self):
+        return self.remote.main() if self.remote else self._main
+
+    @main.setter
+    def main(self, value):
+        self._main = value
 
     def pr_of(self, issue):
         return next((p for p in self.prs.values() if p["issue"] == issue and not p["merged"]), None)
@@ -55,8 +64,6 @@ class GH:
             pr = self.prs.setdefault(1000 + issue, dict(issue=issue, number=1000 + issue, merged=False, threads=[], base=self.main))
         pr.update(head=head, base=self.main, pushed=now, checks_at=now + 180, review_at=now + 420, reviewed=False,
                   result="fail" if self.rng.random() < 0.2 else "pass", zero=self.zero, run=0, attempt=1)
-        for thread in pr["threads"]:
-            thread["resolved"] = True  # the correction answered every comment: fixed, or declined with its reason
         self.runs += 1
         pr["run"] = self.runs
         return pr
@@ -94,6 +101,45 @@ class GH:
                      for t in pr["threads"]]
             return dict(data=dict(repository=dict(pullRequest=dict(headRefOid=pr["head"], state="MERGED" if pr["merged"] else "OPEN",
                         reviewThreads=dict(pageInfo=dict(hasNextPage=False, endCursor=None), nodes=nodes)))))
+        given = {a.split("=", 1)[0]: a.split("=", 1)[1] for a in argv if "=" in a and not a.startswith("-") and not a.startswith("query")}
+        if argv[:2] == ["api", "graphql"] and "resolveReviewThread" in text:
+            for pr in self.prs.values():
+                for t in pr["threads"]:
+                    if t["id"] == given.get("id"):
+                        t["resolved"] = True
+                        self.resolved_by_process = getattr(self, "resolved_by_process", 0) + 1
+                        return dict(data=dict(resolveReviewThread=dict(thread=dict(id=t["id"], isResolved=True))))
+            return dict(errors=[dict(message="no such thread")])
+        if argv[:2] == ["api", "graphql"] and "first:comments" in text and "$id" in text:
+            for pr in self.prs.values():
+                for index, t in enumerate(pr["threads"]):
+                    if t["id"] == given.get("id"):
+                        last = dict(body=(t.get("reply") or t["body"]), author=dict(login="process-bot" if t.get("reply") else "copilot-pull-request-reviewer"))
+                        return dict(data=dict(node=dict(id=t["id"], isResolved=t["resolved"],
+                                    pullRequest=dict(number=pr["number"], headRefOid=pr["head"], state="OPEN"),
+                                    first=dict(nodes=[dict(fullDatabaseId=5000 + index)]), last=dict(nodes=[last]))))
+            return dict(data=dict(node=None))
+        if argv[:1] == ["api"] and "/replies" in text:
+            number = int(text.split("/pulls/")[1].split("/")[0])
+            ident = int(text.split("/comments/")[1].split("/")[0]) - 5000
+            pr = self.prs.get(number)
+            if pr and 0 <= ident < len(pr["threads"]):
+                pr["threads"][ident]["reply"] = next((a[5:] for a in argv if a.startswith("body=")), "")
+            return dict(id=1)
+        if argv == ["api", "user"]:
+            return dict(login="process-bot")
+        if argv[:1] == ["api"] and "/compare/" in text and self.remote:
+            older, newer = text.split("/compare/")[1].split()[0].split("...")
+            try:
+                ok = REAL_RUN(["git", "merge-base", "--is-ancestor", older, newer], cwd=str(self.remote.bare), capture_output=True).returncode == 0
+                log = self.remote.git(self.remote.bare, "log", "--format=%B%x00", "%s..%s" % (older, newer)) if ok else ""
+            except Exception:
+                return None
+            return dict(status="identical" if older == newer else "ahead" if ok else "diverged",
+                        commits=[dict(commit=dict(message=m.strip())) for m in log.split("\x00") if m.strip()])
+        if argv[:1] == ["api"] and argv[1].startswith("repos/") and "/pulls/" in argv[1] and argv[1].rsplit("/", 1)[1].isdigit():
+            pr = self.prs.get(int(argv[1].rsplit("/", 1)[1]))
+            return dict(head=dict(sha=pr["head"]), state="open") if pr else None
         if argv[:2] == ["api", "graphql"] and "issue(number" in text and "state" in text:
             return dict(data=dict(repository={key: dict(state="CLOSED" if int(key[1:]) in self.closed else "OPEN")
                                               for key in [part.split(":")[0] for part in text.split() if part.startswith("i") and ":" in part and part[1:].split(":")[0].isdigit()]}))
@@ -134,17 +180,33 @@ class BacklogWorld(lw.World):
                      stages={}, scopeIntake=dict(issue=0, since="2026-01-01T00:00:00+00:00", adoptedBacklog=0))
         super().__init__(state, root)
         self.start = self.now = 1797600000
-        self.cfg['remote'] = 'origin'
+        if model.remote is None:
+            model.remote = Remote(root)
+        self.cfg['remote'] = str(model.remote.bare)
+        import os
+        wt = os.path.join(str(root), "wt")
+        if not os.path.exists(os.path.join(wt, ".git")):
+            REAL_RUN(["git", "clone", "-q", str(model.remote.bare), wt], capture_output=True, env=model.remote.env)
         self.model, self.seed, self.passno = model, seed, 0
         self.ready, self.seats = True, 3
         self.down = dict(gh=False, host=False)
         self.bad_heads, self.nheads, self.publisher, self.refused_reads = {}, {}, None, 0
         self.rng = random.Random(seed * 31 + 7)
         self.kill_at = None
+        self.governor_failure, self.rulings = 0.15, []
         self.appends = 0
         if resume:
             state, tip, now, passno = resume
             self.store.state, self.store.tip, self.now, self.passno = copy.deepcopy(state), tip, now, passno
+        if not resume and model.prs.get(461) is None and getattr(model, "existing", True):
+            head = model.remote.handoff(451, 0)
+            model.prs[461] = dict(issue=451, number=461, merged=False, threads=[], base=model.main, head=head, pushed=self.now - 7200,
+                                  checks_at=self.now - 3600, review_at=self.now - 3000, reviewed=True, result="pass", zero=False, run=1, attempt=1)
+            model.tasks[451] = dict(n=451, parent=71, title="Existing PR", blockedBy=[], existing=True)
+            self.store.state["migrationInventory"] = {"451": dict(
+                pr=461, head=head, next="resume-existing-pr", evidence="e" * 64, criteriaDigest="c" * 64, observedAt=self.now - 60,
+                row=dict(issue=451, status="Not Ready", iteration="MVP1"), slotWait=self.now - 3600, slotResumed=True,
+                iterationStart="2026-12-01", minimumSpent=dict(plan=0, conformance=0))}
         store = self.store
         append = store.append
         def counted(tip, state):
@@ -194,10 +256,8 @@ class BacklogWorld(lw.World):
             if answer is None:
                 return done(1, "", "fake gh: unsupported")
             return done(0, json.dumps(answer))
-        if argv[0] == "git" and "ls-remote" in argv:
-            if self.down["gh"]:
-                return done(1, "", "unreachable")
-            return done(0, "%s\trefs/heads/main\n" % self.model.main)
+        if argv[0] == "codex":
+            return self.governor(argv, kwargs, done)
         if argv[0] == "git":
             if self.down["gh"]:
                 return done(1, "", "unreachable")
@@ -205,6 +265,29 @@ class BacklogWorld(lw.World):
             return REAL_RUN(argv, *args, **kwargs)
         self.model.unfaked["RUN " + " ".join(argv[:12])[:170]] = self.model.unfaked.get("RUN " + " ".join(argv[:12])[:170], 0) + 1
         return super().run(argv, *args, **kwargs)
+
+    def governor(self, argv, kwargs, done):
+        """The Governor's provider (governor.provider_answer runs `codex exec`): a scripted ruling per case kind, in the provider's
+        own output format so the kit's reader, checks and routing all run. A seeded fraction of calls get no answer."""
+        if self.rng.random() < self.governor_failure:
+            return done(1, "", "provider did not answer")
+        prompt = kwargs.get("input") or ""
+        try:
+            packet = json.loads(prompt.split("Do not use tools.\n", 1)[1].split("\nYour answer", 1)[0])
+        except (IndexError, ValueError):
+            return done(1, "", "unreadable case")
+        if packet.get("risk") == "unknown":
+            return done(1, "", "impact classification not scripted")
+        options = packet["options"]
+        pick = next((o for key in ("resume", "correct", "dismiss", "repair") for o in options if key in o), options[0])
+        self.rulings.append((self.passno, packet.get("issue"), pick))
+        answer = dict(choice=pick, criterion=(packet["criteria"] or [None])[0], nextActor=packet["nextActors"][0],
+                      closure="The scripted ruling stands until the next measurement.", indeterminate=False,
+                      decidingEvidence=packet["evidence"].splitlines()[0][:300])
+        events = [dict(type="thread.started"), dict(type="turn.started"),
+                  dict(type="item.completed", item=dict(type="agent_message", text=json.dumps(answer))),
+                  dict(type="turn.completed", usage=dict(output_tokens=40))]
+        return done(0, "\n".join(json.dumps(e) for e in events) + "\n")
 
     def stage(self):
         return None
@@ -222,7 +305,7 @@ class BacklogWorld(lw.World):
         def row_of(task):
             return dict(issue=task["n"], status="Todo", parent=task["parent"], item="ITEM_%d" % task["n"])
         def queue(*a, **k):
-            rows = [row_of(t) for t in model.tasks.values() if not t.get("question") and t["n"] not in model.merged and t["n"] not in model.closed and self.open_block(t) is None]
+            rows = [row_of(t) for t in model.tasks.values() if not t.get("question") and not t.get("existing") and t["n"] not in model.merged and t["n"] not in model.closed and self.open_block(t) is None]
             return dict(iteration="MVP1", issues=rows, existing=[], finished=[], others=[])
         register = scope_intake.register_selected
         def observe(binding, row):
@@ -313,7 +396,65 @@ class BacklogWorld(lw.World):
             if model.open_threads(pr):
                 return dict(next="resolve-task-gates", failed=["threads"], head=head, pr=pr["number"])
             return dict(next="complete", pr=pr["number"], head=head, status="Ready")
-        self.publisher.advance(publish=publish, materialize=materialize, complete=complete, start=start)
+        import os
+        if os.environ.get("FI_REAL_COMPLETE"):
+            # the kit's own completion check decides Ready; only gh and git answer
+            self.publisher.advance(publish=publish, materialize=materialize, start=start)
+        else:
+            self.publisher.advance(publish=publish, materialize=materialize, complete=complete, start=start)
 
     def sweeps(self):
         return (*super().sweeps(), ("publication", self.publication))
+
+
+class Remote:
+    """A real local bare git remote: the default branch, one branch per Task, real commits for every developer handoff and every
+    move of main. The kit's own git commands (ls-remote, fetch, merge-base, the base refresh) run against it."""
+
+    def __init__(self, root):
+        import os
+        import pathlib
+        self.root = pathlib.Path(root) / "remote"
+        self.bare, self.work = self.root / "origin.git", self.root / "work"
+        self.env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t",
+                        GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_SYSTEM="/dev/null")
+        self.root.mkdir(parents=True, exist_ok=True)
+        self.git(self.root, "init", "--bare", "-q", "-b", "main", str(self.bare))
+        self.git(self.root, "clone", "-q", str(self.bare), str(self.work))
+        self.git(self.work, "checkout", "-q", "-B", "main")
+        self.commit_file("main", "README", "start\n")
+        self.git(self.work, "push", "-q", "origin", "main")
+
+    def git(self, cwd, *argv):
+        done = REAL_RUN(["git", *argv], cwd=str(cwd), env=self.env, capture_output=True, text=True, timeout=60)
+        if done.returncode:
+            raise RuntimeError("git %s: %s" % (" ".join(argv[:2]), done.stderr[:200]))
+        return done.stdout.strip()
+
+    def commit_file(self, branch, name, text):
+        (self.work / name).write_text(text)
+        self.git(self.work, "add", name)
+        self.git(self.work, "commit", "-q", "-m", getattr(self, "next_message", None) or "change %s" % name)
+        return self.git(self.work, "rev-parse", "HEAD")
+
+    def main(self):
+        return self.git(self.bare, "rev-parse", "refs/heads/main")
+
+    def move_main(self, n):
+        self.git(self.work, "checkout", "-q", "main")
+        sha_ = self.commit_file("main", "main-%d.txt" % n, "main moved %d\n" % n)
+        self.git(self.work, "push", "-q", "origin", "main")
+        return sha_
+
+    def handoff(self, issue, version, message=None):
+        """A developer's commit on the Task's branch, based on the branch's previous head or main: a real new head."""
+        branch = "issue-%d" % issue
+        have = REAL_RUN(["git", "rev-parse", "--verify", "-q", "refs/remotes/origin/" + branch], cwd=str(self.work), env=self.env,
+                        capture_output=True, text=True)
+        self.git(self.work, "fetch", "-q", "origin")
+        self.git(self.work, "checkout", "-q", "-B", branch, "origin/" + branch if have.returncode == 0 else "origin/main")
+        self.next_message = message
+        head = self.commit_file(branch, "src-f%d.py" % issue, "v%d\n" % version)
+        self.next_message = None
+        self.git(self.work, "push", "-q", "-f", "origin", branch)
+        return head

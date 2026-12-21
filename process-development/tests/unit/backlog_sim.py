@@ -101,12 +101,28 @@ class Sim:
                 if row["stage"] in ("refinement", "qa", "completion"):
                     request["assessment"] = hashlib.sha256(("%s %s" % (row["stage"], row["id"])).encode()).hexdigest()
                 if row["stage"] == "development":
-                    n = self.heads = getattr(self, "heads", {})
+                    self.heads = getattr(self, "heads", {})
                     self.heads[row["issue"]] = self.heads.get(row["issue"], 0) + 1
-                    request["head"] = sha(row["issue"], self.heads[row["issue"]])
+                    pr = self.model.pr_of(row["issue"])
+                    threads = self.model.open_threads(pr) if pr else []
+                    answering = bool(threads) and (row.get("gateEvidence") or row.get("threadEvidence"))
+                    if answering and self.rng.random() < 0.5:
+                        # answers every comment with a reason and changes no code: answers.json in the outbox, head unchanged
+                        import json as _json
+                        outbox = world.area(row["id"]) / "outbox"
+                        outbox.mkdir(parents=True, exist_ok=True)
+                        (outbox / "answers.json").write_text(_json.dumps({str(i): "not an issue - the criteria do not name it" for i in range(1, len(threads) + 1)}))
+                        request["head"] = row.get("inputHead") or (pr or {}).get("head") or "0" * 40
+                        self.behaved["answers comments with reasons"] = self.behaved.get("answers comments with reasons", 0) + 1
+                    else:
+                        message = None
+                        if answering:
+                            message = "Correct the comments\n\n" + "\n".join("Thread %d: corrected - fixed in this commit" % i for i in range(1, len(threads) + 1))
+                            self.behaved["corrects comments in code"] = self.behaved.get("corrects comments in code", 0) + 1
+                        request["head"] = self.model.remote.handoff(row["issue"], self.heads[row["issue"]], message)
                     r = self.rng.random()
                     if r < th["unchanged"] * 0.05:
-                        request["head"] = row.get("inputHead") or "0" * 40
+                        request["head"] = row.get("inputHead") or self.model.main
                         world.bad_heads[row["id"]] = "the handed-back head is the commit the branch started from"
                         self.behaved["unchanged head"] = self.behaved.get("unchanged head", 0) + 1
                     elif r < th["unchanged"] * 0.05 + th["scope"] * 0.05:
@@ -159,7 +175,7 @@ class Sim:
 
     def move_main(self, world):
         if world.passno in self.plan.main_moves:
-            self.model.main = sha("main", world.passno)
+            self.model.remote.move_main(world.passno)
 
     def train(self, world, state):
         if world.passno % SLOT:
