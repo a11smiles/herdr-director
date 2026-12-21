@@ -343,8 +343,8 @@ def project_admission(cfg, state, issue):
             args.append("--"+flag)
     for name in resources["files"]:
         args.extend(["--file",name])
-    from .task_start import parked_env
-    observed = subprocess.run(args,cwd=root,env=dict(os.environ,PROCESS_PROJECT_ROOT=str(root),**parked_env(state)),
+    from .task_start import cap_env
+    observed = subprocess.run(args,cwd=root,env=dict(os.environ,PROCESS_PROJECT_ROOT=str(root),**cap_env(state,issue)),
                               stdin=subprocess.DEVNULL,capture_output=True,text=True,timeout=300)
     if observed.returncode == 1:
         gates = [line.split(":",2)[1].strip() for line in observed.stderr.splitlines()

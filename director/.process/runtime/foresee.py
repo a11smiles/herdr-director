@@ -406,6 +406,14 @@ def under_work(store, *, now=None, cfg=None):
     rows = waiting(state, now, cap)
     reading = dict(project=state.get("project"), epoch=state.get("epoch"), rows=rows)
     try:
+        # The count the project's cap bounds, in one line, when it is at or over the cap.
+        from . import in_progress
+        line = in_progress.summary(state, cap, now)
+        if line:
+            reading["inProgress"] = line
+    except Exception:
+        pass
+    try:
         # Additive and read-only: the waits past their bound, for the control panel (wait_faults).
         from .wait_faults import faults
         reading["waitFaults"] = [{k: v for k, v in fault.items() if k not in ("text", "cleared")} for fault in faults(state, rows, now, cap)]
