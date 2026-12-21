@@ -296,6 +296,39 @@ class EarliestIterationFirst(unittest.TestCase):
                 self.assertEqual(len(swept["o/r"]), 1)
 
 
+    def test_the_slot_queue_of_the_earlier_iteration_goes_before_a_later_pull_request_and_before_any_measuring(self):
+        import tempfile
+        from kit.runtime import scope_intake
+        from liveness_world import seated, two_iterations
+        from kit.runtime import director
+        real, select = director.launchable_queue, scope_intake.select_next
+        self.addCleanup(setattr, director, "launchable_queue", real)
+        self.addCleanup(setattr, scope_intake, "select_next", select)
+        for seats, measured_for in ((3, "the slot queue head #777 meanwhile"), (2, "Selection not run: the free seat goes to the slot queue head #777")):
+            with self.subTest(seats=seats), tempfile.TemporaryDirectory() as root:
+                world = two_iterations(root, ready=False)
+                world.seats = seats
+                world.more = [dict(issue=n, status="Todo", parent=70, item="ITEM_%d" % n, iteration="MVP1") for n in range(601, 613)]
+                clock, swept = [1000.0], scope_intake.SWEPT
+                calls = []
+                def slow(*args, **kwargs):
+                    def unstartable(*_):
+                        calls.append(1)
+                        clock[0] += 90
+                        return False
+                    return select(*args, **dict(kwargs, ready=unstartable, clock=lambda: clock[0]))
+                scope_intake.select_next = slow
+                self.addCleanup(swept.clear)
+                with world.installed():
+                    world.store.state["tasks"]["777"] = dict(stage="development", active=None, slotWait=5, iterationStart="2000-01-01", scope_evidence="e")
+                    director.launchable_queue = lambda state, *rest, **more: [777] + [n for n in real(state, *rest, **more) if n != 777]
+                    world.step(60)
+                    # the queued existing pull request of the later iteration is not seated while earlier work waits
+                    self.assertNotIn(451, seated(world)[1])
+                    self.assertIn(measured_for, world.heard.getvalue())
+                    self.assertEqual(bool(calls), seats == 3)
+
+
     def test_a_slot_kept_for_a_later_blocker_is_lent_to_a_ready_task_of_the_earlier_iteration(self):
         import tempfile
         from kit.runtime import scope_intake

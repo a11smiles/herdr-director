@@ -856,6 +856,19 @@ def _select_next(cfg,store,binding,queue,claimed,epoch,enabled,*,swept=None,obse
     working=(queue.get("starts") or {}).get(queue.get("iteration"))
     started,timed=clock(),[False]
     swept=set(swept or ()) if own else set()
+    def queue_first():
+        # The registered Tasks of the earliest open iteration that wait for a seat and can launch now: they are served
+        # before any selection (director.seat_order), and a Task of a later iteration never takes a seat they wait for.
+        from .director import launchable_queue,of_later
+        return [number for number in launchable_queue(initial)
+                if str(number) in initial.get("tasks",{}) and not of_later(initial,number)] if own else []
+    if own and capacity and queue_first():
+        # The queue goes first, and selection only for a seat the queue leaves over: nothing is measured while it has none.
+        from .director import occupied_issues
+        cap,live=capacity()
+        if cap-len(occupied_issues(initial,live))<=len(queue_first()):
+            print(f"Selection not run: the free seat goes to the slot queue head #{queue_first()[0]}",file=sys.stderr,flush=True)
+            return dict(next="no-eligible-task",iteration=queue["iteration"],reason="the slot queue has the free seats")
     def late():
         # A pass that measured longer than its budget stops measuring: what it measured is kept in SWEPT, so the next
         # pass goes on with the candidates nobody measured yet.
@@ -964,10 +977,10 @@ def _select_next(cfg,store,binding,queue,claimed,epoch,enabled,*,swept=None,obse
         # The pass spent its budget with a seat waiting and nothing of the earliest open iteration proven startable:
         # the queued existing pull request that is known to start takes the seat now, and the next pass goes on.
         SWEPT[binding.get("slug")]=swept
-        result=queued(True)
+        result=None if queue_first() else queued(True)
         slow=max(ctx.steps.items(),key=lambda step:step[1],default=("none",0))
         print(f"Selection pass ran {int(clock()-started)} s measuring {len(swept)} candidates, slowest step {slow[0]} {int(slow[1])} s; seat given to "
-              +(f"#{result['issue']}" if result else "nobody (nothing known to start)")+" meanwhile",file=sys.stderr,flush=True)
+              +(f"#{result['issue']}" if result else f"the slot queue head #{queue_first()[0]}" if queue_first() else "nobody (nothing known to start)")+" meanwhile",file=sys.stderr,flush=True)
         return selection_log(ctx,result or dict(next="no-eligible-task",iteration=queue["iteration"],reason="the selection pass ran out of time"))
     # Nothing of the earliest open iteration can start now: the later blockers come first among the later work, and
     # one that asks for a seat by itself is no longer put off.
