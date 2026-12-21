@@ -15,6 +15,7 @@ runs in the broker's regular place sweep, after the update pass, and does three 
 At most WRITES threads are answered in a pass, and the pull request and its threads are read once in EVERY seconds."""
 import hashlib
 import json
+import re
 import sys
 import tempfile
 import time
@@ -77,6 +78,21 @@ def holds_kit_file(binding, head, path, wanted, read):
     """Whether the pull request head holds `path` exactly as the kit's current release delivers it."""
     reply = read(["api", "--method", "GET", f"repos/{binding['slug']}/contents/{path}", "-f", "ref=" + head])
     return isinstance(reply, dict) and reply.get("sha") == wanted.get(path)
+
+
+BLOCK = re.compile(r"<!-- pr-metadata:\n(.*?)\n-->", re.S)
+
+
+def assessed(body):
+    """Whether the description carries a pr-metadata block that somebody assessed: a confidence level C0..C4 and a
+    named assessor of both its risk and its confidence."""
+    try:
+        sections = json.loads(BLOCK.search(body or "").group(1))["assessments"]
+        return (sections["confidence"]["level"] in ("C0", "C1", "C2", "C3", "C4")
+                and all(isinstance(sections[name].get("assessor"), str) and sections[name]["assessor"] not in ("", "unknown")
+                        for name in ("risk", "confidence")))
+    except (AttributeError, ValueError, KeyError, TypeError):
+        return False
 
 
 def clear_faults(cfg, keep=()):
@@ -157,11 +173,16 @@ def advance(cfg, binding, seen, *, release=None, read=None, fence=lambda: None, 
             say(words)
     clear_faults(cfg, keys)
     left = sum(1 for row in threads if not row.get("closed"))
+    phase = "unassessed" if not assessed(found[0].get("body")) else "untrained"
     if seen.get("answering") != left:
         seen["answering"] = left
         if left:
             say(f"Validator update PR #{pr}: {left} review comment{'s are' if left != 1 else ' is'} being answered")
     if not left:
         seen.pop("answering", None)
-    hosted_validator.retext(cfg, binding, pr, left)
+    if seen.get("phase") != phase:
+        seen["phase"] = phase
+        say(f"Validator update PR #{pr}: " + ("its metadata is not assessed: no process step assesses it yet" if phase == "unassessed"
+            else "assessed and comment-free, but the train assembler skips a pull request with no Ready issue"))
+    hosted_validator.retext(cfg, binding, pr, left, phase)
     return left
