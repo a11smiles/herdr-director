@@ -11,7 +11,7 @@ from .dispatch import Refused, check_epoch
 from .journal import Conflict
 from .plans import read_plan, save_bytes
 from .pull_review import inspect_pull, review_checkout, review_packet, task_evidence
-from .review_coverage import covered as covered_by_principal, from_evidence
+from .review_coverage import covered as covered_by_principal, from_evidence, hosted_counts
 from .task_completion import DeliveryCheckFailed, failed_completion_gates, task_status, write_status, ready_given_on
 from .seat_yield import fault
 
@@ -183,7 +183,7 @@ def complete_existing(binding, issue, pull, storage, fence, *, measure=review_pa
     recorded = pull.get("securityReview") or {}
     if planless and review!="not required":
         if (recorded.get("verdict"),recorded.get("head"),recorded.get("issue"))!=("pass",head,issue) or not (
-                from_evidence(packet["metadata"]["evidence"]) or on_base(recorded,binding,live)):
+                (from_evidence(packet["metadata"]["evidence"]) and hosted_counts(binding)) or on_base(recorded,binding,live)):
             failed.append("security")
     elif review not in {"passed","not required"}:
         failed.append("security")

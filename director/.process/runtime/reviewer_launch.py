@@ -5,6 +5,7 @@ import re
 import runpy
 from pathlib import Path
 import subprocess
+import sys
 
 from .authority import canonical
 from .broker import require_capacity
@@ -488,6 +489,20 @@ def base_changes(root,before,after,head):
                       "Files the pull request also changes:",*(both or ["(none)"]),"","Files gained:",*gained[:2000]])
 
 
+# The pull requests and bases whose security review was said to be repeated on a moved base.
+REPEATED=set()
+
+
+def say_repeated(binding,pr,base):
+    """One line, once for a pull request and base, when its security review is made again only because the hosted
+    validator on the default branch counts a review on no other base."""
+    from .review_coverage import hosted_counts
+    if not hosted_counts(binding) and (pr,base) not in REPEATED:
+        REPEATED.add((pr,base))
+        print(f"PR #{pr} security review is repeated on {binding['branch']} {base[:12]}: the hosted validator on "
+              f"{binding['branch']} counts it only there",file=sys.stderr,flush=True)
+
+
 def run_task_security(cfg,store,capacity,enabled,binding,state,issue,storage,fence,*,coaching_slot=None,adopted=None):
     from .task_security import admit_adopted_security,admit_coaching_security
     publication = (adopted if adopted else state["tasks"][str(issue)]["publication"] if coaching_slot is None
@@ -551,6 +566,8 @@ def run_task_security(cfg,store,capacity,enabled,binding,state,issue,storage,fen
         # branch gained since, so the review is of that difference.
         from .task_security import passed_before
         moved = passed_before(state,issue,head,base) if coaching_slot is None else None
+        if moved:
+            say_repeated(binding,pr,base)
         changes = base_changes(source["root"],moved["base"],base,head) if moved else None
     packet = dict(issue=issue,pr=pr,head=head,base=base,model=model,harness=spec["harness"],patch=patch,blockAtLevel=settings.get("blockAtLevel","R3"))
     if coaching_slot:
