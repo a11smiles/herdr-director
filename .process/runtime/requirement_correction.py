@@ -47,7 +47,8 @@ FAILURES=(Refused,Conflict,OSError,KeyError,TypeError,ValueError,subprocess.Subp
 BRIEF="""Acknowledge your assignment with process-worker ack. Read /run/process-grant/packet.json. A review of
 packet.requirement found its written acceptance criteria, or those of its Tasks in packet.tasks, missing or wrong:
 packet.items names each issue and what its criteria lack. packet.answers holds the owner's recorded answers to the
-product Questions that govern it, and packet.questions the Questions already raised with any recorded answer: a
+product Questions that govern it, each with the numbers of the criteria it governs (its "criteria") and the owner's own words
+(its "text"): every one of those criteria must state that answer in words the reviewer can quote verbatim, and packet.questions the Questions already raised with any recorded answer: a
 recorded answer is binding, and a recommended default that the owner did not choose is not an answer. packet.rulings
 holds the owner's decided rulings on the Questions under this Requirement, each with its text and the owner's own words:
 a ruling is decided, never ask it again, and apply it to the criteria it concerns, naming its Question in "added" for a
@@ -140,7 +141,8 @@ def correction_items(state,context,result):
         if comment:
             items.append(dict(issue=number,reason=f"the owner's answer to Question #{route['issue']} is in no written "
                                                     "criterion of the Requirement"))
-            answers.append(dict(question=route["issue"],title=question.get("title"),comment=comment["id"],text=comment["body"]))
+            answers.append(dict(question=route["issue"],title=question.get("title"),comment=comment["id"],text=comment["body"],
+                                criteria=route.get("criteria") or []))
     # A review that proposes Tasks found criteria nobody owns: what it says about the Requirement is then about the
     # missing Tasks, which a rewritten description cannot supply.
     proposed=bool(result.get("proposedTasks"))

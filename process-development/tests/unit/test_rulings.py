@@ -111,6 +111,21 @@ class RulingTests(unittest.TestCase):
             questions=[dict(issue=456, criteria=[2], reason="r", answer=None)], gaps=[dict(issue=123, reason="Unrelated.")])))
         self.assertEqual(rulings.ruling_faults(self.cfg, self.store.state, {}, 99999, out=said.append), [])
 
+    def test_a_ruling_cited_in_only_some_of_its_criteria_is_still_a_fault(self):
+        archive = Path(self.root + "/head").with_suffix(".requirement-evidence")
+        self.store.state["actions"]["act456"]["settledAt"] = 1000
+        answer = dict(comment=9, quote="q", incorporated=[dict(criterion=2, quote="x")])
+        self.store.state["actions"]["rv"] = dict(id="rv", issue=123, stage="requirement-review", assessment=save_bytes(archive, canonical(dict(
+            questions=[dict(issue=456, criteria=[2, 6, 7], reason="r", answer=answer)],
+            gaps=[dict(issue=123, reason="Criterion 6 ignores the ruling on #456.")]))))
+        self.store.state["stages"] = {"123/requirement-review": ["rv"]}
+        said = []
+        self.assertEqual(rulings.ruling_faults(self.cfg, self.store.state, {}, 99999, out=said.append), [456])
+        answer["incorporated"] = [dict(criterion=i, quote="x") for i in (2, 6, 7)]
+        self.store.state["actions"]["rv"]["assessment"] = save_bytes(archive, canonical(dict(
+            questions=[dict(issue=456, criteria=[2, 6, 7], reason="r", answer=answer)], gaps=[dict(issue=123, reason="#456 stands.")])))
+        self.assertEqual(rulings.ruling_faults(self.cfg, self.store.state, {}, 99999, out=said.append), [])
+
     def test_a_resolved_question_that_is_still_open_is_closed_once_so_it_blocks_nothing(self):
         live = {"456": dict(state="open", type=dict(name="Question")), "700": dict(state="closed", type=dict(name="Question"))}
         closed, out = [], io.StringIO()

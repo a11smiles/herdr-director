@@ -262,7 +262,7 @@ def evaluate(context,report,verify_existing,*,split_sources=(),reviewed=None):
         failures.append(dict(issue=number,reason="missing written acceptance criteria"))
     for i,row in criteria.items():
         failures.extend(criterion_delivery_gaps(number, i, row, tasks, retired, verify_existing))
-    routes,decision_gaps=question_routes(context["questions"],report["questions"],root["criteria"],context["feature"]["number"],context.get("decisionOwner"))
+    routes,decision_gaps=question_routes(context["questions"],report["questions"],root["criteria"],context["feature"]["number"],context.get("decisionOwner"),root)
     failures.extend(decision_gaps)
     gaps=report["gaps"]
     if not isinstance(gaps,list):
@@ -298,7 +298,7 @@ def evaluate(context,report,verify_existing,*,split_sources=(),reviewed=None):
     if (proposals and not size["proposedCount"] and size.get("iteration") and not size["otherIteration"]
             and not size.get("placementDecision")):
         coverage_gaps.add("Requirement sizing failed (0 Tasks, other iteration [])")
-    may_file=proposals and all(g["reason"] in coverage_gaps and g["issue"]==number for g in failures)
+    may_file=proposals and all(g["reason"] in coverage_gaps and g["issue"]==number for g in failures if not g.get("clerical"))
     partition=None
     if "requirementSplit" in report:
         from .requirement_split import check_partition,sibling_scopes
@@ -322,7 +322,35 @@ def evaluate(context,report,verify_existing,*,split_sources=(),reviewed=None):
                 **({"splitDeliveries":transfers} if transfers and not failures else {}))
 
 
-def question_routes(native,assessment,criteria,feature,owner):
+def citation_lacks(n,applies,citations,criteria,root):
+    """What is wrong with the quotes a report gives for an answered Question that it lists as applying to criteria, as the
+    message the reviewer is refused with: each criterion in the Question's own list needs one verbatim quote of the
+    written criterion, or must come out of the list. Nothing when the quotes cover the list exactly."""
+    good=set()
+    bad=[]
+    for c in citations:
+        if (isinstance(c,dict) and set(c)=={"criterion","quote"} and type(c["criterion"])==int and c["criterion"] in applies
+                and description(c["quote"]) and c["quote"] in criteria[c["criterion"]-1]):
+            good.add(c["criterion"])
+        else:
+            bad.append(c)
+    missing=[i for i in applies if i not in good]
+    if not missing and not bad:
+        return ""
+    number=f"#{root['number']}" if root else "the Requirement"
+    first=(missing or applies)[0]
+    parts=[]
+    if missing:
+        parts.append("criteria "+", ".join(map(str,missing))+" of its criteria list have no verbatim quote")
+    if bad:
+        parts.append(f"{len(bad)} citation(s) are not exactly {{\"criterion\":<a number in its criteria list>,\"quote\":<text copied verbatim from that written criterion>}}")
+    return (f"Question #{n} lists criteria {', '.join(map(str,applies))} as applying, but {'; '.join(parts)}. For each listed criterion "
+            f"cite a verbatim quote, for example {{\"criterion\":{first},\"quote\":\"<words copied from criterion {first} of "
+            f"#{number}>\"}} in answer.incorporated, or remove that criterion from this Question's \"criteria\" because the "
+            "answer does not govern it, or leave answer.incorporated out to say the answer is written into no criterion.")
+
+
+def question_routes(native,assessment,criteria,feature,owner,root=None):
     questions=indexed(assessment,"issue",[q["number"] for q in native],"Question")
     failures=[]
     routes=[]
@@ -355,6 +383,10 @@ def question_routes(native,assessment,criteria,feature,owner):
                                    owner=owner,next="record-answer-on-backlog-question"))
             continue
         citations=answer.get("incorporated")
+        if isinstance(citations,list) and citations:
+            lacking=citation_lacks(n,applies,citations,criteria,root)
+            if lacking:
+                raise Refused(lacking)
         if (not applies or not isinstance(citations,list) or len(citations)!=len(applies) or
                 any(not isinstance(c,dict) or set(c)!={"criterion","quote"} or type(c["criterion"])!=int
                     or c["criterion"] not in applies or not description(c["quote"])
