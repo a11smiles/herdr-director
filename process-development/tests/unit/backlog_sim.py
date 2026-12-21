@@ -159,10 +159,11 @@ class Sim:
         """A developer finds work outside its Task: a new blocker Task on the board blocks a Task not yet started."""
         started = set(self.world.store.state["tasks"])
         later = [t for t in self.model.tasks.values() if not t.get("question") and str(t["n"]) not in started and t["n"] not in self.model.merged]
-        if not later:
+        # a referral cascade is bounded: a row made from a referral spawns no further generation, and a seed creates at most 3
+        if not later or self.model.tasks.get(issue, {}).get("generation") or self.behaved.get("refers work", 0) >= 3:
             return
         n = max(self.model.tasks) + 1
-        self.model.tasks[n] = dict(n=n, parent=later[0]["parent"], title="Outside Task #%d" % issue, blockedBy=[])
+        self.model.tasks[n] = dict(n=n, parent=later[0]["parent"], title="Outside Task #%d" % issue, blockedBy=[], generation=1)
         later[0]["blockedBy"].append(n)
         self.behaved["refers work"] = self.behaved.get("refers work", 0) + 1
 

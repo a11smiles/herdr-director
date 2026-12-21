@@ -140,6 +140,15 @@ class GH:
         if argv[:1] == ["api"] and argv[1].startswith("repos/") and "/pulls/" in argv[1] and argv[1].rsplit("/", 1)[1].isdigit():
             pr = self.prs.get(int(argv[1].rsplit("/", 1)[1]))
             return dict(head=dict(sha=pr["head"]), state="open") if pr else None
+        if argv[:2] == ["api", "graphql"] and "closedByPullRequestsReferences" in text:
+            n = int(next(a for a in argv if a.startswith("issue=")).split("=", 1)[1])
+            nodes = [dict(number=q["number"], state="OPEN", createdAt="2026-12-20T00:00:00Z", isDraft=False, headRefOid=q["head"],
+                          headRefName=q.get("branch", "b%d" % q["number"]), baseRefName="main",
+                          headRepository=dict(nameWithOwner="o/r"), baseRepository=dict(nameWithOwner="o/r"), mergeCommit=None)
+                     for q in self.prs.values() if q.get("issue") == n and q.get("state", "open") == "open"]
+            return dict(data=dict(repository=dict(nameWithOwner="o/r", defaultBranchRef=dict(name="main"),
+                issue=dict(id="I%d" % n, number=n, state="OPEN", issueType=dict(name="Task"),
+                           closedByPullRequestsReferences=dict(totalCount=len(nodes), pageInfo=dict(hasNextPage=False, endCursor=None), nodes=nodes)))))
         if argv[:2] == ["api", "graphql"] and "issue(number" in text and "state" in text:
             return dict(data=dict(repository={key: dict(state="CLOSED" if int(key[1:]) in self.closed else "OPEN")
                                               for key in [part.split(":")[0] for part in text.split() if part.startswith("i") and ":" in part and part[1:].split(":")[0].isdigit()]}))
@@ -404,7 +413,10 @@ class BacklogWorld(lw.World):
             pr = model.pr_of(issue)
             if pr is None or pr["head"] != head:
                 pr = model.push(issue, head, world.now)
-            return dict(merged=False, pr=pr["number"], head=head, branch="issue-%d" % issue)
+            from pathlib import Path
+            from kit.runtime.plans import save_bytes
+            handoff = save_bytes(Path(world.cfg["witness"]).with_suffix(".pr-evidence"), json.dumps(dict(branch="issue-%d" % issue)).encode())
+            return dict(merged=False, pr=pr["number"], head=head, branch="issue-%d" % issue, handoff=handoff)
         def start(binding, state, issue, *rest):
             down()
             return dict(plan=state["tasks"][str(issue)]["approvedPlan"], status="In progress")
