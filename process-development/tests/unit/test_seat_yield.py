@@ -128,6 +128,42 @@ class SeatYieldTests(unittest.TestCase):
         state["actions"]["w"] = dict(id="w", issue=7, stage="development", status="acknowledged", epoch=1)
         self.assertIsNone(seat_yield.failed_check(self.channel, state, lead, "KeyError at x.py:1"))
 
+    def test_a_read_that_fails_the_same_way_for_five_minutes_frees_the_seat_as_a_process_defect(self):
+        state = self.store.read()[1]
+        lead = state["actions"]["lead"]
+        said = []
+        run = lambda now: seat_yield.yield_idle_seat(self.channel, self.area, state, lead, clock=lambda: now, observe=lambda *a: IDLE,
+                                                     close=lambda *a: None, waiting=lambda area: False, out=said.append)
+        with patch.object(issue_team, "owed_step", side_effect=OSError("terminal host")), \
+                patch("kit.runtime.herdr.worker_launch_parent", return_value=None):
+            for minute in range(4):
+                with self.assertRaises(OSError):
+                    run(NOW + 600 + 60 * minute)
+            self.assertEqual(self.store.state["actions"]["lead"]["status"], "acknowledged")
+            done = run(NOW + 900)
+        task = self.store.state["tasks"]["7"]
+        self.assertEqual((done, task["stage"], task["ownerDecision"]["defect"]), (True, "owner-decision", True))
+        self.assertRegex(task["ownerDecision"]["reason"], r"fails on the minute check of this seat with OSError at \w+\.py:\d+")
+        self.assertEqual(sum("Seat judgement of #7 process defect" in line for line in said), 1)
+        self.assertEqual(sum("held as a process defect and its seat is free" in line for line in said), 1)
+
+    def test_a_success_between_failed_reads_starts_the_count_again(self):
+        state = self.store.read()[1]
+        lead = state["actions"]["lead"]
+        run = lambda now: seat_yield.yield_idle_seat(self.channel, self.area, state, lead, clock=lambda: now, observe=lambda *a: IDLE,
+                                                     close=lambda *a: None, waiting=lambda area: False, out=lambda text: None)
+        with patch("kit.runtime.herdr.worker_launch_parent", return_value=None):
+            with patch.object(issue_team, "owed_step", side_effect=OSError("terminal host")):
+                for minute in range(4):
+                    with self.assertRaises(OSError):
+                        run(NOW + 600 + 60 * minute)
+            with patch.object(seat_yield, "idle_step", return_value=None):
+                run(NOW + 840)
+            with patch.object(issue_team, "owed_step", side_effect=OSError("terminal host")):
+                with self.assertRaises(OSError):
+                    run(NOW + 900)
+        self.assertEqual(self.store.state["actions"]["lead"]["status"], "acknowledged")
+
     def test_a_dispatch_refused_for_files_joins_the_file_queue_and_never_goes_to_the_governor(self):
         from kit.runtime.admission import FilesHeld
         state = self.store.read()[1]

@@ -74,10 +74,15 @@ def tick(cfg,store,epoch,now,interval,threshold,*,watchdog_slot=None,observe=ter
                     continue
                 try:
                     signal = observe(cfg,state,owner,receipt)
-                except Exception:
-                    # One worker whose terminal cannot be read is unverified this minute; the rest are observed.
+                except Exception as error:
+                    # One worker whose terminal cannot be read is unverified this minute; the rest are observed. The
+                    # same failure for five minutes is said once as a process defect (it stays unverified).
+                    from .read_faults import hold,holder
+                    hold(holder(cfg.get("project")),"Stall check",error,issue=action["issue"])
                     workers[receipt] = dict(signal=None,since=None,status="unverified")
                     continue
+                from .read_faults import clear,holder
+                clear(holder(cfg.get("project")),"Stall check",action["issue"])
                 prior = watch["workers"].get(receipt,{})
                 since = prior["since"] if prior.get("signal") == signal else now
                 status = "stalled" if now-since >= threshold else "observed"

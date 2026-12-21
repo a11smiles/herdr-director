@@ -399,12 +399,16 @@ class DirectorChannel:
         from .dispatch import transient
         try:
             self.run_scheduled_bootstrap(now)
+            from .read_faults import clear
+            clear(self,"Selection")
         except Exception as error:
             if not transient(error):
                 raise
-            from .read_faults import note
+            from .read_faults import hold
+            if not hold(self,"Selection",error):
+                # The same failure for five minutes is no longer the host failing: it is raised as it was before.
+                raise
             self.boot_check_at=0
-            note(self,"Selection",error)
             self.say_no_selection("the host could not be read ("+fault(error)+"); it is read again on the next pass")
 
     def run_scheduled_bootstrap(self,now):
