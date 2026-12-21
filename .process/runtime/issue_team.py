@@ -234,12 +234,18 @@ class AssignmentMoved(Refused):
 
 
 def delegate_security(channel,state,issue):
+    from .dispatch import LaunchWaits
     """Dispatch the security review of the head published now. What the process writes to the Task meanwhile (its
     completion check, the review it records, a seat given up) is no change of the assignment; a new published head is:
     the dispatch is then made again for that head, from the Task as it is now."""
     for attempt in range(3):
         try:
             return _delegate_security(channel,state,issue)
+        except LaunchWaits as waiting:
+            # The last launches of the review failed before a worker started: the same dispatch is made again after
+            # the wait (dispatch.launch_wait), which is no refusal of the lead's step and no case for the Governor.
+            return dict(issue=issue,stage="security",head=state["tasks"][str(issue)]["publication"]["head"],
+                        next="await-security-launch",reason=" ".join(str(waiting).split())[:300])
         except AssignmentMoved:
             _,state=channel.store.read()
             if attempt==2 or str(issue) not in state.get("tasks",{}):
