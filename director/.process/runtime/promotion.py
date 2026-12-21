@@ -19,7 +19,7 @@ from .admission import claimed_files,release_claims
 from .config import project_binding
 from .delivery import SHA
 from .dispatch import BudgetExhausted,Refused,check_epoch
-from .journal import Conflict, turns
+from .journal import Conflict, turns, waited
 from .pull_review import review_checkout,review_metadata
 from .train_candidates import train_inventory
 from .exemptions import screen_train
@@ -280,7 +280,7 @@ def stamp_promotion(store,machine,epoch,slot,observation,report,preparation=None
     train = observation["train"]
     if report is not None and (not train or not train["merge"]):
         raise Refused("promotion receipt does not match the observed train state")
-    for _ in range(8):
+    for _ in waited():
         revision,state = store.read()
         check_epoch(state,epoch)
         if (state["owner"] or {}).get("machine") != machine:
@@ -347,7 +347,7 @@ def stamp_promotion(store,machine,epoch,slot,observation,report,preparation=None
             return record
         except Conflict:
             continue
-    raise Conflict("promotion slot journal busy")
+    raise Conflict("the train promotion could not be recorded: the journal was busy for every try; it is recorded on the next tick")
 
 
 REJECTION_COOL_OFF = 1800
@@ -385,7 +385,7 @@ def reopen_rejected(store,machine,binding,observe,*,clock=time.time):
             return slot
         except Conflict:
             continue
-    raise Conflict("promotion slot journal busy")
+    raise Conflict("the train promotion could not be recorded: the journal was busy for every try; it is recorded on the next tick")
 
 
 class PromotionService:

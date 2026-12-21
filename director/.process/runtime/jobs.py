@@ -1,6 +1,6 @@
 """Persistent schedule-slot claim and completion; reconcile ambiguous delivery from recorded operation IDs."""
 from .dispatch import Refused,check_epoch
-from .journal import Conflict
+from .journal import Conflict,waited
 import hashlib
 import json
 
@@ -63,7 +63,7 @@ def collect_progress(store, machine, epoch, slot, observed_at, inventory, eviden
     if prior["state"] == "complete":
         return with_report(prior, evidence)
     snapshot = inventory()
-    for _ in range(8):
+    for _ in waited():
         tip, state = store.read()
         check_epoch(state, epoch)
         if (state.get("owner") or {}).get("machine") != machine:
@@ -118,7 +118,7 @@ def collect_progress(store, machine, epoch, slot, observed_at, inventory, eviden
 
 def start_slot(store,epoch,job,slot,known_jobs):
     if job not in known_jobs:raise Refused("job is not registered")
-    for _ in range(8):
+    for _ in waited():
         base,state=store.read()
         check_epoch(state,epoch)
         if not slot.startswith(state["project"]+"/"+job+"/"):
@@ -130,12 +130,12 @@ def start_slot(store,epoch,job,slot,known_jobs):
         try:store.append(base,state)
         except Conflict:continue
         return True,rec
-    raise Conflict("scheduler journal busy")
+    raise Conflict("the schedule record could not be written: the journal was busy for every try; the slot stays due and is taken on the next tick")
 
 
 def finish_slot(store,epoch,slot,receipt):
     if not receipt:raise Refused("job receipt required")
-    for _ in range(8):
+    for _ in waited():
         base,state=store.read()
         check_epoch(state,epoch)
         rec=state.get("jobs",{}).get(slot)
@@ -147,7 +147,7 @@ def finish_slot(store,epoch,slot,receipt):
         try:store.append(base,state)
         except Conflict:continue
         return
-    raise Conflict("scheduler journal busy")
+    raise Conflict("the schedule record could not be written: the journal was busy for every try; the slot stays due and is taken on the next tick")
 
 
 def finish_review_inventory(job):
@@ -180,7 +180,7 @@ def collect_delivery_queue(store, machine, epoch, job, slot, load):
     if len(items) != len(set(items)) or not all(type(i) is int and i>0 for i in items):
         raise Refused("invalid delivery inventory")
     digest = hashlib.sha256(json.dumps(observed,sort_keys=True,separators=(",",":")).encode()).hexdigest()
-    for _ in range(8):
+    for _ in waited():
         tip, state = store.read()
         check_epoch(state,epoch)
         if (state["owner"] or {}).get("machine") != machine:
@@ -219,4 +219,4 @@ def collect_delivery_queue(store, machine, epoch, job, slot, load):
             return record
         except Conflict:
             continue
-    raise Conflict("delivery slot inventory busy")
+    raise Conflict(f"the {job} queue for this hour could not be recorded: the journal was busy for every try; the queue is recorded on the next tick")
