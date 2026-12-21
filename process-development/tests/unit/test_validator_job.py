@@ -292,6 +292,6 @@ class UnchangedHead(unittest.TestCase):
                                                  validator_update.plan(hosted.binding, hosted.root, hosted.base, "a" * 64),
                                                  read=hosted.read, fence=hosted.fence)
             validator_job.ensure(dict(machine="m"), store, binding(), seen, read=hosted.read, clock=lambda: 20_000)
-        self.assertEqual((newer["updated"], newer["head"] != first["head"], "pr-metadata" in hosted.pulls[0]["body"]), (True, True, False))
+        self.assertEqual((newer["updated"], newer["head"] != first["head"], "<!-- pr-metadata:" in hosted.pulls[0]["body"]), (True, True, False))
         states = sorted((job["published"]["head"] == newer["head"], job["state"]) for job in store.state["jobs"].values())
         self.assertEqual(states, [(False, "complete"), (True, "checking-publication")])
