@@ -26,6 +26,10 @@ def run(number, name, conclusion, status="COMPLETED", workflow="trusted-train", 
                                            "workflow": {"name": workflow}}}}
 
 
+def status(context, state, created):
+    return {"__typename": "StatusContext", "id": f"{context}-{created}", "context": context, "state": state, "createdAt": created}
+
+
 def measured(rows, state="FAILURE"):
     data = page([], count=0)
     rollup = data["data"]["repository"]["pullRequest"]["commits"]["nodes"][0]["commit"]["statusCheckRollup"]
@@ -41,7 +45,10 @@ class SupersededChecks(unittest.TestCase):
                 ("later run still running", old + [run(20, "validate", None, status="IN_PROGRESS")], "FAILURE"),
                 ("no later run", old + [run(9, "validate", "SUCCESS")], "FAILURE"),
                 ("another workflow's success", old + [run(20, "validate", "SUCCESS", workflow="ci")], "FAILURE"),
-                ("another check's success", old + [run(20, "verify", "SUCCESS")], "FAILURE")):
+                ("another check's success", old + [run(20, "verify", "SUCCESS")], "FAILURE"),
+                ("failed status context", old + [run(20, "validate", "SUCCESS"), status("ci/x", "FAILURE", "2026-01-02")], "FAILURE"),
+                ("status context failed then passed", old + [run(20, "validate", "SUCCESS"), status("ci/x", "FAILURE", "2026-01-01"),
+                                                              status("ci/x", "SUCCESS", "2026-01-02")], "SUCCESS")):
             with self.subTest(label):
                 self.assertEqual(measured(rows)["checkRollup"], want)
 

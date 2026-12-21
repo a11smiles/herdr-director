@@ -117,6 +117,8 @@ def pending_checks(binding,head,rollup,read,*,current=None,runs=None):
                 if runs is not None:
                     runs.append(row)
             elif row["__typename"]=="StatusContext":
+                if runs is not None:
+                    runs.append(row)
                 order=row.get("createdAt")
                 key=("status",row["context"]) if order else ("id",row["id"])
                 observation=(order or "",row["context"],row["state"] in {"PENDING","EXPECTED"})
@@ -160,6 +162,14 @@ def superseded_failures(runs):
     later one passed; the later run is the check's result. False when no run failed or one failed with no such later run."""
     def workflow(row):
         return (((row.get("checkSuite") or {}).get("workflowRun") or {}).get("workflow") or {}).get("name")
+    contexts = {}
+    for row in runs:
+        if row.get("__typename")=="StatusContext" and (row["context"] not in contexts
+                                                       or str(row.get("createdAt") or "")>=str(contexts[row["context"]].get("createdAt") or "")):
+            contexts[row["context"]] = row
+    if any(row.get("state")!="SUCCESS" for row in contexts.values()):
+        return False
+    runs = [row for row in runs if row.get("__typename")!="StatusContext"]
     failed = [row for row in runs if row.get("status")=="COMPLETED" and row.get("conclusion") in FAILED_RUNS]
     return bool(failed) and all(
         type(row.get("databaseId")) is int and any(
@@ -608,9 +618,8 @@ def inspect_pull(binding, number, head, *, read=query,include_body=False,promoti
     runs = []
     pending = pending_checks(binding,head,rollup,read,current=current if check_billing else None,runs=runs)
     state = rollup["state"] if rollup else None
-    if (state=="FAILURE" and not pending and superseded_failures(runs)
-            and not any(row["__typename"]!="CheckRun" for row in runs)):
-        # Every failed run has a later successful run of the same check: that run is the check's result.
+    if state=="FAILURE" and not pending and superseded_failures(runs):
+        # Every failed run has a later successful run of the same check, and that the newest state of every status context is a success: that run is the check's result.
         state = "SUCCESS"
         check_billing = False
     if check_billing:
