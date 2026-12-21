@@ -141,7 +141,7 @@ def note(state, issue, held, reason, now, *, at="dispatch", stage=None):
             # The stage the refused dispatch was bound to: a successor draft is refinement while the Task is at plan.
             from .director_channel import bound_stage
             stage = bound_stage(state, issue, record)
-        except (KeyError, TypeError, ValueError):
+        except Exception:
             stage = None
     from .seat_yield import mark
     record["dispatchWait"] = dict(kind=held, reason=reason, at=at, since=now, stage=stage or record.get("stage"),
@@ -180,7 +180,7 @@ def entry_admits(channel, state, issue, wait):
         else:
             return None
         return "the gate that held it admits now"
-    except (Refused, KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError):
+    except Exception:
         return None
 
 
@@ -211,7 +211,7 @@ def verdict(channel, state, issue, wait):
         return dispatch_error(channel, asked, issue, bound_stage(asked, issue, asked["tasks"][str(issue)]), strict=True)
     except Refused as error:
         return error
-    except (KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError) as error:
+    except Exception as error:
         return error
 
 
@@ -257,7 +257,7 @@ def idle(channel, state, lead):
         return False
     try:
         return owed_step(channel, state, lead) is None
-    except (KeyError, TypeError, ValueError):
+    except Exception:
         return False
 
 
@@ -297,7 +297,7 @@ def changes(channel, state, now):
                 from .director_channel import bound_stage, dispatch_error
                 try:
                     error = dispatch_error(channel, state, issue, bound_stage(state, issue, task))
-                except (KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError):
+                except Exception:
                     continue
                 from .dispatch import BudgetExhausted
                 from .refused_handoff import WORK
@@ -380,7 +380,7 @@ def sweep(channel, *, clock=time.time, out=None, close=None):
             if close is None:
                 from .owner_stop import close_lead as close
             close(channel.cfg, state, lead)
-        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+        except Exception:
             pass
     return [(issue, what) for issue, what, _ in done]
 
@@ -409,7 +409,7 @@ def note_refusal(channel, issue, error, *, at="dispatch", clock=time.time, out=N
             try:
                 from .owner_stop import close_lead
                 close_lead(channel.cfg, state, lead)
-            except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+            except Exception:
                 pass
             return True
         try:
