@@ -366,7 +366,8 @@ def resume(state,issue,task,*,grant=5):
     own=task.pop("ownerDecision")
     turns=dict(task.get("ownerTurns",{}))
     reopened=[]
-    for stage in WORK:
+    # The security review of the completion check is a stage with turns of its own; a ruling that grants turns grants it too.
+    for stage in (*WORK,"security"):
         key=f"{issue}/{stage}"
         history=state.get("stages",{}).get(key,[])
         last=state["actions"][history[-1]] if history else {}

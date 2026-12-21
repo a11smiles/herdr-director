@@ -180,6 +180,22 @@ class RefusedDispatchTests(unittest.TestCase):
         self.assertEqual(state["actions"]["lead"]["disposition"], "owner-decision")
         self.assertIn("defect in the process", said[0])
 
+    def test_a_security_dispatch_refused_for_a_spent_stage_at_the_completion_check_stops_for_the_governor(self):
+        # Task #366's live shape: its stage is verify-task-completion, its completion check names the security review,
+        # and the review launch refuses with the plain "stage limit reached" of a stage whose five turns are used.
+        state, said = idle_team(), []
+        state["tasks"]["432"].update(stage="verify-task-completion",
+                                     completionCheck=dict(head="9b9d6b8d20b1", next="review-task-security", pr=761))
+        owed = dict(stage="security", role="codex-reviewer", nextAction=None)
+        done, after = refuse(state, Refused("stage limit reached"), role="codex-reviewer", owed=owed, said=said)
+        task, own = after["tasks"]["432"], after["tasks"]["432"]["ownerDecision"]
+        self.assertTrue(done)
+        self.assertEqual((task["stage"], own["governor"], own["stage"], own["resume"]),
+                         ("owner-decision", STOP, "security", "verify-task-completion"))
+        self.assertIn("no turn left", own["stopped"])
+        self.assertEqual(after["actions"]["lead"]["disposition"], "owner-decision")
+        self.assertNotIn("defect in the process", said[0])
+
     def test_a_wait_another_role_or_an_open_turn_is_no_stop(self):
         class Waits(Refused):
             pass
