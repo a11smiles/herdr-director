@@ -1,3 +1,5 @@
+import io
+from contextlib import redirect_stderr
 import json
 import os
 from pathlib import Path
@@ -93,6 +95,23 @@ class JobEntryTests(unittest.TestCase):
             self.assertEqual([r["slot"] for r in rows],["r/train-build/2026-12-07T19:21:00+00:00"])
         with self.assertRaisesRegex(Refused,"stopped"):
             ScheduledJournal(store,lambda state:False).append(store.tip,store.state)
+        # a job that raises never stops the jobs after it, and the tick still fails
+        when=datetime.fromisoformat("2026-12-07T19:17:00+00:00")
+        policy=dict(timezone="UTC",jobs={"train-build":dict(group="train",minutes=[17]),
+                                         "completed-work-review":dict(group="train",minutes=[17])})
+        window=Mock(return_value=dict(terminal="t1",sinceMs=int(when.replace(minute=0).timestamp()*1000)))
+        ran=[]
+        def collect(cfg,store,state,binding,job,slot,now,**options):
+            ran.append(job)
+            if job=="completed-work-review":
+                raise AttributeError("get")
+            return dict(job=job,slot=slot)
+        with patch("kit.runtime.job_cli.project_binding",return_value=dict(slug="r")),patch("kit.runtime.job_cli.schedules",return_value=policy), \
+                patch("kit.runtime.job_cli.collect_job",collect),redirect_stderr(io.StringIO()) as err:
+            with self.assertRaises(AttributeError):
+                collect_due(cfg,store,when,Mock(),since=when.replace(minute=0),director_window=window)
+        self.assertEqual(sorted(ran),["completed-work-review","train-build"])
+        self.assertIn("Scheduled completed-work-review pending",err.getvalue())
 
     def test_a_due_train_build_with_nothing_to_carry_closes_the_draft_it_owns(self):
         store=MemoryStore()
