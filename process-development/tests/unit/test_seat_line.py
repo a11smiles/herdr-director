@@ -150,9 +150,13 @@ class OneLine(unittest.TestCase):
             def consider(ctx, found):
                 # Task 1 fails its readiness: Task 9 of the later iteration blocks it
                 if found["issue"] in startable:
-                    return dict(next="dispatch", issue=found["issue"])
+                    return scope_intake.Measure(False, dict(id="n"), ["One result"])
                 ctx.unready.append(found["issue"])
-            with self.subTest(startable=startable), patch.object(scope_intake, "measure_row", lambda ctx, found: scope_intake.Measure(True, consider(ctx, found))), \
+                return scope_intake.Measure(True)
+            def register(ctx, found, task, criteria):
+                return dict(next="dispatch", issue=found["issue"])
+            with self.subTest(startable=startable), patch.object(scope_intake, "measure_row", consider), \
+                    patch.object(scope_intake, "hand_out_row", register), \
                     patch.object(scope_intake, "intake_start", return_value=None), patch("sys.stderr"):
                 result = scope_intake.register_selected(dict(machine="m"), store, dict(slug="o/r"), queue, set(), 1, lambda: True,
                                                         blockers=lambda binding, issue: [9] if issue == 1 else [])

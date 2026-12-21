@@ -68,7 +68,7 @@ class PureDecisionTests(unittest.TestCase):
             seen = decide(state, queue, claimed, None, NOW, own=True, blockers=True, tried={LENT: "gone"})
         self.assertEqual((found[0]["issue"], seen[0]["issue"]), (LENT, HEAD))
         self.assertEqual((state, queue), before, "the record it was given is left as it was")
-        self.assertEqual(found.loans, {LENT: None}, "the blocker that is picked keeps its slot")
+        self.assertEqual((found.loans, found.after), ({}, [(LENT, None)]), "the picked blocker gives its slot back once it was handed out")
         # a candidate nobody measured is a measurement wanted, never a pick
         bare = decide(dict(state, candidateFacts={}), queue, claimed, None, NOW, own=True, blockers=True)
         self.assertEqual((bare[0]["issue"], [w["issue"] for w in bare.wanted][:1], bare.passed[0]), (HEAD, [LENT], (LENT, "not measured yet")))
@@ -136,12 +136,10 @@ class FillTests(unittest.TestCase):
         self.assertEqual(picked, [31, 32, 33])
         # each pass measured and then decided again in the same pass: no pass was spent only on measuring
         self.assertEqual(self.asked, [31, 32, 33])
-        facts = self.store.state["candidateFacts"]
-        self.assertEqual({key: fact["startable"] for key, fact in facts.items()}, {"33": True}, "the facts of Tasks now under work are dropped")
-        # a pass writes the fact of what it measured and the registration, and nothing for a fact that did not change
+        self.assertNotIn("candidateFacts", self.store.state, "a fact is kept for the pass and never written to the journal")
         tip = self.store.tip
         self.assertEqual(self.select(rows)["issue"], 34)
-        self.assertEqual(self.store.tip - tip, 2, "the fact of #34 and its registration")
+        self.assertEqual(self.store.tip - tip, 1, "the registration is the only write")
 
     def test_a_measurement_that_fails_for_any_reason_never_changes_the_pick_or_the_seat(self):
         failures = [Conflict("busy"), OSError("gone"), subprocess.CalledProcessError(1, "gh"), KeyError("x"), ValueError("x"), RuntimeError("x")]
@@ -155,14 +153,18 @@ class FillTests(unittest.TestCase):
             with self.subTest(failure=repr(failure)):
                 result = self.select(rows, ready=ready)
                 self.assertEqual((result["next"], result["issue"]), ("dispatch", 32))
-                self.assertNotIn("31", self.store.state.get("candidateFacts", {}))
                 self.assertIn("could not be measured", dict(scope_intake.passed_over(dict(slug="r"))).get(31, ""))
-        # a journal that refuses the facts and the loans still hands the pick out
+        # a journal that refuses the loans still hands the pick out; the loan is made when it can be
         self.setUp()
+        self.store.state["tasks"] = {"900": dict(stage="owner-decision", active=None, slotEpoch=1, scope_evidence="e",
+                                                 ownerDecision=dict(waitsOnTasks=[31], ask=False))}
         real = self.store.append
         def refuse(tip, state):
-            if "candidateFacts" in state or "slotLent" in state:
+            if "slotLent" in state:
                 raise OSError("disk")
             return real(tip, state)
         with patch.object(self.store, "append", refuse):
-            self.assertEqual(self.select(rows)["issue"], 31)
+            self.assertEqual(self.select(rows, ready=lambda root, issue: issue != 31)["issue"], 32)
+        self.assertNotIn("slotLent", self.store.state)
+        self.select(rows, ready=lambda root, issue: issue != 31)
+        self.assertIn("31", self.store.state["slotLent"])

@@ -18,7 +18,7 @@ ORDER = [123, 456, 789, 321, 654]
 LENT, HEAD, EXISTING, UNSTARTED, LATER = ORDER
 FAILURES = [Conflict("busy"), Refused("held"), OSError("gone"), subprocess.CalledProcessError(1, "gh"),
             KeyError("x"), TypeError("x"), ValueError("x"), RuntimeError("x")]
-MODES = ["notready", "parked"] + FAILURES
+MODES = ["notready", "parked", "unregistered"] + FAILURES
 
 
 class Pass:
@@ -59,10 +59,20 @@ class Pass:
             return dict(issue=issue, next="resume-existing-pr", pr=1, head="h", ownerDecision=dict(pr=1, head="h"))
         return dict(next="resume-existing-pr" if issue == EXISTING else "dispatch", issue=issue)
 
+    def measure(self, ctx, row):
+        # A Task that can be registered measures ready; whatever else is said of it is its measurement's answer.
+        if self.how.get(row["issue"]) == "unregistered":
+            return scope_intake.Measure(False, dict(id="n"), ["One result"])
+        return scope_intake.Measure(True, self.candidate(ctx, row))
+
+    def register(self, ctx, row, task, criteria):
+        ctx.passes(row["issue"], "a file it declares is claimed by work under way")
+        return None
+
     def select(self):
         observe = lambda binding, row: (dict(id="n"), ["One result"])
         with tempfile.TemporaryDirectory() as root, patch("sys.stderr", io.StringIO()), \
-                patch.object(scope_intake, "measure_row", lambda ctx, row: scope_intake.Measure(True, self.candidate(ctx, row))), \
+                patch.object(scope_intake, "measure_row", self.measure), patch.object(scope_intake, "hand_out_row", self.register), \
                 patch.object(scope_intake, "reconcile_scope", lambda ctx, row, *_: self.candidate(ctx, row)):
             return register_selected(dict(machine="host", witness=root + "/head"), self.store, dict(slug="r", root=root),
                                      self.queue, self.claimed, 1, lambda: True, observe=observe, ready=lambda *_: True,
@@ -71,6 +81,8 @@ class Pass:
 
 def reachable(failure, issue):
     """The queue head is taken from the journal and measures nothing, so it can only be not ready or parked."""
+    if failure == "unregistered":
+        return issue in (LENT, UNSTARTED, LATER)    # only a Task that is registered can fail to be
     return issue != HEAD or failure in ("notready", "parked")
 
 
