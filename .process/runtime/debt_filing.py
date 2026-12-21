@@ -581,6 +581,17 @@ class DebtService:
                         if waits.get(slot)!=reason:
                             waits[slot]=reason
                             print(f"Question sweep pending {slot}: {reason}",file=sys.stderr,flush=True)
+        if time.time()>=self.__dict__.get("duplicatesAt",0):
+            self.duplicatesAt=time.time()+60
+            try:
+                from .rulings import close_duplicates
+                close_duplicates(self.cfg,self.store,project_binding(self.cfg["worktree"]),self.enabled)
+                from .rulings import close_resolved,ruling_faults
+                close_resolved(self.cfg,self.store,project_binding(self.cfg["worktree"]),self.enabled,
+                               self.__dict__.setdefault("resolvedSeen",set()))
+                ruling_faults(self.cfg,self.store.read()[1],self.__dict__.setdefault("rulingFaults",{}),time.time())
+            except (OSError,ValueError,KeyError,RuntimeError,subprocess.SubprocessError) as error:
+                print("Duplicate Question check pending",fault(error)," ".join(str(error).split())[:300],file=sys.stderr,flush=True)
         refused=self.__dict__.setdefault("refusedQuestions",{})
         for identity,item in state.get("productQuestions",{}).items():
             if item["status"]=="filed":

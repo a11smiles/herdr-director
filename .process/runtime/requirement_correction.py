@@ -23,6 +23,7 @@ from .journal import Conflict
 from .plans import read_plan
 from .task_links import owned_state
 from .tracker import query
+from .rulings import RulingCovers,as_questions as rulings_as,note_refusal,public as rulings_public,refused_by,ruling_rows
 
 ATTEMPTS=3
 SUBJECT="correction"
@@ -40,7 +41,11 @@ BRIEF="""Acknowledge your assignment with process-worker ack. Read /run/process-
 packet.requirement found its written acceptance criteria, or those of its Tasks in packet.tasks, missing or wrong:
 packet.items names each issue and what its criteria lack. packet.answers holds the owner's recorded answers to the
 product Questions that govern it, and packet.questions the Questions already raised with any recorded answer: a
-recorded answer is binding, and a recommended default that the owner did not choose is not an answer. Correct the
+recorded answer is binding, and a recommended default that the owner did not choose is not an answer. packet.rulings
+holds the owner's decided rulings on the Questions under this Requirement, each with its text and the owner's own words:
+a ruling is decided, never ask it again, and apply it to the criteria it concerns, naming its Question in "added" for a
+criterion you add. When packet.refused is present, a Question you raised before was refused because a ruling already
+decides it. Correct the
 descriptions so every item is met: write each missing criterion from the recorded answer, the Requirement, its
 Feature and the default-branch checkout, and state the observable expected result where a criterion is vague.
 Change nothing else. These issues already exist and keep their shape: never split, merge, move, retitle, close or
@@ -134,7 +139,7 @@ def correction_items(state,context,result):
     return items,answers
 
 
-def observe(binding,anchor,context,items,answers,receipt,state=None,*,read=query,head=None,answer=None):
+def observe(binding,anchor,context,items,answers,receipt,state=None,*,read=query,head=None,answer=None,rulings=(),refused=()):
     """What the analyst corrects from: the Requirement and the unstarted Tasks named by an item as they read now,
     the Feature, the items and the recorded answers."""
     prefix=f"repos/{binding['slug']}/issues/"
@@ -160,6 +165,12 @@ def observe(binding,anchor,context,items,answers,receipt,state=None,*,read=query
     packet=dict(correction=anchor,review=receipt,requirement=shape(requirement),
                 feature=shape(feature) if feature and feature.get("number") else None,tasks=tasks,items=items,
                 answers=answers,questions=questions)
+    if rulings:
+        known={row["number"] for row in questions}
+        packet.update(rulings=rulings_public(rulings),questions=[*questions,*(q for q in rulings_as(rulings,number)
+                                                                             if q["number"] not in known)])
+    if refused:
+        packet["refused"]=list(refused)
     return dict(packet,digest=hashlib.sha256(canonical(packet)).hexdigest(),revision=head(binding))
 
 
@@ -397,7 +408,17 @@ def advance(cfg,store,binding,requirement,enabled,result=None,*,read=query,revie
                 from .description_rewrite import raise_question as file
             else:
                 file=raise_question
-            file(cfg,store,binding,enabled,packet["correction"],receipt,packet,report["question"])
+            try:
+                file(cfg,store,binding,enabled,packet["correction"],receipt,packet,report["question"])
+            except RulingCovers as covered:
+                # The owner already ruled on it: the question is dropped, what the analyst corrected stands, and the
+                # next turn is given the ruling again, marked as one it had to apply.
+                note_refusal(cfg,store,binding,enabled,packet["correction"],covered.ruling["number"])
+                report={key:value for key,value in report.items() if key!="question"}
+                print(f"Requirement #{requirement} correction's question was refused: {covered}",file=out,flush=True)
+                if not written:
+                    update(cfg,store,binding,enabled,requirement,lambda r:r.update(status="closed",written=[]))
+                    return CORRECTING
         withdraw(cfg,store,binding,enabled,set(written)-{requirement},out=out)
         update(cfg,store,binding,enabled,requirement,lambda r:r.update(
             status="written" if written else "question" if "question" in report else "closed",written=written))
@@ -464,7 +485,8 @@ def advance(cfg,store,binding,requirement,enabled,result=None,*,read=query,revie
     if answer is None:
         from .question_hold import recorded_answer
         answer=lambda question:recorded_answer(cfg,state,question)
-    packet=observe(binding,anchor,context,items,answers,result["receipt"],state,read=read,head=head,answer=answer)
+    packet=observe(binding,anchor,context,items,answers,result["receipt"],state,read=read,head=head,answer=answer,
+                   rulings=ruling_rows(cfg,state,requirement),refused=refused_by(state,anchor))
     # A Task that is registered and nothing more is corrected like one never registered: its turn is the analyst's.
     withdraw(cfg,store,binding,enabled,{anchor,*(task["number"] for task in packet["tasks"])},out=out)
     reviewed=review(packet)
@@ -528,8 +550,13 @@ def file_conflicts(cfg,store,binding,enabled,requirement,issue,verdict,*,raise_q
     found={}
     for gap in conflicts(verdict):
         key=conflict_key(requirement,gap)
-        found[key]=(gap,raise_question(cfg,store,binding,enabled,issue,verdict.get("receipt"),dict(requirement=dict(number=requirement)),
-                                       conflict_question(requirement,issue,gap),conflict=key))
+        try:
+            found[key]=(gap,raise_question(cfg,store,binding,enabled,issue,verdict.get("receipt"),dict(requirement=dict(number=requirement)),
+                                           conflict_question(requirement,issue,gap),conflict=key))
+        except RulingCovers as covered:
+            # The owner already ruled on this conflict: no Question is filed, the correction applies the ruling.
+            print(f"Requirement #{requirement}: no Question is raised for a conflict that Question #{covered.ruling['number']} "
+                  "already decided; the owner's ruling is applied to its criteria by the process",file=sys.stderr,flush=True)
     _,state=owned_state(cfg,store,binding,enabled)
     unanswered=[]
     for gap,identity in found.values():

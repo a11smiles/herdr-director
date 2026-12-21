@@ -153,6 +153,12 @@ class QuestionTests(RewriteCase):
         self.assertEqual((self.store.state["productQuestions"]["q1"].get("applied"), link.call_count), (True, 1))
         self.assertTrue(dr.waits_on_question(self.store, self.binding, lambda: True, state, 481, read=answer("open"), link=link))
         self.assertFalse(dr.waits_on_question(self.store, self.binding, lambda: True, state, 482, read=answer("open"), link=link))
+        # a Question whose ruling is published waits on nobody, though its issue is still open
+        state = self.store.state
+        state["productQuestions"]["q3"] = dict(issue=483, status="filed", number=901, digest="f")
+        state["questionPublications"] = {"901": dict(destination="Resolved", parent=479, action="a")}
+        self.assertFalse(dr.waits_on_question(self.store, self.binding, lambda: True, state, 483, read=answer("open"), link=link))
+        self.assertEqual((self.store.state["productQuestions"]["q3"].get("applied"), link.call_count), (True, 1))
 
 
 class ReportTests(RewriteCase):

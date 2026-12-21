@@ -736,6 +736,9 @@ def recorded_answer(cfg,state,row):
     """The owner's answer the Question sweep published as resolved, or None while there is none."""
     from .plans import read_plan
     published=state.get("questionPublications",{}).get(str(row["number"])) or {}
+    if published.get("destination")!="Resolved" and row.get("duplicateOf"):
+        # Closed by the process as the duplicate of a Question the owner's ruling decided: that ruling is its answer.
+        published=state.get("questionPublications",{}).get(str(row["duplicateOf"])) or {}
     if published.get("destination")!="Resolved":
         return None
     action=state["actions"][published["action"]]
