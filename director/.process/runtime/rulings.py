@@ -197,6 +197,18 @@ def unamended(cfg,state,parent):
     return found
 
 
+def overdue(cfg,state,now):
+    """The Requirements that hold a ruling FAULT_AFTER seconds old whose criterion is still not amended, each with the
+    Question numbers: what the correction must be started or restarted for."""
+    found={}
+    for parent in sorted({pub.get("parent") for pub in (state.get("questionPublications") or {}).values()
+                          if pub.get("destination")=="Resolved"} - {None}):
+        numbers=[row["number"] for row,at in unamended(cfg,state,parent) if at and now-at>=FAULT_AFTER]
+        if numbers:
+            found[parent]=numbers
+    return found
+
+
 def ruling_faults(cfg,state,said,now,*,out=None):
     """The invariant of a ruling: the criterion it decides is amended by the process soon after the Question is Resolved.
     One that is not, FAULT_AFTER seconds on, is a fault of the process, said every ten minutes until it is. Returns the

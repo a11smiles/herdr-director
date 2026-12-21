@@ -636,7 +636,7 @@ def verify_scope(packet,action,spec,outcome):
         raise Refused("each Task of the filing is a different outcome with its own title")
 
 
-def file_scope(cfg,store,binding,identity,enabled,*,write=None,child=None,link=None,read=None):
+def file_scope(cfg,store,binding,identity,enabled,*,write=None,child=None,link=None,read=None,measure=None):
     """File the Task the answer needs under the held Task's Requirement, or take the existing one, and make it the
     held Task's blocker: on the tracker where its rule allows the link, and always in the Task's own record."""
     from .plans import read_plan
@@ -661,6 +661,8 @@ def file_scope(cfg,store,binding,identity,enabled,*,write=None,child=None,link=N
         return spec["existing"]
     tasks=scope_tasks(spec)
     numbers=list(item.get("numbers",[]))[:len(tasks)]
+    if len(numbers)<len(tasks) and not item.get("numbers") and asked_of_owner(cfg,store,binding,snapshot,enabled,identity,item,tasks,read,measure):
+        return None
     if len(numbers)<len(tasks):
         parent=read(["api",f"repos/{binding['slug']}/issues/{issue}/parent"])["number"]
         # The Tasks are needed for a criterion of a Task already under work, so they may join a Requirement of the
@@ -683,6 +685,61 @@ def file_scope(cfg,store,binding,identity,enabled,*,write=None,child=None,link=N
             _,snapshot=store.read()
     block_on(store,snapshot,enabled,binding,identity,issue,numbers,link)
     return numbers[0] if len(numbers)==1 else numbers
+
+
+def asked_of_owner(cfg,store,binding,snapshot,enabled,identity,item,tasks,read,measure=None):
+    """The Task's Requirement already holds ten Tasks, and an agent files no more: the Tasks the answer needs cannot be
+    filed, and the filing session cannot be asked again for the same refusal. The owner is asked ONE product Question, by the
+    ordinary Question path, which the held Task waits on in place of the filing; his answer releases it. True once asked."""
+    if item.get("asked"):
+        return True
+    issue=int(item["issue"])
+    parent=read(["api",f"repos/{binding['slug']}/issues/{issue}/parent"])["number"]
+    if measure is None:
+        from .requirement_size import requirement_size as measure
+    try:
+        size=measure(binding,parent,adding="new")
+    except (Refused,OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError):
+        return False  # not measured: the writer decides, as before
+    held=size["proposedCount"]-1
+    if held+len(tasks)<=10:
+        return False
+    from .description_rewrite import raise_question
+    numbers=item.get("questions") or answered_numbers(snapshot,issue)
+    needs="; ".join(" ".join(task["title"].split()) for task in tasks)[:300]
+    asked=" and ".join(f"#{n}" for n in numbers) or "its Question"
+    title=f"Requirement #{parent} has {held} Tasks; the answer to {asked} needs work no existing Task covers"
+    body=(f"### Question\nRequirement #{parent} has {held} Tasks and an agent files no more than ten under one Requirement. "
+          f"The owner's answer to {asked} needs work that no existing Task covers: {needs}. How should it be carried?\n\n"
+          f"### Options\n1. Add it to Task #{issue}'s criteria.\n2. I will file the Task myself.\n3. Drop it.\n\n"
+          "Recommended default: none.")
+    key=raise_question(cfg,store,binding,enabled,issue,identity,dict(requirement=dict(number=parent)),dict(title=title,body=body))
+    def record(state):
+        row=state["incidentalFindings"][identity]
+        row.update(asked=key,status="asked-owner")
+        task=state.get("tasks",{}).get(str(issue)) or {}
+        own=task.get("ownerDecision") or {}
+        if own.get("waitsOnFiling")==identity:
+            own["reason"]=(f"it waits on the owner's decision on the Question raised for Requirement #{parent}, which has "
+                           f"{held} Tasks: the work the answer to {asked} needs cannot be filed under it")
+        return True
+    change(store,snapshot,enabled,record)
+    return True
+
+
+def release_asked(cfg,store,snapshot,enabled):
+    """A filing held for the owner's Question ends when that Question is answered: the Task resumes, and the answer is applied
+    to its criteria by the process. Returns the identities released."""
+    done=[]
+    for identity,item in sorted(snapshot.get("incidentalFindings",{}).items()):
+        row=(snapshot.get("productQuestions",{}).get(item.get("asked")) or {}) if item.get("status")=="asked-owner" else None
+        if row is not None and (row.get("applied") or row.get("status")=="dropped"):
+            def end(state,identity=identity):
+                state["incidentalFindings"][identity].update(status="filed",notFiled="the owner decided how the work is carried")
+                return True
+            if change(store,snapshot,enabled,end):
+                done.append(identity)
+    return done
 
 
 def answer_task(cfg,state,parent,spec):

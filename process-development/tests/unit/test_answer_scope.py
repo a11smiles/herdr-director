@@ -110,6 +110,7 @@ class AnswerScopeTests(unittest.TestCase):
         store = Store(state)
         with patch("kit.runtime.pull_review.review_checkout") as checkout:
             checkout.return_value.__enter__.return_value = dict(root=self.tmp.name)
+            options.setdefault("measure", lambda binding, parent, adding: dict(proposedCount=4))
             number = question_hold.file_scope(self.cfg, store, BINDING, "f", lambda: True, read=lambda args: dict(number=3), **options)
         return store.state, number
 
@@ -189,3 +190,38 @@ class AnswerScopeTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FullRequirementTests(unittest.TestCase):
+    """Live shape: Task #480's answer to #821 needs a Task and its Requirement #479 holds 13. The filing cannot be made, nobody
+    is asked about it, and the Task waited on it for good."""
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.cfg = dict(machine="m", project="r", witness=str(Path(self.tmp.name) / "w.json"), worktree=self.tmp.name)
+
+    def test_a_full_requirement_asks_the_owner_one_question_and_the_held_task_waits_on_it_until_it_is_answered(self):
+        write = Mock()
+        spec = dict(finding="f", milestone="MVP1", labels=["api"], tasks=[dict(title="Return user", body=BODY)])
+        state = answered()
+        state["tasks"]["7"].update(stage="owner-decision", ownerDecision=dict(waitsOnFiling="f", waitsOnTasks=[], reason="it waits on the Task being filed"))
+        digest = save_bytes(Path(self.cfg["witness"]).with_suffix(".incidental-evidence"), json.dumps(spec).encode())
+        state["incidentalFindings"] = {"f": dict(issue=7, source="c1", status="ready-to-file", digest="e" * 64, assessment=digest, answerScope=True)}
+        from test_question_hold import Store
+        store = Store(state)
+        measure = lambda binding, parent, adding: dict(proposedCount=14)
+        with patch("kit.runtime.pull_review.review_checkout"):
+            for _ in range(2):
+                question_hold.file_scope(self.cfg, store, BINDING, "f", lambda: True, read=lambda args: dict(number=3), write=write,
+                                         child=lambda *a: None, link=Mock(), measure=measure)
+        write.assert_not_called()
+        asked = [row for row in store.state["productQuestions"].values() if row["status"] == "pending" and row["issue"] == 7 and "source" in row and row["source"] == "f"]
+        self.assertEqual(len(asked), 1, "one Question however many passes")
+        finding = store.state["incidentalFindings"]["f"]
+        self.assertEqual(finding["status"], "asked-owner")
+        self.assertIn("Requirement #3, which has 13 Tasks", store.state["tasks"]["7"]["ownerDecision"]["reason"])
+        self.assertEqual(question_hold.release_asked(self.cfg, store, store.state, lambda: True), [])
+        store.state["productQuestions"][finding["asked"]].update(applied=True)
+        self.assertEqual(question_hold.release_asked(self.cfg, store, store.state, lambda: True), ["f"])
+        self.assertEqual(store.state["incidentalFindings"]["f"]["status"], "filed")
+        self.assertIsNone(question_hold.scope_pending(store.state, 7))

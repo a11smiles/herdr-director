@@ -631,6 +631,11 @@ class DebtService:
                     continue
                 print("Product Question filing pending",identity,fault(error),*([str(error)] if isinstance(error,Refused) else []),
                       file=sys.stderr,flush=True)
+        try:
+            from .question_hold import release_asked
+            release_asked(self.cfg,self.store,state,self.enabled)
+        except (OSError,ValueError,KeyError,TypeError,RuntimeError,subprocess.SubprocessError) as error:
+            print("Filing held for the owner's Question not checked",fault(error),file=sys.stderr,flush=True)
         # Work an owner's answer needs is filed ahead of debt: a held Task waits on it.
         for identity,item in sorted(state.get("incidentalFindings",{}).items(),key=lambda row:not row[1].get("answerScope")):
             if item["status"]=="filed":

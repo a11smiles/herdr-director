@@ -25,6 +25,37 @@ def driven(state):
             key=lambda item:int(item[0])) if isinstance(row,dict) and row.get("status") in DRIVEN and isinstance(row.get("anchor"),int)]
 
 
+def anchor_of(cfg,state,requirement):
+    """An open Task of the Requirement as its last review read it, for a Requirement with no correction row to carry it:
+    one no team has taken up first, as the correction itself would choose."""
+    import json
+    from pathlib import Path
+    from .plans import read_plan
+    from .requirement_correction import unstarted_tasks
+    key=next(iter(reversed(state.get("stages",{}).get(f"{requirement}/requirement-review",[]))),None)
+    action=(state.get("actions") or {}).get(key) or {}
+    if not action.get("evidence"):
+        return None
+    context=json.loads(read_plan(Path(cfg["witness"]).with_suffix(".requirement-evidence"),action["evidence"]))["context"]
+    options=unstarted_tasks(state,context) or sorted(row["number"] for row in context["tasks"] if row["state"]=="open")
+    return options[0] if options else None
+
+
+def faulted(cfg,state,clock):
+    """The Requirements whose owner's ruling stayed unamended past its bound, with a Task to carry the correction: a
+    ruling fault is said until the criterion is amended, so the correction is started or restarted for it."""
+    from .rulings import overdue
+    rows=[]
+    for requirement in overdue(cfg,state,clock()):
+        try:
+            anchor=anchor_of(cfg,state,requirement)
+        except (OSError,ValueError,KeyError,TypeError):
+            anchor=None
+        if anchor:
+            rows.append((int(requirement),anchor))
+    return rows
+
+
 def drive(cfg,store,binding,enabled,capacity,*,memory,review=None,clock=time.time,out=None):
     """Advance each Requirement correction once per EVERY seconds. A failure of one never stops the others. Returns the
     Requirement numbers driven."""
@@ -35,7 +66,12 @@ def drive(cfg,store,binding,enabled,capacity,*,memory,review=None,clock=time.tim
         from .analyst import task_review as review
     _,state=store.read()
     done=[]
-    for requirement,anchor in driven(state or {}):
+    rows=driven(state or {})
+    try:
+        rows+=[row for row in faulted(cfg,state or {},clock) if row[0] not in {n for n,_ in rows}]
+    except (OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError) as error:
+        print(f"Ruling faults not read for their corrections: {' '.join(str(error).split())[:200]}",file=out,flush=True)
+    for requirement,anchor in rows:
         if clock()<memory.get(requirement,0):
             continue
         memory[requirement]=clock()+EVERY

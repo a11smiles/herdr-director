@@ -105,9 +105,11 @@ def batch_scope(original,fresh,found,pending,repair=None,*,placed=False):
     if placed:
         # Tasks filed for criteria nobody owns are placed by the new-issue rules: one that the iteration has no room
         # for goes to the backlog, so capacity refuses nothing here. The ten-Task limit on adding Tasks still holds.
-        if (not size["iteration"] or original["size"]["iteration"]!=size["iteration"] or len(live)+pending>10
+        if len(live)+pending>10:
+            raise Refused(f"Requirement #{fresh['requirement']['number']} would hold {len(live)+pending} Tasks: an agent files no more than ten")
+        if (not size["iteration"] or original["size"]["iteration"]!=size["iteration"]
                 or set(size["otherIteration"])-{repair}-set(found) or fresh.get("workload",{}).get("cycle")):
-            raise Refused("proposed Tasks exceed the ten-Task family limit or the Requirement's placement changed")
+            raise Refused("the Requirement's placement changed since its review: its iteration, a Task in another iteration, or a dependency cycle")
         return
     if (not size["iteration"] or original["size"]["iteration"]!=size["iteration"] or set(size["otherIteration"])-{repair}
             or size.get("placementDecision") or len(live)+pending>10 or fresh.get("workload",{}).get("cycle")
