@@ -26,9 +26,12 @@ class TaskReviewHoldTests(unittest.TestCase):
         self.cfg = dict(machine="m")
         self.binding = dict(slug="o/r", root=".", project=dict(tracker=dict(requirementCoverage=True)))
 
-    def require(self, ready=None, review=None):
+    def require(self, ready=None, review=None, observe=None, keep=False):
         ready = ready or Mock(return_value=dict(ready=True, size=dict(requirement=2), gaps=[]))
-        return analyst.require_task_review(self.cfg, self.store, self.binding, 7, lambda: True, None, ready=ready, review=review)
+        if not keep:
+            analyst.MEASURED.clear()
+        return analyst.require_task_review(self.cfg, self.store, self.binding, 7, lambda: True, None, ready=ready, review=review,
+                                           observe=observe or Mock(return_value=dict(tasks=[])))
 
     def held(self, message, **kwargs):
         with self.assertRaisesRegex(LaunchHeld, message):
@@ -97,8 +100,7 @@ class TaskReviewHoldTests(unittest.TestCase):
         review = Mock(return_value=dict(ready=True, taskCriteria={"7": digest}))
         self.assertTrue(self.require(review=review)["ready"])
         review.return_value = dict(ready=True, taskCriteria={})
-        with self.assertRaisesRegex(Refused, "absent from the measured Requirement coverage"):
-            self.require(review=review)
+        self.assertTrue(self.require(review=review)["ready"])
         self.store.state["tasks"] = {"7": dict(criteria=["Changed."])}
         review.return_value = dict(ready=True, taskCriteria={"7": digest})
         self.held("record-scope-decision \\(#7 current written criteria differ", review=review)
@@ -108,6 +110,35 @@ class TaskReviewHoldTests(unittest.TestCase):
             self.store.state["aggregateDeliveries"] = {"7": dict(targets=[1])}
             return dict(ready=True, taskCriteria={"7": digest})
         self.held("use-split-delivery-tasks", review=transfers)
+
+    def test_a_started_task_is_measured_again_when_its_requirements_review_is_out_and_lists_none(self):
+        # live shapes #794/#826 under #134 and #769 under #131: a review sent for a state written since returns no coverage
+        digest = hashlib.sha256(canonical(["Do it."])).hexdigest()
+        self.store.state["tasks"] = {"7": dict(stage="development", approvedPlan="p", criteria=["Do it."])}
+        out = Mock(return_value=dict(requirement=2, ready=False, next="await-requirement-review", receipt="r1"))
+        fresh = Mock(return_value=dict(tasks=[dict(number=7, criteria=["Do it."])]))
+        self.assertTrue(self.require(review=out, observe=fresh)["ready"])
+        fresh.assert_called_once_with(self.binding, 2)
+        # the fresh measurement still reads the Task's written criteria against its registered scope
+        self.store.state["tasks"]["7"]["criteria"] = ["Changed."]
+        self.held("record-scope-decision", review=out, observe=fresh)
+
+    def test_a_task_the_fresh_measurement_does_not_list_proceeds_by_its_native_parent_and_is_measured_once(self):
+        self.store.state["tasks"] = {"7": dict(stage="development", approvedPlan="p", criteria=["Do it."])}
+        out = Mock(return_value=dict(requirement=2, ready=False, next="await-requirement-review", receipt="r1"))
+        nothing = Mock(return_value=dict(tasks=[]))
+        with patch("sys.stderr") as err:
+            result = self.require(review=out, observe=nothing)
+            self.require(review=out, observe=nothing, keep=True)
+        self.assertTrue(result["ready"])
+        nothing.assert_called_once()
+        self.assertIn("process defect in the coverage measurer", "".join(call.args[0] for call in err.write.call_args_list))
+
+    def test_a_measurement_the_process_cannot_make_is_a_named_wait_not_a_refusal(self):
+        self.store.state["tasks"] = {"7": dict(stage="development", approvedPlan="p", criteria=["Do it."])}
+        out = Mock(return_value=dict(requirement=2, ready=False, next="await-requirement-review", receipt="r1"))
+        self.held("restore-readiness-evidence .*inventory changed", review=out,
+                  observe=Mock(side_effect=Refused("Requirement #2 Task inventory changed during measurement")))
 
     def test_a_task_held_on_a_question_has_one_question_for_each_conflict_its_hold_cites(self):
         conflict = dict(issue=2, criterion=2, reason="Criterion 2 requires timed sets, but the prototype has none.", conflict="contradiction", affected=[2])
