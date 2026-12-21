@@ -1135,6 +1135,9 @@ def service_lead(channel,state,lead):
             return
         said=channel.__dict__.setdefault("leadFaultSaid",{})
         words=fault(error)
+        if isinstance(error,Refused) and str(error).strip():
+            # A refusal is worded where it is raised: its words are said with it, never its class alone.
+            words+=": "+" ".join(str(error).split())[:300]
         if said.get(lead["id"])!=words:
             said[lead["id"]]=words
             print(f"Lead service of #{issue} pending: {words}; it is tried again on the next pass",file=sys.stderr,flush=True)
@@ -1192,7 +1195,7 @@ def reconcile_lead_exit(channel,state,lead,*,observe=launch_info):
     if not channel.enabled():
         return True
     if lead.get("disposition")=="interrupted":
-        channel.assign_team(issue,state)
+        assign_or_hold(channel,issue,state)
         return True
     if state.get("tasks",{}).get(str(issue),{}).get("active"):
         return False
@@ -1206,8 +1209,23 @@ def reconcile_lead_exit(channel,state,lead,*,observe=launch_info):
         return True
     live["actions"][lead["id"]].update(status="settled",disposition="interrupted")
     channel.store.append(tip,live)
-    channel.assign_team(issue,live)
+    assign_or_hold(channel,issue,live)
     return True
+
+
+def assign_or_hold(channel,issue,state):
+    """Assign the Task's lead. A lead that cannot be launched (a refusal, a hold, a stop, a read that failed) is said with its
+    words and holds the Task back from the free seat: the Task behind it takes the seat in the same pass, and this Task
+    keeps its place and is tried again on the next. A seat that is full is no refusal of the Task."""
+    from .broker import CapacityFull
+    try:
+        return channel.assign_team(issue,state)
+    except (NoSeat,CapacityFull,Conflict):
+        raise
+    except (Refused,OSError,ValueError,KeyError,TypeError,RuntimeError,subprocess.SubprocessError) as error:
+        from .head_refusal import refuse
+        refuse(state,issue,error)
+        raise
 
 
 def change_file_waits(channel,change):

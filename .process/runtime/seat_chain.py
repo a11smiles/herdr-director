@@ -131,17 +131,21 @@ def said(number):
 
 
 def leadless(state, key):
-    """Whether this registered Task has a team slot recorded but nothing that works it: development, no turn out, no
+    """Whether this registered Task has a team slot recorded but nothing that works it: development (or an interrupted one
+    that waits to be recovered), no turn out, no
     lead alive or reserved for it, and no wait of its own, whose development another Task's file claim blocks. It holds no seat and waits unseated;
     once the claim is released it is registered for its seat again."""
     task = (state.get("tasks") or {}).get(str(key)) or {}
-    if (task.get("stage") != "development" or task.get("active") or task.get("slotWait")
+    if (task.get("stage") not in ("development", "recover-development") or task.get("active") or task.get("slotWait")
             or task.get("slotEpoch") != state.get("epoch") or str(key) in (state.get("landedTasks") or {})
             or task.get("ownerDecision") or task.get("dispatchWait")):
         return False
     if any(row.get("issue") == int(key) and row.get("status") in ("reserved", "launched", "acknowledged")
            and row.get("epoch") == state.get("epoch") for row in (state.get("actions") or {}).values()):
         return False
+    if task.get("stage") == "recover-development":
+        # An interrupted development with no lead waits for its seat in the queue, whatever its files: nothing else holds it.
+        return True
     from .admission import overlap_holder
     return bool(overlap_holder(state, int(key)))
 
