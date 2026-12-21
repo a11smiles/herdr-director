@@ -12,6 +12,10 @@ from .task_links import owned_state,requirement_lock
 from .seat_yield import fault
 
 
+# The most Tasks an agent files under one Requirement: read only here.
+TASK_LIMIT=10
+
+
 class FilingScopeChanged(Refused):
     """A new native observation invalidated the signed proposal."""
 
@@ -22,11 +26,22 @@ def atomic_item(item):
     body=item["body"]
     rows=native("criteria.py")["parse"](body)
     outcome=re.search(r"^### Outcome\s*\n(.*?)(?=^### |\Z)",body,re.MULTILINE|re.DOTALL)
-    if (len(rows)!=1 or rows[0]["number"]!=1 or rows[0]["ticked"] or not outcome or not outcome[1].strip()
-            or "\n" in item["title"] or len(item["title"])>256 or
-            any(re.search(r"\band\b",part,re.IGNORECASE) for part in
-                (item["title"],outcome[1],re.split(r"\bthen\b",rows[0]["text"],flags=re.IGNORECASE)[-1]))):
-        raise Refused("proposed issue requires one independent outcome and one unchecked observable criterion")
+    tail=re.split(r"\bthen\b",rows[0]["text"],flags=re.IGNORECASE)[-1] if len(rows)==1 else ""
+    problems=[]
+    if len(rows)!=1 or rows[0]["number"]!=1 or rows[0]["ticked"]:
+        problems.append(f"the body has {len(rows)} numbered criteria; it needs exactly one, written \"- [ ] 1. <result>\" and unchecked")
+    if not outcome or not outcome[1].strip():
+        problems.append("the body has no non-empty \"### Outcome\" section")
+    if "\n" in item["title"] or len(item["title"])>256:
+        problems.append("the title must be one line of at most 256 characters")
+    for label,part in (("title",item["title"]),("Outcome",outcome[1] if outcome else ""),("result after \"then\"",tail)):
+        if re.search(r"\band\b",part,re.IGNORECASE):
+            problems.append(f"the {label} contains the word \"and\", which marks two outcomes: split it out, or name one result without \"and\"")
+    if problems:
+        raise Refused("proposed issue requires one independent outcome and one unchecked observable criterion: "+"; ".join(problems)
+                      +". Accepted shape: title \"Pricing page states per athlete per month\", body \"### Outcome\\nThe built "
+                      "Pricing page names its unit.\\n\\n### Acceptance criteria\\n\\n- [ ] 1. Given the built Pricing page, when its text is "
+                      "read, then it says \"per athlete per month\".\"")
     return rows[0]["text"]
 
 
@@ -56,7 +71,12 @@ def verify_tasks(context,report):
                 raise Refused("proposed Task has invalid coverage")
             target=(ref["criterion"],ref["role"])
             if target not in missing or target in covered:
-                raise Refused("proposed Task must fill specific unowned Requirement coverage exactly once")
+                open_targets=sorted(missing-covered)
+                raise Refused("proposed Task must fill specific unowned Requirement coverage exactly once: coverage still unowned is "
+                              +(", ".join(f"criterion {c} {r}" for c,r in open_targets) or "none")
+                              +f"; \"covers\" for this proposal named criterion {ref['criterion']} {ref['role']}"
+                              +(" again" if target in covered else ", which a Task or the checkout already owns in the assessment's criteria rows")
+                              +'. Accepted shape: "covers":[{"criterion":5,"role":"implementation"}] with one entry per unowned (criterion,role) pair, each pair in one proposal only')
             covered.add(target)
     return proposals
 
@@ -105,17 +125,50 @@ def batch_scope(original,fresh,found,pending,repair=None,*,placed=False):
     if placed:
         # Tasks filed for criteria nobody owns are placed by the new-issue rules: one that the iteration has no room
         # for goes to the backlog, so capacity refuses nothing here. The ten-Task limit on adding Tasks still holds.
-        if len(live)+pending>10:
-            raise Refused(f"Requirement #{fresh['requirement']['number']} would hold {len(live)+pending} Tasks: an agent files no more than ten")
+        if len(live)+pending>TASK_LIMIT:
+            raise Refused(f"Requirement #{fresh['requirement']['number']} would hold {len(live)+pending} Tasks: an agent files no more than {TASK_LIMIT}")
         if (not size["iteration"] or original["size"]["iteration"]!=size["iteration"]
                 or set(size["otherIteration"])-{repair}-set(found) or fresh.get("workload",{}).get("cycle")):
             raise Refused("the Requirement's placement changed since its review: its iteration, a Task in another iteration, or a dependency cycle")
         return
     if (not size["iteration"] or original["size"]["iteration"]!=size["iteration"] or set(size["otherIteration"])-{repair}
-            or size.get("placementDecision") or len(live)+pending>10 or fresh.get("workload",{}).get("cycle")
+            or size.get("placementDecision") or len(live)+pending>TASK_LIMIT or fresh.get("workload",{}).get("cycle")
             or (capacity and (capacity["availableSlots"]<len(capacity["additionalTasks"])+pending or
                 (fresh.get("workload",{}).get("longestKnownMinutes") or 0)>capacity["durationDays"]*1440))):
         raise Refused("proposed Tasks exceed the measured family or iteration capacity")
+
+
+def unfiled(cfg,store,binding,enabled,parent,rest,held,*,out=None):
+    """Record once, as an incidental finding for the architect, the coverage whose proposed Tasks the Task limit left unfiled.
+    The Requirement stays unfinished: the review still finds the criteria without a Task. Returns whether it was newly
+    recorded."""
+    import hashlib
+    import sys
+    from .authority import canonical
+    from .plans import save_bytes
+    pairs=sorted({(ref["criterion"],ref["role"]) for p in rest for ref in p["covers"]})
+    words=", ".join(f"criterion {c} {r}" for c,r in pairs)
+    line=f"Requirement #{parent}: {len(rest)} proposed Tasks are not filed, an agent files no more than {TASK_LIMIT}: {words}"
+    observation=dict(title=f"Requirement #{parent}: criteria have no Task and the Task limit is reached"[:200],
+                     observed=(f"Requirement #{parent} holds {held} Tasks and an agent files no more than {TASK_LIMIT}. Its review "
+                               f"finds no Task for: {words}. It is not complete until each has a Task. "
+                               +" ".join(p["title"] for p in rest))[:8000],
+                     outcome=f"Give each criterion named above a Task under Requirement #{parent}, or decide how it is delivered.")
+    digest=save_bytes(Path(cfg["witness"]).with_suffix(".incidental-evidence"),canonical(observation))
+    identity=hashlib.sha256(canonical([parent,digest])).hexdigest()
+    for _ in range(8):
+        tip,state=owned_state(cfg,store,binding,enabled)
+        if identity in state.setdefault("incidentalFindings",{}):
+            return False
+        state["incidentalFindings"][identity]=dict(issue=parent,source=f"requirement-task-limit/{parent}",
+                                                   status="awaiting-architect",digest=digest)
+        try:
+            store.append(tip,state)
+        except Conflict:
+            continue
+        print(line,file=out or sys.stderr,flush=True)
+        return True
+    return False
 
 
 def file_missing_tasks(cfg,store,binding,parent,receipt,enabled,**adapters):
@@ -211,6 +264,11 @@ def run_task_batch(cfg,store,binding,parent,receipt,enabled,*,observe=None,find=
     if not proposals:
         return []
     spec=context["filing"]
+    whole=proposals
+    if placed:
+        # An agent files no more than the limit under one Requirement: those that fit are filed in the reviewer's order,
+        # and the rest is recorded once for the architect (see unfiled), never split, restructured or asked.
+        proposals=proposals[:max(0,TASK_LIMIT-len(context["tasks"]))]
     def record(status,numbers,writing=None):
         for _ in range(8):
             tip,live,_=current()
@@ -235,7 +293,7 @@ def run_task_batch(cfg,store,binding,parent,receipt,enabled,*,observe=None,find=
         head=git(source["root"],"rev-parse","HEAD")
         sources=current_sources(packet.get("splitSources",[]),context,binding)
         ruling=evaluate(context,report,lambda ref:verify_source(source["root"],head,ref),split_sources=sources)
-        if ruling.get("proposedTasks" if placed else "taskProposals")!=len(proposals):
+        if ruling.get("proposedTasks" if placed else "taskProposals")!=len(whole):
             raise Refused("settled assessment has unresolved scope outside the proposed Tasks")
         backlog,where=placement(context,len(proposals)) if placed else (False,None)
         move=move or (lambda number:edit_issue(source,"iteration",number,"none"))
@@ -275,6 +333,8 @@ def run_task_batch(cfg,store,binding,parent,receipt,enabled,*,observe=None,find=
             for number in matches:
                 move(number)  # no room in the iteration: the new-issue rules send it to the backlog
         numbers=record("complete",found)["numbers"]
+        if placed and len(whole)>len(proposals):
+            unfiled(cfg,store,binding,enabled,parent,whole[len(proposals):],len(context["tasks"])+len(proposals),out=out)
         if placed:
             import sys
             lines=[]

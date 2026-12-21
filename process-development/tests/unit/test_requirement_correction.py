@@ -127,7 +127,7 @@ class CorrectionTests(CorrectionCase):
         packet = self.sent[0]["packet"]
         self.assertEqual((packet["correction"], packet["requirement"]["body"]), (158, NUMBERED))
         self.assertEqual([row["number"] for row in packet["tasks"]], [158, 601])
-        self.assertEqual(packet["answers"], [dict(question=518, title="Where does the web app get the user?", comment=77, text=ANSWER)])
+        self.assertEqual(packet["answers"], [dict(question=518, title="Where does the web app get the user?", comment=77, text=ANSWER, criteria=[])])
         # the split of the Task under work is no item, and neither is anything about that Task
         self.assertEqual([row["issue"] for row in packet["items"]], [32, 32, 601, 158])
         self.assertNotIn("independent outcomes", json.dumps(packet["items"]))
@@ -270,6 +270,12 @@ class CorrectionTests(CorrectionCase):
         state["actions"][state["requirementCorrections"]["32"]["action"]]["lastRefusal"] = "each corrected description names once the Requirement."
         self.assertIn("each corrected description names once", rc.refusal(state, 32))
         self.assertEqual(rc.refusal(state, 456), "")
+
+    def test_the_analyst_is_handed_each_answer_with_the_criteria_it_governs_and_the_owners_words(self):
+        route = dict(verdict()["questionRoutes"][0], criteria=[2, 6, 7])
+        _, answers = rc.correction_items(self.store.state, context(), dict(verdict(), questionRoutes=[route]))
+        self.assertEqual([(a["question"], a["criteria"], a["text"]) for a in answers], [(518, [2, 6, 7], ANSWER)])
+        self.assertIn('each with the numbers of the criteria it governs (its "criteria")', rc.BRIEF)
 
     def test_a_missing_budget_is_recorded_as_unmeasured_by_the_process_and_is_no_item(self):
         self.assertEqual(rc.add_budget(TASK), TASK.rstrip("\n") + "\n\n### Context\n\n- Budget: unmeasured\n")

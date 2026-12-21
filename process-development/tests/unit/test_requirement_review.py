@@ -54,7 +54,8 @@ class RequirementReviewTests(unittest.TestCase):
             return question_routes(self.ctx["questions"],self.report["questions"],self.ctx["requirement"]["criteria"],1,None)
         question=self.report["questions"][0]
         self.ctx["requirement"]["criteria"][0]="Return a value."
-        self.assertIn("criterion",assess()[1][0]["reason"])
+        with self.assertRaisesRegex(Refused,r"Question #5 lists criteria 1 .*criteria 1 .*no verbatim quote.*for example"):
+            assess()
         self.ctx["requirement"]["criteria"][0]="Return the recorded value."
         self.assertEqual(assess(),([],[]))
         del question["answer"]["incorporated"]
@@ -62,15 +63,49 @@ class RequirementReviewTests(unittest.TestCase):
         self.ctx["requirement"]["criteria"].append("Archive an expired record.")
         question["criteria"]=[1,2]
         both=[dict(criterion=1,quote="Return the recorded value."),dict(criterion=2,quote="Archive an expired record.")]
-        for name,citations,reconciled in (("each affected criterion cited",both,True),
-                                          ("one affected criterion missing",both[:1],False),
-                                          ("an extra repeated citation",both+[dict(both[0])],False),
-                                          ("a criterion cited twice for another",[both[0],dict(both[0])],False),
-                                          ("an unaffected criterion cited",[both[0],dict(criterion=3,quote="Return")],False),
-                                          ("a quote the criterion does not hold",[both[0],dict(both[1],quote="Delete it")],False)):
+        for name,citations,outcome in (("each affected criterion cited",both,"reconciled"),
+                                       ("one affected criterion missing",both[:1],"refused"),
+                                       ("an extra repeated citation",both+[dict(both[0])],"failed"),
+                                       ("a criterion cited twice for another",[both[0],dict(both[0])],"refused"),
+                                       ("an unaffected criterion cited",[both[0],dict(criterion=3,quote="Return")],"refused"),
+                                       ("a quote the criterion does not hold",[both[0],dict(both[1],quote="Delete it")],"refused")):
             with self.subTest(name):
                 question["answer"]["incorporated"]=citations
-                self.assertEqual(assess()==([],[]),reconciled)
+                if outcome=="refused":
+                    with self.assertRaises(Refused):
+                        assess()
+                else:
+                    self.assertEqual(assess()==([],[]),outcome=="reconciled")
+
+    def test_a_partial_citation_is_refused_with_the_question_the_missing_criteria_and_an_example(self):
+        """The live shape of #134: Question 819 lists criteria 2,6,7 and cites only 2."""
+        self.ctx["requirement"]["criteria"]=["Features: x.","Every page matches.","Home matches."]
+        question=self.report["questions"][0]
+        question["criteria"]=[1,2,3]
+        question["answer"]["incorporated"]=[dict(criterion=1,quote="Features")]
+        with self.assertRaises(Refused) as caught:
+            question_routes(self.ctx["questions"],self.report["questions"],self.ctx["requirement"]["criteria"],1,None,
+                            dict(number=134))
+        said=str(caught.exception)
+        for part in ("Question #5","criteria 2, 3 of its criteria list have no verbatim quote","#134","remove that criterion"):
+            self.assertIn(part,said)
+        question["answer"]["incorporated"]=[]
+        self.assertTrue(question_routes(self.ctx["questions"],self.report["questions"],self.ctx["requirement"]["criteria"],1,None)[1])
+
+    def test_a_clerical_citation_failure_does_not_stop_the_review_from_proposing_the_tasks_missing_coverage(self):
+        """Live #134: five answered Questions without citations kept every proposed Task from being filed."""
+        self.ctx["filing"]=dict(labels=["l"],milestone="M")
+        self.ctx["size"]=dict(ready=False,proposedCount=1,otherIteration=[],iteration="i")
+        row=self.report["criteria"][0]
+        row["verification"]=[]
+        self.report["newTasks"]=[dict(title="Verify the value",covers=[dict(criterion=1,role="verification")],
+                                      body="### Outcome\nVerify the value.\n\n### Acceptance criteria\n- [ ] 1. Verify the value.")]
+        del self.report["questions"][0]["answer"]["incorporated"]
+        result=evaluate(self.ctx,self.report,Mock())
+        self.assertEqual([g.get("clerical") for g in result["gaps"] if g["issue"]==5],[True])
+        self.assertFalse(result["ready"])
+        self.assertEqual((result["proposedTasks"],result["taskProposals"]),(1,1))
+        self.assertEqual([g["reason"] for g in result["gaps"] if g["issue"]==2],["missing verification coverage"])
 
     def test_requirement_split_preserves_closed_tasks_criteria_and_native_prerequisites(self):
         self.ctx["repository"]="o/r"

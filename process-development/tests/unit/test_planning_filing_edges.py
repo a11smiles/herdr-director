@@ -38,6 +38,18 @@ class PlanningFilingEdgeTests(unittest.TestCase):
             with self.subTest(item=str(item)[:70]), self.assertRaisesRegex(Refused, message):
                 atomic_item(item)
 
+    def test_refusals_state_the_accepted_shape_and_name_what_is_wrong(self):
+        with self.assertRaises(Refused) as caught:
+            atomic_item(issue("Safety and Contact pages"))
+        said = str(caught.exception)
+        for part in ('the title contains the word "and"', "Accepted shape: title", "- [ ] 1. Given the built Pricing page"):
+            self.assertIn(part, said)
+        first = self.report["newTasks"][0]
+        with self.assertRaises(Refused) as caught:
+            verify_tasks(self.ctx, dict(self.report, newTasks=[first, dict(self.report["newTasks"][2], covers=first["covers"])]))
+        self.assertIn('coverage still unowned is criterion 1 verification, criterion 2 implementation', str(caught.exception))
+        self.assertIn('"covers":[{"criterion":5,"role":"implementation"}]', str(caught.exception))
+
     def test_new_task_proposals_must_fill_each_missing_coverage_slot_exactly_once(self):
         report, ctx = self.report, self.ctx
         self.assertEqual(len(verify_tasks(ctx, report)), 3)

@@ -109,6 +109,29 @@ class PlanningFilingTests(unittest.TestCase):
         self.assertEqual(out.getvalue().count("are not filed yet: Requirement or its owner decisions changed before Task filing"),1)
         self.assertIsNone(file({},dict(receipt="proof")))
 
+    def test_proposals_beyond_the_task_limit_are_left_unfiled_and_recorded_once_for_the_architect(self):
+        """Requirement #134 holds nine Tasks and needs three more: one is filed, the rest is recorded once, nothing is split."""
+        tasks=[dict(number=100+i,criteria=[f"Existing result {i}."],state="open") for i in range(9)]
+        self.ctx["tasks"]=tasks
+        self.report["outcomes"]+=[dict(issue=t["number"],results=["One result."]) for t in tasks]
+        archive=Path(self.cfg["witness"]).with_suffix(".requirement-evidence")
+        self.store.state["actions"]["proof"].update(evidence=save_bytes(archive,canonical(dict(context=self.ctx))),
+                                                    assessment=save_bytes(archive,canonical(self.report)))
+        self.live=deepcopy(self.ctx)
+        from kit.runtime import planning_filing
+        planning_filing.UNFILED.clear()
+        out=io.StringIO()
+        def file(adapters):
+            return file_proposed(self.cfg,self.store,self.binding,2,dict(receipt="proof",proposedTasks=3),lambda:True,
+                                 move=lambda n:None,note=lambda text:None,out=out,clock=lambda:1000,**adapters)
+        self.assertEqual(self.run_batch(file),[10])
+        said=out.getvalue().splitlines()
+        self.assertIn("Requirement #2: 2 proposed Tasks are not filed, an agent files no more than 10: criterion 1 verification, criterion 2 implementation",said)
+        findings=list(self.store.state["incidentalFindings"].values())
+        self.assertEqual([(f["issue"],f["status"]) for f in findings],[(2,"awaiting-architect")])
+        self.assertEqual(self.run_batch(file),[10])
+        self.assertEqual((len(self.store.state["incidentalFindings"]),sum("not filed, an agent" in l for l in out.getvalue().splitlines())),(1,1))
+
     def test_current_iteration_accepts_only_the_direct_parents_live_signed_task_scope(self):
         def assess(spec, parent=2, criteria=None):
             verify_current_task(self.cfg,self.store.state,"r",parent,spec,
