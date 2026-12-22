@@ -116,7 +116,11 @@ class Model:
         return [i for i in self.m["issues"].values() if i["number"] in p.get("closes", [])]
 
     def thread(self, t):
+        number = int(self.thread_pull(t))
+        pull = self.m["pulls"].get(str(number))
         return {"__typename": "PullRequestReviewThread", "id": t["id"], "isResolved": t["isResolved"],
+                "pullRequest": {"__typename": "PullRequest", "number": number, "state": self.pr_state(pull) if pull else None,
+                                "headRefOid": (self.m["branches"].get(pull["head"], {}).get("sha") or pull.get("head_sha")) if pull else None},
                 "isOutdated": t["isOutdated"], "path": t["path"], "line": t["line"], "startLine": t["startLine"],
                 "originalLine": t["originalLine"], "originalStartLine": t["startLine"],
                 "comments": Conn({"__typename": "PullRequestReviewComment", "id": c["id"], "body": c["body"],

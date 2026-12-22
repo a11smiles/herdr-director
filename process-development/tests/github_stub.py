@@ -616,6 +616,27 @@ def create_review_comment(sv, v, m, query, body, n):
         subject_type=subject))
 
 
+def reply_to_review_comment(sv, v, m, query, body, n, comment):
+    """https://docs.github.com/en/rest/pulls/comments#create-a-reply-for-a-review-comment : 201 the new comment, on the thread
+    whose comment has that id; 404 when the pull request has no such comment."""
+    p = need_pull(m, n)
+    thread = next((t for t in m["threads"].get(str(n), []) if str(t["comments"][0].get("dbid")) == str(comment)), None)
+    if thread is None:
+        raise not_found()
+    if not body.get("body"):
+        raise invalid("Validation Failed", [dict(resource="PullRequestReviewComment", code="missing_field", field="body")])
+    m["seq"] += 1
+    row = dict(author="bot", body=body["body"], id="PRRC_%s_%d" % (thread["id"], len(thread["comments"])), dbid=m["seq"])
+    thread["comments"].append(row)
+    head, _ = _pull_rows(m, p)
+    link = "https://github.com/%s/pull/%d#discussion_r%d" % (m["slug"], n, m["seq"])
+    return 201, expand(fixture("rest-pull-review-comments")[0], dict(
+        id=m["seq"], node_id=row["id"], diff_hunk="", path=thread["path"], commit_id=head, original_commit_id=head,
+        user=dict(login="bot"), body=body["body"], html_url=link, line=None, original_line=None, side=None,
+        start_line=None, original_start_line=None, start_side=None, position=None, original_position=None,
+        subject_type="line"))
+
+
 def branch_answer(m, name):
     b = m["branches"].get(name)
     if not b:
@@ -803,6 +824,16 @@ def add_comment(sv, v, m, query, body, n):
     return 201, expand(fixture("rest-issue-comments")[0], dict(id=row["id"], body=row["body"], user=dict(login="bot")))
 
 
+def edit_comment(sv, v, m, query, body, comment):
+    row = next((c for rows in m["comments"].values() for c in rows if str(c["id"]) == str(comment)), None)
+    if row is None:
+        raise not_found()
+    if not body.get("body"):
+        raise invalid("Validation Failed", [dict(resource="IssueComment", code="missing_field", field="body")])
+    row["body"] = body["body"]
+    return 200, expand(fixture("rest-issue-comments")[0], dict(id=row["id"], body=row["body"], user=dict(login=row["user"])))
+
+
 def get_parent(sv, v, m, query, body, n):
     i = v["issues"].get(str(n))
     if not i or not i["parent"]:
@@ -877,6 +908,7 @@ def rerun_failed(sv, v, m, query, body, run):
 ROUTES = [
     (("GET", r"pulls/(\d+)"), get_pull), (("GET", r"pulls"), list_pulls), (("POST", r"pulls"), create_pull),
     (("GET", r"pulls/(\d+)/files"), pull_files), (("POST", r"pulls/(\d+)/comments"), create_review_comment),
+    (("POST", r"pulls/(\d+)/comments/(\d+)/replies"), reply_to_review_comment),
     (("PATCH", r"pulls/(\d+)"), patch_pull),
     (("GET", r"branches/(.+)/rename"), lambda *a: (_ for _ in ()).throw(not_found())),
     (("POST", r"branches/(.+)/rename"), rename_branch), (("GET", r"branches/(.+)"), get_branch),
@@ -886,7 +918,7 @@ ROUTES = [
     (("GET", r"releases/latest"), latest_release), (("GET", r"commits/([^/]+)"), get_commit),
     (("GET", r"compare/(.+)"), compare), (("GET", r"commits/([^/]+)/check-runs"), check_runs),
     (("GET", r"issues/(\d+)"), get_issue), (("PATCH", r"issues/(\d+)"), patch_issue),
-    (("GET", r"issues/(\d+)/comments"), issue_comments), (("POST", r"issues/(\d+)/comments"), add_comment),
+    (("GET", r"issues/(\d+)/comments"), issue_comments), (("PATCH", r"issues/comments/(\d+)"), edit_comment), (("POST", r"issues/(\d+)/comments"), add_comment),
     (("GET", r"issues/(\d+)/parent"), get_parent), (("GET", r"issues/(\d+)/sub_issues"), list_sub_issues),
     (("POST", r"issues/(\d+)/sub_issues"), add_sub_issue), (("DELETE", r"issues/(\d+)/sub_issue"), remove_sub_issue),
     (("GET", r"issues/(\d+)/dependencies/blocked_by"), list_blocked_by),
