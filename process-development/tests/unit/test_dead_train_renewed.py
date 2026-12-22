@@ -137,3 +137,25 @@ class Renewed(Settled):
         self.observe()
         self.assertEqual((self.carried(456), self.owed(456)), ([], []))
         self.assertTrue(self.threads(self.train)[0]["isResolved"])
+
+
+class Long(Settled):
+    """A thread with more replies than one read holds: a reviewer's reply after the answer is found wherever it stands."""
+    def long_thread(self, count, newer_at=None):
+        talk = [(REVIEWER, "[R1] more %d" % n, iso(1000)) for n in range(count)]
+        if newer_at is not None:
+            talk[newer_at] = (REVIEWER, "[R1] Still unguarded: the retry path is empty.", iso(500_000))
+        dead = self.gh.thread(self.train, path="src/a.ts", line=14, author=REVIEWER, body=REMARK, hunk=HUNK, replies=talk)
+        self.observe()
+        self.send("first")
+        self.settle("first", "Thread 1: corrected - guarded the token")
+        self.die()
+        self.observe()
+        self.observe()
+        return dead
+
+    def test_a_reviewer_reply_after_the_thirtieth_comment_is_found_and_the_comment_is_carried(self):
+        self.long_thread(40, newer_at=34)
+        thread, = self.carried(456)
+        self.assertIn("Still unguarded", thread["comments"][0]["body"])
+        self.assertEqual([row["thread"] for row in self.owed(456)], [thread["id"]])
