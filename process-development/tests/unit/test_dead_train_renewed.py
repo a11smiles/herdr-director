@@ -102,3 +102,16 @@ class Renewed(Settled):
         self.assertEqual(closed["closedThreads"], [thread["id"]])
         self.assertTrue([t for t in self.carried(456) if t["id"] == thread["id"]][0]["isResolved"])
         self.assertEqual(self.rounds(), 2)
+
+    def test_a_reviewer_reply_in_the_second_the_answer_settled_is_newer_and_is_carried_and_sent(self):
+        dead = self.remark("src/a.ts", 14, REMARK, hunk=HUNK)
+        self.observe()
+        self.send("first")
+        self.settle("first", "Thread 1: corrected - guarded the token")
+        self.reply(dead, "[R1] Still unguarded: the retry path is empty.", 0)
+        self.die()
+        self.observe()
+        self.observe()
+        thread, = self.carried(456)
+        self.assertIn("Still unguarded", thread["comments"][0]["body"])
+        self.assertIn("Still unguarded", json.loads(read_plan(self.storage(), self.route()["correction"]))["threads"][0]["body"])
