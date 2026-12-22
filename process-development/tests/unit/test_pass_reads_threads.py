@@ -88,27 +88,22 @@ class ThreadTests(unittest.TestCase):
 
 
 class KeptAnswerTests(unittest.TestCase):
-    def test_a_measurement_that_failed_is_not_kept_whatever_way_it_failed(self):
-        script = Script((2, b"can't read #7: gh api failed"), (0, READY))
-        one, two = installed(script)
-        def work():
+    def test_a_failed_measurement_is_not_kept_and_a_default_lane_written_during_the_check_leaves_the_fresh_answer(self):
+        failing = Script((2, b"can't read #7: gh api failed"), (0, READY))
+        def fails():
             try:
-                script.ask()
+                failing.ask()
             except Exception as error:
                 failed = type(error).__name__
-            return failed, script.ask()["ready"]
-        with one, two:
-            self.assertEqual(pass_reads.during(work)(), ("Refused", True))
-        self.assertEqual(script.ran, [7, 7])
-
-    def test_a_default_lane_written_during_the_check_leaves_the_fresh_answer_in_the_memo(self):
-        script = Script((1, b"Condition 6 failed: lane found 0.\nNot ready: condition 6 failed.\n"), (0, READY), (1, BLOCKED))
-        one, two = installed(script)
-        def work():
-            return [script.ask(assign=lambda *a: True)["ready"], script.ask()["ready"]]
-        with one, two:
-            self.assertEqual(pass_reads.during(work)(), [True, True])
-        self.assertEqual(script.ran, [7, 7])
+            return failed, failing.ask()["ready"]
+        lane = Script((1, b"Condition 6 failed: lane found 0.\nNot ready: condition 6 failed.\n"), (0, READY), (1, BLOCKED))
+        def written():
+            return [lane.ask(assign=lambda *a: True)["ready"], lane.ask()["ready"]]
+        for script, work, expected in ((failing, fails, ("Refused", True)), (lane, written, [True, True])):
+            one, two = installed(script)
+            with self.subTest(script=expected), one, two:
+                self.assertEqual(pass_reads.during(work)(), expected)
+                self.assertEqual(script.ran, [7, 7])
 
 
 class RealReviewOnTwoThreadsTests(unittest.TestCase):
