@@ -48,10 +48,10 @@ def failures(state, members):
     shape the train drops a failed member by."""
     out = {}
     for row in members:
-        reason = undelivered(state, row.get("issue"), row["pr"], row["head"])
+        reason = undelivered(state, row.get("issue"), row.get("pr"), row.get("head"))
         if reason:
-            out[str(row["pr"])] = dict(pr=row["pr"], issue=row["issue"], head=row["head"],
-                                       message=f"Task #{row['issue']} is not delivered: {WORDS[reason]} ({reason})")
+            out[str(row.get("pr"))] = dict(pr=row.get("pr"), issue=row.get("issue"), head=row.get("head"),
+                                       message=f"Task #{row.get('issue')} is not delivered: {WORDS[reason]} ({reason})")
     return out
 
 
