@@ -57,6 +57,11 @@ def record_preparation(store,machine,epoch,slot,inventory,issue,receipt,*,previo
     raise Conflict("the hourly review result could not be recorded: the journal was busy for every try; it is recorded on the next tick")
 
 
+def out_now(state):
+    """The names of the delivery reviewers that are out (admitted, not settled): what the three seats count."""
+    return {name for name,action in state.get("actions",{}).items() if action.get("stage")=="delivery-review" and action["status"]!="settled"}
+
+
 class ScheduledReview:
     def __init__(self,cfg,store,enabled,launch=None,publish=None,config=None):
         self.cfg,self.store,self.enabled = cfg,store,enabled
@@ -65,6 +70,7 @@ class ScheduledReview:
         self.future = None
         self.next_at = 0
         self.retry = {}
+        self.seatless = {}   # (slot, issue) -> the reviewers out when the three seats refused its launch
         self.launch = launch
         self.publish = publish
         self.request_after = 0
@@ -119,7 +125,10 @@ class ScheduledReview:
             for row in job["candidates"]:
                 key = (slot,row["issue"])
                 if self.retry.get(key,0) > time.monotonic():
-                    continue
+                    # A launch the three seats refused waits only until one of those reviewers settles.
+                    if not (key in self.seatless and self.seatless[key]-out_now(state)):
+                        continue
+                self.seatless.pop(key,None)
                 prepared = job.get("preparations",{}).get(str(row["issue"]))
                 if prepared and prepared["next"] not in PREPARED:
                     # A step this kit does not know (a receipt of another release) is prepared again from the start: it
@@ -333,6 +342,9 @@ class ScheduledReview:
             # Whatever it was (a missing key in a stored packet as much as a refusal), this candidate waits and the
             # ones after it are served on the next pass; a request for another Task does not wait for it.
             self.retry[key] = time.monotonic()+300
+            out = out_now(self.store.read()[1])
+            if len(out) >= 3:
+                self.seatless[key] = out
             try:
                 note_refused(self.store,state["epoch"],slot,issue,self.now())
             except Exception as problem:
