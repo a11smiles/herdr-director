@@ -14,7 +14,7 @@ from .delivery_review import review_cause
 from .journal import Conflict,waited
 from .process_text import exempt_recorded
 from .job_cli import review_inventory
-from .review_on_demand import blocking_slot, collecting, release_gone, request_collection, close_stuck, entry_for, forget_requests, owed_reviews, record_requests, spent, stuck_reasons
+from .review_on_demand import blocking_slot, collecting, release_gone, request_collection, close_stuck, entry_for, forget_requests, note_refused, owed_reviews, record_requests, spent, stuck_reasons
 from .jobs import finish_review_inventory
 from .plans import read_plan, save_bytes
 from .pull_review import review_inputs,review_packet,ReviewTargetChanged,ReviewEvidenceChanged,ReviewChecksPending
@@ -172,6 +172,9 @@ class ScheduledReview:
                 print(f"Delivery review of Task #{issue} requested on demand: it reached Complete",file=sys.stderr,flush=True)
         try:
             rows = self.collect()
+        except Refused:
+            self.request_after = time.monotonic()+60
+            raise
         except Exception:
             self.request_after = time.monotonic()+300
             raise
@@ -289,8 +292,13 @@ class ScheduledReview:
             return True
         except Exception:
             # Whatever it was (a missing key in a stored packet as much as a refusal), this candidate waits and the
-            # ones after it are served on the next pass.
+            # ones after it are served on the next pass; a request for another Task does not wait for it.
             self.retry[key] = time.monotonic()+300
+            try:
+                note_refused(self.store,state["epoch"],slot,issue,self.now())
+            except Exception as problem:
+                print(f"Delivery review slot {slot.rsplit('/',1)[-1]}: the refused launch of Task #{issue} could not be recorded",
+                      fault(problem),file=sys.stderr,flush=True)
             raise
 
     def publish_verdict(self,state,slot,job,row,prepared,key,admitted):
@@ -310,8 +318,13 @@ class ScheduledReview:
             return True
         except Exception:
             # Whatever it was (a missing key in a stored packet as much as a refusal), this candidate waits and the
-            # ones after it are served on the next pass.
+            # ones after it are served on the next pass; a request for another Task does not wait for it.
             self.retry[key] = time.monotonic()+300
+            try:
+                note_refused(self.store,state["epoch"],slot,issue,self.now())
+            except Exception as problem:
+                print(f"Delivery review slot {slot.rsplit('/',1)[-1]}: the refused launch of Task #{issue} could not be recorded",
+                      fault(problem),file=sys.stderr,flush=True)
             raise
         self.retry[key] = time.monotonic()+300
         return False

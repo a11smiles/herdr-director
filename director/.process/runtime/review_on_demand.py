@@ -89,28 +89,64 @@ def record_requests(store, epoch, marks):
 FINISHED = {"superseded", "review-limit", "inspect-pr-link"}
 
 
-def stuck_reasons(state, slot):
-    """{issue: reason} when no candidate left in this review slot can progress, else {}. A candidate is stuck when its
-    review was admitted and the Task is stopped on that review for the Governor: only the Governor's ruling moves it, and
-    a later slot takes it up when that state changes, exactly as a new slot would."""
+REFUSED_FOR = 300   # seconds a candidate whose launch was refused is left alone (scheduled_review's own retry)
+
+
+def note_refused(store, epoch, slot, issue, now):
+    """Record on the slot that a reviewer could not be launched for this candidate just now: it waits, and no other Task's
+    request waits for it."""
+    for _ in waited():
+        tip, state = store.read()
+        check_epoch(state, epoch)
+        job = (state.get("jobs") or {}).get(slot)
+        if job is None or job.get("state") == "complete":
+            return
+        job.setdefault("launchRefused", {})[str(issue)] = int(now.timestamp())
+        try:
+            store.append(tip, state)
+            return
+        except Conflict:
+            continue
+    raise Conflict("the refused launch could not be recorded: the journal was busy for every try")
+
+
+def waiting(job, row, step, now):
+    """Whether a candidate only waits: for its checks, or after a launch that was refused a moment ago."""
+    if step.get("next") == "await-ci":
+        return True
+    refused = (job.get("launchRefused") or {}).get(str(row["issue"]))
+    return step.get("next") == "review-evidence" and refused is not None and now.timestamp() - refused < REFUSED_FOR
+
+
+def remaining(job):
+    """The candidates of a slot that still have a part in it: no verdict, and the preparation not ended."""
+    return [(row, (job.get("preparations", {}).get(str(row["issue"])) or {})) for row in job.get("candidates", [])
+            if str(row["issue"]) not in job.get("verdicts", {})
+            and (job.get("preparations", {}).get(str(row["issue"])) or {}).get("next") not in FINISHED]
+
+
+def stuck_candidates(state, slot):
+    """{issue: reason} of the remaining candidates of this slot that cannot progress: the Task is stopped on that review for
+    the Governor, whose ruling moves it (a later slot takes it up then), and its last run is settled. A reviewer still out
+    has its verdict to publish in this slot, so that candidate is never stuck."""
     from .stop_rulings import STOP
     job = state["jobs"][slot]
     if job.get("state") == "complete" or "inventory" not in job:
         return {}
-    prepared, found, remaining = job.get("preparations", {}), {}, 0
-    for row in job.get("candidates", []):
-        key = str(row["issue"])
-        step = prepared.get(key) or {}
-        if key in job.get("verdicts", {}) or step.get("next") in FINISHED:
-            continue
-        remaining += 1
+    found = {}
+    for row, step in remaining(job):
         stopped = review_holder(state, row["issue"]).get("ownerDecision") or {}
         runs = review_runs(state, row["issue"], review_cause(step)) if step.get("next") == "review-evidence" else []
-        # A reviewer still out (launched, not settled) has its verdict to publish in this slot: the slot is never closed on it.
-        if (runs and runs[-1].get("status") == "settled"
-                and stopped.get("governor") == STOP and stopped.get("stage") == "delivery-review"):
-            found[key] = "stopped on its delivery review for the Governor: its ruling moves it, a later slot takes it up then"
-    return found if remaining and len(found) == remaining else {}
+        if runs and runs[-1].get("status") == "settled" and stopped.get("governor") == STOP and stopped.get("stage") == "delivery-review":
+            found[str(row["issue"])] = "stopped on its delivery review for the Governor: its ruling moves it, a later slot takes it up then"
+    return found
+
+
+def stuck_reasons(state, slot):
+    """{issue: reason} when no candidate left in this review slot can progress, else {}."""
+    job = state["jobs"][slot]
+    found = stuck_candidates(state, slot)
+    return found if remaining(job) and len(found) == len(remaining(job)) else {}
 
 
 def close_stuck(store, epoch, slot):
@@ -174,10 +210,10 @@ def slot_blocks(state, slot, now, alive):
         return None
     if "inventory" not in job:
         return unread(state, slot, job, now, alive() if callable(alive) else alive)
-    remaining = [row for row in job.get("candidates", []) if str(row["issue"]) not in job.get("verdicts", {})
-                 and (job.get("preparations", {}).get(str(row["issue"])) or {}).get("next") not in FINISHED]
-    if remaining and not stuck_reasons(state, slot):
-        return "reviewing", "a reviewer can still be launched for it"
+    stuck = stuck_candidates(state, slot)
+    live = [row for row, step in remaining(job) if str(row["issue"]) not in stuck and not waiting(job, row, step, now)]
+    if live:
+        return "reviewing", "a reviewer can still be launched for it, or one is running"
     return None
 
 
