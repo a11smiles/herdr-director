@@ -214,13 +214,19 @@ def publish_security(binding,action,report,model,fence,*,harness="codex",read=qu
     if review is None:
         payload = dict(commit_id=action["head"],event="COMMENT",body=body,comments=comments)
         fence()
-        if read(["api",endpoint])["head"]["sha"]!=action["head"]:
-            raise Refused("security PR advanced before publication")
-        reply = run(["gh","api","--method","POST",endpoint+"/reviews","--input","-"],input=json.dumps(payload),
-                    text=True,capture_output=True,timeout=120)
-        review = existing()
-        if review is None:
-            raise Refused(f"security review publication needs readback (exit {reply.returncode})")
+        from .pr_locks import pr_write
+        # One poster at a time per pull request, and the question asked again under the lock: a worker given up as hung may be
+        # posting, and its replacement must find that review and never post a second one.
+        with pr_write(action["pr"]):
+            review = existing()
+            if review is None:
+                if read(["api",endpoint])["head"]["sha"]!=action["head"]:
+                    raise Refused("security PR advanced before publication")
+                reply = run(["gh","api","--method","POST",endpoint+"/reviews","--input","-"],input=json.dumps(payload),
+                            text=True,capture_output=True,timeout=120)
+                review = existing()
+                if review is None:
+                    raise Refused(f"security review publication needs readback (exit {reply.returncode})")
     pages = read(["api","--paginate","--slurp",endpoint+"/comments?per_page=100"])
     fields = ("path","line","side","body")
     found = [tuple(row[k] for k in fields) for page in pages for row in page if row["pull_request_review_id"]==review

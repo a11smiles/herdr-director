@@ -14,6 +14,7 @@ from .seat_yield import fault
 # Bounds in minutes by kind of wait.
 BOUNDS={
     "queued":10,           # head of the slot queue while a seat has been free, continuously, for the whole bound
+    "process-other":30,    # the other steps the process owns (adjudicate, admission, criterion, parked, returned): not yet made fast
     "process-step":1,      # the process owns the step: publish, verify, adjudicate, criterion write, admission (the owner's bound: one minute)
     "process-repair":30,   # held for process repair, or waiting for the Governor on a process defect
     "hosted-checks":45,    # hosted checks or the train are pending
@@ -22,6 +23,7 @@ BOUNDS={
     "lead-unmoved":30,     # a lead is seated for a team step the Task owes, and no turn has come out of it
     "unknown":60,
 }
+FAST_STEPS=("publish-task-pr","verify-task-completion")
 RULED_AT=3          # rulings of the Governor on one stop receipt that are one too many
 REPEAT=30           # minutes between two sayings of the same fault
 EVERY=60            # seconds between two checks
@@ -82,7 +84,10 @@ def classify(row,record,state,seated,cap):
         return "process-repair",BOUNDS["process-repair"]
     if place in ("parked","held") or row.get("stage") in ("publish-task-pr","verify-task-completion","adjudicate-delivery-gate",
                                                           "await-admission","criterion","parked","returned"):
-        return ("unknown",BOUNDS["unknown"]) if own.get("governor") else ("process-step",BOUNDS["process-step"])
+        if own.get("governor"):
+            return "unknown",BOUNDS["unknown"]
+        # Only the steps this process lane serves at once are held to the one-minute bound.
+        return ("process-step",BOUNDS["process-step"]) if row.get("stage") in FAST_STEPS else ("process-other",BOUNDS["process-other"])
     return "unknown",BOUNDS["unknown"]
 
 

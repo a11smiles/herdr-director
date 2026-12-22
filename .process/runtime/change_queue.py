@@ -108,13 +108,23 @@ class ChangeQueue:
             # submit starts another.
             from .seat_yield import fault
             print(f"Journal sequencer died: {fault(error)} {str(error)[:200]}",file=sys.stderr,flush=True)
-            self._fail(self.held+self._drain(), RuntimeError(f"the journal sequencer died before the change was written: {error}"))
+            with self.lock:
+                # A change submitted from here on finds no thread and starts another; one queued before is drained below.
+                self.thread = None
+            rows = self.held+self._drain()
+            self._fail(rows, RuntimeError(f"the journal sequencer died before the change was written: {error}"))
             self.held = []
 
-    def _commit(self, batch):
+    def _commit(self, batch, *, alone=False):
         failure = None
         for attempt in range(self.tries):
-            tip, live = self.store.read()
+            try:
+                tip, live = self.store.read()
+            except Exception as error:
+                # A read that failed once is asked again; only one that keeps failing fails the batch.
+                failure = error
+                time.sleep(self.pause*(attempt+1))
+                continue
             applied, state = [], copy.deepcopy(live)
             for key, check, patch, future in batch:
                 trial = None
@@ -145,7 +155,13 @@ class ChangeQueue:
             for future in applied:
                 future.set_result(head)
             return
-        for _, _, _, future in batch:
+        pending = [row for row in batch if not row[3].done()]
+        if len(pending) > 1 and not alone:
+            # The other writers move the head faster than a whole batch lands: each change goes on its own.
+            for row in pending:
+                self._commit([row], alone=True)
+            return
+        for _, _, _, future in pending:
             if not future.done():
                 future.set_exception(failure or Conflict("journal parent changed"))
 

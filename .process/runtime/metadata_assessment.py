@@ -886,7 +886,16 @@ class MetadataSweep:
                         # A verdict was recorded since this head was last read: it is due now, first.
                         self.checked[(pr,head)]=float("-inf")
                     self.recorded[(pr,head)]=mark
-            rows=self.due([row for row in found if row not in busy],getattr(found,"leading",frozenset()))
+            # A pull request a step is writing is read in a later cycle and uses up none of this cycle's slots.
+            from .pr_locks import pr_lock
+            def written(pr):
+                lock=pr_lock(pr)
+                if lock.acquire(blocking=False):
+                    lock.release()
+                    return False
+                return True
+            writing=[row for row in found if row not in busy and written(row[0])]
+            rows=self.due([row for row in found if row not in busy and row not in writing],getattr(found,"leading",frozenset()))
         except Exception:
             # A host that cannot list the pull requests is asked again after a full interval, not every cycle.
             self.next_at=self.clock()+self.every
@@ -901,8 +910,8 @@ class MetadataSweep:
                     # Only the write of this one pull request is held: a step on another is never kept waiting for the sweep.
                     lock=pr_lock(pr)
                     if not lock.acquire(blocking=False):
-                        # A step is writing this pull request: it is read in the next cycle, and the others are not kept waiting.
-                        self.checked[(pr,head)]=float("-inf")
+                        # A step took it since the cycle was chosen: it is read in the next cycle.
+                        self.checked.pop((pr,head),None)
                         continue
                     try:
                         if is_train:

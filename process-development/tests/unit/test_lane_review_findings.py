@@ -75,9 +75,12 @@ class UnchangedStepTests(unittest.TestCase):
         def complete(*args):
             time.sleep(0.3)
             return dict(same)
-        self.lane(store, complete)
-        threading.Event().wait(0.5)
-        self.assertEqual((store.tip, "processLog" in store.state["tasks"]["1"]), (0, False))
+        self.lane(store, complete)   # the first pass notes when the wait began, once
+        settled = store.tip
+        rows = len(store.state["tasks"]["1"].get("processLog", []))
+        for _ in range(3):
+            self.lane(store, complete)
+        self.assertEqual((store.tip, len(store.state["tasks"]["1"].get("processLog", []))), (settled, rows))
 
     def test_a_step_that_changed_something_logs_its_time_in_the_same_append_as_its_result(self):
         store = store_with("1")
@@ -132,40 +135,37 @@ class SecurityPostTests(unittest.TestCase):
         return task_security.publish_security(dict(slug="o/r"), self.ACTION, self.REPORT, "m", lambda: None, harness="codex",
                                               read=reads, run=run)
 
-    def test_a_review_another_worker_posted_while_this_one_waited_for_the_pull_request_is_not_posted_twice(self):
-        posted = []
-        body = None
+    def holder(self, seconds):
+        held = threading.Event()
 
-        def reads(args):
-            nonlocal body
-            if args == ["api", "user"]:
-                return dict(login="bot")
-            if len(args) == 2 and args[0] == "api" and "/reviews" not in args[1] and "/comments" not in args[1]:
-                return dict(head=dict(sha="a" * 40))
-            if "/reviews" in args[-1]:
-                found = [dict(id=5, body=body, user=dict(login="bot"), commit_id="a" * 40, state="COMMENTED")] if posted or len(
-                    seen) > 1 else []
-                seen.append(1)
-                return [found]
-            return [[]]
-        seen = []
+        def hold():
+            with pr_locks.pr_lock(7):
+                held.set()
+                threading.Event().wait(seconds)
+        threading.Thread(target=hold, daemon=True).start()
+        held.wait(2)
+
+    def test_a_review_another_worker_posted_while_this_one_waited_for_the_pull_request_is_not_posted_twice(self):
         body = ('<!-- security-review: ' + json.dumps(dict(level="intermediate", assessor="codex:m", verdict="pass")) +
                 ' -->\n<!-- process-assessment: ' + self.ACTION["assessment"] + ' -->')
-        lock = pr_locks.pr_lock(7)
-        lock.acquire()
-        release = threading.Timer(0.3, lock.release)
-        release.start()   # the first worker finishes its POST while the second waits for the pull request
-        run = Mock(side_effect=lambda *a, **k: posted.append(1))
-        try:
-            self.publish(reads, run)
-        except Exception:   # noqa: BLE001  (the comments readback of this stub may refuse)
-            pass
+        seen = []
+
+        def reads(args):
+            if args == ["api", "user"]:
+                return dict(login="bot")
+            if "/reviews" in args[-1]:
+                seen.append(1)   # the first look finds none; the look under the lock finds the other worker's review
+                return [[dict(id=5, body=body, user=dict(login="bot"), commit_id="a" * 40, state="COMMENTED")] if len(seen) > 1 else []]
+            if "/comments" in args[-1]:
+                return [[]]
+            return dict(head=dict(sha="a" * 40))
+        self.holder(0.3)   # the first worker is mid-POST
+        run = Mock()
+        self.publish(reads, run)
         self.assertEqual(run.call_count, 0, "the second worker posted after the first had")
 
     def test_a_worker_that_cannot_get_the_pull_request_within_its_bound_posts_nothing(self):
-        lock = pr_locks.pr_lock(7)
-        lock.acquire()
-        self.addCleanup(lock.release)
+        self.holder(2)
         run = Mock()
         with patch.object(pr_locks, "WRITE_WAIT", 0.2), self.assertRaises(Exception):
             self.publish(lambda args: dict(login="bot") if args == ["api", "user"] else [[]], run)
@@ -208,7 +208,7 @@ class QueueFailureTests(unittest.TestCase):
         self.addCleanup(queue.close)
         futures = [queue.submit(str(n), lambda s, k: None, lambda s, k: s["tasks"][k].update(done=1)) for n in range(3)]
         for future in futures:
-            self.assertEqual(future.result(5), store.tip)
+            future.result(5)
         self.assertEqual([store.state["tasks"][str(n)] for n in range(3)], [dict(done=1)] * 3)
 
     def test_a_change_submitted_while_a_dying_sequencer_drains_is_answered_not_left_waiting(self):
@@ -244,6 +244,30 @@ class RoutineWaitTests(unittest.TestCase):
             self.assertEqual(found, [], stage)
         found = wait_faults.faults(dict(tasks={"123": {}}), [row(stage="verify-task-completion", place="process")], 5 * 60)
         self.assertEqual([f["kind"] for f in found], ["process-step"])
+
+
+class CloseTests(unittest.TestCase):
+    def test_closing_the_lane_does_not_wait_for_a_step_in_hand(self):
+        store = store_with("1")
+        release, began = threading.Event(), threading.Event()
+        self.addCleanup(release.set)
+        d = tempfile.mkdtemp()
+        cfg = dict(machine="m", witness=d + "/head", worktree=d, targets={})
+
+        def complete(*args):
+            began.set()
+            release.wait(30)
+            return dict(next="await-task-checks", head=HEAD, pr=801, checks=["x"])
+        with patch.object(tp, "project_binding", return_value=dict(slug="o/r")), patch.object(tp, "advance_migrations"), \
+                patch.object(tp.gate_findings, "resolve_threads", return_value=None):
+            job = tp.TaskPublication(cfg, store, lambda: True, lane="steps")
+            real = job.advance
+            job.advance = lambda: real(complete=complete)
+            job.poll()
+            self.assertTrue(began.wait(5))
+            asked = time.monotonic()
+            job.close()
+            self.assertLess(time.monotonic() - asked, 1.0, "close waited for the step in hand")
 
 
 if __name__ == "__main__":

@@ -233,6 +233,9 @@ def qa_ledger_stale(task_source,qa,head):
         for r,signed_row in zip(task_source["criteria"],qa["criteria"]))
 
 
+from .pr_locks import pr_write
+
+
 def complete_task(binding,state,issue,storage,qa_storage,fence,*,inspect=inspect_pull,evidence=task_evidence,
                   ledger=write_qa,measure=review_packet,metadata=review_metadata,refresh=refresh_attribution,
                   write=write_status,current_status=task_status,checkout=review_checkout,comment=metadata_comment,
@@ -264,7 +267,8 @@ def complete_task(binding,state,issue,storage,qa_storage,fence,*,inspect=inspect
         fence()
         if inspect(binding,pr,head,include_body=True)!=pull:
             raise Refused("PR changed before adding the Task parent reference")
-        update_description(binding,pr,amended)
+        with pr_write(pr):
+            update_description(binding,pr,amended)
         if inspect(binding,pr,head,include_body=True)["body"]!=amended:
             raise Refused("Task parent reference requires hosted readback")
         return dict(next="await-task-checks",pr=pr,head=head,checks=["pr-metadata"])
@@ -281,7 +285,8 @@ def complete_task(binding,state,issue,storage,qa_storage,fence,*,inspect=inspect
         initial = metadata(trusted,pr,head)
         if not initial.get("malformed") and (not initial["current"] or stale_domains(initial)):
             fence()
-            refresh(trusted,pr,head,derived_domains=stale_domains(initial))
+            with pr_write(pr):
+                refresh(trusted,pr,head,derived_domains=stale_domains(initial))
             pull=inspect(trusted,pr,head,include_body=True)
             if not handoff_unchanged(pull,binding,qa):
                 raise Refused("PR changed during metadata refresh")
@@ -290,7 +295,8 @@ def complete_task(binding,state,issue,storage,qa_storage,fence,*,inspect=inspect
                 raise Refused("PR attribution differs after readback")
         if assess is not None and not initial.get("malformed"):
             # The process writes the assessed fields itself, from the matrix and the recorded review verdicts.
-            written=assess(state,issue,trusted,pr,head,initial,pull["body"],fence)
+            with pr_write(pr):
+                written=assess(state,issue,trusted,pr,head,initial,pull["body"],fence)
             if isinstance(written,dict):
                 # The recorded risk verdict is about files this pull request does not change: its reviewer is asked again.
                 return dict(written,pr=pr,head=head)
@@ -328,7 +334,8 @@ def complete_task(binding,state,issue,storage,qa_storage,fence,*,inspect=inspect
                 and initial["evidence"]["risk"].get("securityReview")=="completed"
                 and "needs a completed security review" in initial.get("validationReport","")):
             fence()
-            refresh(trusted,pr,head,derived_security=True)
+            with pr_write(pr):
+                refresh(trusted,pr,head,derived_security=True)
             pull=inspect(trusted,pr,head,include_body=True)
             if pull["state"]!="OPEN" or pull["base"]!=binding["branch"] or qa["report"] not in pull["body"]:
                 raise Refused("PR changed during security metadata refresh")
