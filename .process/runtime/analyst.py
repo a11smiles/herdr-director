@@ -148,7 +148,7 @@ def task_review(cfg,store,binding,issue,enabled,capacity,*,ready=task_readiness,
         from .requirement_correction import architect_gaps
         owed_architect=architect_gaps(look(store)[1],verdict)
         from .requirement_correction import typed_edge
-        edges=[gap for gap in owed_architect if typed_edge(dict(gap,reason=gap["origin"]))]
+        edges=[gap for gap in owed_architect if typed_edge(gap)]
         owed_architect=[gap for gap in owed_architect if gap not in edges]
         if edges:
             _file_edges(cfg,store,binding,enabled,parent["requirement"],edges)
