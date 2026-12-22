@@ -27,7 +27,7 @@ import time
 from .dispatch import Refused,check_epoch
 from .journal import Conflict
 from .review_threads import CARRIED,SETTLED,carried_into
-from .security_threads import RESOLVE
+from .security_threads import ANSWERED,RESOLVE
 from .tracker import query
 
 FAILURES=(Refused,OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError)
@@ -38,6 +38,7 @@ THREAD="""query($id:ID!){node(id:$id){... on PullRequestReviewThread{id isResolv
 HUNK=re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
 MARKER=CARRIED+"%s -->"
 CARRIED_SAID="This draft train was closed without merging."
+OWN_SAID=ANSWERED.split("%s")[0]
 TRIVIAL=3
 FIRST_WAIT=60
 LAST_WAIT=1800
@@ -94,7 +95,8 @@ def original_of(thread,*,read=query):
     last=((node.get("last") or {}).get("nodes") or [first])[0]
     # What was said on the thread after its first comment, in order, except the process's own notes of where it went.
     said=((node.get("all") or {}).get("nodes") or [])[1:]
-    said=[row for row in said if not (row.get("body") or "").startswith(CARRIED_SAID)]
+    # The process's own notes (where the comment went, the developer's confirmed reason it posted) are not a reviewer's reply.
+    said=[row for row in said if not (row.get("body") or "").startswith((CARRIED_SAID,OWN_SAID))]
     replies=[((row.get("author") or {}).get("login") or "a reviewer",row.get("body") or "") for row in said]
     return dict(body=first["body"],hunk=first.get("diffHunk") or "",author=(first.get("author") or {}).get("login"),last=last["body"],
                 replies=replies,times=[written_at(row.get("createdAt")) for row in said])
