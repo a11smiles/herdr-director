@@ -90,13 +90,18 @@ def verdict_name(binding,approved):
     return statuses[0] if approved else negative
 
 
-LISTED=re.compile(r"^\s*(?:[-*]|\d+\.)\s+\S")
+LISTED=re.compile(r"^\s*(?:[-*]|\d+\.)\s+")
 
 
 def verdict_comment(answer):
-    """The comment a Not Ready verdict posts: each finding is a list line, which is how the review queue counts a
-    verdict's findings; the checks follow, after a blank line, as they were reported."""
-    findings=[line if LISTED.match(line) else "- "+line for line in answer["findings"]]
+    """The comment a Not Ready verdict posts: each finding is one list line, which is how the review queue counts a
+    verdict's findings, and its further lines are indented continuations that start with no list marker (a sub-point
+    keeps its text under a bullet character); the checks follow, after a blank line, as they were reported."""
+    findings=[]
+    for text in answer["findings"]:
+        lines=[line.rstrip() for line in str(text).splitlines() if line.strip()] or [""]
+        findings.append("- "+LISTED.sub("",lines[0]))
+        findings.extend("  "+LISTED.sub("\u2022 ",line.strip()+" ") .rstrip() for line in lines[1:])
     return "\n".join(findings+[""]+answer["checks"])+"\n"
 
 
