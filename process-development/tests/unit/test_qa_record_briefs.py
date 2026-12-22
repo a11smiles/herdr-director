@@ -6,9 +6,12 @@ import unittest
 
 from qa_record_support import record_turn
 
-POST = ("The pull request is published. For each row named below, record the measured result from correction.json: PASS or "
-        "FAIL with the evidence named there. Do not write PENDING-PUBLICATION or BLOCKED for a row whose measurement is in "
-        "the packet. Change no other row.")
+POST = ("The pull request is published. The rows named below are the rows of the record that are not settled (their result "
+        "cell is not PASS, FAIL, REVIEWER or EXEMPT) and the rows the delivery review's findings name; change only those rows. "
+        "For each: record the result the process measured, PASS or FAIL with the evidence named in correction.json under "
+        "measured; or REVIEWER when the row's own text says the delivery reviewer runs it; or, when the packet holds no "
+        "measurement for the row, leave it as it is and name the row and the reason in an `unmeasured` list of your settle JSON "
+        '([{"row":<id>,"reason":<why>}]). A row the packet measured is never left unsettled.')
 
 
 class TurnBriefTests(unittest.TestCase):
@@ -16,7 +19,7 @@ class TurnBriefTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             brief = record_turn("qa",tmp)
         self.assertIn(POST,brief)
-        for contradicting in ("pre-publication task QA","never BLOCKED","Measure each","returns for it after publication"):
+        for contradicting in ("pre-publication task QA","never BLOCKED","Measure each","returns for it after publication","Do not write PENDING-PUBLICATION"):
             self.assertNotIn(contradicting,brief)
 
     def test_the_architect_turn_gets_only_its_own_text(self):
