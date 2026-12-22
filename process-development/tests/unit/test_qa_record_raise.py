@@ -30,6 +30,15 @@ class RaisedWhenTests(unittest.TestCase):
             self.assertEqual(result["next"],"refresh-qa-record")
 
 
+class ReadyTests(unittest.TestCase):
+    def test_a_task_the_tracker_shows_as_ready_on_this_head_is_never_pulled_back_for_its_record(self):
+        for status in ("Ready","Complete"):
+            with self.subTest(status), tempfile.TemporaryDirectory() as tmp:
+                result,write,_ = completion(STALE,tmp,status=status,qa_record=True,task=dict(gateRechecked="rv"))
+                self.assertEqual(result["next"],"complete" if status=="Ready" else "refresh-qa-record")
+                write.assert_not_called()
+
+
 class GateCheckTests(unittest.TestCase):
     def test_a_description_the_qa_gate_check_fails_only_for_its_pending_rows_goes_to_qa_not_to_the_gates(self):
         pending = STALE.replace("BLOCKED: hosted CI pending publication","PENDING-PUBLICATION")

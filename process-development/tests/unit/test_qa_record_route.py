@@ -8,7 +8,7 @@ import unittest
 
 import test_adjudication_routes as base
 from kit.runtime import adjudication as adj
-from kit.runtime.task_publication import TaskPublication, provenance_handoff
+from kit.runtime.task_publication import TaskPublication, provenance_handoff, stalled_record
 
 HEAD = "a" * 40
 
@@ -96,3 +96,17 @@ class CallerTests(unittest.TestCase):
             with self.subTest(name):
                 self.run_pass(complete,verdict,extra=extra)
                 self.assertFalse(complete.called)
+
+
+class StalledRecordTests(unittest.TestCase):
+    def test_the_verdict_read_is_the_recorded_one_for_the_current_head(self):
+        verdict = dict(action="rv",status="Not Ready",pr=77,head=HEAD)
+        task = dict(publication=dict(pr=77,head=HEAD),gateRechecked="rv")
+        state = dict(actions=dict(lead=dict(reviewVerdict=verdict)),issueTeams={"7":"lead"},stages={})
+        self.assertTrue(stalled_record(state,"7",task))
+        # A review of this head that approved it, recorded after the lead's Not Ready, ends the stall.
+        state["stages"]["7/delivery-review"] = ["later"]
+        state["actions"]["later"] = dict(disposition="approved",head=HEAD)
+        self.assertFalse(stalled_record(state,"7",task))
+        state["actions"]["later"] = dict(disposition="approved",head="b"*40)
+        self.assertTrue(stalled_record(state,"7",task))
