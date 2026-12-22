@@ -1,6 +1,7 @@
 import unittest
 from unittest.mock import Mock
 
+from kit.runtime import director
 from kit.runtime.dispatch import Refused
 from kit.runtime.task_recovery import reconcile_task_actions
 from kit.runtime.workflow import begin_task
@@ -22,6 +23,8 @@ class RecoveryRoutingTests(unittest.TestCase):
         self.channel.dispatch.assert_not_called()
 
     def setUp(self):
+        director.HEADS_REFUSED.clear()
+        self.addCleanup(director.HEADS_REFUSED.clear)   # a refused launch is remembered in memory for the process
         self.store = MemoryStore()
         state = self.store.state
         owner = dict(machine="host", terminal="director")

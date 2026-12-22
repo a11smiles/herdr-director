@@ -72,6 +72,7 @@ class RecoveryPassTests(unittest.TestCase):
 
     def test_a_journal_that_changed_under_the_launch_is_read_again_in_the_same_pass_and_is_no_refusal(self):
         from kit.runtime import director
+        director.HEADS_REFUSED.clear()   # a refusal another test left in this process's memory must not count here
         self.addCleanup(director.HEADS_REFUSED.clear)
         self.channel.dispatch.side_effect=[Conflict("project changed during machine admission"),Conflict("busy"),{"terminal":"w"}]
         with patch.object(tr,"require_capacity"):

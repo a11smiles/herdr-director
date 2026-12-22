@@ -24,7 +24,7 @@ class Fine:
 
 
 NAMES = ("worker_image", "collector", "delivery_watch", "director_channel", "publications", "process_steps", "process_starts", "owner_stops",
-         "question_holds", "question_alerts", "debts", "adjudicator", "promotions", "assemblies",
+         "question_holds", "question_alerts", "structure", "debts", "adjudicator", "promotions", "assemblies",
          "scheduled_reviews", "context", "tab_names", "places", "wait_faults", "cleanup", "snapshot", "release")
 
 

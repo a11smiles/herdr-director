@@ -10,7 +10,7 @@ from kit.runtime.dispatch import new_state
 def state_of(*issues, **more):
     state = new_state("o/r")
     state.update(epoch=1, owner=dict(machine="m", terminal="t1"))
-    state["tasks"] = {str(n): dict(stage="complete", criteria=["AC1"], **more.get(str(n), {})) for n in issues}
+    state["tasks"] = {str(n): dict(dict(stage="complete", criteria=["AC1"]), **more.get(str(n), {})) for n in issues}
     return state
 
 
@@ -30,12 +30,22 @@ class OrderTests(unittest.TestCase):
         self.assertEqual([r["ready"] for r in classes["queue"]], [True, True, False, False])
         self.assertEqual(classes["queue"][0]["waitsFor"], "a comment owed on the draft train")
 
-    def test_each_entry_records_what_it_waits_for(self):
-        state = state_of(1, 2, 3, completionCheck=None)
-        state["tasks"]["2"]["completionCheck"] = dict(next="await-task-checks")
-        rows = [row(1, "resting", 1, "yielded"), row(2, "process", 2, "hosted checks"), row(3, "queued", 3)]
-        waits = {r["issue"]: r["waitsFor"] for r in qf.classify(state, rows, now=10)["queue"]}
-        self.assertEqual(waits, {1: "Copilot review", 2: "CI on its pull request", 3: "a free seat"})
+    def test_each_entry_records_what_it_waits_for_from_the_journal_facts(self):
+        state = state_of(1, 2, 3, 4, 5, 6, **{
+            "2": dict(completionCheck=dict(next="await-task-checks"), publication=dict(pr=22)),
+            "3": dict(completionCheck=dict(next="review-task-security")),
+            "4": dict(stage="complete", publication=dict(pr=44)),
+            "5": dict(gateCorrection=dict(digest="d"), publication=dict(pr=55)),
+            "6": dict(seatYields=[dict(reason="its dispatch is held by the process")])})
+        rows = [row(1, "queued", 1), row(2, "process", 2, "x"), row(3, "process", 3, "x"), row(4, "resting", 4, "y"),
+                row(5, "queued", 5), row(6, "resting", 6, "ignored")]
+        with patch("kit.runtime.seat_yield.comments_since", lambda *a: False):
+            waits = {r["issue"]: r["waitsFor"] for r in qf.classify(state, rows, now=10)["queue"]}
+        self.assertEqual(waits, {1: "a free seat", 2: "hosted checks (CI) of PR #22", 3: "the security review",
+                                 4: "the hourly delivery review of PR #44", 5: "a failed delivery gate to correct of PR #55",
+                                 6: "its dispatch is held by the process"})
+        with patch("kit.runtime.seat_yield.comments_since", lambda *a: True):
+            self.assertEqual(qf.waits_for(state, 1, state["tasks"]["1"], rows[0]), "a review comment owed")
 
 
 class GuardTests(unittest.TestCase):
@@ -79,7 +89,7 @@ class LineTests(unittest.TestCase):
             self.assertEqual(qf.seat_line(state, 1), "Seat given to #1 from the queue (position 1, waited for a free seat)")
             self.assertIsNone(qf.seat_line(state, 9))
             self.assertEqual(qf.started_line(state, 9, 3), "Net new #9 started: no queue entry is ready (2 waiting: "
-                                                        "#1 (a free seat), #2 (Copilot review))")
+                                                        "#1 (a free seat), #2 (yielded))")
         out = io.StringIO()
         qf.SAID.clear()
         qf.say("k", "once", out)
