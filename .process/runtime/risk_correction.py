@@ -71,7 +71,7 @@ def reroute(cfg,state,issue,task,found,now):
     task["correction"]=None
     review=(state.get("actions",{}).get(found["receipt"]) or {})
     try:
-        prior=json.loads(read_plan(storage(cfg),review["evidence"]))
+        prior=json.loads(read_plan(storage(cfg).with_suffix(".review-evidence"),review["evidence"]))
     except (OSError,KeyError,ValueError,TypeError,Refused):
         prior=None
     receipt=dict(issue=issue,pr=found["pr"],head=found["head"],action=found["receipt"])
