@@ -31,7 +31,9 @@ WAITING=("conformance","qa","completion","complete")
 THREADS="""query($owner:String!,$repo:String!,$number:Int!,$after:String){repository(owner:$owner,name:$repo){
   pullRequest(number:$number){headRefOid state reviewThreads(first:100,after:$after){pageInfo{hasNextPage endCursor}
   nodes{id isResolved isOutdated diffSide path line startLine originalLine comments(first:1){nodes{author{login} body}}}}
-  comments(last:100){nodes{body}}}}}"""
+  comments(last:100){pageInfo{hasPreviousPage startCursor} nodes{body}}}}}"""
+EARLIER="""query($owner:String!,$repo:String!,$number:Int!,$before:String){repository(owner:$owner,name:$repo){
+  pullRequest(number:$number){comments(last:100,before:$before){pageInfo{hasPreviousPage startCursor} nodes{body}}}}}"""
 # The marks of a comment of a closed draft train carried to a pull request as a general comment (dead_train).
 CARRIED="<!-- carried-from:"
 SETTLED="<!-- carried-settled -->"
@@ -76,13 +78,32 @@ def read_threads(binding,pr,*,read=None):
                              finding=bool(FINDING.search(first.get("body") or ""))))
         info=page["pageInfo"]
         if info["hasNextPage"] is not True:
-            said=((pull.get("comments") or {}).get("nodes") or [])
-            return dict(head=pull["headRefOid"],state=pull["state"],threads=rows,
-                        carried=sum(1 for row in said if CARRIED in (row.get("body") or "") and SETTLED not in (row.get("body") or "")))
+            return dict(head=pull["headRefOid"],state=pull["state"],threads=rows,carried=carried_count(read,owner,repo,pr,pull.get("comments")))
         cursor=info["endCursor"]
         if not isinstance(cursor,str) or not cursor or cursor in cursors:
             raise Refused("incomplete review thread pagination")
         cursors.add(cursor)
+
+
+def carried_count(read,owner,repo,pr,said):
+    """How many general comments carried from a closed draft train the pull request holds unanswered, in all of its comments:
+    the last hundred read with its threads, and every earlier hundred while GitHub says there are more."""
+    count,seen=0,set()
+    while isinstance(said,dict):
+        count+=sum(1 for row in said.get("nodes") or [] if CARRIED in (row.get("body") or "") and SETTLED not in (row.get("body") or ""))
+        info=said.get("pageInfo") or {}
+        if info.get("hasPreviousPage") is not True:
+            break
+        before=info.get("startCursor")
+        if not isinstance(before,str) or not before or before in seen:
+            raise Refused("incomplete comment pagination")
+        seen.add(before)
+        reply=read(["api","graphql","-f","query="+EARLIER,"-f","owner="+owner,"-f","repo="+repo,"-F","number="+str(pr),
+                    "-f","before="+before])
+        if not isinstance(reply,dict) or reply.get("errors"):
+            raise Refused("GitHub returned incomplete comments")
+        said=((((reply.get("data") or {}).get("repository") or {}).get("pullRequest") or {}).get("comments"))
+    return count
 
 
 def owed_general(state,pr):
