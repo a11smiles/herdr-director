@@ -23,4 +23,4 @@ class RestWordsTests(unittest.TestCase):
     def test_a_resting_task_is_refused_with_the_rest_and_the_free_seats_named_not_a_full_project(self):
         said = self.refusal(resting_state(100))
         self.assertNotIn("cap reached", said)
-        self.assertRegex(said, r"Task #5 is resting 20\d more seconds after giving up an idle seat; seats free 3 of 3")
+        self.assertRegex(said, r"Task #5 is resting (?:199|200) more seconds after giving up an idle seat; seats free 3 of 3")
