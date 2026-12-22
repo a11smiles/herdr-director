@@ -1,0 +1,83 @@
+{
+ "recorded": "2026-12-22",
+ "how": "read-only call through the rate-limited gateway; anonymised to key structure (strings become class tokens, lists keep two elements)",
+ "kind": "graphql",
+ "call": "pr-metadata.pulls with a train prefix: pullRequest(number) with FIELDS plus search(query:\"repo:R is:pr head:PREFIX\", type: ISSUE)",
+ "answer": {
+  "data": {
+   "repository": {
+    "p979": {
+     "number": 979,
+     "body": "<text>",
+     "headRefOid": "<text>",
+     "headRefName": "<text>",
+     "baseRefName": "<text>",
+     "baseRef": {
+      "target": {
+       "oid": "<text>"
+      }
+     },
+     "headRepository": {
+      "nameWithOwner": "<text>"
+     },
+     "state": "<text>",
+     "mergeCommit": null,
+     "closingIssuesReferences": {
+      "nodes": [
+       {
+        "number": 924,
+        "body": "<text>",
+        "labels": {
+         "nodes": [
+          {
+           "name": "<text>"
+          }
+         ]
+        }
+       }
+      ]
+     },
+     "comments": {
+      "nodes": []
+     },
+     "reviews": {
+      "nodes": [
+       {
+        "databaseId": 6451992742,
+        "body": "<text>",
+        "state": "<text>",
+        "submittedAt": "<text>",
+        "author": {
+         "login": "<text>",
+         "__typename": "<text>"
+        },
+        "commit": {
+         "oid": "<text>"
+        }
+       }
+      ]
+     },
+     "labels": {
+      "nodes": []
+     }
+    }
+   },
+   "trains": {
+    "nodes": [
+     {
+      "number": 1001,
+      "state": "<text>",
+      "headRefName": "<text>",
+      "body": "<text>"
+     },
+     {
+      "number": 967,
+      "state": "<text>",
+      "headRefName": "<text>",
+      "body": "<text>"
+     }
+    ]
+   }
+  }
+ }
+}

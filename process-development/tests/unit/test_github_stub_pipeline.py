@@ -3,6 +3,7 @@ fixture as test_github_stub.py)."""
 import json
 import subprocess
 import unittest
+from pathlib import Path
 
 import test_github_stub as base
 from tests import github_stub as stub
@@ -196,6 +197,29 @@ class PipelineStubTests(unittest.TestCase):
         links = body["data"]["repository"]["issue"]["closedByPullRequestsReferences"]
         self.assertEqual((links["totalCount"], links["nodes"][0]["number"], links["nodes"][0]["headRefOid"], links["nodes"][0]["baseRef"]["target"]["oid"] is not None),
                          (1, self.pr, sha, True))
+
+    def test_the_train_search_beside_the_metadata_fields_answers_with_the_recorded_structure_and_finds_pulls_by_head_prefix(self):
+        import importlib.util
+        import kit
+        spec = importlib.util.spec_from_file_location("pr_metadata_fields", Path(list(kit.__path__)[0]) / "scripts/pr-metadata.py")
+        script = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(script)
+        self.gh.branch("train/2026-01-01-01")
+        train = self.gh.pull("train/2026-01-01-01", title="Train", body="train body")
+        self.gh.review(self.pr, author="copilot-pull-request-reviewer[bot]", state="COMMENTED")
+        self.gh.mutate(lambda m: m["comments"].setdefault(str(self.pr), []).append(dict(id="IC_1", body="a note", user="bot")))
+        query = ("query($owner: String!, $name: String!, $search: String!) { repository(owner: $owner, name: $name) { p%d: pullRequest(number: %d) { %s } } "
+                 "trains: search(query: $search, type: ISSUE, first: 50) { nodes { ... on PullRequest { number state headRefName body } } } }") % (
+                     self.pr, self.pr, script.FIELDS)
+        code, body, error = self.call("api", "graphql", "-f", "query=" + query, "-f", "owner=o", "-f", "name=r", "-f", "search=repo:o/r is:pr head:train/")
+        self.assertEqual(code, 0, error)
+        recorded = self.recorded("gq-pr-metadata-pulls")["data"]
+        got = body["data"]
+        base.same_structure(self, got["trains"], recorded["trains"])
+        base.same_structure(self, got["repository"]["p%d" % self.pr], recorded["repository"]["p979"])
+        self.assertEqual([(n["number"], n["headRefName"], n["state"]) for n in got["trains"]["nodes"]], [(train, "train/2026-01-01-01", "OPEN")])
+        code, body, error = self.call("api", "graphql", "-f", "query=" + query, "-f", "owner=o", "-f", "name=r", "-f", "search=repo:o/r is:pr head:nothing/")
+        self.assertEqual(body["data"]["trains"]["nodes"], [])
 
 
 if __name__ == "__main__":
