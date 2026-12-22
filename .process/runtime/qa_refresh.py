@@ -10,15 +10,17 @@ def refresh_finding(binding,issue,task,pull,qa,raise_now,changed=None,packet=Non
     stale=stale_rows(pull["body"],pr) if raise_now else []
     review=task.get("reviewFindings") or {}
     said=[]
-    if raise_now and review.get("head")==head and not stale:
+    if raise_now and review.get("head")==head:
         # The review said Not Ready with every criterion passed and names no file of this diff: its findings are
         # about the record, whatever words they use, and QA gets them as they were written.
         from .gate_findings import changed_files
         if about_the_record(review.get("findings") or [],(changed or changed_files)(binding,pr)):
             said=list(review["findings"])
-    if not (stale or said):
+    # QA may change exactly the rows the findings name and every row the matcher finds stale; with none of either there
+    # is nothing to send, and the finding keeps its installed route.
+    named=list(dict.fromkeys([*stale,*mentioned_rows(qa["report"],said)]))
+    if not named:
         return None
-    named=stale or mentioned_rows(qa["report"],said)
     from .qa_measured import measured_packet
     measured=measured_packet(head,pull,packet,task.get("securityReview"),risk,qa["report"],named)
     return dict(gate="qa-record",issue=issue,pr=pr,head=head,rows=named,reviewerFindings=said,
