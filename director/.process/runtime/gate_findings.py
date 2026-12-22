@@ -62,7 +62,7 @@ NOISE=re.compile(r"##\[error\]Process completed with exit code|ELIFECYCLE|\bPASS
 WRAPPER=re.compile(r"##\[error\]Process completed with exit code|ELIFECYCLE|##\[(?:group|endgroup)\]")
 NAMED=re.compile(r"(?:^|\s)(?:FAIL|FAILED|ERROR)[: ]|●|✕|✗|\bnot ok\b")
 THREADS="""
-query($id:ID!) { node(id:$id) { ... on PullRequestReviewThread { id isResolved isOutdated path line
+query($id:ID!) { node(id:$id) { ... on PullRequestReviewThread { id isResolved isOutdated diffSide path line
   comments(first:1) { nodes { author { login } body createdAt } } } } }
 """
 RESOLVE="mutation($id:ID!) { resolveReviewThread(input:{threadId:$id}) { thread { id isResolved } } }"
@@ -337,6 +337,7 @@ def thread_comments(binding,unresolved,*,read=None):
                 continue
             first=((node.get("comments") or {}).get("nodes") or [{}])[0]
             entry.update(author=(first.get("author") or {}).get("login"),body=(first.get("body") or "")[:2000])
+            entry.update(side=node.get("diffSide"),outdated=node.get("isOutdated"))
             if first.get("createdAt"):
                 entry["at"]=first["createdAt"]
         except (Refused,KeyError,TypeError,AttributeError):
