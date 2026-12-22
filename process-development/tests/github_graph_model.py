@@ -143,6 +143,7 @@ class Model:
         pulls = lambda: [self.pull(p["number"]) for p in m["pulls"].values() if number in p.get("closes", [])]
         out = {"__typename": "Issue", "id": i["node"], "number": number, "title": i["title"], "body": i["body"],
                "state": i["state"].upper(), "createdAt": i["created"], "updatedAt": i["created"], "closedAt": None,
+               "stateReason": (i.get("state_reason") or "").upper() or None,
                "url": "https://github.example/%s/issues/%d" % (m["slug"], number),
                "repository": {"__typename": "Repository", "nameWithOwner": m["slug"], "name": m["slug"].split("/")[1]},
                "labels": Conn({"name": n} for n in i["labels"]), "issueType": {"name": i["type"]} if i["type"] else None,
