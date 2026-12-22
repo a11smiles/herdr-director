@@ -824,7 +824,10 @@ class DirectorChannel:
                 options["repair_issue"]=next(iter(eligible))
             if binding["project"]["tracker"].get("requirementCoverage"):
                 from .analyst import task_review
-                options["coverage"]=lambda issue:task_review(self.cfg,self.store,binding,issue,self.enabled,self.broker.capacity)
+                from .coverage_wait import fenced
+                # A step abandoned as stuck and started again can no longer append to the journal or read the gate as open.
+                fenced_store,fenced_gate=fenced(self.store,self.enabled)
+                options["coverage"]=lambda issue:task_review(self.cfg,fenced_store,binding,issue,fenced_gate,self.broker.capacity)
             own=eligible is None and required_status is None
             refused=[]
             booked=set()

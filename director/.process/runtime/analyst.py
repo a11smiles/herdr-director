@@ -432,6 +432,8 @@ def assess(cfg,store,binding,number,enabled,capacity,*,observe=requirement_conte
                     taskCriteria=digests,reviewFault=True)
     def dispatch(source,packet,row):
         spec=cfg["targets"][stage]
+        from .coverage_wait import check
+        check()     # a Requirement review step that was abandoned and started again launches nothing
         from .issue_text import PLANNING_NOTE
         refused=(" The previous review was refused: "+last["lastRefusal"]+" Correct exactly that.") if last and last.get("lastRefusal") else ""
         command=launch_argv(spec["harness"],spec["role"],BRIEF+refused+PLANNING_NOTE,spec.get("model"))

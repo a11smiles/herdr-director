@@ -9,7 +9,10 @@ TASK_PARENT="""query($owner:String!,$repo:String!,$issue:Int!){repository(owner:
 
 def task_sizing(binding,issue,*,read=query):
     owner,repo=binding["slug"].split("/")
-    result=read(["api","graphql","-f","query="+TASK_PARENT,"-f","owner="+owner,"-f","repo="+repo,"-F","issue="+str(issue)])
+    from .pass_reads import once
+    # Selection measures a Task, and so does its Requirement review and the read made ahead of both: its parent is read once a pass.
+    result=once("task-parent",binding,issue,read,lambda:read(["api","graphql","-f","query="+TASK_PARENT,"-f","owner="+owner,"-f","repo="+repo,"-F","issue="+str(issue)]),
+                keep=lambda found:isinstance(found,dict) and not found.get("errors"))
     repository=(result.get("data") or {}).get("repository") or {}
     task=repository.get("issue") or {}
     if (result.get("errors") or repository.get("nameWithOwner","").casefold()!=binding["slug"].casefold()
@@ -23,7 +26,6 @@ def task_sizing(binding,issue,*,read=query):
         return None
     if kind!="Requirement":
         raise Refused("Task must belong to a Requirement or Bug")
-    from .pass_reads import once
     result=once("size",binding,parent["number"],read,lambda:requirement_size(binding,parent["number"],read=read))
     if issue not in result["tasks"]:
         raise Refused("Task and Requirement disagree on parentage")
@@ -72,7 +74,8 @@ def requirement_size(binding,number,*,adding=None,read=query):
     if type(number)!=int or number<1 or (adding not in (None,"new") and (type(adding)!=int or adding<1)):
         raise Refused("invalid Requirement or proposed Task")
     tracker=binding["project"]["tracker"]
-    project=read(["project","view",str(tracker["number"]),"--owner",tracker["owner"],"--format","json"])["id"]
+    from .pass_reads import project_view
+    project=project_view(binding,read)["id"]
     owner,repo=binding["slug"].split("/")
     def fetch(query_text,**fields):
         args=["api","graphql","-f","query="+query_text,"-f","field="+tracker["iterationField"]]

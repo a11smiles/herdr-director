@@ -112,27 +112,39 @@ class RealReviewOnTwoThreadsTests(unittest.TestCase):
         store = MemoryStore()
         store.state.update(owner=dict(machine="m"), scopeIntake=dict(issue=15, since="2026-12-01T00:00:00+00:00"))
         binding = dict(slug="r", root="/nowhere", project=dict(tracker=dict(requirementCoverage=True)))
-        running, peak, lock, done = [], [0], threading.Lock(), []
+        running, peak, lock, done, gate = [], [0], threading.Lock(), [], threading.Event()
+        self.addCleanup(gate.set)
         def ready(root, issue):
             return dict(issue=issue, ready=True, gaps=[], notes=[], size=dict(requirement=9, ready=True))
         def review(cfg, store, binding, requirement, enabled, capacity):
             with lock:
                 running.append(requirement)
                 peak[0] = max(peak[0], len(running))
-            time.sleep(0.15)
+            gate.wait(5)
             with lock:
                 running.remove(requirement)
             return dict(requirement=requirement, ready=True, next="ready", taskCriteria={"30": "x", "31": "y"})
         def step(issue):
             return analyst.task_review(dict(machine="m"), store, binding, issue, lambda: True, lambda: (3, set()), ready=ready, review=review)
         self.addCleanup(coverage_wait.RUNNING.clear)
+        def ask(n):
+            return coverage_wait.bounded("r", n, step, 5, group=9)
         answers = {}
-        threads = [threading.Thread(target=lambda n=n: answers.update({n: coverage_wait.bounded("r", n, step, 5, group=9)})) for n in (30, 31)]
-        for thread in threads:
-            thread.start()
-        for thread in threads:
-            thread.join()
-        self.assertEqual(({n: a["ready"] for n, a in answers.items()}, peak[0]), ({30: True, 31: True}, 1))
+        first = threading.Thread(target=lambda: answers.update({30: ask(30)}))
+        first.start()
+        deadline = time.monotonic() + 5
+        while not running and time.monotonic() < deadline:
+            time.sleep(0.01)
+        sibling = ask(31)           # asked while its sibling's review runs: not waited for, answered as awaiting it
+        gate.set()
+        first.join()
+        self.assertEqual((answers[30]["ready"], sibling["ready"], sibling["next"], sibling.get("preparing")),
+                         (True, False, "await-requirement-review", True))
+        deadline = time.monotonic() + 5
+        while not all(coverage_wait.settled(("r", n)) for n in (30, 31)) and time.monotonic() < deadline:
+            time.sleep(0.01)
+        later = {n: ask(n)["ready"] for n in (30, 31)}      # a sibling of a step that was running is taken by the pass after it ends
+        self.assertEqual((later, peak[0]), ({30: True, 31: True}, 1))
 
 
 if __name__ == "__main__":
