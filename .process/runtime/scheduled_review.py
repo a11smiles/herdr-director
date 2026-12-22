@@ -106,6 +106,7 @@ class ScheduledReview:
         _,state = self.store.read()
         if not state or (state.get("owner") or {}).get("machine") != self.cfg["machine"]:
             return
+        errors = []
         for slot,job in sorted(state.get("jobs",{}).items()):
             if job["job"] != "completed-work-review" or job["state"] == "complete" or "inventory" not in job:
                 continue
@@ -127,13 +128,45 @@ class ScheduledReview:
                           "prepared again",file=sys.stderr,flush=True)
                     self.record(state,slot,job,row["issue"],None,prepared)
                     return True
-                if prepared and prepared["next"]!="await-ci":
-                    if self.continue_prepared(state,slot,job,row,prepared,key):
-                        return True
-                    continue
-                if self.prepare_row(state,slot,job,row,prepared,key,observe,inventory):
-                    return True
-        return self.request_review(state)
+                try:
+                    if prepared and prepared["next"]!="await-ci":
+                        if self.continue_prepared(state,slot,job,row,prepared,key):
+                            return True
+                        continue
+                    try:
+                        if self.prepare_row(state,slot,job,row,prepared,key,observe,inventory):
+                            return True
+                    except Exception:
+                        self.refused(state,slot,row["issue"])
+                        raise
+                except Exception as error:
+                    # This Task waits; the Tasks after it, and the request for the ones delivered meanwhile, do not.
+                    errors.append(error)
+        if not errors:
+            return self.request_review(state)
+        _,state = self.store.read()
+        try:
+            requested = self.request_review(state)
+        except Exception:
+            self.report(errors[0])
+            raise
+        if requested:
+            self.report(errors[0])
+            return requested
+        raise errors[0]
+
+    def refused(self,state,slot,issue):
+        """Record that this Task's preparation failed just now, so the slot that holds it does not stop another Task's request."""
+        try:
+            note_refused(self.store,state["epoch"],slot,issue,self.now())
+        except Exception as problem:
+            print(f"Delivery review slot {slot.rsplit('/',1)[-1]}: the failed preparation of Task #{issue} could not be recorded",
+                  fault(problem),file=sys.stderr,flush=True)
+
+    def report(self,error):
+        # A refusal is worded by the process itself and names the cause. Other errors may carry private detail.
+        print("Hourly review preparation pending",fault(error),
+              *([str(error)[:400]] if isinstance(error,Refused) else []),file=sys.stderr,flush=True)
 
     def collect(self):
         """Start the review job as the panel's Run now does: one manual slot over the whole queue, taken by the very check
@@ -372,9 +405,7 @@ class ScheduledReview:
             try:
                 progressed = self.future.result()
             except Exception as error:
-                # A refusal is worded by the process itself and names the cause. Other errors may carry private detail.
-                print("Hourly review preparation pending",fault(error),
-                      *([str(error)[:400]] if isinstance(error,Refused) else []),file=sys.stderr,flush=True)
+                self.report(error)
                 progressed = False
             self.future = None
             if not progressed:

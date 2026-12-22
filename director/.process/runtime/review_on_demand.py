@@ -115,7 +115,7 @@ def waiting(job, row, step, now):
     if step.get("next") == "await-ci":
         return True
     refused = (job.get("launchRefused") or {}).get(str(row["issue"]))
-    return step.get("next") == "review-evidence" and refused is not None and now.timestamp() - refused < REFUSED_FOR
+    return step.get("next") != "await-ci" and refused is not None and now.timestamp() - refused < REFUSED_FOR
 
 
 def remaining(job):
