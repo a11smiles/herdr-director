@@ -241,16 +241,21 @@ def evidence(text,decision,count):
 
 
 def ruled_after_review(state,issue,head,evidence):
-    """Whether the Governor ruled on this very correction after its review began to judge: the Task's binding was recorded after
-    the latest Not Ready delivery review of this head began, and answers a turn that was sent this same correction. The
-    unchanged head then goes through every gate again, the delivery review included."""
+    """Whether the Governor ruled on this very correction after its review began to judge, by the same record the re-review reads
+    (delivery_review.ruled_since): the Task's binding answers that review, or a turn that was sent this same correction, and was
+    recorded after the latest Not Ready delivery review of this head began. The unchanged head then goes through every gate again
+    and a new delivery review is owed it; a binding with no ruling of the Task behind it is no ruling."""
+    from .delivery_review import ruled_since
     rows=[state["actions"][key] for key in state.get("stages",{}).get(f"{issue}/delivery-review",[]) if key in state["actions"]]
     rows=[row for row in rows if row.get("status")=="settled" and row.get("head")==head and row.get("disposition")=="revision-required"]
-    bound=(state.get("tasks",{}).get(str(issue)) or {}).get("governorBinding") or {}
     if not rows:
         return False
+    review=rows[-1]
+    bound=(state.get("tasks",{}).get(str(issue)) or {}).get("governorBinding") or {}
     answered=state["actions"].get(bound.get("receipt")) or {}
-    return (bound.get("at") or 0)>(rows[-1].get("reservedAt") or rows[-1].get("settledAt") or 0) and bool(evidence) and answered.get("gateEvidence")==evidence
+    tied=bound.get("receipt")==review.get("id") or (bool(evidence) and answered.get("gateEvidence")==evidence)
+    return (tied and (bound.get("at") or 0)>(review.get("reservedAt") or review.get("settledAt") or 0)
+            and ruled_since(state,issue,review))
 
 
 def empty_packet(cfg,action):
