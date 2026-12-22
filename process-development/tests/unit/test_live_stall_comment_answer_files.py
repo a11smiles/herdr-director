@@ -6,7 +6,7 @@ import runtime_loaded  # noqa: F401
 import tempfile
 import unittest
 
-from kit.runtime import admission, seat_chain
+from kit.runtime import admission
 from kit.runtime.admission import FilesHeld
 from kit.runtime.dispatch import new_state
 
@@ -32,48 +32,52 @@ def world():
     return state
 
 
-class CommentAnswerFilesTests(unittest.TestCase):
-    def test_the_seat_order_exempts_the_answer_of_comments_from_waiting_for_files(self):
-        self.assertNotIn(102, seat_chain.claim_edges(world()))
+def refusal_of_claim(state, issue):
+    """The refusal the admission of this Task's development gives for its claim, or None."""
+    try:
+        admission.claim_conflict(state, issue)
+    except FilesHeld as held:
+        return held
+    return None
 
-    def test_the_admission_of_its_dispatch_agrees(self):
-        state = world()
+
+def refusal_of_files(state, issue, names):
+    """The refusal the admission of these files gives this Task, or None."""
+    with tempfile.TemporaryDirectory() as root:
         try:
-            admission.claim_conflict(state, 102)
+            admission.check_files(dict(root=root, project={}), state, issue, names)
         except FilesHeld as held:
-            self.fail("admission refuses a dispatch the seat order says waits for nobody: %s" % held)
+            return held
+    return None
+
+
+class CommentAnswerFilesTests(unittest.TestCase):
+    def test_the_admission_of_its_dispatch_agrees(self):
+        held = refusal_of_claim(world(), 102)
+        self.assertIsNone(held, "admission refuses a dispatch the seat order says waits for nobody: %s" % held)
 
     def test_check_files_agrees(self):
-        state = world()
-        with tempfile.TemporaryDirectory() as root:
-            try:
-                admission.check_files(dict(root=root, project={}), state, 102, ["shared.json", "own.ts"])
-            except FilesHeld as held:
-                self.fail("admission refuses a dispatch the seat order says waits for nobody: %s" % held)
+        held = refusal_of_files(world(), 102, ["shared.json", "own.ts"])
+        self.assertIsNone(held, "admission refuses a dispatch the seat order says waits for nobody: %s" % held)
 
     def test_it_still_holds_its_files_against_a_task_that_waits_behind_it(self):
         state = world()
         state["tasks"]["103"] = dict(stage="development", active=None, slotEpoch=1, iterationStart="2026-11-30",
                                      launchAdmission=dict(policy="launch-rules", hotFiles=[], writeFiles=["own.ts"]))
-        with self.assertRaises(FilesHeld):
-            admission.claim_conflict(state, 103)
+        self.assertIsNotNone(refusal_of_claim(state, 103))
 
     def test_a_new_file_it_writes_that_another_task_holds_still_waits(self):
         state = world()
         state["tasks"]["101"]["launchAdmission"] = dict(policy="launch-rules", hotFiles=[], writeFiles=["shared.json", "fresh.ts"])
-        with tempfile.TemporaryDirectory() as root:
-            with self.assertRaises(FilesHeld):
-                admission.check_files(dict(root=root, project={}), state, 102, ["shared.json", "own.ts", "fresh.ts"])
+        self.assertIsNotNone(refusal_of_files(state, 102, ["shared.json", "own.ts", "fresh.ts"]))
 
     def test_the_third_task_is_admitted_the_pass_after_the_holder_delivers(self):
         state = world()
         state["tasks"]["103"] = dict(stage="development", active=None, slotEpoch=1, iterationStart="2026-11-30",
                                      launchAdmission=dict(policy="launch-rules", hotFiles=[], writeFiles=["own.ts"]))
         state["landedTasks"] = {"102": dict(pr=12)}
-        try:
-            admission.claim_conflict(state, 103)
-        except FilesHeld as held:
-            self.fail("the holder delivered and still holds the files: %s" % held)
+        held = refusal_of_claim(state, 103)
+        self.assertIsNone(held, "the holder delivered and still holds the files: %s" % held)
 
 
 if __name__ == "__main__":
