@@ -30,11 +30,11 @@ class MeasuredPacketTests(unittest.TestCase):
 
 class ChangedRowsTests(unittest.TestCase):
     def test_a_row_outside_the_named_ones_that_changed_appeared_or_vanished_is_reported(self):
-        self.assertEqual(changed_rows(STALE,CLEAN,["typecheck","lint","G1"]),[])
-        self.assertEqual(changed_rows(STALE,CLEAN,["lint"]),["typecheck","G1"])
-        self.assertEqual(changed_rows(STALE,CLEAN.replace("| G2 | PASS |","| G2 | FAIL |"),["typecheck","lint","G1"]),["G2"])
-        self.assertEqual(changed_rows(STALE,CLEAN.replace("| G2 | PASS | Candidate checks freshly executed. |\n",""),
-                                      ["typecheck","lint","G1"]),["G2"])
+        allowed = [("typecheck",1),("lint",1),("G1",1)]
+        self.assertEqual(changed_rows(STALE,CLEAN,allowed),[])
+        self.assertEqual(changed_rows(STALE,CLEAN,[("lint",1)]),["typecheck","G1"])
+        self.assertEqual(changed_rows(STALE,CLEAN.replace("| G2 | PASS |","| G2 | FAIL |"),allowed),["G2"])
+        self.assertEqual(changed_rows(STALE,CLEAN.replace("| G2 | PASS | Candidate checks freshly executed. |\n",""),allowed),["G2"])
 
 
 class RefusedRefreshTests(unittest.TestCase):
@@ -44,7 +44,7 @@ class RefusedRefreshTests(unittest.TestCase):
             (area/"grant").mkdir(parents=True)
             (area/"outbox").mkdir()
             cfg = dict(witness=str(Path(directory)/"head"))
-            finding = save_bytes(Path(directory)/"head.pr-evidence",canonical(dict(gate="qa-record",rows=["typecheck","lint","G1"],report=STALE)))
+            finding = save_bytes(Path(directory)/"head.pr-evidence",canonical(dict(gate="qa-record",rows=["typecheck","lint","G1"],changeable=[["typecheck",1],["lint",1],["G1",1]],report=STALE)))
             state = dict(tasks={"7":dict(artifact="art",approvedPlan="p"*64,criteria=CRITERIA)},actions=dict(art=dict(head=HEAD)))
             action = dict(issue=7,stage="qa",inputHead=HEAD,plan="p"*64,gateEvidence=finding)
             raw = json.dumps(dict(issue=7,head=HEAD,plan="p"*64,report=report,criteria=[dict(criterion=CRITERIA[0],evidence="Observed.")])).encode()
@@ -65,6 +65,6 @@ class DuplicateRowTests(unittest.TestCase):
         head = "| Row | Result |\n| --- | --- |\n"
         old = head+"| a | BLOCKED: pending publication |\n| b | PASS one |\n| b | FAIL two |\n"
         new = head+"| a | PASS |\n| b | PASS CHANGED |\n| b | FAIL two |\n"
-        self.assertEqual(changed_rows(old,new,["a"]),["b"])
-        self.assertEqual(changed_rows(old,old.replace("| b | FAIL two |","| b | FAIL changed |"),["a"]),["b"])
-        self.assertEqual(changed_rows(old,new.replace("| b | PASS CHANGED |","| b | PASS one |"),["a"]),[])
+        self.assertEqual(changed_rows(old,new,[("a",1)]),["b"])
+        self.assertEqual(changed_rows(old,old.replace("| b | FAIL two |","| b | FAIL changed |"),[("a",1)]),["b"])
+        self.assertEqual(changed_rows(old,new.replace("| b | PASS CHANGED |","| b | PASS one |"),[("a",1)]),[])

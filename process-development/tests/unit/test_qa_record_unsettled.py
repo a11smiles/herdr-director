@@ -18,12 +18,10 @@ def matrix(*results):
 
 
 class SettledWordTests(unittest.TestCase):
-    def test_pass_fail_reviewer_and_exempt_settle_a_row_in_any_case_with_or_without_emphasis(self):
+    def test_only_pass_fail_reviewer_and_exempt_settle_a_row_whatever_the_case_emphasis_or_reason(self):
         for result in ("PASS","**PASS**","`pass`","Fail: flaky","FAIL","REVIEWER","**Reviewer**: run later","EXEMPT: \"ruling\"","PASS-ok"):
             with self.subTest(result):
                 self.assertEqual(qa_record.unsettled_rows(matrix(result)),[])
-
-    def test_any_other_word_leaves_the_row_unsettled_whatever_it_says_about_why(self):
         for result in ("BLOCKED","Blocked: no JDK in the worker","PENDING","Pending publication","PENDING-PUBLICATION","PENDING_PUBLICATION",
                        "N/A","","VERIFIED WITH LIMITS","PARTIAL","BLOCKEDish","BLOCKED: owner decision pending","TBD"):
             with self.subTest(result):
@@ -38,10 +36,10 @@ class QaTablesTests(unittest.TestCase):
                 "| Gate | Status | Evidence |\n|---|---|---|\n| G2 | BLOCKED | x |\n| G3 | PASS | y |\n\n"
                 "```\n"+GATES+"| G4 | BLOCKED | in a fence |\n```\n")
         self.assertEqual(qa_record.unsettled_rows(body),[("G2",1)])
-
-    def test_rows_that_share_an_id_are_two_rows_by_position(self):
-        body = GATES+"| G27 | BLOCKED | a |\n\n"+GATES+"| G27 | FAIL | real |\n| G27 | PENDING | b |\n"
-        self.assertEqual(qa_record.unsettled_rows(body),[("G27",1),("G27",3)])
+        self.assertEqual(qa_record.unsettled_rows("<!--\n"+GATES+"| G4 | BLOCKED | x |\n-->\n"+MATRIX.replace("Result","BLOCKED")),[])
+        # Rows that share an id are two rows by position.
+        shared = GATES+"| G27 | BLOCKED | a |\n\n"+GATES+"| G27 | FAIL | real |\n| G27 | PENDING | b |\n"
+        self.assertEqual(qa_record.unsettled_rows(shared),[("G27",1),("G27",3)])
 
 
 def expected(body):
@@ -58,6 +56,9 @@ def expected(body):
 
 class RealDescriptionTests(unittest.TestCase):
     def test_every_unsettled_row_of_every_real_description_shape_is_found_and_no_other(self):
+        published = (Path(__file__).resolve().parents[1]/"fixtures/qa-record/published-body.md").read_text()
+        self.assertEqual([name for name,_ in qa_record.unsettled_rows(published)],["typecheck","test-conventions","backlog","lint","unit-all",
+                                                                                  "process","build","G1","G13","G17","G18","G19","G20","G27"])
         self.assertGreaterEqual(len(SHAPES),9)
         total = 0
         for number,body in enumerate(SHAPES):

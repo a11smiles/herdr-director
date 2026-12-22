@@ -484,7 +484,7 @@ def refuse_other_rows(cfg,digest,report):
         return
     if not isinstance(finding,dict) or finding.get("gate")!="qa-record" or not finding.get("rows") or not finding.get("report"):
         return
-    other=changed_rows(finding["report"],report,finding["rows"])
+    other=changed_rows(finding["report"],report,finding.get("changeable") or [])
     if other:
         raise Refused("the refreshed QA record changed rows it was not asked to update: "+", ".join(other)
                       +". Update only "+", ".join(finding["rows"])+" and leave every other row as it was.")

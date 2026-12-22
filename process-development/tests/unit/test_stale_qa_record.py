@@ -77,7 +77,8 @@ class StaleQaRecordTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             result,_ = completion(CURRENT.replace("| PASS | Candidate checks freshly executed.",
                                                   "| BLOCKED | No Azure subscription is available to this run."),tmp)
-            self.assertEqual(result["next"],"complete")
+            # Whatever a row says about why, a BLOCKED row is unsettled: QA is asked once and names the reason.
+            self.assertEqual(result["next"],"refresh-qa-record")
 
     def test_the_process_sends_the_record_to_qa_once_and_decides_when_it_comes_back_unchanged(self):
         with tempfile.TemporaryDirectory() as tmp:
