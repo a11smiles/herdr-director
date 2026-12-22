@@ -24,3 +24,19 @@ class RestWordsTests(unittest.TestCase):
         said = self.refusal(resting_state(100))
         self.assertNotIn("cap reached", said)
         self.assertRegex(said, r"Task #5 is resting (?:199|200) more seconds after giving up an idle seat; seats free 3 of 3")
+
+
+class StaleBlockerTests(unittest.TestCase):
+    def place(self, landed):
+        from kit.runtime import places
+        from kit.runtime.question_hold import blocker_reason
+        own = dict(process=True, waitsOnTasks=[3, 4], reason=blocker_reason([3, 4]), at=1)
+        state = dict(project="p", epoch=3, owner={}, landedTasks={str(n): dict(status="merged") for n in landed}, stages={}, slotLent={},
+                     issueTeams={}, actions={}, tasks={"7": dict(stage="owner-decision", ownerDecision=own, active=None),
+                                                       "3": dict(stage="development"), "4": dict(stage="development")})
+        return places.task_place(state, 7, seated=set())[1]
+
+    def test_a_wait_report_names_only_the_blockers_not_yet_delivered(self):
+        said = self.place([3])
+        self.assertNotIn("#3", said)
+        self.assertIn("Task #4 blocks it", said)
