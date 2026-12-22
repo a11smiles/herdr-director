@@ -1666,6 +1666,12 @@ def unwhole(entry):
                for n in (entry.get("commits"), lines.get("added"), lines.get("removed")))
 
 
+def agent_list(meta):
+    """The agents a block lists: its list, or none when it is anything else (the member's own --validate refuses that)."""
+    value = meta.get("agents") if isinstance(meta, dict) else None
+    return value if isinstance(value, list) else []
+
+
 def attributed(entry):
     """Whether an agent entry records commits or lines (a count that is not a whole number is no count)."""
     lines = entry.get("lines") if isinstance(entry.get("lines"), dict) else {}
@@ -1904,9 +1910,9 @@ def pr_description(slug, pr, default_branch, found, settings, notes_only=False, 
 def agent_differences(meta, agents):
     """What in a block's agents differs from the notes: a repeated id, a missing or obsolete attributed agent, and an
     attributed agent's notes-derived fields."""
-    listed = [e["id"] for e in meta.get("agents") or [] if isinstance(e, dict) and isinstance(e.get("id"), str)]
+    listed = [e["id"] for e in agent_list(meta) if isinstance(e, dict) and isinstance(e.get("id"), str)]
     found = ["duplicate agent " + ident for ident in sorted({i for i in listed if listed.count(i) > 1})]
-    entries = {e["id"]: e for e in meta.get("agents") or [] if isinstance(e, dict) and isinstance(e.get("id"), str)}
+    entries = {e["id"]: e for e in agent_list(meta) if isinstance(e, dict) and isinstance(e.get("id"), str)}
     held = {ident for ident, entry in entries.items() if attributed(entry)}
     found += ["missing agent " + ident for ident in sorted(set(agents) - held)]
     found += ["obsolete agent " + ident for ident in sorted(held - set(agents))]
@@ -2043,21 +2049,23 @@ def block_failures(value, computed, settings):
                             % (effective, review))
         elif computed["lane"] == "High":
             failures.append("the High lane needs a completed security review; securityReview is %s" % review)
-    listed = [a.get("id") for a in value.get("agents") or [] if isinstance(a, dict)]
+    listed = [a.get("id") for a in agent_list(value) if isinstance(a, dict)]
     failures += ["agents has %d entries with the id %s; an id names one agent" % (listed.count(i), json.dumps(i))
                  for i in sorted({i for i in listed if listed.count(i) > 1}, key=str)]
     failures += ["agent %s has a count that is negative or not a whole number (commits, lines.added, lines.removed)"
-                 % json.dumps(a["id"]) for a in value.get("agents") or []
+                 % json.dumps(a["id"]) for a in agent_list(value)
                  if isinstance(a, dict) and isinstance(a.get("id"), str) and unwhole(a)]
     failures += ["agent %s has a count that is negative or not a whole number (%s)" % (json.dumps(a["id"]), ", ".join(odd))
-                 for a in value.get("agents") or [] if isinstance(a, dict) and isinstance(a.get("id"), str)
+                 for a in agent_list(value) if isinstance(a, dict) and isinstance(a.get("id"), str)
                  for odd in [odd_fields(a)] if odd]
     failures += ["agent %s carries time, tokens or sessions but no commits or lines (%s)" % (json.dumps(a["id"]), ", ".join(held))
-                 for a in value.get("agents") or [] if isinstance(a, dict) and isinstance(a.get("id"), str)
+                 for a in agent_list(value) if isinstance(a, dict) and isinstance(a.get("id"), str)
                  for held in [unearned(a)] if held]
+    if value.get("agents") is not None and not isinstance(value.get("agents"), list):
+        failures.append("agents is not a list of agent entries")
     credited = (computed.get("agents") or {}) if isinstance(computed, dict) else {}
     failures += ["agent %s carries commits or lines the notes do not credit to it" % json.dumps(a["id"])
-                 for a in value.get("agents") or [] if isinstance(a, dict) and isinstance(a.get("id"), str)
+                 for a in agent_list(value) if isinstance(a, dict) and isinstance(a.get("id"), str)
                  and attributed(a) and a["id"] not in credited]
     ids = set(listed)
     for name in ("assessments.confidence.assessor", "assessments.risk.assessor"):
@@ -2357,13 +2365,12 @@ def recorded_contribution(pr, commits, found, settings, train_head, train_counts
     measured = agents_of(commits, found, ledger=False)
     for ident, agent in author_agents(commits, found, settings).items():
         measured.setdefault(ident, agent)
-    # An entry the notes do not credit, or one id listed twice, is the member's own refusal (--validate); the train takes
-    # no credit from such an entry and goes on with the rest.
-    wrong = [row for row in agent_differences(value, measured) if not row.startswith(("obsolete agent ", "duplicate agent "))]
+    # An entry the notes do not credit is the member's own refusal (--validate); the train takes no credit from it.
+    wrong = [row for row in agent_differences(value, measured) if not row.startswith("obsolete agent ")]
     if wrong:
         raise Stale("#%d's agents differ from the notes at the train head: %s" % (number, ", ".join(wrong)))
     agents = {}
-    for entry in value.get("agents") or []:
+    for entry in agent_list(value):
         if isinstance(entry, dict) and isinstance(entry.get("id"), str):
             # An entry the notes don't measure carries no credit: a count that is not a whole number is no count (the
             # member's own --validate refuses it, and a train never stops for it).
