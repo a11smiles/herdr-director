@@ -23,3 +23,14 @@ class GateTokenTests(unittest.TestCase):
             with self.subTest(name):
                 self.assertIn("PENDING-PUBLICATION",text)
                 self.assertIn("REVIEWER",text)
+
+
+class InstalledWordsTests(unittest.TestCase):
+    def test_a_result_the_installed_check_accepted_is_still_accepted_and_one_it_held_still_holds(self):
+        check = load()["check_tables"]
+        for result in ("PASS-ok","PASS-1","**PASS**-checked","EXEMPT-ruled"):
+            with self.subTest(result):
+                lines = table(["unit","c",HEAD,"0",'"ruling"',result])
+                self.assertEqual(check(lines,HEAD,["unit"]),[])
+        self.assertEqual(check(table(["unit","c",HEAD,"0","s","FAIL-flaky"]),HEAD,["unit"]),["G13: row unit is FAIL"])
+        self.assertEqual(check(table(["unit","c",HEAD,"0","s","BLOCKED-ci"]),HEAD,["unit"]),["G13: row unit is BLOCKED"])
