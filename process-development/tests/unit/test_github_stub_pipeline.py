@@ -144,6 +144,31 @@ class PipelineStubTests(unittest.TestCase):
             self.assertEqual([c["commit"]["message"] for c in body["commits"]], ["Fix the thing\n\nThread 1: corrected - done"])
             self.assertEqual(body["status"], "ahead")
 
+    def test_a_pull_request_lists_the_files_its_pushed_commits_changed_in_the_recorded_connection_shape(self):
+        import os, subprocess as sp, tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            bare, work = os.path.join(tmp, "o.git"), os.path.join(tmp, "w")
+            env = dict(os.environ, GIT_AUTHOR_NAME="x", GIT_AUTHOR_EMAIL="x@x", GIT_COMMITTER_NAME="x", GIT_COMMITTER_EMAIL="x@x")
+            run = lambda *a: sp.run(a, check=True, capture_output=True, text=True, env=env).stdout.strip()
+            run("git", "init", "-q", "-b", "main", work)
+            run("git", "-C", work, "commit", "-q", "--allow-empty", "-m", "base")
+            run("git", "clone", "-q", "--bare", work, bare)
+            self.gh.attach_git(bare)
+            self.gh.switch(live_git=True)
+            run("git", "-C", work, "checkout", "-q", "-b", "topic")
+            os.makedirs(os.path.join(work, "src"))
+            open(os.path.join(work, "src", "a.py"), "w").write("x = 1\n")
+            run("git", "-C", work, "add", "-A")
+            run("git", "-C", work, "commit", "-q", "-m", "add a")
+            run("git", "-C", work, "push", "-q", bare, "topic")
+            number = self.gh.pull("topic", title="t", body="b")
+            query = ("query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { pullRequest(number: %d) { "
+                     "files(first: 100) { totalCount pageInfo { hasNextPage endCursor } nodes { path } } } } }" % number)
+            code, body, error = self.call("api", "graphql", "-f", "query=" + query, "-f", "owner=o", "-f", "name=r")
+            self.assertEqual(code, 0, error)
+            files = body["data"]["repository"]["pullRequest"]["files"]
+            self.assertEqual((files["totalCount"], [n["path"] for n in files["nodes"]], files["pageInfo"]["hasNextPage"]), (1, ["src/a.py"], False))
+
     def test_pr_create_opens_a_pull_request_for_the_pushed_current_branch_and_reads_back_its_closing_issues(self):
         import subprocess as sp, tempfile
         # `gh pr create` prints the new pull request's URL (https://cli.github.com/manual/gh_pr_create)
