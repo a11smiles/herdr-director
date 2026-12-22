@@ -151,3 +151,15 @@ def blocking_slot(state, now):
         if remaining and not stuck_reasons(state, slot):
             return slot, "a reviewer can still be launched for it"
     return None
+
+
+def request_collection(cfg, store, config):
+    """Start the review job's manual slot as the scheduler's own check does, in a worker of its own session: the rows of the
+    slot it started (or of the refusal in words). Nothing here touches the time budget, which is one global of the process."""
+    import types
+    from . import job_detach, kit_root
+    from .launch_argv import argv_for
+    argv = argv_for(kit_root()/"bin/process-broker", "inventory-due", "--config", str(config), "--job", "completed-work-review",
+                    "--now", "--on-demand")
+    args = types.SimpleNamespace(job="completed-work-review", now=True, slot=None, since_ms=None)
+    return job_detach.answer(types.SimpleNamespace(cfg=cfg, store=store), args, argv)

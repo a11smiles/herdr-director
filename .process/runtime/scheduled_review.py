@@ -14,7 +14,7 @@ from .delivery_review import review_cause
 from .journal import Conflict,waited
 from .process_text import exempt_recorded
 from .job_cli import review_inventory
-from .review_on_demand import blocking_slot, close_stuck, entry_for, forget_requests, owed_reviews, record_requests, spent, stuck_reasons
+from .review_on_demand import blocking_slot, request_collection, close_stuck, entry_for, forget_requests, owed_reviews, record_requests, spent, stuck_reasons
 from .jobs import finish_review_inventory
 from .plans import read_plan, save_bytes
 from .pull_review import review_inputs,review_packet,ReviewTargetChanged,ReviewEvidenceChanged,ReviewChecksPending
@@ -137,18 +137,11 @@ class ScheduledReview:
 
     def collect(self):
         """Start the review job as the panel's Run now does: one manual slot over the whole queue, taken by the very check
-        the scheduler runs (`inventory-due --now`), in a worker of its own. The broker's threads never hold the time budget
-        of a check, and a slow read of the review queue never holds a pass."""
-        import types
-        from . import job_detach
-        from .launch_argv import argv_for
+        the scheduler runs, in a worker of its own. The broker's threads never hold the time budget of a check, and a slow
+        read of the review queue never holds a pass."""
         if not self.config:
             raise Refused("the broker's configuration is not known to the review on demand")
-        from . import kit_root
-        argv = argv_for(kit_root()/"bin/process-broker","inventory-due","--config",str(self.config),"--job","completed-work-review",
-                        "--now","--on-demand")
-        args = types.SimpleNamespace(job="completed-work-review",now=True,slot=None,since_ms=None)
-        return job_detach.answer(types.SimpleNamespace(cfg=self.cfg,store=self.store),args,argv)
+        return request_collection(self.cfg,self.store,self.config)
 
     def request_review(self,state):
         """Bring the delivery review of Tasks that reached Complete forward from the next :00/:30 slot to this pass: one
