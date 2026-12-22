@@ -777,15 +777,17 @@ def advance(cfg,store,binding,requirement,enabled,result=None,*,read=query,revie
     # The bound counts one set of items at a time: turns spent on a set that was itself given its full bound (and so is stopped) never
     # starve a different set, while a reviewer that finds something new each time still stops at the bound (no such set is spent).
     sets=row.get("turnKeys") or {}
+    # A turn recorded before sets were named belongs to the set the row was last sent for (pinned once, as "legacySet").
+    of=lambda turn:sets[turn] if turn in sets else row.get("legacySet") or row.get("turnsFor")
     per={}
     for at,turn in kept(row):
-        if clock()-at<DAY and turn in sets:
-            per[sets[turn]]=per.get(sets[turn],0)+1
+        if clock()-at<DAY:
+            per[of(turn)]=per.get(of(turn),0)+1
     if per.get(key,0)>=ROUNDS:
         daily=[None]*per[key]
     else:
         spent_sets={k for k,n in per.items() if n>=ROUNDS}
-        daily=[at for at,turn in kept(row) if clock()-at<DAY and sets.get(turn) not in spent_sets]
+        daily=[at for at,turn in kept(row) if clock()-at<DAY and of(turn) not in spent_sets]
     if len(daily)>=ROUNDS and not owed:
         # Turns of one Requirement are bounded whatever the reviewer words next: the items of a reviewer that finds something
         # new each time are a new set each time, and no set would ever be spent. The gaps are released and filed once.
@@ -839,6 +841,7 @@ def advance(cfg,store,binding,requirement,enabled,result=None,*,read=query,revie
                      lost=[at for at in r.get("lost",[]) if clock()-at<DAY],
                      lostActions=[turn for turn in r.get("lostActions",[]) if turn in {t for _,t in recent}],
                      rulingTried=[str(a["question"]) for a in answers],
+                     legacySet=r.get("legacySet") or r.get("turnsFor") if not r.get("turnKeys") else r.get("legacySet"),
                      turnKeys={**{t:k for t,k in (r.get("turnKeys") or {}).items() if t in {t for _,t in recent}},receipt:key})
         update(cfg,store,binding,enabled,requirement,dispatched)
         print(f"Requirement #{requirement} correction dispatched: {problem}",file=out,flush=True)
