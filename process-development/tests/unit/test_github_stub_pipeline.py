@@ -221,6 +221,29 @@ class PipelineStubTests(unittest.TestCase):
         code, body, error = self.call("api", "graphql", "-f", "query=" + query, "-f", "owner=o", "-f", "name=r", "-f", "search=repo:o/r is:pr head:nothing/")
         self.assertEqual(body["data"]["trains"]["nodes"], [])
 
+    def test_a_git_backed_stub_keeps_refs_pull_n_head_at_the_head_of_every_open_pull_request(self):
+        import os, subprocess as sp, tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            bare, work = os.path.join(tmp, "o.git"), os.path.join(tmp, "w")
+            env = dict(os.environ, GIT_AUTHOR_NAME="x", GIT_AUTHOR_EMAIL="x@x", GIT_COMMITTER_NAME="x", GIT_COMMITTER_EMAIL="x@x")
+            run = lambda *a: sp.run(a, check=True, capture_output=True, text=True, env=env).stdout.strip()
+            run("git", "init", "-q", "-b", "main", work)
+            run("git", "-C", work, "commit", "-q", "--allow-empty", "-m", "base")
+            run("git", "clone", "-q", "--bare", work, bare)
+            self.gh.attach_git(bare)
+            self.gh.switch(live_git=True)
+            run("git", "-C", work, "checkout", "-q", "-b", "feature")
+            run("git", "-C", work, "commit", "-q", "--allow-empty", "-m", "one")
+            run("git", "-C", work, "push", "-q", bare, "feature")
+            number = self.gh.pull("feature", title="t", body="b")
+            self.call("api", "repos/o/r/pulls/%d" % number)                        # any request refreshes the model from git
+            head = run("git", "-C", work, "rev-parse", "HEAD")
+            self.assertEqual(run("git", "--git-dir", bare, "rev-parse", "refs/pull/%d/head" % number), head)
+            run("git", "-C", work, "commit", "-q", "--allow-empty", "-m", "two")
+            run("git", "-C", work, "push", "-q", bare, "feature")
+            self.call("api", "repos/o/r/pulls/%d" % number)
+            self.assertEqual(run("git", "--git-dir", bare, "rev-parse", "refs/pull/%d/head" % number), run("git", "-C", work, "rev-parse", "HEAD"))
+
 
 if __name__ == "__main__":
     unittest.main()

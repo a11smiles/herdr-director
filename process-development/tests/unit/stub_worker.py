@@ -197,3 +197,44 @@ def _completion(self, lead, head, *, title="[area] Add the feature", body=None):
 
 
 StubWorker.completion = _completion
+
+
+def _security(self, action, *, finding=None):
+    """The security reviewer's assessment of the published head: it names the Task, PR, head and evidence the receipt assigned and
+    finds nothing (pass) or the one finding given (fail: revision-required)."""
+    packet = self.packet(action)
+    self.ack(action)
+    report = dict(issue=action["issue"], pr=action["pr"], head=action["head"], evidence=action["evidence"],
+                  verdict="fail" if finding else "pass", findings=[finding] if finding else [])
+    if packet.get("rechecks"):
+        report["rechecks"] = [dict(id=r["id"], fixed=not finding, evidence="Read the corrected lines on the head: fixed.") for r in packet["rechecks"]]
+    file = self.rh.root / ("security-%s.json" % action["id"][:12])
+    file.write_text(json.dumps(report))
+    self.settle_file(action, "revision-required" if finding else "approved", file)
+    return report
+
+
+def _delivery_review(self, action, *, findings=None):
+    """The delivery reviewer's assessment: every written criterion passed, the checks it verified and no finding (Ready), or findings (Not Ready)."""
+    packet = self.packet(action)
+    self.ack(action)
+    report = dict(issue=action["issue"], pr=action["pr"], head=action["head"], evidence=action["evidence"],
+                  criteria=[dict(number=c["number"], result="failed" if findings else "passed", evidence="Read the diff and the QA report for it.")
+                            for c in packet["task"]["criteria"]],
+                  checks=["The hosted checks on the head passed.", "The QA report covers every criterion."], findings=list(findings or []))
+    if packet["provenance"].get("manual"):
+        report["provenance"] = [dict(claim=c, verified=True, evidence="Checked against the diff.") for c in packet["provenance"]["manual"]]
+    file = self.rh.root / ("delivery-%s.json" % action["id"][:12])
+    file.write_text(json.dumps(report))
+    self.settle_file(action, "revision-required" if findings else "approved", file)
+    return report
+
+
+def _settle_file(self, action, verdict, file):
+    self.call(action, "settle", verdict, file)
+    self.rh.wait(lambda s: s["actions"][action["id"]]["status"] == "settled", "settlement of " + action["stage"])
+
+
+StubWorker.security = _security
+StubWorker.delivery_review = _delivery_review
+StubWorker.settle_file = _settle_file
