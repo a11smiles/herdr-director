@@ -22,6 +22,9 @@ def review_again(cfg, store, name="rev-2"):
 class SameStopTests(unittest.TestCase):
     def test_a_second_identical_stop_after_resume_with_turns_is_a_process_defect_and_sends_no_developer(self):
         cfg, store = world(self)
+        _, state = store.read()
+        state["tasks"][str(ISSUE)]["planOperation"] = dict(head=HEAD)  # the plan was already returned for this head
+        store.append(store.read()[0], state)
         stop(cfg, store)
         ruled(cfg, store, RESUME_TURNS, closure="Correct the operation within the code.")
         self.assertEqual(store.read()[1]["tasks"][str(ISSUE)]["stage"], "development")

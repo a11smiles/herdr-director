@@ -9,7 +9,7 @@ from kit.runtime.plans import save_bytes
 from kit.runtime.scheduled_review import ScheduledReview
 from kit.runtime.stop_rulings import RESUME_TURNS
 from test_plan_operation_bounds import review_again
-from test_plan_operation_return import ISSUE, PR, WHY, stop, world
+from test_plan_operation_return import HEAD, ISSUE, PR, WHY, stop, world
 from test_stop_rulings import ruled
 
 OTHER = "b" * 40
@@ -38,6 +38,9 @@ def stop_again(cfg, store, head):
 class IdentityTests(unittest.TestCase):
     def test_a_second_stop_on_the_same_head_naming_the_same_gates_in_other_words_is_the_same_stop(self):
         cfg, store = world(self)
+        _, state = store.read()
+        state["tasks"][str(ISSUE)]["planOperation"] = dict(head=HEAD)  # the plan was already returned for this head
+        store.append(store.read()[0], state)
         stop(cfg, store)
         ruled(cfg, store, RESUME_TURNS, closure="Correct the operation within the code.")
         reworded(cfg, store, ["G12 — the coverage threshold of the filtered test command is not met (43.75% of 100%); O2 cannot exit 0."])
