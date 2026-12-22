@@ -12,6 +12,7 @@ from kit.runtime.delivery_publish import route_rejected_delivery
 
 from test_metadata_assessment import HEAD, TARGETS, approved
 
+REAL = assessment.recorded
 SITE = ["site/index.html", "site/styles/hero.scss", "site/scripts/header.js"]
 CLAIM = "Authorization, persistence and deployment workflow changes."
 MEASURED = dict(risk=dict(floor="R0"), confidence=dict(ceiling="C3"), attribution=dict(files={path: {} for path in SITE}, excluded=[]))
@@ -22,28 +23,32 @@ def recorded(rationale, level="R2", files=SITE, **task):
     cfg = dict(witness="/nowhere/head", targets=TARGETS)
     load = lambda storage, digest: json.dumps(dict(risk=dict(level=level, rationale=rationale))).encode()
     evidence = dict(MEASURED, attribution=dict(files={path: {} for path in files}, excluded=[]))
-    return cfg, state, assessment.recorded(cfg, state, 7, HEAD, evidence, load=load), evidence
+    real = REAL
+    return cfg, state, real(cfg, state, 7, HEAD, evidence, load=load), evidence, lambda *a, **k: real(*a, **k, load=load)
 
 
 class RiskAreaGroundingTests(unittest.TestCase):
     def test_a_raised_level_whose_rationale_claims_areas_no_changed_file_belongs_to_is_not_published(self):
-        cfg, state, (assess, notes), _ = recorded(CLAIM)
+        cfg, state, (assess, notes), *_ = recorded(CLAIM)
         self.assertEqual((assess["risk"]["level"], assess["risk"]["rationale"]), ("R0", assessment.OUTSIDE_RISK))
         self.assertEqual(len(assessment.outside(notes)), 3)
         # areas a changed file belongs to, a negation, and a level at the floor are grounded
         for rationale, level, files in ((CLAIM, "R2", ["apps/api/src/auth/guard.ts", "db/migrations/001_users.sql",
                                                        ".github/workflows/deploy.yml"]),
                                         ("No auth, data or contract change.", "R2", SITE), (CLAIM, "R0", SITE)):
-            _, _, (assess, notes), _ = recorded(rationale, level, files)
+            _, _, (assess, notes), *_ = recorded(rationale, level, files)
             self.assertEqual((assess["risk"]["level"], assessment.outside(notes)), (level, []), rationale)
 
     def test_the_task_is_asked_for_a_fresh_risk_verdict_once_for_a_head_and_then_the_verdict_stands(self):
-        cfg, state, _, evidence = recorded(CLAIM)
+        cfg, state, _, evidence, loaded = recorded(CLAIM)
         write = Mock(return_value="new description")
         measured = dict(evidence=evidence, valid=True)
         held = "Closes #7\n\n<!-- pr-metadata:\n" + json.dumps(dict(agents=[], assessments=dict(
             risk=dict(level="R2", assessor="reviewer", rationale=CLAIM),
             confidence=dict(level="C2", assessor="analyst")))) + "\n-->\n"
+        patched = patch.object(assessment, "recorded", loaded)
+        patched.start()
+        self.addCleanup(patched.stop)
         asked = assessment.assess_task(cfg, state, 7, dict(root="/r"), 12, HEAD, measured, held, Mock(), write=write, log=Mock())
         self.assertIsInstance(asked, dict)
         self.assertEqual((asked["next"], len(asked["named"])), ("recheck-task-risk", 3))
@@ -51,13 +56,14 @@ class RiskAreaGroundingTests(unittest.TestCase):
         state["tasks"]["7"]["riskRecheck"] = dict(head=HEAD, digest="d")
         again = assessment.assess_task(cfg, state, 7, dict(root="/r"), 12, HEAD, measured, held, Mock(), write=write, log=Mock())
         self.assertNotIsInstance(again, dict)
-        _, _, (assess, _), _ = recorded(CLAIM, riskRecheck=dict(head=HEAD, digest="d"))
+        _, _, (assess, _), *_ = recorded(CLAIM, riskRecheck=dict(head=HEAD, digest="d"))
         self.assertEqual((assess["risk"]["level"], assess["risk"]["rationale"]), ("R2", CLAIM))
 
     def test_the_returned_task_goes_to_its_conformance_reviewer_and_not_to_a_developer(self):
-        cfg, state, _, evidence = recorded(CLAIM)
-        asked = assessment.assess_task(cfg, state, 7, dict(root="/r"), 12, HEAD, dict(evidence=evidence, valid=True), "body",
-                                       Mock(), write=Mock(), log=Mock())
+        cfg, state, _, evidence, loaded = recorded(CLAIM)
+        with patch.object(assessment, "recorded", loaded):
+            asked = assessment.assess_task(cfg, state, 7, dict(root="/r"), 12, HEAD, dict(evidence=evidence, valid=True), "body",
+                                           Mock(), write=Mock(), log=Mock())
         self.assertIsInstance(asked, dict)
         verdict = dict(action="review1", status="Not Ready", pr=12, head=HEAD, issue=7, assessment="a")
         state = dict(project="o/n", epoch=1, owner=dict(machine="m"), issueTeams={"7": "lead"}, tasks={"7": dict(
