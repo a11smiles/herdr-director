@@ -63,8 +63,10 @@ class SweepRecords(Base):
     def sweep_with(self, delivered, ready):
         done = bs.Structure(dict(machine="m", worktree="w"), self.store, lambda: True, read=graph, ready=ready,
                             link=lambda a, b: None, unlink=lambda a, b: None, delivered=delivered)
-        with patch("kit.runtime.config.project_binding", lambda root: dict(slug="r", root=self.root, project={})):
+        self.state["project"] = "o/r"
+        with patch("kit.runtime.config.project_binding", lambda root: dict(slug="o/r", root=self.root, project={})):
             done.sweep()
+        self.state["project"] = "r"  # the checkout the selection below reads is `r`
 
     def test_a_merged_pull_request_flips_the_row_and_frees_the_returned_task_in_the_same_sweep(self):
         self.tasks(**{"481": task("complete", pr=847)})
@@ -90,8 +92,10 @@ class BlockerRemovedOnGithub(Base):
         done = bs.Structure(dict(machine="m", worktree="w"), self.store, lambda: True, read=graph,
                             ready=lambda root, number, ancestors=False: dict(gaps=gaps), link=lambda a, b: None, unlink=lambda a, b: None,
                             delivered=lambda state, rows: set())
-        with patch("kit.runtime.config.project_binding", lambda root: dict(slug="r", root=self.root, project={})):
+        self.state["project"] = "o/r"
+        with patch("kit.runtime.config.project_binding", lambda root: dict(slug="o/r", root=self.root, project={})):
             done.sweep()
+        self.state["project"] = "r"  # the checkout the selection below reads is `r`
 
     def returned(self):
         self.tasks(**{"481": task("qa", pr=847)})
