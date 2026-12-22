@@ -75,3 +75,66 @@ class DeliveryRiskRoutingTests(unittest.TestCase):
     def test_a_failed_criterion_still_goes_to_the_developer_with_the_risk_finding(self):
         task, _ = self.verdict([RISK], results=("failed",))
         self.assertEqual((task["stage"], "riskRecheck" in task), ("development", False))
+
+
+class RiskConfirmationTests(unittest.TestCase):
+    """What the completion check does once the conformance reviewer answered the recheck the delivery verdict asked for."""
+    KEPT = "Presentation changes only; the shared build output is untouched."
+
+    def check(self, verdict_rationale, published=None):
+        from kit.runtime import metadata_assessment as assessment
+        import test_risk_area_grounding as grounding
+        published = published or self.KEPT
+        cfg, state, _, evidence, loaded = grounding.recorded(verdict_rationale, "R2")
+        assessor = assessment.identity(grounding.TARGETS["conformance"])["id"]
+        held = "Closes #7\n\n<!-- pr-metadata:\n" + json.dumps(dict(agents=[], assessments=dict(
+            risk=dict(level="R2", assessor=assessor, rationale=published),
+            confidence=dict(level="C2", assessor=assessment.identity(grounding.TARGETS["qa"])["id"])))) + "\n-->\n"
+        state["tasks"]["7"].update(riskRecheck=dict(head=grounding.HEAD, digest="d"), deliveryRisk=dict(
+            state="asked", head=grounding.HEAD, digest="e", review="r1", findings=[RISK],
+            published=dict(level="R2", rationale=published)))
+        write = Mock(return_value="new description")
+        from unittest.mock import patch
+        with patch.object(assessment, "recorded", loaded):
+            return assessment.assess_task(cfg, state, 7, dict(root="/r"), 12, grounding.HEAD, dict(evidence=evidence, valid=True),
+                                          held, Mock(), write=write, log=Mock()), write
+
+    def test_a_rationale_the_conformance_reviewer_keeps_goes_to_the_governor_with_both_positions(self):
+        found, write = self.check(self.KEPT)
+        self.assertEqual((found["next"], found["finding"], found["review"]), ("confirm-task-risk", [RISK], "r1"))
+        self.assertEqual((found["published"]["rationale"], found["confirmed"]["rationale"]), (self.KEPT, self.KEPT))
+        write.assert_not_called()
+
+    def test_a_rationale_the_conformance_reviewer_rewrites_is_written_and_the_review_is_made_again(self):
+        found, write = self.check("Site markup and styling only; no authorization, data or workflow change.", self.KEPT)
+        self.assertIs(found, True)
+        self.assertTrue(write.called)
+
+    def test_the_completion_check_that_confirms_the_risk_stops_the_task_at_the_governor_gate(self):
+        import io
+        import tempfile
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from kit.runtime import task_publication as tp
+        import test_risk_area_grounding as grounding
+        head = grounding.HEAD
+        confirmed = dict(next="confirm-task-risk", pr=12, head=head, finding=[RISK], review="r1",
+                         published=dict(level="R2", rationale="x"), confirmed=dict(level="R2", rationale="x"))
+        state = dict(project="o/n", epoch=1, owner=dict(machine="m"), issueTeams={"7": "lead"}, tasks={"7": dict(
+            stage="verify-task-completion", active=None, artifact="dev", publication=dict(pr=12, head=head), rechecks={},
+            deliveryRisk=dict(state="asked", head=head, digest="e", review="r1", findings=[RISK], published=None),
+            completionCheck=dict(next="complete", head=head, pr=12))},
+            actions=dict(lead=dict(epoch=1, status="acknowledged"), dev=dict(head=head)))
+        store = Mock()
+        store.read.side_effect = lambda: ("tip", json.loads(json.dumps(state)))
+        store.append.side_effect = lambda tip, live: state.update(live)
+        with tempfile.TemporaryDirectory() as tmp:
+            service = tp.TaskPublication(dict(machine="m", witness=tmp + "/head", worktree=tmp), store, lambda: True,
+                                         metadata=SimpleNamespace(flagged=set(), run=Mock()))
+            self.addCleanup(service.close)
+            with patch.object(tp, "project_binding", return_value=dict(slug="o/n", branch="main")), \
+                    patch.object(tp.TaskPublication, "_follow_up"), patch("sys.stderr", io.StringIO()):
+                service.advance(publish=Mock(), complete=Mock(return_value=confirmed))
+        task = state["tasks"]["7"]
+        self.assertEqual((task["stage"], task["gateDecision"]["gate"], task["deliveryRisk"]["state"]),
+                         ("adjudicate-delivery-gate", "risk", "governor"))
