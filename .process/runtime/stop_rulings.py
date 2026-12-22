@@ -865,6 +865,10 @@ def return_plan(cfg,state,issue,task,own,row,now):
                statement=row["statement"],plan=plan)
     answer=save_bytes(Path(cfg["witness"]).with_suffix(".pr-evidence"),canonical(brief))
     resume(state,issue,task,grant=1)
+    approval=(state.get("stages",{}).get(f"{issue}/plan") or [None])[-1]
+    if approval:
+        # The review that approved this plan no longer closes the plan stage: the corrected plan is reviewed like any other.
+        task["ownerReopened"]=[*task.get("ownerReopened",[]),approval]
     task.update(stage="plan",active=None,correction=None,
                 planReturn=dict(kind="operation",answer=answer,
                                 receipt=hashlib.sha256(canonical([issue,"plan-operation",gate["head"],gate["digest"]])).hexdigest()),
