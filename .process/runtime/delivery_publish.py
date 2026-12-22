@@ -2,6 +2,7 @@
 import fcntl
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import tempfile
@@ -18,7 +19,22 @@ from .pull_review import ReviewEvidenceChanged,review_checkout,review_inputs,rev
 from .launch_argv import argv_for
 
 
-def route_rejected_delivery(state,receipt,assessment,storage):
+GATE_ROW=re.compile(r"^\|\s*([A-Z]+\d+)\s*\|\s*(FAIL|FAILED)\s*\|(.*?)\|?\s*$")
+
+
+def failed_gate_rows(packet):
+    """The rows of the pull request's QA table whose recorded result is a failure (a row that waits for publication
+    is BLOCKED, not failed): the delivered work itself did not pass them."""
+    body=((packet or {}).get("pull") or {}).get("body")
+    rows=[]
+    for line in (body if isinstance(body,str) else "").splitlines():
+        found=GATE_ROW.match(line.strip())
+        if found:
+            rows.append(dict(row=found.group(1),result=found.group(2),evidence=found.group(3).strip()))
+    return rows
+
+
+def route_rejected_delivery(state,receipt,assessment,storage,packet=None):
     task=state.get("tasks",{}).get(str(receipt["issue"]),{})
     if not task:
         lead=state.get("actions",{}).get(state.get("issueTeams",{}).get(str(receipt["issue"])))
@@ -54,9 +70,13 @@ def route_rejected_delivery(state,receipt,assessment,storage):
         return
     failed=[row for row in assessment["criteria"] if row["result"]=="failed"]
     unverified=any(row["result"]=="unverified" for row in assessment["criteria"])
-    if failed or unverified:
-        stages=["development","conformance","qa","completion"] if failed else ["qa","completion"]
-        if failed and task.get("securityReview"):
+    gates=[] if failed or unverified else failed_gate_rows(packet)
+    if gates and (task.get("gateCorrection") or {}).get("head")==receipt["head"]:
+        # This finding is already with a developer: a second brief on it would be a second turn for nothing.
+        return
+    if failed or unverified or gates:
+        stages=["development","conformance","qa","completion"] if failed or gates else ["qa","completion"]
+        if (failed or gates) and task.get("securityReview"):
             stages.append("security")
         stages.append("delivery-review")
         from .dispatch import exhausted_stages
@@ -66,10 +86,12 @@ def route_rejected_delivery(state,receipt,assessment,storage):
             task.update(stage="adjudicate-delivery-gate",gateDecision=dict(gate="delivery-review",head=receipt["head"],
                         receipt=receipt["action"],digest=digest,reason="stage limit",exhausted=closed))
             return
-    if failed:
-        packet=dict(gate="delivery-review",issue=receipt["issue"],pr=receipt["pr"],head=receipt["head"],
-                    receipt=receipt["action"],assessment=receipt["assessment"],criteria=failed)
-        digest=save_bytes(storage,canonical(packet))
+    if failed or gates:
+        brief=dict(gate="delivery-review",issue=receipt["issue"],pr=receipt["pr"],head=receipt["head"],
+                   receipt=receipt["action"],assessment=receipt["assessment"],criteria=failed)
+        if gates:
+            brief.update(gateRows=gates,findings=assessment.get("findings",[]))
+        digest=save_bytes(storage,canonical(brief))
         task.update(stage="development",correction=digest,gateCorrection=dict(head=receipt["head"],digest=digest))
     elif unverified:
         task.update(stage="qa",rechecks=dict(task.get("rechecks",{}),qa=receipt["action"],completion=receipt["action"]))
@@ -177,7 +199,7 @@ def publish_locked(cfg,store,enabled,slot,row,action_id,measure,write):
         from .issue_team import record_team_verdict
         record_team_verdict(state,action["issue"],receipt,approved=approved)
         if not approved:
-            route_rejected_delivery(state,receipt,answer,Path(cfg["witness"]).with_suffix(".pr-evidence"))
+            route_rejected_delivery(state,receipt,answer,Path(cfg["witness"]).with_suffix(".pr-evidence"),prior)
         state.get("deliveryReviewStops",{}).pop(key,None)
         finish_review_inventory(job)
         try:
