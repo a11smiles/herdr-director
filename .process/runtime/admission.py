@@ -169,12 +169,39 @@ def line_key(state,number):
     return precedence(state,number)+key[1:]
 
 
+def developer_out(state,number):
+    """Whether a developer of this Task could be writing now: a development turn (or a repair of its pull request) is
+    out or in flight."""
+    return any(row.get("issue")==int(number) and row.get("status")!="settled"
+               and (row.get("stage") in ("development","recover-development") or row.get("repairPr"))
+               for row in state.get("actions",{}).values())
+
+
+def plan_idle(state,number):
+    """Whether this Task is at its plan with no developer out: only its plan is drafted or reviewed, nothing writes its
+    files. When the plan is approved it asks for them again (check_files) and waits its turn."""
+    task=state.get("tasks",{}).get(str(number)) or {}
+    return task.get("stage")=="plan" and not developer_out(state,number)
+
+
+def earlier_in_line(state,issue,holder):
+    """Whether `issue` stands before `holder` in the line for files: the Task that blocks the other, else line_key."""
+    from .seat_chain import blocks
+    if blocks(state,issue,holder):
+        return True
+    if blocks(state,holder,issue):
+        return False
+    return line_key(state,issue)<line_key(state,holder)
+
+
 def behind_by_order(state,holder,issue):
     """Whether this holder's claim cannot block `issue`: the holder edits nothing (no worker of its own is out, no
     dispatch of its own in flight), waits for files itself, and stands after `issue` in the line. A claim belongs to
     a turn in flight, or to the Task that is earlier in the line: otherwise two Tasks that overlap and both wait
     would each wait for the other's claim and neither wait could end. What the holder wrote earlier is no reason to
     keep the claim: its correction asks for the files again, in its place in the line."""
+    if plan_idle(state,holder) and earlier_in_line(state,issue,holder):
+        return True
     line={number for number,_ in file_line(state)}
     if int(issue) not in line or int(holder) not in line or turn_out(state,holder):
         return False
