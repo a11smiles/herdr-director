@@ -1,13 +1,15 @@
 """A delivery review's Not Ready about the pull request's risk rationale goes to the risk recheck at the verdict."""
 import json
-import unittest
 from pathlib import Path
-from unittest.mock import Mock
+import unittest
+from unittest.mock import Mock, patch
 
+from kit.runtime import adjudication as adj
 from kit.runtime.delivery_publish import publish
 from kit.runtime.plans import read_plan, save_bytes
 
 import test_delivery_publish as base
+from test_adjudication_routes import GateFixture
 
 RISK = ("G20 PR metadata: assessments.risk.rationale attributes R2 to authorization, persistence and deployment workflow "
         "changes. All 17 changed paths are site markup, SCSS and presentation JavaScript.")
@@ -138,3 +140,29 @@ class RiskConfirmationTests(unittest.TestCase):
         task = state["tasks"]["7"]
         self.assertEqual((task["stage"], task["gateDecision"]["gate"], task["deliveryRisk"]["state"]),
                          ("adjudicate-delivery-gate", "risk", "governor"))
+
+
+class RiskCaseRulingTests(GateFixture):
+    """The Governor's ruling on the one case of both positions ends it."""
+
+    def case(self):
+        from kit.runtime.delivery_publish import risk_case
+        task = self.store.state["tasks"]["1"]
+        task.update(publication=dict(head="a" * 40, pr=9))
+        task.update(risk_case(task, pr=9, head="a" * 40, review="r1", findings=[RISK], published=dict(level="R2", rationale="x"),
+                              confirmed=dict(level="R2", rationale="x"), storage=self.root / "head.pr-evidence"))
+
+    def test_the_governor_is_asked_once_with_both_positions_and_a_ruling_to_correct_sends_the_task_to_development(self):
+        self.case()
+        asked = []
+        ruling = dict(route="implement", choice="correct-within-approved-scope", closure="Rewrite the rationale.")
+        with patch("builtins.print"):
+            _, state = self.store.read()
+            with patch.object(adj, "decide_case", side_effect=lambda *a, **k: asked.append(a[3]) or ruling):
+                adj.adjudicate_gate(self.cfg, self.store, state, 1, Mock(), Mock())
+        packet = asked[0]
+        self.assertIn(RISK, packet["evidence"])
+        self.assertIn("the conformance reviewer", packet["evidence"])
+        task = self.store.state["tasks"]["1"]
+        self.assertEqual((task["stage"], task["gateCorrection"]["head"], task["deliveryRisk"]["state"]),
+                         ("development", "a" * 40, "governor"))
