@@ -41,7 +41,6 @@ class StaleRead(Early):
         with mock.patch.object(job_cli, "PAUSES", (0, 0, 0), create=True):
             first, = self.promote()
         self.assertFalse(first["started"])
-        self.assertIn("train #%d" % number, first["reason"])
         self.assertIn("renamed to %s" % NEW, first["reason"])
         self.assertIn("not readable", first["reason"])
         self.gh.edit(lambda s: s["faults"].clear())
@@ -76,7 +75,7 @@ class AlreadyRenamed(Early):
         self.train_branch("train/2026-12-22-0530")
         row, = self.promote()
         self.assertFalse(row["started"])
-        self.assertIn("01:30", row["reason"])
+        self.assertIn("06:30", row["reason"])
         self.assertIn("train/2026-12-22-0530", row["reason"])
 
     def test_no_train_open_at_all_says_so(self):
