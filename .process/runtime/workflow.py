@@ -79,8 +79,22 @@ def restore_inherited_stop(state,issue):
 def current(state,issue):
     task=state.get("tasks",{}).get(str(issue))
     if task is None:raise Refused("unregistered task")
+    if not task.get("returnedPlan") and delivered_without_plan(state,issue,task):
+        # A Task registered again before the kit kept what a return took away: its history says it, its row does not.
+        task["returnedPlan"]=dict(count=len(state["stages"][f"{issue}/refinement"]),kept=None)
     if task.get("returnedPlan"):resolve_return(state,issue,task)
     return task
+
+
+def delivered_without_plan(state,issue,task):
+    """Whether this row is at its first plan step although the architect's draft of this epoch was delivered: no row of a
+    Task that took that draft lacks its plan, so the row was made again after the Task was returned."""
+    turns=state["stages"].get(f"{issue}/refinement",[])
+    last=state["actions"][turns[-1]] if turns else {}
+    return bool(last and task["stage"]=="plan" and not task.get("active") and not task.get("candidatePlan")
+                and not task.get("approvedPlan") and not task.get("replanned") and not task.get("scopeDecision")
+                and not task.get("planReturn") and last.get("epoch")==state.get("epoch")
+                and last.get("status")=="settled" and last.get("disposition")=="approved")
 
 
 def owed_draft_cause(state,issue):
