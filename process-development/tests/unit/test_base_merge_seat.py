@@ -54,7 +54,8 @@ def answer(state, issue=101):
         binding = dict(root=root, project=dict(hotFiles=[]))
         try:
             admission.claim_conflict(state, issue)
-            admission.check_files(binding, state, issue, ["src/a.txt"])
+            # The real dispatch hands the gate every file the Task claims.
+            admission.check_files(binding, state, issue, admission.claimed_files(state["tasks"][str(issue)]))
             held = None
         except admission.FilesHeld as error:
             held = str(error)
@@ -72,9 +73,26 @@ class BaseMergeSeatTests(unittest.TestCase):
         self.assertFalse(queued)
         self.assertIn("task #103", held)
 
-    def test_a_turn_out_on_a_claimed_file_the_merge_does_not_touch_is_no_second_writer(self):
+    def test_a_turn_out_on_a_claimed_file_the_merge_does_not_touch_still_holds_the_repair_back(self):
+        # The repair turn is accepted against the whole claim, so any claimed file is one it may write.
         other = writing(launchAdmission=dict(hotFiles=[], policy="launch-rules", writeFiles=["src/b.txt"]))
-        self.assertEqual(answer(world(_102=wanting(100), _103=other)), (True, None))
+        queued, held = answer(world(_102=wanting(100), _103=other))
+        self.assertFalse(queued)
+        self.assertIn("task #103", held)
+
+    def test_a_developer_out_under_launch_rules_with_no_recorded_write_files_is_a_writer_of_its_resources(self):
+        other = writing(launchAdmission=dict(hotFiles=[], policy="launch-rules"))
+        queued, held = answer(world(_103=other))
+        self.assertFalse(queued)
+        self.assertIn("task #103", held)
+
+    def test_a_repair_action_with_no_recorded_files_is_a_writer_of_the_files_its_rejection_drops(self):
+        state = world()
+        state["actions"]["repair"] = dict(id="repair", issue=104, repairPr=7, status="launched", stage="review-repair",
+                                          trainRejection=dict(drop=dict(files=["src/a.txt"])))
+        queued, held = answer(state)
+        self.assertFalse(queued)
+        self.assertIn("repair for task #104", held)
 
     def test_a_merge_that_touches_a_file_it_does_not_claim_waits_as_before(self):
         mine = repairing(files=("src/a.txt", "src/z.txt"))
