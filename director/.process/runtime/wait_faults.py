@@ -155,6 +155,8 @@ def faults(state,rows,now,cap=None,seen=None,free=None):
         if text not in TOLD:
             TOLD.add(text)
             say(text)
+    from .coverage_wait import hung_faults
+    found+=hung_faults(now)
     return found
 
 
