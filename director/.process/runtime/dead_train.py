@@ -18,6 +18,7 @@ completes. A pass that runs again, a restart, or a step that failed after the on
 stands and finds what is already posted by its marker. A failed read or write leaves the comment owed and is tried again after
 a wait of 60 seconds that doubles to 1800, with a process fault naming the thread from the third failure. A line GitHub
 refuses (HTTP 422: it is not in the diff) is placed on the file, then as a general comment, and is never tried forever."""
+import datetime
 import re
 import subprocess
 import sys
@@ -33,7 +34,7 @@ FAILURES=(Refused,OSError,ValueError,KeyError,TypeError,subprocess.SubprocessErr
 REPLY="""mutation($id:ID!,$body:String!){addPullRequestReviewThreadReply(input:{pullRequestReviewThreadId:$id,body:$body}){comment{id}}}"""
 THREAD="""query($id:ID!){node(id:$id){... on PullRequestReviewThread{id isResolved
   first:comments(first:1){nodes{body diffHunk author{login}}} last:comments(last:1){nodes{body}}
-  all:comments(first:30){nodes{body author{login}}}}}}"""
+  all:comments(first:30){nodes{body createdAt author{login}}}}}}"""
 HUNK=re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
 MARKER=CARRIED+"%s -->"
 CARRIED_SAID="This draft train was closed without merging."
@@ -92,10 +93,19 @@ def original_of(thread,*,read=query):
     last=((node.get("last") or {}).get("nodes") or [first])[0]
     # What was said on the thread after its first comment, in order, except the process's own notes of where it went.
     said=((node.get("all") or {}).get("nodes") or [])[1:]
-    replies=[((row.get("author") or {}).get("login") or "a reviewer",row.get("body") or "") for row in said
-             if not (row.get("body") or "").startswith(CARRIED_SAID)]
+    said=[row for row in said if not (row.get("body") or "").startswith(CARRIED_SAID)]
+    replies=[((row.get("author") or {}).get("login") or "a reviewer",row.get("body") or "") for row in said]
     return dict(body=first["body"],hunk=first.get("diffHunk") or "",author=(first.get("author") or {}).get("login"),last=last["body"],
-                replies=replies)
+                replies=replies,times=[written_at(row.get("createdAt")) for row in said])
+
+
+def written_at(text):
+    """When a comment was written, in epoch seconds; infinity when GitHub's text of it cannot be read, so that it is never
+    taken for older than an answer."""
+    try:
+        return datetime.datetime.fromisoformat(str(text).replace("Z","+00:00")).timestamp()
+    except ValueError:
+        return float("inf")
 
 
 def member_files(binding,pr,*,read=query):
@@ -300,13 +310,18 @@ class Carrier:
             if not entry.get("posted"):
                 if original is None:
                     return None
-                answer=self.answer_of(binding,key,dead,state)
-                if answer:
+                answer=self.answer_of(binding,key,dead,state,head,original)
+                if answer and answer[2]:
                     # The member's developer answered this comment already: it is not owed a second time. The dead thread is
                     # told the answer and resolved.
                     entry=self.write(dead,pr=pr,issue=int(key),train=train,posted=dict(row,resolved=True,train=None),where="answered",
                                      answeredBy=f"{answer[0][:12]}: {answer[1]}",fails=0,retryAt=0)
                 else:
+                    if answer:
+                        # Answered, but not as the closing path would have closed the real thread (the head is not on the pull
+                        # request, a reason no review confirmed, a reviewer's later reply): it is owed, with that answer in its text.
+                        original=dict(original,replies=original["replies"]+[("the member's developer",
+                                      f"answered at {answer[0][:12]}: {answer[1]}")])
                     if ("files",pr) not in pulls:
                         pulls[("files",pr)]=member_files(binding,pr)
                     files=pulls[("files",pr)]
@@ -347,15 +362,19 @@ class Carrier:
             self.failed(binding,key,pr,train,dead,entry,error)
             return self.owes(key,entry,state) if entry.get("posted") else row
 
-    def answer_of(self,binding,key,dead,state):
-        """(head, line) of an approved turn of this Task's developer that already answered the dead thread, or None. The line
-        is the developer's own numbered answer, read as the closing path reads it."""
+    def answer_of(self,binding,key,dead,state,head,original):
+        """(head, line, settled) of an approved turn of this Task's developer that answered the dead thread, or None. The line
+        is the developer's own numbered answer, read as the closing path reads it. It is settled only where the closing path
+        would have closed the real thread: the answering head is on the pull request (`head`), a reason is confirmed by a
+        review of that head, and no reviewer wrote on the thread after the turn settled. Otherwise it is the first answer found,
+        for the carried text."""
         if self.storage is None:
             return None
         import json
         from .plans import read_plan
-        from .review_threads import answer_case,confirmed_head
+        from .review_threads import answer_case,confirmed_head,contains
         from .security_threads import developer_answers
+        found=None
         for receipt in (state.get("stages") or {}).get(f"{key}/development",[]):
             action=(state.get("actions") or {}).get(receipt) or {}
             if (action.get("status")!="settled" or action.get("disposition")!="approved" or not action.get("head")
@@ -371,9 +390,15 @@ class Carrier:
                     continue
                 said=developer_answers(binding,action["inputHead"],action["head"]).get(number)
                 case=answer_case(said)
-                if case=="corrected" or (case=="reasoned" and confirmed_head(state,key,action["head"])):
-                    return action["head"],said
-        return None
+                if case is None:
+                    continue
+                settled=action.get("settledAt")
+                newer=any(at>settled for at in original["times"]) if settled is not None else bool(original["times"])
+                ready=(case=="corrected" or confirmed_head(state,key,action["head"])) and not newer
+                if ready and contains(binding,action["head"],head):
+                    return action["head"],said,True
+                found=found or (action["head"],said,False)
+        return found
 
     def named(self,key,live,state):
         """The train rows of the correction this Task's developer works from (or is out on) that name a thread of a draft
