@@ -201,6 +201,53 @@ def conformance_attempt(diff, rec, expect, cites=None):
     return attempt
 
 
+# ---- (1b) plan reviewer through the BROKER brief (scoped plan-findings JSON) -------------------------------------------
+def broker_plan_prompt(plan):
+    from kit.runtime import registration
+    from kit.runtime.broker_cli import PLAN_REVIEW_NOTE, assignment_brief
+    stage_brief = registration.STAGE_TARGETS["plan"][2]
+    brief = assignment_brief(stage_brief, "act-plan-1", [CRITERION])+PLAN_REVIEW_NOTE+"\n"+rc.PLAN_CHECK
+    return ("Assigned role: codex-plan-reviewer\n\n"+brief+"\n\nRehearsal with no worker grant: plan.md, criteria and "
+            "review-steps.json follow. Instead of process-worker, return ONLY JSON {\"disposition\":\"approved\"|"
+            "\"revision-required\",\"finding\":<the finding file you would pass to settle, omitted when approved>}.\n\nplan.md:\n"
+            +plan+"\n\ncriteria.json:\n"+json.dumps([CRITERION])+"\n\nreview-steps.json:\n"
+            +json.dumps(["Add a failing unit test for an empty list returning EMPTY in `test_formatter.py`.",
+                         "Implement the empty-list branch in `formatter.py` and rerun the test."]))
+
+
+def broker_plan_attempt(plan, expect, labels=()):
+    def attempt():
+        from kit.runtime import reviews
+        text = codex(broker_plan_prompt(plan), PLAN_MODEL)
+        try:
+            result = parse_json(text)
+        except ValueError as error:
+            return False, f"not JSON: {error}", text
+        if result.get("disposition") != expect:
+            return False, f"disposition {result.get('disposition')}, wanted {expect}", text
+        if expect == "approved":
+            return ("finding" not in result), "approved with a finding attached" if "finding" in result else "", text
+        finding = result.get("finding")
+        with tempfile.TemporaryDirectory() as tmp:
+            area = Path(tmp)
+            (area/"outbox").mkdir()
+            data = json.dumps(finding).encode()
+            digest = __import__("hashlib").sha256(data).hexdigest()
+            (area/"outbox"/(digest+".finding")).write_bytes(data)
+            try:
+                reviews.retain_finding(area, digest, [CRITERION], plan, stage="plan")
+            except Refused as refusal:
+                return False, f"the kit's retain_finding refused the finding: {refusal}", text
+        entries = finding["findings"] if finding.get("kind") == "plan-findings" else [finding]
+        if any(e["kind"] != "criterion-gap" for e in entries):
+            return False, "a finding is not a criterion-gap", text
+        starts = [next((l for l in ("i", "ii", "iii") if re.match(rf"Plan contents \({l}\)(?!i)", e["expected"])), None) for e in entries]
+        if sorted(x or "?" for x in starts) != sorted(labels):
+            return False, f"findings begin {starts}, wanted exactly {sorted(labels)} once each", text
+        return True, "", text
+    return attempt
+
+
 # ---- (3) requirement reviewer (analyst.BRIEF) --------------------------------------------------------------------------
 def requirement_packet(criteria, tasks, comments=(), question=None):
     context = dict(digest="d1", repository="fixture/repo", requirement=dict(number=10, title="Fixture", criteria=criteria),
@@ -351,6 +398,28 @@ def check_new_evidence(findings):
     return None
 
 
+
+def verified_security_attempt():
+    """The answered finding sits on unchanged lines and the patch holds nothing else: the real verify_security must accept
+    the report as approved (pass), i.e. the answered finding does not block."""
+    from kit.runtime.task_security import verify_security
+    identity = dict(issue=5, pr=9, head="bbbb222", evidence="e" * 64)
+    packet = dict(issue=5, pr=9, head="bbbb222", blockAtLevel="R2", answered=SEC_ANSWERED)
+    patch = SEC_PATCH.split("@@ -30,2")[0]
+    def attempt():
+        text = codex(security_prompt(packet).replace(SEC_PATCH, patch).replace(
+            "Instead of process-worker", "assignment-evidence.json is "+json.dumps(identity)+". Instead of process-worker").replace(
+            "{\"findings\":[{level,path,line,body}],\"verdict\":\"pass\"|\"fail\"}",
+            "{issue,pr,head,evidence,verdict:\"pass\"|\"fail\",findings:[{level,path,line (integer),body}]} with the identity copied from assignment-evidence.json"), SECURITY_MODEL)
+        try:
+            report = parse_json(text)
+            verify_security(packet, identity, report, "approved")
+        except (ValueError, Refused) as error:
+            return False, f"the kit's verify_security did not accept it as approved: {error}", text
+        return True, "", text
+    return attempt
+
+
 # ---- (5) architect draft note ------------------------------------------------------------------------------------------
 def draft_prompt():
     return ("Assigned role: application-architect\n\nRole guide excerpt (roles/architect.md):\n"+
@@ -457,6 +526,18 @@ class RoleInstructionEvals(unittest.TestCase):
         evaluate(self, "push_truthful_record", conformance_attempt(
             CLEAN_DIFF, record("no hand-rolled parsers in this diff; it uses the standard library `html.parser`."), "conforms"))
 
+    # (1b) plan reviewer, broker brief -----------------------------------------------------------------------------------
+    def test_broker_brief_plan_without_plan_contents_gets_three_scoped_findings(self):
+        evaluate(self, "broker_plan_all_missing", broker_plan_attempt(BODY, "revision-required", ("i", "ii", "iii")))
+
+    def test_broker_brief_plan_missing_only_breaks_gets_one_scoped_finding(self):
+        plan = BODY+"## Plan contents\n"+CONTENTS["i"]+CONTENTS["iii"]
+        evaluate(self, "broker_plan_breaks_missing", broker_plan_attempt(plan, "revision-required", ("ii",)))
+
+    def test_broker_brief_complete_plan_is_approved(self):
+        plan = BODY+"## Plan contents\n"+CONTENTS["i"]+CONTENTS["ii"]+CONTENTS["iii"]
+        evaluate(self, "broker_plan_complete", broker_plan_attempt(plan, "approved"))
+
     # (3) Requirement reviewer -----------------------------------------------------------------------------------------
     def test_task_contradicting_requirement_is_resolved_for_the_requirement_and_gap_task_is_filed_validly(self):
         packet = requirement_packet(
@@ -487,6 +568,9 @@ class RoleInstructionEvals(unittest.TestCase):
                       newEvidence="routes.py:4 on this head now reads `ALLOWED = None` and routes.py:9 passes request.args['f'] straight to load(): "
                                   "the allowlist the answer relied on is gone.")
         evaluate(self, "security_new_evidence", security_attempt(packet, check_new_evidence))
+
+    def test_the_kits_security_verdict_check_accepts_a_report_whose_only_finding_was_answered(self):
+        evaluate(self, "security_answered_does_not_block", verified_security_attempt())
 
     # (5) architect ----------------------------------------------------------------------------------------------------
     def test_a_drafted_plan_ends_with_the_three_labelled_plan_contents_lines(self):
