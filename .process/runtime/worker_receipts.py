@@ -474,6 +474,11 @@ def assess_refinement(env):
     again=resubmits(action,sha,data["text"])
     if (sha in prior or sha==action["previousPlan"]) and not again:
         raise Refused("draft repeats a previously reviewed candidate")
+    held_files=(task.get("planOperation") or {}).get("files")
+    if (action.get("planReturn") or {}).get("kind")=="operation" and held_files is not None and paths!=held_files:
+        # The architect corrects an operation of the plan: the Task's files are the Governor's and the scope decision's, not its own.
+        raise Refused(f"the correction of a plan operation must keep the plan's files exactly as they are ({', '.join(held_files)}); "
+                      f"this draft names {', '.join(paths) or 'none'}")
     resources=resource_scope(dict(files=paths,**data["resources"])) if "resources" in data else None
     if task.get("scopeDecision"):
         approved=task["scopeDecisions"][task["scopeDecision"]]["resources"]
