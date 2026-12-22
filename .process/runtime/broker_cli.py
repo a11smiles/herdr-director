@@ -222,6 +222,11 @@ def destination(config,store,stage):
             brief += DRAFT_NOTE
             from .probe_evidence import required_note
             brief += required_note(task.get("probeContracts") or [])
+            earlier=[state["actions"][key] for key in state.get("stages",{}).get(f'{action["issue"]}/refinement',[])
+                     if key!=action["id"] and (state["actions"].get(key) or {}).get("lastRefusal")]
+            if earlier:
+                brief += ("\nThe worker of the turn before yours was refused for: "+earlier[-1]["lastRefusal"]
+                          +" Your first draft must already do what that names.")
             if task.get("resourceAssessment"):
                 brief += (" The resources field holds the boolean fields sql and heavy, based on the project's "
                           "actual test and implementation requirements. The broker takes file claims from ## Scope.")
