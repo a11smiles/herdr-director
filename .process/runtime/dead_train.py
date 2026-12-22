@@ -96,12 +96,18 @@ def member_files(binding,pr,*,read=query):
     return {row["filename"]:row.get("patch") for page in pages for row in page}
 
 
-def also_changed(binding,train_pull,pr,path,*,read=query):
-    """The other members of the train whose change holds this file."""
+def also_changed(binding,train_pull,pr,path,*,read=query,cache=None):
+    """The other members of the train whose change holds this file. A member's files are read once for the pass: `cache`
+    holds them, keyed as the carrier keeps its own."""
     from .train_cleanup import members
+    cache={} if cache is None else cache
     found=[]
     for other in members(train_pull.get("body")):
-        if other!=pr and path in member_files(binding,other,read=read):
+        if other==pr:
+            continue
+        if ("files",other) not in cache:
+            cache[("files",other)]=member_files(binding,other,read=read)
+        if path in cache[("files",other)]:
             found.append(other)
     return found
 
@@ -164,25 +170,31 @@ def post(binding,pr,head,row,original,files,others,train,*,read=query):
     line=line_in(files[path],original.get("hunk")) if path in files and original.get("hunk") else None
     where="general" if path not in files else "line" if line else "file"
     base={key:value for key,value in row.items() if key not in ("train","digest")}
-    if where=="general":
-        found=marked_general(binding,pr,dead,read=read)
-    else:
+    found,made=None,None
+    while True:
+        # What an earlier step already posted, a thread or a general comment, is found by its marker before every post.
         found=marked_thread(binding,pr,dead,read=read)
+        if found is not None:
+            where="line" if found.get("line") else "file"
+            break
+        found=marked_general(binding,pr,dead,read=read)
+        if found is not None:
+            where="general"
+            break
+        body=text_of(train,row,original,where,others)
+        try:
+            if where=="general":
+                made=read(["api","--method","POST",f"repos/{slug}/issues/{pr}/comments","-f","body="+body])
+            else:
+                flags=["-F","line="+str(line),"-f","side=RIGHT"] if where=="line" else ["-f","subject_type=file"]
+                read(["api","--method","POST",f"repos/{slug}/pulls/{pr}/comments","-f","body="+body,"-f","commit_id="+head,
+                      "-f","path="+path,*flags])
+            break
+        except FAILURES as error:
+            if not refused(error) or where=="general":
+                raise
+            where="file" if where=="line" else "general"
     if found is None:
-        while True:
-            body=text_of(train,row,original,where,others)
-            try:
-                if where=="general":
-                    made=read(["api","--method","POST",f"repos/{slug}/issues/{pr}/comments","-f","body="+body])
-                else:
-                    flags=["-F","line="+str(line),"-f","side=RIGHT"] if where=="line" else ["-f","subject_type=file"]
-                    read(["api","--method","POST",f"repos/{slug}/pulls/{pr}/comments","-f","body="+body,"-f","commit_id="+head,
-                          "-f","path="+path,*flags])
-                break
-            except FAILURES as error:
-                if not refused(error) or where=="general":
-                    raise
-                where="file" if where=="line" else "general"
         found=dict(url=made.get("html_url"),id=made.get("id")) if where=="general" else marked_thread(binding,pr,dead,read=read)
         if found is None:
             raise Refused("a carried review comment was not found on its pull request")
@@ -272,7 +284,7 @@ class Carrier:
                 if ("files",pr) not in pulls:
                     pulls[("files",pr)]=member_files(binding,pr)
                 files=pulls[("files",pr)]
-                others=also_changed(binding,pull,pr,row["path"]) if row["path"] in files else []
+                others=also_changed(binding,pull,pr,row["path"],cache=pulls) if row["path"] in files else []
                 self.write(dead,pr=pr,issue=int(key),train=train)
                 self.fence()
                 owed,where=post(binding,pr,head,row,original,files,others,train)
