@@ -86,7 +86,8 @@ class FaultTests(unittest.TestCase):
             state["migrationInventory"]["101"].pop("dispatchWait")
             state["migrationInventory"]["101"].update(slotWait=YIELD + 1, slotYielded=None)
             train_fault.say(state, 9000, out=out)
-        self.assertEqual(out.getvalue().count("\n"), 1)
+        self.assertEqual(out.getvalue().count("fault"), 1)
+        self.assertIn("Train comment on #900 for PR #440: Task #101 is seated to answer it", out.getvalue())
 
     def test_a_comment_fault_is_not_said_when_the_comments_are_not_a_trains_or_something_is_working_them(self):
         def said(state, rows, *, at=1000, rec_head=HEAD):

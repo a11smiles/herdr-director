@@ -108,6 +108,18 @@ def can_hold(state, number, graph=None):
     return task.get("stage") in ("development", "recover-development") and not task.get("ownerDecision") and not graph.get(int(number))
 
 
+def answers_comments(state, task):
+    """Whether this Task's development is the answer to review comments recorded on its own published pull request (or on
+    the draft train that carries it): a correction on its own branch, or a reason. Its files are already on that branch
+    and merge through the train, whose conflict handling (a member left out for a conflict returns with the other member's
+    side) orders the overlap; waiting for an earlier claimant would hold the comment, and with it the train, behind work that
+    may never come to it. It claims its files for the others all the same (can_hold)."""
+    published = task.get("publication") or {}
+    seen = (state.get("reviewThreads") or {}).get(str(published.get("pr"))) or {}
+    return bool(published.get("pr") and not published.get("merged") and task.get("gateCorrection") and seen.get("threads")
+                and seen.get("head") == published.get("head"))
+
+
 def claim_edges(state, strict=False):
     """{waiter: the Tasks that claim its files before it}: a development that has no turn out waits for every Task that has
     not merged, that can hold files (can_hold), whose recorded claim (launchAdmission) overlaps its own and goes first
@@ -130,6 +142,8 @@ def claim_edges(state, strict=False):
     for waiter, names in claims.items():
         task = state["tasks"][str(waiter)]
         if task.get("stage") not in ("development", "recover-development") or task.get("active") or task.get("ownerDecision"):
+            continue
+        if answers_comments(state, task):
             continue
         earlier = set()
         for other in holders:

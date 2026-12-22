@@ -292,7 +292,12 @@ def on_train(binding,head,threads,*,read=None):
     if read is None:
         from .tracker import query as read
     for pr in sorted({row["train"]["pr"] for row in threads if row.get("train")}):
-        live=((read(["api",f'repos/{binding["slug"]}/pulls/{pr}']).get("head") or {}).get("sha"))
+        pull=read(["api",f'repos/{binding["slug"]}/pulls/{pr}'])
+        if pull.get("state")=="closed":
+            # A train that was closed or merged carries nothing more: its thread holds no member, and the process has
+            # nothing left to resolve on it.
+            continue
+        live=((pull.get("head") or {}).get("sha"))
         if not live or not contains(binding,head,live,read=read):
             return False
     return True
