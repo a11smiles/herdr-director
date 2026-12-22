@@ -51,19 +51,37 @@ def said(record):
 
 
 def receipt(job, slot, record):
-    """The receipt row of a slot this request took: the job's own record, marked manual."""
-    return dict(record, job=job, slot=slot, manual=True, started=True, summary=said(record))
+    """The receipt row of a slot this request took: the job's own record, marked manual unless the process asked for it."""
+    return dict(record, job=job, slot=slot, manual=record.get("onDemand") is not True, started=True, summary=said(record))
 
 
-def mark(store, epoch, slot):
-    """Record in the journal that the slot was asked for by a person. A slot that is gone, or already marked, is left."""
+def mark(store, epoch, slot, field="manual"):
+    """Record in the journal who asked for the slot: `manual` (a person) or `onDemand` (the process itself). A slot that is
+    gone, or already marked, is left."""
     for _ in waited():
         tip, state = store.read()
         check_epoch(state, epoch)
         row = (state.get("jobs") or {}).get(slot)
-        if row is None or row.get("manual") is True:
+        if row is None or row.get(field) is True:
             return
-        row["manual"] = True
+        row[field] = True
+        try:
+            store.append(tip, state)
+        except Conflict:
+            continue
+        return
+
+
+def discard(store, epoch, slot):
+    """Leave no trace of a slot this request reserved and could not read the queue of: it has no inventory and no result, so
+    nothing waits on it, and the next request starts afresh."""
+    for _ in waited():
+        tip, state = store.read()
+        check_epoch(state, epoch)
+        row = (state.get("jobs") or {}).get(slot)
+        if row is None or row.get("state") != "reserved" or "inventory" in row:
+            return
+        del state["jobs"][slot]
         try:
             store.append(tip, state)
         except Conflict:
