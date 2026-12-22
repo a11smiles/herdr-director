@@ -399,6 +399,19 @@ def claimed_files(task):
     return sorted(set(admission.get("writeFiles",[]))|set(admission.get("hotFiles",[])))
 
 
+def trim_claims(task):
+    """Drop from this Task's claims every file its scope no longer lists. A Task whose scope was narrowed (or replaced
+    by a successor plan) claims nothing it will not write, whatever its stage; a file still in scope keeps its claim,
+    and a file the scope gained is claimed only by the check at development."""
+    admission=task.get("launchAdmission")
+    scope=(task.get("resources") or {}).get("files")
+    if not admission or scope is None:
+        return
+    for name in ("writeFiles","hotFiles"):
+        if name in admission:
+            admission[name]=sorted(set(admission[name]) & set(scope))
+
+
 def release_claims(task, files, reason, evidence):
     """Apply an authenticated lifecycle change to this task's own grants."""
     names = resource_scope(dict(files=files,sql=False,heavy=False))["files"]
