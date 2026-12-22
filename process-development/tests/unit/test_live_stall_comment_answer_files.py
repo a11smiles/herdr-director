@@ -1,0 +1,63 @@
+"""A Task whose development only answers review comments on its own published branch is not held back by an earlier
+claimant of the files its branch already carries. The seat order (seat_chain.claim_edges) already says so; the admission
+of the dispatch (admission.claim_conflict, admission.check_files) refused it all the same, so the Task had no seat, was in
+no queue and waited for nobody the process could name: 'no place: tracked at development with no team seated'."""
+import runtime_loaded  # noqa: F401
+import tempfile
+import unittest
+
+from kit.runtime import admission, seat_chain
+from kit.runtime.admission import FilesHeld
+from kit.runtime.dispatch import new_state
+
+HEAD = "a" * 40
+
+
+def world():
+    """Task 101 is at QA with its worker out (it claimed the files first). Task 102 has a published pull request, a gate
+    correction on its head and an unresolved comment on that head: its development answers the comment."""
+    state = new_state("r")
+    state.update(epoch=1, owner=dict(machine="host", terminal="t1"))
+    grant = lambda *files: dict(policy="launch-rules", hotFiles=[], writeFiles=list(files))
+    state["tasks"] = {
+        "101": dict(stage="qa", active="q1", slotEpoch=1, iterationStart="2026-11-30", launchAdmission=grant("shared.json"),
+                    publication=dict(pr=11, head="b" * 40, merged=False)),
+        "102": dict(stage="development", active=None, slotEpoch=1, iterationStart="2026-11-30",
+                    launchAdmission=grant("shared.json", "own.ts"), publication=dict(pr=12, head=HEAD, merged=False),
+                    gateCorrection=dict(digest="d", head=HEAD)),
+    }
+    state["actions"]["q1"] = dict(id="q1", issue=101, stage="qa", epoch=1, status="acknowledged", reservedAt=100)
+    state["reviewThreads"] = {"12": dict(head=HEAD, issue=102, logged=["T1"],
+                                         threads=[dict(author="reviewer", finding=True, path="own.ts", thread="T1")])}
+    return state
+
+
+class CommentAnswerFilesTests(unittest.TestCase):
+    def test_the_seat_order_exempts_the_answer_of_comments_from_waiting_for_files(self):
+        self.assertNotIn(102, seat_chain.claim_edges(world()))
+
+    def test_the_admission_of_its_dispatch_agrees(self):
+        state = world()
+        try:
+            admission.claim_conflict(state, 102)
+        except FilesHeld as held:
+            self.fail("admission refuses a dispatch the seat order says waits for nobody: %s" % held)
+
+    def test_check_files_agrees(self):
+        state = world()
+        with tempfile.TemporaryDirectory() as root:
+            try:
+                admission.check_files(dict(root=root, project={}), state, 102, ["shared.json", "own.ts"])
+            except FilesHeld as held:
+                self.fail("admission refuses a dispatch the seat order says waits for nobody: %s" % held)
+
+    def test_it_still_holds_its_files_against_a_task_that_waits_behind_it(self):
+        state = world()
+        state["tasks"]["103"] = dict(stage="development", active=None, slotEpoch=1, iterationStart="2026-11-30",
+                                     launchAdmission=dict(policy="launch-rules", hotFiles=[], writeFiles=["own.ts"]))
+        with self.assertRaises(FilesHeld):
+            admission.claim_conflict(state, 103)
+
+
+if __name__ == "__main__":
+    unittest.main()
