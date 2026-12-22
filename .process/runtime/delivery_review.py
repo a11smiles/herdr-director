@@ -45,10 +45,10 @@ def issue_registered(state,issue):
 
 
 def ruled_since(state,issue,review):
-    """Whether the Governor ruled on a stop of this registered Task after this review settled: the review was the
+    """Whether the Governor ruled on a stop of this registered Task after this review began to judge: the review was the
     ground of that stop, and a Task the ruling resumed is judged by a new review of its then-current state."""
     task=state.get("tasks",{}).get(str(issue)) or {}
-    settled=review.get("settledAt") or 0
+    settled=review.get("reservedAt") or review.get("settledAt") or 0
     return any(row.get("stage")=="stop" and row.get("choice") and (row.get("at") or 0)>=settled
                for row in task.get("governorRulings",[]))
 

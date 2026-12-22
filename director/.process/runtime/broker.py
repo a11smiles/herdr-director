@@ -611,9 +611,10 @@ class Broker:
             if self.premise_config is not None:
                 from .comment_rounds import gate_owed
                 try:
-                    from .comment_rounds import final
+                    from .comment_rounds import final,ruled_after_review
                     owed=gate_owed(self.premise_config,action,settled=final(
-                        state["tasks"].get(str(action.get("issue")),{}),action["gateEvidence"]))
+                        state["tasks"].get(str(action.get("issue")),{}),action["gateEvidence"]),
+                        ruled=ruled_after_review(state,action.get("issue"),action["inputHead"]))
                 except (OSError,ValueError,TypeError,KeyError,AttributeError):
                     owed=None
             # A correction that names nothing a developer can change is handed off unchanged: the process starts the

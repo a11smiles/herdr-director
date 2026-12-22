@@ -60,8 +60,19 @@ def own_step(action):
             "process stops this turn for a ruling and frees the seat")
 
 
+UNCORRECTABLE = "delivery gate correction requires a new commit"
+
+
+def uncorrectable(action):
+    """Whether this refusal names nothing the worker or its lead can correct: the lead's step then only says the process stops."""
+    return str(action["receiptRefusal"]["reason"]).startswith(UNCORRECTABLE) and action["receiptRefusal"].get("count", 0) >= 3
+
+
 def beyond_team(state, action, now):
-    """Whether the lead was told of this refusal as often as a step is repeated and a grace period passed since."""
+    """Whether the lead was told of this refusal as often as a step is repeated and a grace period passed since, or the
+    refusal names nothing to correct."""
+    if uncorrectable(action):
+        return True
     from .issue_team import LEAD_REMINDERS, refused_receipt_step
     lead = state["actions"].get(state.get("issueTeams", {}).get(str(action["issue"]))) or {}
     if lead.get("status") != "acknowledged" or lead.get("epoch") != state.get("epoch"):
@@ -124,7 +135,7 @@ def sweep(cfg, store, snapshot, enabled, *, write=None, clock=time.time, observe
                 info = (observe or launch_info)(action["id"], worker_launch_parent(snapshot, action["id"]), cfg["worktree"])
             except (OSError, KeyError, ValueError, RuntimeError):
                 continue
-            if working(action, info):
+            if working(action, info) and not uncorrectable(action):
                 continue
 
         refusal = dict(action["receiptRefusal"])
