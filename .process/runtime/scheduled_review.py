@@ -250,33 +250,26 @@ class ScheduledReview:
         issue = row["issue"]
         cause = review_cause(prepared)
         history = state["stages"].get(f"{issue}/delivery-review",[])
-        from .delivery_review import AGAIN,RERUNS,rerun_owed,review_runs
+        from .delivery_review import AGAIN,review_runs,review_step
         runs = review_runs(state,issue,cause)
-        admitted = runs[-1] if runs else None
-        if not admitted:
+        step,why,count = review_step(state,issue,runs,slot)
+        if step=="launch":
             return self.launch_review(state,slot,job,row,prepared,key,cause,history)
-        from .delivery_review import review_holder
-        from .stop_rulings import STOP
-        stopped = review_holder(state,issue).get("ownerDecision") or {}
-        if stopped.get("governor")==STOP and stopped.get("stage")=="delivery-review":
+        if step=="held":
             # Stopped on this review for the Governor: its ruling moves it, not another hour.
             return False
-        why = rerun_owed(state,issue,admitted,slot)
-        if why:
-            # The reviews the Governor ruled on (settled before the ruling) grounded that stop and are not counted toward
-            # the limit again: only the runs since the ruling are, so a stop for them is the new reviews' own.
-            from .delivery_review import ruled_since
-            counted = [run for run in runs if not ruled_since(state,issue,run)]
-            if len(counted)<=RERUNS:
-                said = self.__dict__.setdefault("rerunsSaid",set())
-                if admitted["id"] not in said:
-                    said.add(admitted["id"])
-                    print(f"Delivery review {admitted['id'][:12]} of Task #{issue} is run again by the process: {why}",
-                          file=sys.stderr,flush=True)
-                return self.launch_review(state,slot,job,row,prepared,key,cause+AGAIN+str(len(runs)),history)
+        admitted = runs[-1]
+        if step=="again":
+            said = self.__dict__.setdefault("rerunsSaid",set())
+            if admitted["id"] not in said:
+                said.add(admitted["id"])
+                print(f"Delivery review {admitted['id'][:12]} of Task #{issue} is run again by the process: {why}",
+                      file=sys.stderr,flush=True)
+            return self.launch_review(state,slot,job,row,prepared,key,cause+AGAIN+str(len(runs)),history)
+        if step=="stop":
             # The review was run again as often as the process runs it and would say the same: nothing more is
             # the process's or the team's to do, so the Governor rules. Said once; later hours find it stopped.
-            return self.stop_spent(state,issue,row,admitted,len(counted),why)
+            return self.stop_spent(state,issue,row,admitted,count,why)
         if self.publish and admitted["status"]=="settled" and str(issue) not in job.get("verdicts",{}):
             return self.publish_verdict(state,slot,job,row,prepared,key,admitted)
         return False
@@ -329,7 +322,10 @@ class ScheduledReview:
     def launch_review(self,state,slot,job,row,prepared,key,cause,history):
         issue = row["issue"]
         prior_stop = state.get("deliveryReviewStops",{}).get(str(issue))
-        if prior_stop:
+        from .delivery_review import corrected_since
+        stopped_on = state["actions"].get(prior_stop["last"]) if prior_stop else None
+        if prior_stop and not (stopped_on and corrected_since(state,issue,stopped_on)):
+            # A limit reached with nothing changed since is the stop the Director reads (record_preparation); one the process corrected after is lifted.
             self.record(state,slot,job,issue,dict(next="review-limit",pr=row["pr"],head=row["head"],
                                                   evidence=prior_stop["evidence"],last=prior_stop["last"]),prepared)
             return True
