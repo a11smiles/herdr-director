@@ -126,6 +126,18 @@ def ready_place(state,issue,pr,head,*,coming=None):
     return "none","Ready, and the %s train build neither took it nor recorded why it was left out"%clock,None
 
 
+def live_reason(state,own):
+    """The reason a Task is parked, read now: a wait on Tasks names only those still undelivered (the stored text was written
+    when the hold began and keeps naming a blocker that has merged since)."""
+    from .seat_chain import open_task
+    from .question_hold import blocker_reason
+    numbers=[n for n in own.get("waitsOnTasks") or [] if type(n) is int]
+    if not numbers or own.get("reason")!=blocker_reason(numbers):
+        return own.get("reason")
+    left=[n for n in numbers if open_task(state,n)]
+    return blocker_reason(left) if left else "every Task that blocked it is delivered; it resumes by itself"
+
+
 def held_note(own):
     """What a defect hold adds to its place: it holds no seat, and what makes the process look at it again."""
     if own.get("gate") and own.get("process") and "examined" in own:
@@ -176,8 +188,8 @@ def task_place(state,issue,*,cap=None,seated=None,coming=None):
             return "process","the process is recording why it stopped and where it resumes; no owner is asked",None
         if stage=="owner-decision" or (own and parked(task)):
             if own.get("governor") or own.get("process"):
-                return "parked","waits for the process, not the owner: "+str(own.get("reason"))+held_note(own),None
-            return "parked","waits for the owner: "+str(own.get("reason") or own.get("question") or "an owner decision"),None
+                return "parked","waits for the process, not the owner: "+str(live_reason(state,own))+held_note(own),None
+            return "parked","waits for the owner: "+str(live_reason(state,own) or own.get("question") or "an owner decision"),None
         if released and issue in waiting:
             return "queued","released and waits for a free team slot"+place_note(task),waiting.index(issue)+1
         if unseated(state,issue):
@@ -205,8 +217,8 @@ def task_place(state,issue,*,cap=None,seated=None,coming=None):
         own=entry.get("ownerDecision") or {}
         if parked(entry):
             if own.get("governor"):
-                return "parked","waits for the process, not the owner: "+str(own.get("reason"))+held_note(own),None
-            return "parked","waits for the owner: "+str(own.get("reason") or "an owner decision"),None
+                return "parked","waits for the process, not the owner: "+str(live_reason(state,own))+held_note(own),None
+            return "parked","waits for the owner: "+str(live_reason(state,own) or "an owner decision"),None
         if released and issue in waiting:
             return "queued","resumed and waits for a free team slot"+place_note(entry),waiting.index(issue)+1
         if unseated(state,issue):
