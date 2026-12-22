@@ -137,6 +137,20 @@ class ConcurrentLaneTests(unittest.TestCase):
         threading.Event().wait(0.5)
         self.assertEqual([t.name for t in threading.enumerate() if t.name.startswith("step-")], [])
 
+    def test_eight_measurements_ending_together_are_recorded_by_one_append_in_order(self):
+        keys = [str(n) for n in range(1, 9)]
+        store = store_with(*keys)
+        appends, real = [], store.append
+        store.append = lambda base, state: appends.append(1) or real(base, state)
+        gate = threading.Barrier(8, timeout=8)
+
+        def complete(binding, state, issue, storage, qa_storage, fence):
+            gate.wait()
+            return dict(next="await-task-checks", head=HEAD, pr=800 + issue, checks=["pr-metadata"])
+        self.run_lane(store, complete).join(15)
+        self.assertEqual([store.state["tasks"][k]["completionCheck"]["head"] for k in keys], [HEAD] * 8)
+        self.assertLessEqual(len(appends), 2, "each worker wrote the journal itself")
+
 
 if __name__ == "__main__":
     unittest.main()
