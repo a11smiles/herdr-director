@@ -469,11 +469,13 @@ def task_stop(state,issue,task,own,now):
 
 
 def same_stop(record,own):
-    """The earlier ruling of more turns on this very stop (the same head, the same finding), or None. The turns ran and the review
+    """The earlier ruling of more turns on this very stop (the same Task, head and gates named) under the kit release that runs, or
+    None: another release is examined again like any held defect. The turns ran and the review
     found the same again on the unchanged head: another ruling of more turns would send the developer for nothing, so the stop is the
     process's defect, held for repair where the under-work report names it a process fix."""
     gate=own.get("repeatedGate")
-    done=[row for row in rows(record) if gate and row.get("repeatedGate")==gate and row.get("choice")==RESUME_TURNS]
+    done=[row for row in rows(record) if gate and row.get("repeatedGate")==gate and row.get("choice")==RESUME_TURNS
+          and row.get("kit")==kit_release()]
     return done[-1] if done else None
 
 
@@ -918,7 +920,8 @@ def apply_task(cfg,store,epoch,issue,packet,result,now,*,parent=None):
             row.update(refusalTurn=result.get("refusalTurn") or refused["id"],refusalStage=refused["stage"],refusal=refused["lastRefusal"],
                        ruledBy="process" if result.get("ruledBy")=="process" else "governor")
         elif row.get("choice")==HOLD:
-            row=dict(hold_forward(cfg,state,issue,row,packet,now),ran=row["ran"],kit=row["kit"])
+            row=dict(hold_forward(cfg,state,issue,row,packet,now),ran=row["ran"],kit=row["kit"],
+                     **({"repeatedGate":row["repeatedGate"]} if row.get("repeatedGate") else {}))
         if row.get("choice")==PRODUCT and parent is None:
             row=dict(stage=STOP,case=packet["action"],at=now,reason="the Task's parent could not be read to file the product Question")
         if own.get("scope") and row.get("choice"):
