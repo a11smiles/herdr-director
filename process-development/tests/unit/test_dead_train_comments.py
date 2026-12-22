@@ -373,5 +373,23 @@ class Answered(World):
         self.assertEqual(self.owed(456), [], "an answered general comment is not owed again")
 
 
+class Wired(unittest.TestCase):
+    def test_the_publication_pass_gives_the_comment_reader_the_evidence_folder_a_correction_is_moved_in(self):
+        from unittest.mock import patch
+        from kit.runtime import task_publication
+        from test_effects import MemoryStore
+        with tempfile.TemporaryDirectory() as folder:
+            store = MemoryStore()
+            store.state.update(owner=dict(machine="m"), project="o/r", tasks={})
+            cfg = dict(machine="m", witness=folder + "/head", worktree=folder, targets={})
+            job = task_publication.TaskPublication(cfg, store, lambda: True)
+            self.addCleanup(job.close)
+            with patch.object(task_publication.review_threads, "observe") as observe, patch.object(task_publication, "advance_migrations"), \
+                    patch("kit.runtime.owner_park.park_exhausted"), patch("kit.runtime.carried_checks.record_delivered"), \
+                    patch("kit.runtime.check_report.file_faults"):
+                job._follow_up(dict(slug="o/r"), store.state)
+            self.assertEqual(observe.call_args.kwargs.get("storage"), Path(folder + "/head").with_suffix(".pr-evidence"))
+
+
 if __name__ == "__main__":
     unittest.main()
