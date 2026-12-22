@@ -24,7 +24,7 @@ class SweptQueue(unittest.TestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
         self.addCleanup(scope_intake.SWEPT.clear)
-        self.addCleanup(scope_intake.MEASURED.clear)
+        self.addCleanup(getattr(scope_intake, "MEASURED", {}).clear)
         self.addCleanup(coverage_wait.RUNNING.clear)
         self.addCleanup(coverage_wait.GROUPS.clear)
         self.store = MemoryStore()
@@ -42,12 +42,12 @@ class SweptQueue(unittest.TestCase):
             return dict(issue=issue, ready=True, next="ready")
         return dict(issue=issue, ready=False, next="await-requirement-review", gaps=[])     # its review is out with the reviewer
 
-    def one_pass(self):
+    def one_pass(self, rows=None, **queue):
         self.measured.clear()
         with tempfile.TemporaryDirectory() as root:
             return scope_intake.select_next(
                 dict(witness=root + "/head", machine="m"), self.store, dict(slug="r", root=root),
-                dict(issues=self.rows, iteration="week", starts={"week": "2026-12-01"}), [], 1, lambda: True,
+                dict(issues=rows or self.rows, iteration="week", starts={"week": "2026-12-01"}, **queue), [], 1, lambda: True,
                 observe=self.observe, ready=lambda *a, **k: True, blockers=lambda *_: [], coverage=self.coverage,
                 capacity=lambda: (10, set()), clock=lambda: self.now[0])
 
@@ -61,6 +61,21 @@ class SweptQueue(unittest.TestCase):
             if answer.get("next") == "dispatch":
                 seated = (answer["issue"], number)
                 break
+        rounds = -(-CANDIDATES // per_pass) + 1
+        self.assertEqual(seated and seated[0], 130, self.measured)
+        self.assertLessEqual(seated[1] - 6, rounds, (seated, per_pass))
+
+    def test_a_filtered_pass_between_the_ordinary_passes_does_not_restart_the_round(self):
+        per_pass, seated = None, None
+        for number in range(1, 20):
+            if number == 7:
+                self.approved.add(130)
+            answer = self.one_pass()
+            per_pass = per_pass or len(self.measured)
+            if answer.get("next") == "dispatch":
+                seated = (answer["issue"], number)
+                break
+            self.one_pass(self.rows[:3], filtered=True)         # a refill or repair pass over three issues of the queue
         rounds = -(-CANDIDATES // per_pass) + 1
         self.assertEqual(seated and seated[0], 130, self.measured)
         self.assertLessEqual(seated[1] - 6, rounds, (seated, per_pass))
