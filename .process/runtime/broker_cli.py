@@ -1239,7 +1239,15 @@ def _assess_task(rt, args):
             print(json.dumps(dict(issue=args.issue,ready=False,next="correct-task-placement",
                                   gaps=[dict(issue=args.issue,reason=str(error))])))
             return _PRINTED
-    return operation(rt.cfg,rt.store,binding,args.issue,rt.dispatch_on,rt.capacity)
+    receipt=operation(rt.cfg,rt.store,binding,args.issue,rt.dispatch_on,rt.capacity)
+    if args.for_start and isinstance(receipt,dict):
+        # The start asks this broker, whose journal it is, whether the Task was returned to development after its
+        # delivery: the one Task whose board Ready a start may leave. The caller's environment is never consulted.
+        from .journal import look
+        from .task_start import returned
+        task=((look(rt.store)[1] or {}).get("tasks") or {}).get(str(args.issue))
+        receipt=dict(receipt,returned=bool(task and returned(task)))
+    return receipt
 
 
 def _review_pull_request(rt, args):

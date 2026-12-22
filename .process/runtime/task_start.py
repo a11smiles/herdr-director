@@ -145,8 +145,7 @@ def start_task(binding,state,issue,source,plans,storage,fence,*,current_status=t
         try:
             result = subprocess.run([*command,str(issue)],cwd=tree,capture_output=True,stdin=subprocess.DEVNULL,
                                     env=dict(os.environ,PROCESS_PROJECT_ROOT=str(root),PROCESS_START_TIMINGS=marks,
-                                             **parked_env(state),
-                                             PROCESS_RETURNED_TASKS=str(issue) if returned(task) else ""),timeout=300)
+                                             **parked_env(state)),timeout=300)
         except subprocess.TimeoutExpired:
             say_slow(issue,opened,steps+command_steps(marks,time.monotonic()-ran),timed_out=True)
             raise
