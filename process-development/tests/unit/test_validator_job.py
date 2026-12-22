@@ -332,6 +332,21 @@ class Advance(unittest.TestCase):
         self.run_pass(launch=launch)
         self.assertEqual(len(self.said), 1)
 
+    def test_a_job_is_reopened_once_per_undelivered_turn_even_when_the_metadata_step_then_fails_for_another_reason(self):
+        self.body = PROSE + "\n" + block().replace('"completed"', '"pending"')  # the recorded security review never shows
+        self.undelivered_turn("interrupted", 1)
+        self.undelivered_turn("exhausted", 2)
+        self.store.state["jobs"][SLOT].update(
+            state="complete", result="faulted", faultStep="metadata", tries=dict(metadata=2), receipt="r",
+            securityReview=dict(action="s", head=HEAD, base="c" * 40, verdict="pass", review="r1", issue=None))
+        for _ in range(3):
+            validator_job.ensure(self.cfg, self.store, binding(), {}, read=Host().read, clock=lambda: self.now[0])
+            for _ in range(3):
+                self.run_pass(launch=self.launcher([]))
+                self.now[0] += 400
+        self.assertEqual(len([line for line in self.said if "metadata step failed" in line]), 1, self.said)
+        self.assertEqual((self.job()["state"], self.job()["faultStep"]), ("complete", "metadata"))
+
     def test_a_wait_for_a_seat_is_no_failed_try_and_a_job_that_is_not_in_its_turn_is_left_alone(self):
         asked = []
 
