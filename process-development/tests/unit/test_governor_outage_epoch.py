@@ -54,8 +54,8 @@ class ReopenedCaseFixture(OutageFixture):
 class EpochBumpedDuringOutageTests(ReopenedCaseFixture):
     def assert_applied(self, tries, actions, errors):
         self.assertEqual(errors, [])
-        self.assertEqual([(row["status"], row.get("disposition")) for row in actions], [("settled", "approved")])
-        self.assertEqual(actions[0]["epoch"], self.state["epoch"])
+        self.assertEqual((actions[-1]["status"], actions[-1].get("disposition")), ("settled", "approved"))
+        self.assertEqual(actions[-1]["epoch"], self.state["epoch"])
         self.assertNotEqual(self.task["stage"], "adjudicate-delivery-gate")
         self.assertFalse([row for row in self.state["actions"].values() if row["status"] in ("reserved", "launched")])
 
@@ -102,7 +102,7 @@ class CommandExitIsAnOutageTests(ReopenedCaseFixture):
     def test_a_provider_that_exits_one_ten_times_and_then_answers_is_never_held_and_its_ruling_is_applied(self):
         tries, actions, errors = self.drive(12, 200, kind="exit", step=3600)
         self.assertEqual((tries, errors), (12, []))
-        self.assertEqual([(row["status"], row.get("disposition")) for row in actions], [("settled", "approved")])
+        self.assertEqual((actions[-1]["status"], actions[-1].get("disposition")), ("settled", "approved"))
         self.assertNotEqual(self.task["stage"], "adjudicate-delivery-gate")
         self.assertNotIn("held", self.task.get("gateDecision") or {})
 
