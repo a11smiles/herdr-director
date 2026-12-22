@@ -1245,8 +1245,10 @@ def _assess_task(rt, args):
         # delivery: the one Task whose board Ready a start may leave. The caller's environment is never consulted.
         from .journal import look
         from .task_start import returned
-        task=((look(rt.store)[1] or {}).get("tasks") or {}).get(str(args.issue))
-        receipt=dict(receipt,returned=bool(task and returned(task)))
+        state=look(rt.store)[1] or {}
+        task=(state.get("tasks") or {}).get(str(args.issue))
+        receipt=dict(receipt,returned=bool(task and task.get("stage")=="development"
+                                           and str(args.issue) not in (state.get("landedTasks") or {}) and returned(task)))
     return receipt
 
 

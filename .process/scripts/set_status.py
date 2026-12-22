@@ -1336,11 +1336,20 @@ def timed(step):
                 pass
 
 
+RETURNED_ASKED = {}
+
+
 def returned_from(number, current):
     """("Ready",) for a Task the readiness broker's own receipt says the journal returned to development, else ():
     Done and Merged are never in it. Nothing in the caller's environment is read: the broker is asked."""
     if current != "Ready":
         return ()
+    if number not in RETURNED_ASKED:
+        RETURNED_ASKED[number] = broker_returned(number)
+    return RETURNED_ASKED[number]
+
+
+def broker_returned(number):
     root = os.path.dirname(os.path.dirname(PROJECT_FILE))
     try:
         checked = subprocess.run(argv_for(os.path.expanduser("~/.process/bin/process"), "task-ready", "--issue", str(number),
