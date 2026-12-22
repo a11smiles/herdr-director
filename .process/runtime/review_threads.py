@@ -211,21 +211,36 @@ def own_heads(state,task):
     return heads-{None}
 
 
-def owed_registered(state,key,task):
-    """The recorded comments on a registered Task's published head that nobody is correcting."""
+def carried_row(state,row):
+    """The row of a comment a draft train carried to the member's own pull request (dead_train) in place of the row of the
+    train's dead thread, which a developer sent after the dead thread is still answering. A row not carried is as it was."""
+    posted=((state.get("deadTrainCarry") or {}).get(row.get("thread")) or {}).get("posted")
+    if not row.get("train") or not posted or posted.get("resolved"):
+        return row
+    return dict({name:value for name,value in row.items() if name!="train"},via=row["thread"],
+                **{name:posted[name] for name in ("thread","path","line","url","general","commentId") if name in posted})
+
+
+def owed_registered(state,key,task,storage=None):
+    """The recorded comments on a registered Task's published head that nobody is correcting. A carried comment its
+    developer is answering already (the packet it was sent names the dead thread it was carried from) is not owed again."""
     published=task.get("publication") or {}
     if (not published.get("pr") or published.get("merged") or task.get("active") or task.get("ownerDecision")
             or task.get("gateCorrection") or task.get("correction") or task.get("gateDecision")
             or not (task.get("stage") in WAITING or before_security(task)) or published.get("head") not in own_heads(state,task)):
         return []
-    return recorded(state,published["pr"],published["head"])
+    rows=recorded(state,published["pr"],published["head"])
+    if storage is not None and any(state.get("deadTrainCarry") or {}):
+        answering={row["thread"] for _,packet,_ in answering_actions(state,key,task,storage) for row in packet["threads"] if row.get("via")}
+        rows=[row for row in rows if row["thread"] not in answering]
+    return rows
 
 
 def route_registered(binding,state,key,task,storage,*,comments=None):
     """The journal changes that return a registered Task to development for the comments on its published head,
     from whatever stage it waits in, or None."""
     from . import gate_findings
-    rows=owed_registered(state,key,task)
+    rows=owed_registered(state,key,task,storage)
     if not rows:
         return None
     head=task["publication"]["head"]
@@ -277,6 +292,7 @@ def answering_actions(state,issue,task,storage):
             except (OSError,ValueError):
                 continue
             if packet.get("threads"):
+                packet=dict(packet,threads=[carried_row(state,row) for row in packet["threads"]])
                 rows.append((digest,packet,action))
     return rows
 

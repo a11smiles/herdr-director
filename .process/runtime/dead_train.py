@@ -32,9 +32,11 @@ from .tracker import query
 FAILURES=(Refused,OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError)
 REPLY="""mutation($id:ID!,$body:String!){addPullRequestReviewThreadReply(input:{pullRequestReviewThreadId:$id,body:$body}){comment{id}}}"""
 THREAD="""query($id:ID!){node(id:$id){... on PullRequestReviewThread{id isResolved
-  first:comments(first:1){nodes{body diffHunk author{login}}} last:comments(last:1){nodes{body}}}}}"""
+  first:comments(first:1){nodes{body diffHunk author{login}}} last:comments(last:1){nodes{body}}
+  all:comments(first:30){nodes{body author{login}}}}}}"""
 HUNK=re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
 MARKER=CARRIED+"%s -->"
+CARRIED_SAID="This draft train was closed without merging."
 TRIVIAL=3
 FIRST_WAIT=60
 LAST_WAIT=1800
@@ -88,7 +90,12 @@ def original_of(thread,*,read=query):
     if node.get("id")!=thread or node.get("isResolved") or not first:
         return None
     last=((node.get("last") or {}).get("nodes") or [first])[0]
-    return dict(body=first["body"],hunk=first.get("diffHunk") or "",author=(first.get("author") or {}).get("login"),last=last["body"])
+    # What was said on the thread after its first comment, in order, except the process's own notes of where it went.
+    said=((node.get("all") or {}).get("nodes") or [])[1:]
+    replies=[((row.get("author") or {}).get("login") or "a reviewer",row.get("body") or "") for row in said
+             if not (row.get("body") or "").startswith(CARRIED_SAID)]
+    return dict(body=first["body"],hunk=first.get("diffHunk") or "",author=(first.get("author") or {}).get("login"),last=last["body"],
+                replies=replies)
 
 
 def member_files(binding,pr,*,read=query):
@@ -112,10 +119,17 @@ def also_changed(binding,train_pull,pr,path,*,read=query,cache=None):
     return found
 
 
+def said_on(original):
+    """The comment and what was said on its thread after it, as the member's developer is told it."""
+    return original["body"]+"".join(f"\n\n{name}: {text}" for name,text in original.get("replies") or [])
+
+
 def text_of(train,row,original,placed,others):
     """What is posted on the member's pull request, with the hidden marker that makes the carrying happen once."""
     where=f"{row['path']}, line {row['line']}" if row.get("line") else row["path"]
     parts=[f"Carried from train #{train}, by {row['author']}: {original['body']}",""]
+    if original.get("replies"):
+        parts+=["Said on the train's thread after it:"]+[f"- {name}: {text}" for name,text in original["replies"]]+[""]
     if placed=="general":
         parts.append(f"This comment was made on {row['path']}, line {row.get('line')}, of draft train #{train}, which was closed "
                      f"without merging. {row['path']} is not in this pull request's change, so it is posted here.")
@@ -201,7 +215,7 @@ def post(binding,pr,head,row,original,files,others,train,*,read=query):
     if where=="general":
         # The general comment has its own identity and its own text: the dead thread is not its row.
         return dict(base,general=True,thread="general-%s"%found["id"],commentId=found["id"],dead=dead,url=found["url"],
-                    body=original["body"]),where
+                    body=said_on(original)),where
     if found["resolved"]:
         return None,where
     return dict(base,thread=found["thread"],line=found["line"],url=found["url"]),where
@@ -221,12 +235,15 @@ class Carrier:
 
     def write(self,dead,**fields):
         """Record what is known of one dead thread in the journal, before the step that depends on it."""
+        return self.put("deadTrainCarry",dead,**fields)
+
+    def put(self,section,name,**fields):
         for _ in range(8):
             tip,live=self.store.read()
             check_epoch(live,self.snapshot["epoch"])
             if not self.enabled() or live["owner"]!=self.snapshot["owner"]:
                 raise Refused("review comment carrying lost its owner")
-            entry=live.setdefault("deadTrainCarry",{}).setdefault(dead,{})
+            entry=live.setdefault(section,{}).setdefault(name,{})
             if all(entry.get(key)==value for key,value in fields.items()):
                 return entry
             entry.update(fields)
@@ -273,6 +290,8 @@ class Carrier:
             if train not in pulls:
                 pulls[train]=read_pull(binding,train)
             pull=pulls[train]
+            if (pull.get("merged") or pull.get("merged_at")) and (state.get("deadTrainClosed") or {}).get(str(train),{}).get("state")!="merged":
+                self.put("deadTrainClosed",str(train),state="merged")
             if not entry.get("posted") and not (pull.get("state")=="closed" and not pull.get("merged") and not pull.get("merged_at")):
                 return None
             original=None
@@ -281,19 +300,28 @@ class Carrier:
             if not entry.get("posted"):
                 if original is None:
                     return None
-                if ("files",pr) not in pulls:
-                    pulls[("files",pr)]=member_files(binding,pr)
-                files=pulls[("files",pr)]
-                others=also_changed(binding,pull,pr,row["path"],cache=pulls) if row["path"] in files else []
-                self.write(dead,pr=pr,issue=int(key),train=train)
-                self.fence()
-                owed,where=post(binding,pr,head,row,original,files,others,train)
-                entry=self.write(dead,posted=owed or dict(row,resolved=True,train=None),where=where,fails=0,retryAt=0)
-                if owed:
-                    self.repoint(key,dead,owed,original)
+                answer=self.answer_of(binding,key,dead,state)
+                if answer:
+                    # The member's developer answered this comment already: it is not owed a second time. The dead thread is
+                    # told the answer and resolved.
+                    entry=self.write(dead,pr=pr,issue=int(key),train=train,posted=dict(row,resolved=True,train=None),where="answered",
+                                     answeredBy=f"{answer[0][:12]}: {answer[1]}",fails=0,retryAt=0)
+                else:
+                    if ("files",pr) not in pulls:
+                        pulls[("files",pr)]=member_files(binding,pr)
+                    files=pulls[("files",pr)]
+                    others=also_changed(binding,pull,pr,row["path"],cache=pulls) if row["path"] in files else []
+                    self.write(dead,pr=pr,issue=int(key),train=train)
+                    self.fence()
+                    owed,where=post(binding,pr,head,row,original,files,others,train)
+                    entry=self.write(dead,posted=owed or dict(row,resolved=True,train=None),where=where,fails=0,retryAt=0)
+                    if owed:
+                        self.repoint(key,dead,owed,original)
             if not entry.get("replied"):
                 link=entry["posted"].get("url")
-                say=f"This draft train was closed without merging. Its comment is carried to {link}, where it is answered."
+                say=(f"{CARRIED_SAID} Its comment was answered by the member's developer, at {entry['answeredBy']}"
+                     if entry.get("answeredBy") else
+                     f"{CARRIED_SAID} Its comment is carried to {link}, where it is answered.")
                 if original is None or original["last"]!=say:
                     self.fence()
                     query(["api","graphql","-f","query="+REPLY,"-f","id="+dead,"-f","body="+say])
@@ -318,6 +346,59 @@ class Carrier:
                 raise
             self.failed(binding,key,pr,train,dead,entry,error)
             return self.owes(key,entry,state) if entry.get("posted") else row
+
+    def answer_of(self,binding,key,dead,state):
+        """(head, line) of an approved turn of this Task's developer that already answered the dead thread, or None. The line
+        is the developer's own numbered answer, read as the closing path reads it."""
+        if self.storage is None:
+            return None
+        import json
+        from .plans import read_plan
+        from .review_threads import answer_case,confirmed_head
+        from .security_threads import developer_answers
+        for receipt in (state.get("stages") or {}).get(f"{key}/development",[]):
+            action=(state.get("actions") or {}).get(receipt) or {}
+            if (action.get("status")!="settled" or action.get("disposition")!="approved" or not action.get("head")
+                    or action.get("answersOnly")):
+                continue
+            for digest in dict.fromkeys((action.get("gateEvidence"),action.get("threadEvidence"))):
+                try:
+                    threads=json.loads(read_plan(self.storage,digest)).get("threads") or [] if digest else []
+                except (OSError,ValueError):
+                    continue
+                number=next((index for index,item in enumerate(threads,1) if item.get("thread")==dead),None)
+                if number is None:
+                    continue
+                said=developer_answers(binding,action["inputHead"],action["head"]).get(number)
+                case=answer_case(said)
+                if case=="corrected" or (case=="reasoned" and confirmed_head(state,key,action["head"])):
+                    return action["head"],said
+        return None
+
+    def named(self,key,live,state):
+        """The train rows of the correction this Task's developer works from (or is out on) that name a thread of a draft
+        train that has left the open drafts and was not carried yet, so that a Task already sent after a dead comment gets it
+        carried though no pass recorded it. Only the packets of the correction itself are read, never the history."""
+        if self.storage is None:
+            return []
+        import json
+        from .plans import read_plan
+        task=(state.get("tasks") or {}).get(str(key)) or {}
+        found,seen=[],set()
+        for digest in dict.fromkeys(name for name in (task.get("correction"),(task.get("gateCorrection") or {}).get("digest"),
+                                                      task.get("threadRider")) if name):
+            try:
+                packet=json.loads(read_plan(self.storage,digest))
+            except (OSError,ValueError):
+                continue
+            for row in packet.get("threads") or []:
+                dead=row.get("thread")
+                if (row.get("train") and (row["train"] or {}).get("pr") and dead and dead not in live and dead not in seen
+                        and dead not in (state.get("deadTrainCarry") or {})
+                        and (state.get("deadTrainClosed") or {}).get(str(row["train"]["pr"]),{}).get("state")!="merged"):
+                    seen.add(dead)
+                    found.append(row)
+        return found
 
     def mark_answered(self,binding,pr,dead,posted):
         """Mark the carried general comment answered, so that no train screen counts it again."""
@@ -382,7 +463,7 @@ class Carrier:
                     sorted((state.get("deadTrainCarry") or {}).items())
                     if entry.get("pr")==pr and entry.get("posted") and not (entry.get("replied") and entry.get("resolved"))
                     and dead not in {row["thread"] for row in vanished}]
-        for row in vanished+unfinished:
+        for row in vanished+unfinished+[row for row in self.named(key,live,state) if row["thread"] not in {r["thread"] for r in vanished}]:
             owed=self.one(binding,key,pr,head,row,pulls,state)
             if owed:
                 rows.append(owed)
