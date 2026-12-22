@@ -42,10 +42,9 @@ def unrowed(cfg,state,memory):
         number,_,stage=key.partition("/")
         if stage!=STAGE or not number.isdigit() or not history:
             continue
-        # Task, Feature and description turns share this stage name: only a key with a Requirement's own review (no planning
-        # subject) or its correction is a Requirement's.
-        if not any(not (actions.get(r) or {}).get("planningSubject") or (actions.get(r) or {}).get("planningSubject")=="correction"
-                   for r in history):
+        # Task, Feature and description turns share this stage name, and a correction turn is keyed under its anchor Task, never
+        # the Requirement: only a key with a Requirement's own review (no planning subject) is a Requirement's.
+        if not any(not (actions.get(r) or {}).get("planningSubject") for r in history):
             continue
         row=carried.get(number)
         if isinstance(row,dict) and row.get("status") in (*DRIVEN,"closed"):
@@ -58,10 +57,19 @@ def unrowed(cfg,state,memory):
                 memory[("unrowed",number)]=history[-1]
                 continue
             context,_=found
+            # What the review of this Requirement reads: its turn, the criteria of its Tasks and the Questions' state. A Requirement
+            # whose last run found them the same is not run again.
+            reads=hashlib.sha256(canonical([history[-1],[(r["number"],r["criteria"]) for r in context["tasks"]],
+                                            state.get("productQuestions") or {}])).hexdigest()
+            memory[("unrowed","reads",number)]=reads
+            if memory.get(("unrowed","ran",number))==reads:
+                continue
             held=[n for n in unstarted_tasks(state,context)
                   if not unheld(cfg,state,int(number),n,hashlib.sha256(canonical(next(r["criteria"] for r in context["tasks"] if r["number"]==n))).hexdigest())]
         except (*FAILURES,StopIteration) as error:
             said=' '.join(str(error).split())[:200]
+            if not isinstance(error,OSError):
+                memory[("unrowed",number)]=history[-1]   # an unreadable packet is named once and not read again until its turn changes
             if memory.get(("unrowed","skipped",number))!=said:
                 memory[("unrowed","skipped",number)]=said
                 print(f"Requirement #{number} review not read for its correction ({type(error).__name__}: {said}); the others are read",file=sys.stderr,flush=True)
@@ -226,6 +234,7 @@ def drive(cfg,store,binding,enabled,capacity,*,memory,review=None,clock=time.tim
         memory[requirement]=clock()+EVERY
         try:
             result=review(cfg,store,binding,anchor,enabled,capacity)
+            memory[("unrowed","ran",str(requirement))]=memory.get(("unrowed","reads",str(requirement)))
             if isinstance(result,dict):
                 # task_review answers for the anchor Task, and its answer always names the Requirement (requirement_review.evaluate
                 # sets it), so the Requirement is carried here whatever the Task's own answer: a standing verdict that asks a
