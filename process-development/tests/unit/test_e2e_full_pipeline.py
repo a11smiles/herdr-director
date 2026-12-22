@@ -126,9 +126,17 @@ class Pipeline(unittest.TestCase):
                     done.add(a["id"])
                     handlers[a["stage"]](a)
             if lead["id"] != leads and lead["id"] in leads and s["actions"][lead["id"]]["status"] == "acknowledged":
-                what, head = worker.step_lead(lead, head)
+                try:
+                    what, head = worker.step_lead(lead, head)
+                except AssertionError:
+                    s = rh.journal()
+                    print("STEP FAILED; actions of the Task:", [(a["stage"], a["status"], a.get("disposition"), a.get("head", "")[:8]) for a in s["actions"].values() if a["issue"] == ISSUE])
+                    print("stages so far:", seen, stages)
+                    print("broker log tail:\n" + "\n".join((rh.root / "broker.err").read_text().splitlines()[-14:]))
+                    raise
                 if what:
-                    stages.append((round(time.time() - started), what))
+                    stages.append((round(time.time() - started), what, head[:8]))
+                    print("lead asked for", what, "->", stage(rh.journal()), flush=True)
             if stage(s) in ("ready", "train", "merged"):
                 break
             time.sleep(1)
