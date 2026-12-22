@@ -236,7 +236,7 @@ def clerical_pairs(result,items):
 
 def fault_pairs(state,requirement):
     row=state.get("requirementCorrections",{}).get(str(requirement)) or {}
-    return {(issue,reason) for issue,reason in row.get("faultItems",[])}
+    return {(issue,reason) for issue,reason in [*row.get("faultItems",[]),*row.get("mootItems",[])]}
 
 
 def stale(state,rec,details):
@@ -390,6 +390,29 @@ def items_key(items):
     return hashlib.sha256(canonical(sorted(about(row) for row in items))).hexdigest()
 
 
+def dependency_split(items,recorded):
+    """(items the analyst can write, moot items, [(Task, blocker)] still recorded). An item about recorded dependency edges is
+    the project manager's, never a description to rewrite: it is moot when none of the edges it names (the Task's own recorded
+    blockers when it names none) is recorded any more, and otherwise the kit's unsupported-dependency path ends the edges."""
+    rest,moot,live=[],[],[]
+    for row in items:
+        found=about(row)
+        if found[1]!="dependency":
+            rest.append(row)
+            continue
+        try:
+            now=recorded(row["issue"])
+        except FAILURES:
+            rest.append(row)   # an unreadable tracker decides nothing: the item stands as it was
+            continue
+        named={n for n in found[2:] if n>0 and n!=row["issue"]}
+        edges=sorted(named&now if named else now)
+        live.extend((row["issue"],n) for n in edges)
+        if not edges:
+            moot.append(row)
+    return rest,moot,live
+
+
 def brief(items):
     text="; ".join(f"#{row['issue']} {' '.join(row['reason'].split())[:110]}" for row in items)
     return text if len(text)<=900 else text[:897]+"..."
@@ -485,7 +508,7 @@ def idle(requirement,why,receipt,out):
 
 
 def advance(cfg,store,binding,requirement,enabled,result=None,*,read=query,review=None,write=None,number=None,
-            waits=None,head=None,answer=None,raise_question=None,out=None,clock=time.time,comment=None):
+            waits=None,head=None,answer=None,raise_question=None,out=None,clock=time.time,comment=None,recorded=None):
     """Move the Requirement's correction one step. Without a verdict it only carries a correction already under way.
     Returns what its Tasks wait for, or None when there is nothing the analyst can correct."""
     out=out or sys.stderr
@@ -615,6 +638,31 @@ def advance(cfg,store,binding,requirement,enabled,result=None,*,read=query,revie
         from .description_rewrite import waits_on_question as waits
     if waits(store,binding,enabled,state,anchor):
         return QUESTION
+    if recorded is None:
+        from .blockers import blocker_report
+        recorded=lambda issue:{r["number"] for r in blocker_report(binding,issue,read=read)["relationships"] if r["state"]=="open"}
+    items,moot,routed=dependency_split(items,recorded)
+    if moot or routed:
+        lines=[[row["issue"],row["reason"]] for row in moot]
+        edges=[[t,b] for t,b in routed]
+        if row.get("mootItems",[])!=lines or row.get("routedEdges",[])!=edges:
+            def noted(r):
+                r.update(mootItems=lines,routedEdges=edges)
+                if not items:
+                    r.update(status="written",review=result["receipt"],anchor=anchor,written=[])
+                    if moot:
+                        r.update(reviewAfresh=result["receipt"])
+            update(cfg,store,binding,enabled,requirement,noted)
+            if moot:
+                print(f"Requirement #{requirement} correction: "+"; ".join(f"#{i} {' '.join(str(t).split())[:110]}" for i,t in lines)+
+                      " is about dependency edges that are no longer recorded: dropped, nothing is sent to the business analyst, and a "
+                      "fresh review is due",file=out,flush=True)
+            if routed:
+                print(f"Requirement #{requirement} correction: "+", ".join(f"#{t} on #{b}" for t,b in routed)+
+                      " goes to the unsupported-dependency path (the kit ends an edge its review finds unsupported); nothing is sent "
+                      "to the business analyst",file=out,flush=True)
+    if not items:
+        return REVIEWING if moot or routed else None
     numbered=False
     if items[0]["reason"]==UNWRITTEN:
         if number is None:
@@ -651,6 +699,14 @@ def advance(cfg,store,binding,requirement,enabled,result=None,*,read=query,revie
                   "owner already answered" % (requirement,"s" if len(said)>1 else "",", ".join(f"#{n}" for n in said),RULING_TRIES),
                   file=out,flush=True)
             update(cfg,store,binding,enabled,requirement,lambda r:r.update(rulingDefect=said))
+    if row.get("turnsFor")==key and refused_twice(state,row):
+        # Two turns in a row were refused for the identical words: the analyst was told the same thing twice and cannot clear it,
+        # so a third would be refused again. The gaps are released and filed once, as at the bound, and a fresh review is due.
+        new=row.get("faulted")!=hashlib.sha256(problem.encode()).hexdigest()
+        fault("had two correction turns in a row refused with the identical refusal","no further turn is sent for these items")
+        if new:
+            update(cfg,store,binding,enabled,requirement,lambda r:r.update(reviewAfresh=result["receipt"]))
+        return OWNER
     from .undelivered import counted
     daily=counted(row,clock(),DAY)
     if len(daily)>=ROUNDS and not owed:
@@ -763,6 +819,14 @@ def conflicts(result):
             if reason not in found or (gap.get("undecided") and not found[reason].get("undecided")):
                 found[reason]=gap
     return list(found.values())
+
+
+def refused_twice(state,row):
+    """Whether the Requirement's last two correction turns were both delivered and refused, with the identical refusal."""
+    from .repeated_refusal import told,twice
+    actions=state.get("actions",{})
+    turns=[actions[key] for key in row.get("dispatchActions",[]) if key in actions][-2:]
+    return len(turns)==2 and all(t.get("status")=="settled" and t.get("disposition")!="approved" and told(t) for t in turns) and twice(turns)
 
 
 def backoff(spent):

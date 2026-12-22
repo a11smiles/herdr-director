@@ -494,7 +494,8 @@ def assess(cfg,store,binding,number,enabled,capacity,*,observe=requirement_conte
                 send_reserved(store,last["id"],epoch,lambda row:dispatch(source,packet,row))
         return pending(last,"await-requirement-review")
     changed_source=False
-    if last and last["contextDigest"]==context["digest"] and last.get("assessment"):
+    owed_afresh=(state.get("requirementCorrections",{}).get(str(number)) or {}).get("reviewAfresh")
+    if last and last["contextDigest"]==context["digest"] and last.get("assessment") and owed_afresh!=last["id"]:
         report=json.loads(read_plan(archive,last["assessment"]))
         packet=json.loads(read_plan(archive,last["evidence"]))
         sources=current_sources(packet.get("splitSources",[]),context,binding)

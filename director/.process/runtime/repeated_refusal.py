@@ -62,6 +62,12 @@ def run(state,issue,last):
     return found
 
 
+def twice(turns):
+    """Whether the last two of these turns ended on the identical set of refusals (the same words again)."""
+    sets=[set(told(row)) for row in turns]
+    return len(sets)>=2 and sets[-1]==sets[-2]
+
+
 def repeated(state,issue,record):
     """(the turn, the refusal) when the process has refused the Task's turns with nothing new, else None. Every refusal a
     turn was told is kept as a digest (worker_receipts.remember_refusal, at most ten distinct); a turn that did not deliver
@@ -76,7 +82,7 @@ def repeated(state,issue,record):
         return None
     turns=run(state,issue,last)
     sets=[set(told(row)) for row in turns]
-    if len(sets)>=2 and sets[-1]==sets[-2] or len(sets)>=3 and sets[-1]<=(sets[-2]|sets[-3]):
+    if twice(turns) or len(sets)>=3 and sets[-1]<=(sets[-2]|sets[-3]):
         return last,last["lastRefusal"]
     return None
 
