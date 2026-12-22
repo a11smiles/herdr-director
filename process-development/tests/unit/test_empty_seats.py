@@ -110,8 +110,10 @@ class IdleSeatTests(unittest.TestCase):
         process = waits(project(), dict(nextAction=dict(next="await-task-start"), stage="development"))
         self.assertEqual((process["kind"], process["bound"]), ("held", seat_yield.PROCESS_AFTER))
         gate = waits(project(), dict(nextAction=None, role="architect", stage="plan"), LaunchHeld("open blocking Questions: #791"))
-        self.assertEqual((gate["kind"], gate["bound"]), ("owed", seat_yield.PROCESS_AFTER))
-        self.assertLessEqual(seat_yield.PROCESS_AFTER, 2 * 60)
+        self.assertEqual((gate["kind"], gate["bound"]), ("owed", seat_yield.EXTERNAL_AFTER))
+        # An open blocking Question is a gate outside the team: it keeps the seat the longer, still two minutes at most.
+        self.assertLessEqual(seat_yield.PROCESS_AFTER, seat_yield.EXTERNAL_AFTER)
+        self.assertLessEqual(seat_yield.EXTERNAL_AFTER, 2 * 60)
 
 
 if __name__ == "__main__":
