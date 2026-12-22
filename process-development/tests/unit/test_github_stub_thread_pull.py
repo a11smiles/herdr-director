@@ -50,7 +50,7 @@ class ThreadPull(E2E):
         self.assertEqual(done, [self.thread])
         model, = self.gh.model()["threads"][str(self.pr)]
         self.assertEqual((model["isResolved"], [c["body"] for c in model["comments"]][1:]),
-                         (True, [security_threads.ANSWERED % (self.head, "generated")]))
+                         (True, [security_threads.ANSWERED % (self.head, "not an issue - generated")]))
 
 
 if __name__ == "__main__":
