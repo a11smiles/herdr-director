@@ -96,7 +96,7 @@ def held_by(state,issue,files):
         if number==str(issue) or number in state.get("landedTasks",{}) or releases(task) or behind(state,number,issue):
             continue
         claim=task.get("launchAdmission")
-        if files.intersection(claimed_files(task) if claim else task.get("declaredFiles",[])):
+        if files.intersection(claimed_files(task,state,number) if claim else task.get("declaredFiles",[])):
             return int(number)
     for action in state.get("actions",{}).values():
         if (action.get("repairPr") and action.get("status")!="settled" and action.get("issue")!=int(issue)
@@ -134,7 +134,7 @@ def waiting_ahead(state,issue,files,now=None):
     after a review) are never refused for a Task that waits behind it, and a waiter that cannot take the files in
     this pass keeps its place without holding back whoever can use them now."""
     task=state.get("tasks",{}).get(str(issue)) or {}
-    held=set() if releases(task) else set(claimed_files(task))
+    held=set() if releases(task) else set(claimed_files(task,state,issue))
     for number,wait in file_line(state):
         if number==int(issue):
             return None
@@ -195,7 +195,7 @@ def blockers(state,issue,files):
         if number==str(issue) or number in state.get("landedTasks",{}) or releases(task) or behind_by_order(state,number,issue):
             continue
         claim=task.get("launchAdmission")
-        if files.intersection(claimed_files(task) if claim else task.get("declaredFiles",[])):
+        if files.intersection(claimed_files(task,state,number) if claim else task.get("declaredFiles",[])):
             found.add(int(number))
     return found
 
@@ -243,13 +243,13 @@ def behind(state,holder,issue):
 def claim_conflict(state,issue):
     """Refuse development on files another Task took while this Task's claim was released."""
     from .seat_chain import contested
-    mine=contested(state,issue,claimed_files(state["tasks"][str(issue)]))
+    mine=contested(state,issue,claimed_files(state["tasks"][str(issue)],state,issue))
     if not mine:
         return
     for number,task in state.get("tasks",{}).items():
         if number==str(issue) or number in state.get("landedTasks",{}) or releases(task) or behind(state,number,issue):
             continue
-        if mine.intersection(claimed_files(task)):
+        if mine.intersection(claimed_files(task,state,number)):
             raise FilesHeld(f"write scope overlaps task #{number}",mine)
     for action in state.get("actions",{}).values():
         if (action.get("repairPr") and action["status"]!="settled" and action["issue"]!=issue
@@ -318,9 +318,9 @@ def check_files(binding,state,issue,names):
             # A Task that is complete, parked, held or waiting for a slot edits nothing: its claims hold nobody back.
             # Neither does one that waits in the file queue behind this Task with no turn out.
             continue
-        if files.intersection(reconciled(task,"hotFiles")):
+        if files.intersection(reconciled(task,"hotFiles",state,number)):
             raise FilesHeld(f"hot-file claim held by task #{number}",files)
-        prior_files=reconciled(task,"writeFiles")
+        prior_files=reconciled(task,"writeFiles",state,number)
         active=state.get("actions",{}).get(task.get("active"),{})
         if ("writeFiles" not in prior and prior.get("policy")=="launch-rules" and active.get("stage")=="development"
                 and active.get("status")!="settled"):
@@ -398,31 +398,75 @@ def ancestors_hold(binding,issue):
 _SAID=set()
 
 
-def reconciled(task,name):
-    """The files this Task claims under `name` (writeFiles or hotFiles): the recorded claim that its approved scope still
-    lists. A claim left behind by a narrowing that was recorded before claims were trimmed holds nothing. A claim is kept
-    when it cannot be shown stale: a row without a recorded scope; a scope entry with no equal claim (a symlinked path is
-    claimed under its resolved name, which only the checkout can resolve); a turn out (a narrowing is never recorded
-    then, so the row is inconsistent and its developer may be writing the file), which is said once. Nothing is written."""
-    admission=task.get("launchAdmission") or {}
-    held=admission.get(name) or []
+WRITING_STAGES=("development","recover-development")
+
+
+def writing(state,number,task):
+    """Whether a turn that can write this Task's branch is out: an unsettled action of the Task in development or
+    recovery of development, or a repair of its pull request. False when none is; None when it cannot be told (the turn
+    named by the row is not in the journal). Without a journal or Task number only the row is
+    read: a turn out keeps the claim, none out frees it (a repair then shows only where the caller excludes it)."""
+    if state is None or number is None:
+        return None if task.get("active") else False
+    rows=state.get("actions",{})
+    if task.get("active") and task["active"] not in rows:
+        return None
+    return any(row.get("issue")==int(number) and row.get("status")!="settled"
+               and (row.get("repairPr") or row.get("stage") in WRITING_STAGES) for row in rows.values())
+
+
+def left_scope(task,name):
+    """Whether the row itself records that this file left the Task's scope: a narrowing removed it, or a recorded
+    scope decision listed it and the current scope does not."""
+    if name in ((task.get("resources") or {}).get("files") or []):
+        return False
+    if any(name in (item.get("removed") or []) for item in task.get("scopeNarrowings") or []):
+        return True
+    return any(name in ((decision.get("resources") or {}).get("files") or []) for decision in (task.get("scopeDecisions") or {}).values())
+
+
+def stale_claims(task,held,writes):
+    """The files among `held` this Task no longer claims, by one rule for the reading and for the trim at narrowing.
+    A file outside the scope that the row records as having left it is stale unless a turn that can write the branch
+    is out (`writes` True) or cannot be told (None). Any other file outside the scope is stale only when every scope
+    entry has an equal claim (a symlinked path is claimed under its resolved name, which only the checkout can
+    resolve) and no turn is out."""
     scope=(task.get("resources") or {}).get("files")
     if scope is None:
+        return set()
+    outside=set(held)-set(scope)
+    stale={name for name in outside if left_scope(task,name)} if writes is False else set()
+    admission=task.get("launchAdmission") or {}
+    if not task.get("active") and not set(scope)-(set(admission.get("writeFiles") or [])|set(admission.get("hotFiles") or [])):
+        stale|=outside
+    return stale
+
+
+_SAID=set()
+
+
+def reconciled(task,name,state=None,number=None):
+    """The files this Task claims under `name` (writeFiles or hotFiles): the recorded claim that its approved scope still
+    lists. A file the row records as having left the scope holds nothing unless a turn that can write the branch is out
+    (stale_claims); a claim it cannot show stale is kept: a row without a recorded scope; a scope entry with no equal
+    claim; a turn out, which is said once. Nothing is written."""
+    held=(task.get("launchAdmission") or {}).get(name) or []
+    scope=(task.get("resources") or {}).get("files")
+    outside=sorted(set(held)-set(scope or []))
+    if scope is None or not outside:
         return list(held)
-    outside=sorted(set(held)-set(scope))
-    if not outside or set(scope)-(set(admission.get("writeFiles") or [])|set(admission.get("hotFiles") or [])):
-        return list(held)
-    if task.get("active"):
-        key=(str(task["active"]),name,tuple(outside))
+    stale=stale_claims(task,held,writing(state,number,task))
+    kept=sorted(set(outside)-stale)
+    if kept and task.get("active"):
+        key=(str(task["active"]),name,tuple(kept))
         if key not in _SAID:
             _SAID.add(key)
-            logging.getLogger(__name__).warning("task with a turn out claims %s outside its scope %s; kept: %s",name,sorted(scope),outside)
-        return list(held)
-    return [item for item in held if item in scope]
+            logging.getLogger(__name__).warning("task with a turn out claims %s outside its scope %s; kept: %s",name,sorted(scope),kept)
+    return [item for item in held if item not in stale]
 
 
-def claimed_files(task):
-    return sorted(set(reconciled(task,"writeFiles"))|set(reconciled(task,"hotFiles")))
+def claimed_files(task,state=None,number=None):
+    return sorted(set(reconciled(task,"writeFiles",state,number))|set(reconciled(task,"hotFiles",state,number)))
 
 
 def raw_claims(task):
@@ -441,7 +485,7 @@ def trim_claims(task):
         return
     for name in ("writeFiles","hotFiles"):
         if name in admission:
-            admission[name]=sorted(set(admission[name]) & set(scope))
+            admission[name]=sorted(set(admission[name])-stale_claims(task,admission[name],False))
 
 
 def release_claims(task, files, reason, evidence):
