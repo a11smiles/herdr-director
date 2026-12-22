@@ -1,9 +1,11 @@
 """The on-demand delivery review, repaired: it is blocked only by a review that can still run, and it says which."""
 import contextlib
+import threading
 import unittest
 from datetime import datetime, timedelta, timezone
 from unittest.mock import Mock, patch
 
+from kit.runtime import check_budget, job_cli, job_detach
 from kit.runtime.scheduled_review import ScheduledReview
 from test_effects import MemoryStore
 from test_review_on_demand import HEAD, JOB, Inline, complete
@@ -77,6 +79,37 @@ class BlockingTests(RepairBase):
         with self.at(NOW):
             self.step()
         self.assertEqual(self.collected, [])
+
+
+class OutOfProcessTests(RepairBase):
+    """The on-demand collection is the scheduler's own tick, run in a worker of its own: no caller in the broker process
+    holds the time budget, which is one global of the process that a concurrent promotion screen reads."""
+    def collect(self, rows):
+        job = ScheduledReview(dict(machine="host", worktree="/nowhere", witness="/nowhere/w", cache="/nowhere/c"), self.db,
+                              lambda: True)
+        job.config = "/nowhere/broker.json"
+        seen = []
+        def in_process(*args, **kwargs):
+            thread = threading.Thread(target=lambda: seen.append(check_budget.remaining()))
+            thread.start()
+            thread.join()
+            return [dict(job=JOB, slot="s", started=True)]
+        with patch.object(job_detach, "answer", return_value=rows) as answer, \
+                patch.object(job_cli, "_collect_now", side_effect=in_process) as direct:
+            result = job.collect()
+        return result, answer, direct, seen
+
+    def test_the_collection_is_the_ticks_own_worker_and_the_broker_process_holds_no_budget(self):
+        rows = [dict(job=JOB, slot="s", started=True)]
+        result, answer, direct, seen = self.collect(rows)
+        self.assertEqual(result, rows)
+        self.assertEqual(direct.call_count, 0)
+        self.assertEqual(seen, [])
+        self.assertIsNone(check_budget.remaining())
+        (_, args, argv), _ = answer.call_args
+        self.assertEqual((args.job, args.now, args.slot, args.since_ms), (JOB, True, None, None))
+        self.assertEqual(argv[argv.index("inventory-due"):], ["inventory-due", "--config", "/nowhere/broker.json", "--job", JOB,
+                                                              "--now", "--on-demand"])
 
 
 if __name__ == "__main__":
