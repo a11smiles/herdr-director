@@ -154,6 +154,30 @@ def returned_wait(state, issue):
     return [n for n in row.get("waitsOn", []) if str(n) in (state.get("tasks") or {}) and str(n) not in (state.get("landedTasks") or {})]
 
 
+def returned_held(state, issue):
+    """What held a Task returned to the backlog for a blocker of any kind (a Task, a Requirement, a Feature) when it was returned:
+    selection does not start it again until the sweep finds the readiness test passing. Said before any read of the tracker."""
+    return list(((state.get("backlogReturns") or {}).get(str(issue)) or {}).get("held") or [])
+
+
+def returned_passing(binding, state, *, ready=None):
+    """The returned Tasks whose hold is over: delivered, registered again, or the readiness test selection runs (ancestors asked)
+    names no blocker for them. A Task that cannot be measured stays returned."""
+    if ready is None:
+        from .tracker import task_readiness as ready
+    over = set()
+    for key, row in sorted((state.get("backlogReturns") or {}).items()):
+        if key in (state.get("landedTasks") or {}) or key in (state.get("tasks") or {}):
+            over.add(key)
+        elif row.get("held") and not returned_wait(state, key):
+            try:
+                if not any(blocker_gap(g) for g in ready(binding["root"], int(key), ancestors=True)["gaps"]):
+                    over.add(key)
+            except Exception as error:
+                say(("measure", key, str(error)[:60]), f"Task #{key} could not be measured for blockers: " + " ".join(str(error).split())[:160])
+    return over
+
+
 def blocker_gap(gap):
     """Whether a readiness gap is a blocker: the ready-check blocker condition, an ancestor (Requirement or Feature) block, or an
     open dependency of the Task's Requirement. Any other gap (a Question, a lane, sizing) is not a reason to take a Task out."""
@@ -223,14 +247,38 @@ def withdraw(state, key):
     return task
 
 
-def sweep_state(state, held, now):
+RETURN_WINDOW = 3600   # a Task returned twice within this many seconds is a process fault: something started it past its blockers
+
+
+def start_path(task):
+    """How the Task that was withdrawn came to be registered, from what its registration recorded."""
+    if task.get("startGroup") is not None:
+        return f"a net new start group (position {task.get('groupOrder')})"
+    if task.get("registrationOrigin"):
+        return "a selection registration"
+    return "a registration with no recorded origin (queue, repair or an earlier broker)"
+
+
+def note_return(state, key, task, now):
+    """Record the return; the line naming the process fault when the Task came back a second time within the hour, else ''."""
+    log = state.setdefault("backlogReturnLog", {})
+    times = [t for t in log.get(key, []) if now - t < RETURN_WINDOW] + [now]
+    log[key] = times
+    if len(times) != 2:
+        return ""
+    return (f"Process fault: Task #{key} was returned to the backlog twice within an hour; it was started again by "
+            f"{start_path(task)} while its blocker was still undelivered")
+
+
+def sweep_state(state, held, now, passing=()):
     """(changed, lines): stand a live lead of a blocked Task down, and withdraw each Task that selection's readiness test refuses for
     a blocker (`held`, from measure) or that waits for a registered Task (a park, the claimant of its files) and has no work to
     keep. The Task is recorded as returned, waiting for the registered Tasks only: selection does not start it while any of them
     is registered and undelivered, and the record clears the moment the last is delivered or returned."""
     waits = journal_waits(state)
     lines, changed = [], False
-    for key in [k for k in (state.get("backlogReturns") or {}) if not returned_wait(state, k)]:
+    for key in [k for k, row in (state.get("backlogReturns") or {}).items()
+                if k in passing or (not returned_wait(state, k) and not row.get("held"))]:
         state["backlogReturns"].pop(key)
         changed = True
     for key in candidates(state):
@@ -243,17 +291,20 @@ def sweep_state(state, held, now):
             lead.update(status="settled", disposition="returned-to-backlog")
             changed = True
             continue
-        withdraw(state, key)
+        task = withdraw(state, key)
         blocker = queued[0] if queued else own[0][0]
-        if queued:
-            state.setdefault("backlogReturns", {})[key] = dict(waitsOn=queued, at=now)
+        state.setdefault("backlogReturns", {})[key] = dict(waitsOn=queued, at=now,
+                                                           held=[" ".join(str(r).split())[:200] for _, r in own])
+        fault = note_return(state, key, task, now)
+        if fault:
+            lines.append(fault)
         lines.append(f"Task #{key} returned to the backlog: blocked by #{blocker}, which is not delivered; it is selected "
                      f"again by itself when #{blocker} is delivered")
         changed = True
     return changed, lines
 
 
-def return_blocked(store, snapshot, enabled, held, *, status=None, write=None, binding=None, clock=time.time, out=None):
+def return_blocked(store, snapshot, enabled, held, *, status=None, write=None, binding=None, clock=time.time, out=None, passing=()):
     """One journal write for the Tasks that go back to the backlog; the board returns to Todo for each that the process had
     moved to In Progress (the one board write made here), and each is said once. Returns the Tasks returned."""
     from .dispatch import check_epoch
@@ -264,7 +315,7 @@ def return_blocked(store, snapshot, enabled, held, *, status=None, write=None, b
         if not enabled() or state["owner"] != snapshot["owner"]:
             return []
         before = set(state["tasks"])
-        changed, lines = sweep_state(state, held, int(clock()))
+        changed, lines = sweep_state(state, held, int(clock()), passing)
         if not changed:
             return []
         try:
@@ -339,6 +390,7 @@ class Structure:
         # The block holds until it is repaired (the readiness test counts a cross-parent edge): the Tasks it holds are taken back
         # first, then the edge is moved to its level.
         held = measure(binding, state, ready=self.ready)
-        return_blocked(self.store, state, self.enabled, held, status=self.status, write=self.write, binding=binding)
+        return_blocked(self.store, state, self.enabled, held, status=self.status, write=self.write, binding=binding,
+                       passing=returned_passing(binding, state, ready=self.ready))
         from .iteration_limits import feature_mode
         correct(binding, nodes, features=feature_mode(binding) != "order", link=self.link, unlink=self.unlink)

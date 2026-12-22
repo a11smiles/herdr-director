@@ -176,6 +176,7 @@ class _Intake:
     blockers=None
     stated=None
     repair=None
+    ancestor=None         # (checkout, Task) -> why the Task's ancestors hold it; the real one is set by selection
     seated=frozenset()
     hold_later=None
     put_off=()
@@ -457,6 +458,8 @@ def measure_sibling(ctx,row,task,criteria,sibling):
     if body["closedByPullRequestsReferences"]["totalCount"] or predates(ctx,number,body["createdAt"]):
         return _STOP
     try:
+        if ctx.coverage and number>adopted_until(ctx.cutoff,ctx.binding) and ancestor_hold(ctx,number):
+            return _SKIP
         startable=(ctx.coverage(number)["ready"] if ctx.coverage and number>adopted_until(ctx.cutoff,ctx.binding)
                    else ctx.ready(ctx.binding["root"],number))
     except Conflict:
@@ -628,6 +631,33 @@ def hold_review(ctx,issue,review):
     ctx.passes(issue,f"{review.get('next')}"+(f" ({gaps or review.get('waits')})" if gaps or review.get("waits") else ""))
 
 
+def ancestor_hold(ctx,issue):
+    """Why the Task's Requirement or Feature holds it ('' when none does): the ancestor half of the readiness test, which the
+    Requirement review (it measures without ancestors) does not ask. A read that fails holds the Task."""
+    if not ctx.ancestor:
+        return ""
+    try:
+        return ctx.ancestor(ctx.binding["root"],issue) or ""
+    except Exception:
+        from .ancestor_blockers import UNVERIFIED
+        return UNVERIFIED
+
+
+def hold_ancestors(ctx,row):
+    """Pass over a Task that its ancestors hold, as the readiness check does for the Tasks it measures. True when held."""
+    from .tracker import ANCESTOR_ONLY,MEASURED
+    issue=row["issue"]
+    held=ancestor_hold(ctx,issue)
+    if not held:
+        return False
+    key=(str(ctx.binding.get("root")),issue)
+    MEASURED[key]=[held]
+    ANCESTOR_ONLY.add(key)
+    hold_unready(ctx,issue)
+    keep_verdict(ctx,row,"ready",named_issues([held]),reasons=[held],ancestorOnly=True)
+    return True
+
+
 def replay_verdict(ctx,row,entry):
     """Pass a Task over again for a verdict kept from an earlier pass, as that pass did, without measuring it."""
     from .tracker import ANCESTOR_ONLY,MEASURED
@@ -651,8 +681,13 @@ def consider_row(ctx,row):
         # Its lead is at work in this epoch: selecting it again starts nothing and hides the next startable Task.
         ctx.passes(issue,"its team is already at work")
         return None
-    from .backlog_structure import returned_wait
+    from .backlog_structure import returned_held,returned_wait
     waits=returned_wait(ctx.initial,issue)
+    if not waits and returned_held(ctx.initial,issue):
+        # Returned by the sweep for a blocker that is not a registered Task (a Requirement, a Feature, a recorded Task blocker):
+        # not started again until the sweep finds the readiness test passing.
+        ctx.passes(issue,"returned to the backlog: "+"; ".join(returned_held(ctx.initial,issue))[:300])
+        return None
     if waits:
         # First step, before any read of GitHub or any model turn: a Task returned to the backlog for an undelivered Task is
         # not started again while that Task is undelivered.
@@ -723,6 +758,8 @@ def consider_row(ctx,row):
                 keep_verdict(ctx,row,"ready",named_issues(reasons),reasons=reasons,ancestorOnly=key in ANCESTOR_ONLY)
             return None
     if ctx.coverage and not adopted:
+        if hold_ancestors(ctx,row):
+            return None
         try:
             review=ctx.coverage(issue)
         except Conflict as busy:
@@ -924,8 +961,10 @@ def select_next(cfg,store,binding,queue,claimed,epoch,enabled,**options):
 @during
 def _select_next(cfg,store,binding,queue,claimed,epoch,enabled,*,swept=None,observe=observe_scope,ready=ready_in_checkout,
                       inspect=inspect_existing_task,import_merge=import_landed_task,clock=time.time,origin=None,coverage=None,
-                      repair_issue=None,capacity=None,refresh_pr=None,blockers=None,repair=None,lent=None,stated=None):
-    from .ancestor_blockers import begin_pass
+                      repair_issue=None,capacity=None,refresh_pr=None,blockers=None,repair=None,lent=None,stated=None,ancestor=None):
+    from .ancestor_blockers import begin_pass,task_reason
+    if ancestor is None and ready is ready_in_checkout:
+        ancestor=task_reason
     begin_pass(binding,{row["issue"]:row.get("parent") for field in ("others","existing","issues") for row in queue.get(field,[])
                         if row.get("parent") is not None})
     hold=holds_backlog(binding)
@@ -933,7 +972,7 @@ def _select_next(cfg,store,binding,queue,claimed,epoch,enabled,*,swept=None,obse
     _,initial=store.read()
     ctx=_Intake(cfg=cfg,store=store,binding=binding,queue=queue,claimed=claimed,epoch=epoch,enabled=enabled,observe=observe,
                 ready=ready,inspect=inspect,import_merge=import_merge,clock=clock,origin=origin,coverage=coverage,
-                repair_issue=repair_issue,capacity=capacity,refresh_pr=refresh_pr,blockers=blockers,stated=stated,repair=repair,cutoff=cutoff,legacy=[],pending=[],unready=[],lent=lent,
+                repair_issue=repair_issue,capacity=capacity,refresh_pr=refresh_pr,blockers=blockers,stated=stated,repair=repair,cutoff=cutoff,ancestor=ancestor,legacy=[],pending=[],unready=[],lent=lent,
                 initial=initial,receipts=initial.get("migrationInventory",{}))
     # How long each step of measuring a candidate takes at most in this pass, to name the slow one when the pass overruns.
     ctx.steps={}
