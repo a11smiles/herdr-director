@@ -76,6 +76,12 @@ def siblings_merged(tracker, issue, child_issue, child_kind):
     return True
 
 
+def release_dependents(tracker, issue):
+    """Remove the blocked-by link from every issue this one blocks: once it is merged, nothing waits on it."""
+    for dependent in tracker.dependents(issue):
+        tracker.remove_block(issue, dependent)
+
+
 def settle_merged(tracker, issue, status, kind=None):
     """Record Merged without overwriting an owner's Done, then release the dependents and verify both. A Task's Done
     is looked at too: the project's own workflow writes it when the train closes the issue (set_merged tells it apart)."""
@@ -83,8 +89,7 @@ def settle_merged(tracker, issue, status, kind=None):
         tracker.set_merged(issue, expected=status)
     if tracker.read(issue)[1] not in {"Merged", "Done"}:
         raise Refused("merged status write has not been verified")
-    for dependent in tracker.dependents(issue):
-        tracker.remove_block(issue, dependent)
+    release_dependents(tracker, issue)
     if tracker.dependents(issue):
         raise Refused("outgoing dependency removal has not been verified")
 
