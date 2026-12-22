@@ -141,7 +141,7 @@ def bring_forward(binding, state, coming, now, *, read=query, run=subprocess.run
     return slot
 
 
-def correct_names(binding, state, slot, *, read=query, run=subprocess.run, say=None):
+def correct_names(binding, state, slot, *, read=query, run=subprocess.run, say=None, noted=None):
     """The check of `check_names`, which never fails or changes a build: a project whose train assembly is off (the
     assembler's Exit with code 0) or whose train settings are incomplete has nothing to check and says nothing; any other
     failure says one "Train name check pending" line and returns what was said."""
@@ -149,14 +149,14 @@ def correct_names(binding, state, slot, *, read=query, run=subprocess.run, say=N
     if not all(key in config for key in ("branchPrefix", "timeZone", "promotions")):
         return []
     try:
-        return check_names(binding, state, slot, read=read, run=run, say=say)
+        return check_names(binding, state, slot, read=read, run=run, say=say, noted=noted)
     except Exception as error:
         if getattr(error, "code", None) != 0:
             print("Train name check pending", str(error)[:300], file=sys.stderr, flush=True)
         return []
 
 
-def check_names(binding, state, slot, *, read=query, run=subprocess.run, say=None):
+def check_names(binding, state, slot, *, read=query, run=subprocess.run, say=None, noted=None):
     """Report and correct each open train whose name is not the promotion at which it can merge: the build of this slot
     names the next promotion under the schedule in force. A draft named for a later time than the next, or for a time
     that is on no schedule, with no promotion at work on it, is renamed to the next. One "Train fault:" line for each says
@@ -194,8 +194,11 @@ def check_names(binding, state, slot, *, read=query, run=subprocess.run, say=Non
             rename_train(binding, node, want, run=run)
             tell(f"{head}; renamed to {want}")
         except (Refused, OSError, subprocess.SubprocessError) as error:
+            closed = close(binding, node, name, want, run)
+            if closed and noted:
+                noted(node["number"])
             tell(f"{head}; not renamed ({str(error)[:200]}), closed so that the next build carries its members under the right name"
-                 if close(binding, node, name, want, run) else f"{head}; not renamed ({str(error)[:200]}) and not closed: tried again next build")
+                 if closed else f"{head}; not renamed ({str(error)[:200]}) and not closed: tried again next build")
     return lines
 
 

@@ -143,9 +143,14 @@ def observe(store,binding,snapshot,enabled,read_at,*,read=read_threads,clock=tim
     from .train_fault import say as fault_say
     fault_say(snapshot,clock(),out=out)
     # The open threads of the draft train each member Task owes, as that member's own (train_threads).
+    from . import dead_train
+    # A draft train the process closed unmerged: its members are read now, once, whatever the cache and the wait say.
+    closed=dead_train.closed_unseen(snapshot) if extra else set()
+    if closed and hasattr(extra,"refresh"):
+        extra.refresh()
     train_rows=extra(binding,snapshot) if extra else {}
     for key,pr in owned(snapshot):
-        if clock()-read_at.get(pr,0)<EVERY:
+        if clock()-read_at.get(pr,0)<EVERY and not (closed and dead_train.rushed(snapshot,pr,closed)):
             continue
         read_at[pr]=clock()
         try:
@@ -164,7 +169,6 @@ def observe(store,binding,snapshot,enabled,read_at,*,read=read_threads,clock=tim
             threads=threads+[row for row in train_rows.get(pr,[]) if row["thread"] not in {t["thread"] for t in threads}]
         if extra and found["state"]=="OPEN":
             # A comment of a draft train that left the open drafts and was closed unmerged is carried to this pull request.
-            from . import dead_train
             carrier=carrier or dead_train.Carrier(store,snapshot,enabled,clock=clock,out=out,storage=storage)
             ours={row["thread"] for row in threads}
             threads=threads+[row for row in carrier.settle(binding,key,pr,found["head"],seen.get("threads",[]),
@@ -196,6 +200,8 @@ def observe(store,binding,snapshot,enabled,read_at,*,read=read_threads,clock=tim
                   +(f", {sum(1 for row in threads if row.get('train'))} on its draft train" if any(row.get("train") for row in threads) else "")
                   +f": Task #{key} owes each a correction or a reason",
                   file=out or sys.stderr,flush=True)
+    if closed:
+        dead_train.seen_closed(store,closed)
     return changed
 
 

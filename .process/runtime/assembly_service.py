@@ -133,7 +133,13 @@ class AssemblyService:
                 publish=publish_build,metadata=train_metadata,provenance=draft_provenance,report=publish_report,
                 isolate=isolate_build_failure,empty=publish_empty,member_checks=member_failures,close=None):
         if close is None:
-            from .train_cleanup import close_empty_train as close
+            from .train_cleanup import close_empty_train
+            from .dead_train import note_closed
+
+            def close(binding,number):
+                closed = close_empty_train(binding,number)
+                note_closed(self.store,number)
+                return closed
         if not self.enabled():
             return
         storage = Path(self.cfg["witness"]).with_suffix(".build-evidence")

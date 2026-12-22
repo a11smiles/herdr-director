@@ -782,7 +782,9 @@ class PromotionService:
         try:
             binding = project_binding(self.cfg["worktree"])
             if binding["slug"] == state["project"]:
+                from .dead_train import note_closed
                 for number in close_superseded_trains(binding,state):
+                    note_closed(self.store,number)
                     print("Superseded draft train closed",number,file=sys.stderr,flush=True)
         except (Refused,OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError) as error:
             print("Superseded train sweep pending",fault(error),*([str(error)[:400]] if isinstance(error,Refused) else []),

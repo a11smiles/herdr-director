@@ -84,6 +84,53 @@ def line_in(patch,hunk):
     return None
 
 
+def note_closed(store,number,*,clock=time.time):
+    """Record in the journal that the process itself closed this draft train without merging, so that the next publication
+    pass carries its members' owed comments at once (`rushed`) instead of after the draft-train cache and each pull
+    request's wait. A train a human closes on GitHub is not recorded: it is found at the usual cadence."""
+    for _ in range(8):
+        tip,live=store.read()
+        entry=live.setdefault("deadTrainClosed",{}).setdefault(str(number),{})
+        if entry.get("state") in ("closed","merged"):
+            return
+        entry.update(state="closed",at=int(clock()))
+        try:
+            store.append(tip,live)
+            return
+        except Conflict:
+            continue
+    raise Conflict("a closed train needs journal reconciliation")
+
+
+def closed_unseen(state):
+    """The draft trains the process closed whose members' pull requests have not been read since."""
+    return {int(number) for number,entry in (state.get("deadTrainClosed") or {}).items()
+            if entry.get("state")=="closed" and not entry.get("seen")}
+
+
+def rushed(state,pr,trains):
+    """Whether this pull request owes a comment of one of these trains: it is a member the closing concerns."""
+    return any((row.get("train") or {}).get("pr") in trains
+               for row in ((state.get("reviewThreads") or {}).get(str(pr)) or {}).get("threads",[]))
+
+
+def seen_closed(store,trains):
+    """The pass has read the members of these closed trains: the rush ends, and the usual cadence follows."""
+    for _ in range(8):
+        tip,live=store.read()
+        rows=live.get("deadTrainClosed") or {}
+        left=[number for number in trains if rows.get(str(number),{}).get("state")=="closed" and not rows[str(number)].get("seen")]
+        if not left:
+            return
+        for number in left:
+            rows[str(number)]["seen"]=True
+        try:
+            store.append(tip,live)
+            return
+        except Conflict:
+            continue
+
+
 def read_pull(binding,train,*,read=query):
     return read(["api",f'repos/{binding["slug"]}/pulls/{train}'])
 

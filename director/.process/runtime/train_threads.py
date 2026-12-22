@@ -133,6 +133,10 @@ class DraftThreads:
     def __init__(self,*,clock=time.monotonic,read=query,out=None):
         self.clock,self.read,self.out,self.at,self.last,self.said=clock,read,out,None,{},None
 
+    def refresh(self):
+        """The next call reads the trains again, whatever the last reading's age."""
+        self.at=None
+
     def __call__(self,binding,state):
         if self.at is not None and self.clock()-self.at<EVERY:
             return self.last

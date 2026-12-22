@@ -375,7 +375,8 @@ def collect_job(cfg,store,state,binding,job,slot,now,*,read_queue,read_reviews,r
         if job=="train-build" and read_riders:
             # A train named for a promotion it cannot merge at is renamed before this build reads the inventory.
             from .train_naming import correct_names
-            correct_names(binding,state,slot)
+            from .dead_train import note_closed
+            correct_names(binding,state,slot,noted=lambda number: note_closed(store,number))
         if job=="question-sweep":
             if read_questions:
                 return read_questions(binding)
@@ -423,7 +424,7 @@ def collect_job(cfg,store,state,binding,job,slot,now,*,read_queue,read_reviews,r
     if (job == "train-build" and isinstance(record,dict) and record.get("state") == "complete"
             and record.get("result") == "empty-train"):
         if not keep_train_open(record):
-            close_emptied_draft_train(binding,slot)
+            close_emptied(binding,slot,store)
     return record
 
 
@@ -436,6 +437,15 @@ def keep_train_open(record):
         print("Train fault: the build ended with no member and its train stays open: "
               +"; ".join("PR #%s %s"%(row.get("pr"),row["detail"]) for row in waiting),file=sys.stderr,flush=True)
     return bool(waiting)
+
+
+def close_emptied(binding,slot,store):
+    """The emptied draft closed, and the closing recorded, so that its members' owed review comments are carried at once."""
+    number = close_emptied_draft_train(binding,slot)
+    if isinstance(number,int):
+        from .dead_train import note_closed
+        note_closed(store,number)
+    return number
 
 
 def close_emptied_draft_train(binding,slot):
