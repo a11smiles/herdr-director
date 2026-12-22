@@ -13,7 +13,13 @@ export function parseUnderWork(stdout) {
   for (const line of String(stdout ?? "").split("\n")) {
     try {
       const v = JSON.parse(line);
-      if (typeof v?.project === "string" && Array.isArray(v.rows)) out[v.project.toLowerCase()] = v.rows;
+      // `rows` are the seated Tasks and the queue (each with its `position` and what it `waitsFor`); `ownerWait` are Tasks that wait
+      // for the owner's answer, which stay on the panel as "Waiting on you". `blocked` and `processFix` Tasks are not waiting
+      // for a seat and are not shown here.
+      if (typeof v?.project === "string" && Array.isArray(v.rows)) {
+        const owner = Array.isArray(v.ownerWait) ? v.ownerWait.map((r) => ({ ...r, who: "owner" })) : [];
+        out[v.project.toLowerCase()] = [...v.rows, ...owner];
+      }
     } catch { /* not a reading */ }
   }
   return out;
@@ -53,7 +59,8 @@ export function waitingRows(underWork, sessions, title = () => "") {
     for (const r of found) {
       if (live.has(`${slug}#${r.issue}`)) continue;
       rows.push({ repo, group: repo.split("/")[1] ?? repo, issue: r.issue, title: title(repo, r.issue) || "", text: waitText(r.who),
-        since: r.since ? r.since * 1000 : null, reason: r.reason ?? "", who: r.who, place: r.place });
+        since: r.since ? r.since * 1000 : null, who: r.who, place: r.place, position: r.position ?? null,
+        reason: (r.position ? `Queue position ${r.position}${r.waitsFor ? `, waiting for ${r.waitsFor}` : ""}. ` : "") + (r.reason ?? "") });
     }
   }
   return rows;

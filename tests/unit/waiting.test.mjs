@@ -46,5 +46,12 @@ test("who a Task waits on, and how long, in short words", () => {
   assert.deepEqual(["owner", "process", "lead", "Task #5"].map(waitOn), ["you", "the process", "its lead to start", "Task #5"]);
   assert.deepEqual([null, 1e6 - 30e3, 1e6 - 5 * 60e3, 1e6 - 2 * 3600e3, 1e6 - 3 * 86400e3].map((x) => waitAge(x, 1e6)), ["", "0m", "5m", "2h", "3d"]);
 });
+test("the queue shows its position and what each entry waits for; owner waits stay; blocked and process-fix Tasks are not listed", () => {
+  const out = parseUnderWork(JSON.stringify({ project: "O/App", rows: [row(1, "process", { position: 2, waitsFor: "hosted checks (CI)" })],
+    ownerWait: [row(2, "Question #9")], blocked: [row(3, "Task #5")], processFix: [row(4, "process")] }));
+  const rows = waitingRows(out, [session(99)]);
+  assert.deepEqual(rows.map((r) => [r.issue, r.who, r.position]), [[1, "process", 2], [2, "owner", null]]);
+  assert.match(rows[0].reason, /^Queue position 2, waiting for hosted checks \(CI\)\. why$/);
+});
 console.log(`${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
