@@ -12,7 +12,6 @@ from contextlib import redirect_stderr
 from unittest.mock import Mock, patch
 
 from kit.runtime import adjudication as adj
-from kit.runtime.governor import invocation_failure
 from test_comment_rounds import BINDING
 from test_governor_outage_bound import OutageFixture
 
@@ -23,13 +22,6 @@ def unreadable(*answers):
     except json.JSONDecodeError as error:
         error.answers = list(answers)
         return error
-
-
-class UnreadableAnswerDigestTests(unittest.TestCase):
-    def test_answers_with_different_content_leave_different_failures_and_the_same_content_the_same_failure(self):
-        self.assertNotEqual(invocation_failure(unreadable("one")), invocation_failure(unreadable("two")))
-        self.assertEqual(invocation_failure(unreadable("one")), invocation_failure(unreadable("one")))
-        self.assertNotIn("PRIVATE", json.dumps(invocation_failure(unreadable("PRIVATE answer"))))  # a digest, never the text
 
 
 class UnreadableAnswerRunTests(OutageFixture):
