@@ -93,7 +93,7 @@ def held_by(state,issue,files):
     (releases), or one whose pull request a repair turn is out for."""
     files=set(files)
     for number,task in state.get("tasks",{}).items():
-        if number==str(issue) or number in state.get("landedTasks",{}) or releases(task) or behind(state,number,issue):
+        if number==str(issue) or number in state.get("landedTasks",{}) or not writes_now(state,number,task) or behind(state,number,issue):
             continue
         claim=task.get("launchAdmission")
         if files.intersection(claimed_files(task,state,number) if claim else task.get("declaredFiles",[])):
@@ -192,7 +192,7 @@ def blockers(state,issue,files):
     files=set(files)
     found=set()
     for number,task in state.get("tasks",{}).items():
-        if number==str(issue) or number in state.get("landedTasks",{}) or releases(task) or behind_by_order(state,number,issue):
+        if number==str(issue) or number in state.get("landedTasks",{}) or not writes_now(state,number,task) or behind_by_order(state,number,issue):
             continue
         claim=task.get("launchAdmission")
         if files.intersection(claimed_files(task,state,number) if claim else task.get("declaredFiles",[])):
@@ -247,7 +247,7 @@ def claim_conflict(state,issue):
     if not mine:
         return
     for number,task in state.get("tasks",{}).items():
-        if number==str(issue) or number in state.get("landedTasks",{}) or releases(task) or behind(state,number,issue):
+        if number==str(issue) or number in state.get("landedTasks",{}) or not writes_now(state,number,task) or behind(state,number,issue):
             continue
         if mine.intersection(claimed_files(task,state,number)):
             raise FilesHeld(f"write scope overlaps task #{number}",mine)
@@ -314,8 +314,8 @@ def check_files(binding,state,issue,names):
                 raise FilesHeld(f"write scope overlaps repair for task #{action['issue']}",files)
     for number, task in state.get("tasks", {}).items():
         prior = task.get("launchAdmission") or {}
-        if str(issue)==number or number in state.get("landedTasks",{}) or releases(task) or behind(state,number,issue):
-            # A Task that is complete, parked, held or waiting for a slot edits nothing: its claims hold nobody back.
+        if str(issue)==number or number in state.get("landedTasks",{}) or not writes_now(state,number,task) or behind(state,number,issue):
+            # A Task that writes nothing now (complete, parked, held, merged, awaiting its checks, review or train) holds nobody back.
             # Neither does one that waits in the file queue behind this Task with no turn out.
             continue
         if files.intersection(reconciled(task,"hotFiles",state,number)):
@@ -413,6 +413,25 @@ def writing(state,number,task):
         return None
     return any(str(row.get("issue"))==str(number) and row.get("status")!="settled"
                and (row.get("repairPr") or row.get("stage") in WRITING_STAGES) for row in rows.values())
+
+
+def merged_release(task):
+    """Whether this Task is delivered by what the journal holds: GitHub reported its pull request merged or its issue closed
+    (backlog_structure.record_delivered), or its claims were released as merged (promotion.release_claims). Its work is on main
+    whether or not the board has finished it."""
+    publication=task.get("publication") if isinstance(task.get("publication"),dict) else {}
+    return bool(publication.get("merged") or task.get("closedOnGithub")) or any(isinstance(row,dict) and row.get("reason")=="merged" for row in (task.get("claimReleases") or {}).values())
+
+
+def writes_now(state,number,task):
+    """The one reading of whether a Task holds files against another: it is WRITING them now (`writing`: a development or
+    recovery turn, or a repair of its pull request, is out). An open pull request, a Task awaiting its checks, review or train,
+    parked, held or complete, and one whose claims were released as merged, hold nothing; its next turn asks for the files
+    again and is refused only while another Task writes them. When the journal cannot tell (`writing` is None) the old
+    reading stands: it holds unless it releases (`releases`). Selection (backlog_structure.returned_holds), the seat order
+    (seat_chain.can_hold) and every dispatch check (claim_conflict, check_files, held_by, blockers) ask this."""
+    turn=writing(state,number,task)
+    return turn is True or (turn is None and not releases(task) and not merged_release(task))
 
 
 def left_scope(task,name):

@@ -65,18 +65,23 @@ class RouteTests(unittest.TestCase):
 
 
 class ClaimTests(unittest.TestCase):
-    def live(self, comments):
+    def live(self, comments, writing=True):
         state = dict(project="o/r", epoch=1, landedTasks={}, actions={}, issueTeams={}, slotLent={}, migrationInventory={},
                      reviewThreads={"847": dict(head=PUBLISHED, threads=[train_row()])} if comments else {}, tasks={})
-        state["tasks"]["361"] = dict(stage="complete", iterationStart="2026-11-30", launchAdmission=dict(writeFiles=["ci.sh"]),
+        state["tasks"]["361"] = dict(stage="development", active=None, iterationStart="2026-11-30", launchAdmission=dict(writeFiles=["ci.sh"]),
                                      publication=dict(pr=707, head=PUBLISHED))
+        # a claim holds files only while a turn writes them: #361's correction turn is out
+        if writing:
+            state["actions"]["w361"] = dict(id="w361", issue=361, stage="development", epoch=1, status="sent")
         state["tasks"]["481"] = dict(stage="development", active=None, iterationStart="2026-11-30", slotWait=5,
                                      launchAdmission=dict(writeFiles=["ci.sh"]), publication=dict(pr=847, head=PUBLISHED),
                                      gateCorrection=dict(head=PUBLISHED, digest="d"))
         return state
 
-    def test_a_task_answering_comments_on_its_own_published_pr_waits_for_no_earlier_claimant(self):
-        self.assertNotIn(481, seat_chain.claim_edges(self.live(True)))
+    def test_a_task_answering_comments_waits_for_an_earlier_claimant_only_while_that_claimant_is_writing_the_file(self):
+        self.assertNotIn(481, seat_chain.claim_edges(self.live(True, writing=False)))
+        # was: assertNotIn(481, ...) with 361's turn out; two developers never write one file at once
+        self.assertEqual(seat_chain.claim_edges(self.live(True)).get(481), {361})
 
     def test_the_same_task_without_comments_still_waits_for_the_earlier_claimant(self):
         self.assertEqual(seat_chain.claim_edges(self.live(False)).get(481), {361})

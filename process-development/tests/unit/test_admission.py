@@ -49,7 +49,8 @@ Free text is not a path.
     def test_existing_claim_survives_removing_project_hot_files(self):
         with tempfile.TemporaryDirectory() as tmp:
             binding = {"root": tmp, "project": {}}
-            state = {"tasks": {"42": {"launchAdmission": {"hotFiles": ["package.json"]}}}}
+            state = {"tasks": {"42": {"launchAdmission": {"hotFiles": ["package.json"]}}},
+                     "actions": {"w": {"issue": 42, "stage": "development", "status": "sent"}}}
             with self.assertRaisesRegex(LaunchHeld, "task #42"):
                 check_files(binding, state, 43, ["package.json"])
             self.assertEqual(check_files(binding, state, 43, ["other.json"]), (["other.json"], []))
@@ -71,7 +72,7 @@ Free text is not a path.
                 held=state["tasks"]["1"]
                 held["launchAdmission"]=project_admission(cfg,state,1)
                 held.update(active="legacy")
-                state["actions"]={"legacy":dict(stage="development",status="acknowledged")}
+                state["actions"]={"legacy":dict(issue=1,stage="development",status="acknowledged")}
                 del held["launchAdmission"]["writeFiles"]
                 with self.assertRaisesRegex(LaunchHeld,"task #1"):
                     project_admission(cfg,state,2)
@@ -97,9 +98,11 @@ Free text is not a path.
                            director={},hotFiles=["shared/file"])
             (root/".process/project.json").write_text(json.dumps(project))
             state["tasks"]["10"] = dict(launchAdmission=dict(hotFiles=["shared/file"]))
+            state["actions"] = {"w":dict(issue=10,stage="development",status="sent")}
             with self.assertRaisesRegex(LaunchHeld,"task #10"):
                 project_admission(config,state,12)
             del state["tasks"]["10"]
+            state["actions"] = {}
             from kit.runtime.config import project_binding
             binding = project_binding(root)
             with patch("kit.runtime.admission.project_binding",return_value=binding), \
@@ -142,6 +145,9 @@ Free text is not a path.
             repair["repairFiles"] = ["b.py"]
             self.assertEqual(check_files(binding, state, 1, ["a.py"]), (["a.py"], []))
             state["tasks"] = {"5": {"declaredFiles": ["a.py"]}}
+            # a Task that has only declared its scope writes nothing: it reserves nothing
+            self.assertEqual(check_files(binding, state, 1, ["a.py"]), (["a.py"], []))
+            state["actions"]["w"] = {"issue": 5, "stage": "development", "status": "sent"}
             with self.assertRaisesRegex(LaunchHeld, "reserved by task #5"):
                 check_files(binding, state, 1, ["a.py"])
             state["landedTasks"] = {"5": True}
@@ -153,14 +159,18 @@ Free text is not a path.
                 check_files(binding, state, 9, ["a.ts"])
             self.assertEqual((str(held.exception), held.exception.files), ("write scope overlaps task #1", ["a.ts"]))
             self.assertIsInstance(held.exception, LaunchHeld)
-            # complete, parked or held for its owner, and waiting for a slot: each releases
+            # complete, parked or held for its owner, and waiting for a slot: each releases (its turn has ended)
             self.assertEqual(check_files(binding, state, 9, ["b.ts"]), (["b.ts"], []))
+            state["actions"]["W1"]["status"] = "settled"
             for change in (dict(stage="owner-decision"), dict(stage="qa", slotWait=5), dict(stage="done")):
                 state["tasks"]["1"].update(stage="development", slotWait=None)
                 state["tasks"]["1"].update(change)
                 self.assertEqual(check_files(binding, state, 9, ["a.ts"]), (["a.ts"], []))
-            # a Task under review still holds: its correction edits the same files
+            # a Task under review with no turn that writes holds nothing; its correction asks for the files again
             state["tasks"]["1"].update(stage="qa", slotWait=None)
+            state["actions"]["W1"]["status"] = "settled"
+            self.assertEqual(check_files(binding, state, 9, ["a.ts"]), (["a.ts"], []))
+            state["actions"]["W1"]["status"] = "sent"
             with self.assertRaises(FilesHeld):
                 check_files(binding, state, 9, ["a.ts"])
         # files go to the dispatch that waited longest
@@ -206,8 +216,7 @@ Free text is not a path.
             state = dict(actions=dict(L=lead("L", 361), M=lead("M", 433)), issueTeams={"361": "L", "433": "M"},
                          tasks={"361": dict(stage="development", launchAdmission=dict(policy="launch-rules", hotFiles=[], writeFiles=[])),
                                 "433": dict(stage="development", launchAdmission=dict(policy="launch-rules", hotFiles=[], writeFiles=["a.tf", "b.tf"]))})
-            with self.assertRaisesRegex(FilesHeld, "overlaps task #433"):
-                check_files(binding, state, 361, ["a.tf"])
+            self.assertEqual(check_files(binding, state, 361, ["a.tf"]), (["a.tf"], []))   # #433 writes nothing: it holds nothing
             # Both wait: #361 for the claim of #433, #433 for the place of #361. #433 edits nothing, so #361 goes.
             state["fileWaits"] = {"361": dict(lead="L", role="developer", files=["a.tf"], since=10),
                                   "433": dict(lead="M", role="developer", files=["a.tf", "b.tf"], since=20)}

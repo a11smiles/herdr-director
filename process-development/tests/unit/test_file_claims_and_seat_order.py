@@ -17,7 +17,7 @@ from test_effects import MemoryStore
 
 
 def claims(root):
-    """Task 1 develops a.ts; Task 2 claimed b.ts and is complete; lead L seats issue 9."""
+    """Task 1 develops a.ts (a development turn is out); Task 2 claimed b.ts and is complete; lead L seats issue 9."""
     state = new_state("r")
     state.update(epoch=1, owner=dict(machine="host", terminal="t1"))
     grant = lambda *files: dict(policy="launch-rules", hotFiles=[], writeFiles=list(files))
@@ -25,6 +25,7 @@ def claims(root):
                       "2": dict(stage="complete", active=None, slotEpoch=1, scope_evidence="e", launchAdmission=grant("b.ts"))}
     state["issueTeams"] = {"9": "L"}
     state["actions"]["L"] = dict(id="L", issue=9, stage="issue-team", epoch=1, status="acknowledged", terminal="t9")
+    state["actions"]["W1"] = dict(id="W1", issue=1, stage="development", epoch=1, status="sent", terminal="t1")
     return state, dict(root=root, project={})
 
 
@@ -72,8 +73,11 @@ class FileClaimTests(unittest.TestCase):
             self.assertIn("overlaps repair for task #9", str(held.exception))
             state["actions"]["r"]["status"] = "settled"
             state["tasks"]["3"] = dict(stage="development", launchAdmission=dict(writeFiles=["b.ts"], hotFiles=[]))
+            admission.claim_conflict(state, 2)   # Task 3 has a claim but no turn that writes: it holds nothing
+            state["actions"]["w3"] = dict(id="w3", issue=3, stage="development", epoch=1, status="sent")
             with self.assertRaises(FilesHeld):
                 admission.claim_conflict(state, 2)
+            state["actions"]["w3"]["status"] = "settled"
             state["tasks"]["3"]["stage"] = "complete"
             admission.claim_conflict(state, 2)
             # review stages are not development: nothing is claimed for them

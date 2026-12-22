@@ -682,7 +682,7 @@ def consider_row(ctx,row):
         # Its lead is at work in this epoch: selecting it again starts nothing and hides the next startable Task.
         ctx.passes(issue,"its team is already at work")
         return None
-    from .backlog_structure import returned_held,returned_wait
+    from .backlog_structure import returned_held,returned_why,returned_wait
     waits=returned_wait(ctx.initial,issue)
     if not waits and returned_held(ctx.initial,issue):
         # Returned by the sweep for a blocker that is not a registered Task (a Requirement, a Feature, a recorded Task blocker):
@@ -692,7 +692,7 @@ def consider_row(ctx,row):
     if waits:
         # First step, before any read of GitHub or any model turn: a Task returned to the backlog for an undelivered Task is
         # not started again while that Task is undelivered.
-        ctx.passes(issue,"returned to the backlog: waits for "+", ".join(f"Task #{n}" for n in waits)+", which is not delivered")
+        ctx.passes(issue,"returned to the backlog: "+returned_why(ctx.initial,issue))
         return None
     for kind in ("ready","coverage"):
         # What an earlier pass measured about this Task while it could not start stands until something it depends on changes.

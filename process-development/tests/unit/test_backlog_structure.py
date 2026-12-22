@@ -205,7 +205,7 @@ class ReturnTests(unittest.TestCase):
     def test_a_returned_task_waits_only_for_registered_tasks_and_is_free_the_moment_the_last_is_delivered_or_returned(self):
         from unittest.mock import patch
         state = journal(**{"110": dict(stage="development", started=dict(plan="p")), "200": {}})
-        with patch("kit.runtime.seat_chain.waiting", lambda s: {110: {200}}):
+        with patch("kit.runtime.seat_chain.waiting", lambda s: {110: {200}}), patch("kit.runtime.seat_chain.edges", lambda s, claims=True: {110: {200}}):
             store, gone, said = self.sweep(state, {})
         self.assertEqual((gone, bs.returned_wait(store.state, 110)), (["110"], [200]))
         self.assertIn("returned to the backlog: blocked by #200", said)

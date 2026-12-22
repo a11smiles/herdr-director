@@ -31,4 +31,6 @@ class SeatSideReadsTheClaim(unittest.TestCase):
         blocker = narrowed_blocker()
         blocker["resources"]["files"] = ["other.py", *FILES]
         state = world(**{"1": self.waiting(), "2": blocker})
+        # it holds its files only while a turn writes them: its development turn is out
+        state.setdefault("actions", {})["w2"] = dict(id="w2", issue=2, stage="development", status="sent")
         self.assertEqual(queue(state), [])

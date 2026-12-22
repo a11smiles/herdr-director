@@ -147,11 +147,107 @@ def live_lead(state, key):
     return lead if lead.get("epoch") == state.get("epoch") and lead.get("status") in LIVE else None
 
 
-def returned_wait(state, issue):
-    """The Tasks a Task returned to the backlog still waits for (a blocker or the claimant of its files that is registered and
-    not delivered): selection does not start it again while any is. Said before any read of the tracker."""
+def returned_holds(state, issue):
+    """[(Task, kind)]: the Tasks that hold a Task returned to the backlog NOW, each registered and not delivered. The list the return
+    recorded (`waitsOn`) names candidates only. A Task the return recorded as a blocker ("blocked") holds it until it is delivered (landed,
+    or its claims released as merged, which the readiness test accepts as a merged blocker). Any other ("files") holds it only while it WRITES
+    now (admission.writes_now, the reading the sweep and the dispatch share) and its claim meets the returned Task's recorded files (every
+    claim, when the row records none)."""
+    from .admission import claimed_files, merged_release, writes_now, writing
     row = (state.get("backlogReturns") or {}).get(str(issue)) or {}
-    return [n for n in row.get("waitsOn", []) if str(n) in (state.get("tasks") or {}) and str(n) not in (state.get("landedTasks") or {})]
+    tasks, landed = state.get("tasks") or {}, state.get("landedTasks") or {}
+    blockers = {str(n) for n in row.get("blockers") or []}
+    files = None if row.get("files") is None else set(row["files"])
+    found = []
+    for n in row.get("waitsOn", []):
+        task = tasks.get(str(n))
+        if not isinstance(task, dict) or str(n) in landed:
+            continue
+        try:
+            if str(n) in blockers:
+                if not (merged_release(task) and writing(state, n, task) is not True):
+                    found.append((n, "blocked"))
+                continue
+            if not writes_now(state, n, task):
+                continue
+            claim = set(claimed_files(task, state, n))
+        except (KeyError, TypeError, ValueError, AttributeError):
+            found.append((n, "blocked" if str(n) in blockers else "files"))
+            continue
+        if files is None or claim & files:
+            found.append((n, "files"))
+    return found
+
+
+def record_delivered(store, snapshot, enabled, read=None):
+    """Record on the journal what GitHub says: each registered, undelivered Task whose pull request is merged or whose issue is closed
+    is marked in one journal write: publication.merged when its pull request is merged, closedOnGithub when its issue is closed with no merged
+    pull request (cleared when a later read shows the issue open again). The journal never sees a merge a
+    person or another machine made; every reading of who holds files or a blocker (admission.merged_release) then treats it as delivered.
+    One batched read (merged_close.read_states) serves the pass; a read that fails leaves the record as it is. Returns the Tasks marked."""
+    from .dispatch import check_epoch
+    from .journal import Conflict
+    from .merged_close import read_states
+    for _ in range(8):
+        tip, state = store.read()
+        check_epoch(state, snapshot["epoch"])
+        if not enabled() or state["owner"] != snapshot["owner"]:
+            return []
+        rows = {}
+        for key, task in (state.get("tasks") or {}).items():
+            if str(key).isdigit() and isinstance(task, dict) and key not in (state.get("landedTasks") or {}):
+                publication = task.get("publication") if isinstance(task.get("publication"), dict) else {}
+                released = any(isinstance(row, dict) and row.get("reason") == "merged" for row in (task.get("claimReleases") or {}).values())
+                if not publication.get("merged") and not released:
+                    # a Task recorded closed on GitHub is read again: the issue may be open again
+                    rows[int(key)] = publication.get("pr") if type(publication.get("pr")) is int else None
+        if not rows:
+            return []
+        try:
+            found = (read or read_states)(state, rows)
+        except Exception as error:
+            say(("delivered", str(error)[:60]), "Delivered Tasks could not be read from GitHub: " + " ".join(str(error).split())[:160])
+            return []
+        if not isinstance(found, dict):
+            # a reader that names the delivered Tasks only: merged when it has a pull request, else closed
+            found = {n: ("merged" if rows.get(n) else "closed") for n in found}
+        marked = []
+        for key in sorted(set(found) & set(rows)):
+            task = state["tasks"][str(key)]
+            if found[key] == "merged":
+                task.setdefault("publication", {})["merged"] = True
+                marked.append(key)
+            elif found[key] == "closed":
+                if not task.get("closedOnGithub"):
+                    marked.append(key)
+                task["closedOnGithub"] = True
+            elif task.pop("closedOnGithub", None):
+                marked.append(key)
+        if not marked:
+            return []
+        try:
+            store.append(tip, state)
+        except Conflict:
+            continue
+        return marked
+    return []
+
+
+def returned_wait(state, issue):
+    """The Tasks a Task returned to the backlog still waits for (a blocker not delivered, or a Task that still edits the files it needs):
+    selection does not start it again while any is. Said before any read of the tracker."""
+    return [n for n, _ in returned_holds(state, issue)]
+
+
+def returned_why(state, issue):
+    """Why a returned Task is passed over, naming only the Tasks that hold it and the kind of hold ('' when none does)."""
+    held = returned_holds(state, issue)
+    parts = []
+    for kind, text in (("blocked", "blocked by %s, not delivered"), ("files", "waits for files %s still edits")):
+        names = ", ".join(f"#{n}" for n, k in held if k == kind)
+        if names:
+            parts.append(text % names)
+    return "; ".join(parts)
 
 
 def returned_held(state, issue):
@@ -176,6 +272,27 @@ def returned_passing(binding, state, *, ready=None):
             except Exception as error:
                 say(("measure", key, str(error)[:60]), f"Task #{key} could not be measured for blockers: " + " ".join(str(error).split())[:160])
     return over
+
+
+def returned_released(binding, state, *, ready=None):
+    """The returned Tasks whose recorded blockers GitHub no longer shows: the journal named a blocker that is not delivered, but the
+    readiness test selection runs (the same call as returned_passing and measure, asked here only for a Task a journal blocker still
+    holds) finds no blocker gap, so the blocked-by link is gone from GitHub while the blocker stays open. GitHub is the record: the
+    Task stops waiting for it. A Task that cannot be measured keeps waiting."""
+    if ready is None:
+        from .tracker import task_readiness as ready
+    freed = set()
+    for key, row in sorted((state.get("backlogReturns") or {}).items()):
+        if key in (state.get("landedTasks") or {}) or key in (state.get("tasks") or {}):
+            continue
+        if not any(kind == "blocked" for _, kind in returned_holds(state, key)):
+            continue
+        try:
+            if not any(blocker_gap(g) for g in ready(binding["root"], int(key), ancestors=True)["gaps"]):
+                freed.add(key)
+        except Exception as error:
+            say(("measure", key, str(error)[:60]), f"Task #{key} could not be measured for blockers: " + " ".join(str(error).split())[:160])
+    return freed
 
 
 def blocker_gap(gap):
@@ -270,13 +387,18 @@ def note_return(state, key, task, now):
             f"{start_path(task)} while its blocker was still undelivered")
 
 
-def sweep_state(state, held, now, passing=()):
+def sweep_state(state, held, now, passing=(), released=()):
     """(changed, lines): stand a live lead of a blocked Task down, and withdraw each Task that selection's readiness test refuses for
     a blocker (`held`, from measure) or that waits for a registered Task (a park, the claimant of its files) and has no work to
     keep. The Task is recorded as returned, waiting for the registered Tasks only: selection does not start it while any of them
     is registered and undelivered, and the record clears the moment the last is delivered or returned."""
     waits = journal_waits(state)
     lines, changed = [], False
+    for key in released:
+        row = (state.get("backlogReturns") or {}).get(key)
+        if row and row.get("blockers"):
+            row["blockers"] = []
+            changed = True
     for key in [k for k, row in (state.get("backlogReturns") or {}).items()
                 if k in passing or (not returned_wait(state, k) and not row.get("held"))]:
         state["backlogReturns"].pop(key)
@@ -291,9 +413,17 @@ def sweep_state(state, held, now, passing=()):
             lead.update(status="settled", disposition="returned-to-backlog")
             changed = True
             continue
+        from .admission import claimed_files
+        from .seat_chain import edges
+        try:
+            files = claimed_files(state["tasks"][key], state, key)
+        except (KeyError, TypeError, ValueError, AttributeError):
+            files = None
+        parked = edges(state, False).get(int(key), set())
         task = withdraw(state, key)
         blocker = queued[0] if queued else own[0][0]
-        state.setdefault("backlogReturns", {})[key] = dict(waitsOn=queued, at=now,
+        state.setdefault("backlogReturns", {})[key] = dict(waitsOn=queued, at=now, blockers=[n for n in queued if n in parked],
+                                                           files=files,
                                                            held=[" ".join(str(r).split())[:200] for _, r in own])
         fault = note_return(state, key, task, now)
         if fault:
@@ -304,7 +434,7 @@ def sweep_state(state, held, now, passing=()):
     return changed, lines
 
 
-def return_blocked(store, snapshot, enabled, held, *, status=None, write=None, binding=None, clock=time.time, out=None, passing=()):
+def return_blocked(store, snapshot, enabled, held, *, status=None, write=None, binding=None, clock=time.time, out=None, passing=(), released=()):
     """One journal write for the Tasks that go back to the backlog; the board returns to Todo for each that the process had
     moved to In Progress (the one board write made here), and each is said once. Returns the Tasks returned."""
     from .dispatch import check_epoch
@@ -315,7 +445,7 @@ def return_blocked(store, snapshot, enabled, held, *, status=None, write=None, b
         if not enabled() or state["owner"] != snapshot["owner"]:
             return []
         before = set(state["tasks"])
-        changed, lines = sweep_state(state, held, int(clock()), passing)
+        changed, lines = sweep_state(state, held, int(clock()), passing, released)
         if not changed:
             return []
         try:
@@ -356,7 +486,8 @@ class Structure:
     """The sweep on its own thread, every INTERVAL seconds: read the open issues once, correct the cross-parent edges, then
     take back every registered Task that an open blocker holds and that has nothing to keep."""
 
-    def __init__(self, cfg, store, enabled, *, clock=time.monotonic, read=None, ready=None, link=None, unlink=None, status=None, write=None):
+    def __init__(self, cfg, store, enabled, *, clock=time.monotonic, read=None, ready=None, link=None, unlink=None, status=None, write=None, delivered=None):
+        self.delivered = delivered
         self.cfg, self.store, self.enabled, self.clock = cfg, store, enabled, clock
         self.read, self.ready, self.link, self.unlink, self.status, self.write = read, ready, link, unlink, status, write
         self.due, self.thread = 0, None
@@ -387,10 +518,13 @@ class Structure:
         if binding["slug"] != state["project"]:
             raise Refused("backlog structure belongs to another registered checkout")
         nodes = read_graph(binding, read=self.read)
+        record_delivered(self.store, state, self.enabled, read=self.delivered)
+        _, state = self.store.read()
         # The block holds until it is repaired (the readiness test counts a cross-parent edge): the Tasks it holds are taken back
         # first, then the edge is moved to its level.
         held = measure(binding, state, ready=self.ready)
         return_blocked(self.store, state, self.enabled, held, status=self.status, write=self.write, binding=binding,
-                       passing=returned_passing(binding, state, ready=self.ready))
+                       passing=returned_passing(binding, state, ready=self.ready),
+                       released=returned_released(binding, state, ready=self.ready))
         from .iteration_limits import feature_mode
         correct(binding, nodes, features=feature_mode(binding) != "order", link=self.link, unlink=self.unlink)
