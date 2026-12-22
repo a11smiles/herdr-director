@@ -50,7 +50,7 @@ class StaleClaimsRead(unittest.TestCase):
 
     def test_a_row_whose_claims_are_all_in_scope_reads_unchanged(self):
         state = world(claimed=("a.ts", "b.ts"))
-        self.assertEqual(claimed_files(state["tasks"]["12"]), ["a.ts", "b.ts"])
+        self.assertEqual([held_by(state, 11, [name]) for name in ("a.ts", "b.ts", "c.ts")], [12, 12, None])
 
     def test_a_row_without_a_recorded_scope_keeps_every_claim(self):
         state = world(resources=False)
