@@ -1,0 +1,10 @@
+{
+ "recorded": "2026-12-22",
+ "how": "read-only call through the rate-limited gateway (a branch under a ruleset); anonymised to key structure (strings become class tokens, lists keep two elements). A branch no ruleset applies to answers an empty list (https://docs.github.com/rest/repos/rules#get-rules-for-a-branch).",
+ "kind": "rest",
+ "call": "GET repos/{owner}/{repo}/rules/branches/{branch}",
+ "answer": [
+  {"type": "<text>", "ruleset_source_type": "<text>", "ruleset_source": "<text>", "ruleset_id": 1},
+  {"type": "<text>", "ruleset_source_type": "<text>", "ruleset_source": "<text>", "ruleset_id": 1}
+ ]
+}

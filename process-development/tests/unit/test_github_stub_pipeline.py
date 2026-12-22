@@ -315,6 +315,20 @@ class PipelineStubTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("Not Found", error)
 
+    def test_branch_rules_answer_a_list_and_a_thread_comment_has_its_creation_time(self):
+        code, body, error = self.call("api", "repos/o/r/rules/branches/main")
+        self.assertEqual(code, 0, error)
+        self.assertEqual(body, [])                                              # no ruleset applies to the stub's branches
+        self.gh.mutate(lambda m: m.__setitem__("rules", {"main": [dict(type="pull_request", ruleset_source_type="Repository", ruleset_source="o/r", ruleset_id=7)]}))
+        code, body, error = self.call("api", "repos/o/r/rules/branches/main")
+        base.same_structure(self, body, self.recorded("rest-branch-rules"))
+        tid = self.gh.thread(self.pr, path="a.py", line=1, body="please")
+        query = "query($id:ID!) { node(id:$id) { ... on PullRequestReviewThread { id isResolved isOutdated path line comments(first:1) { nodes { author { login } body createdAt } } } } }"
+        code, body, error = self.call("api", "graphql", "-f", "query=" + query, "-f", "id=" + tid)
+        self.assertEqual(code, 0, error)
+        node = body["data"]["node"]["comments"]["nodes"][0]
+        self.assertEqual((node["body"], node["author"]["login"], sorted(node)), ("please", "rev", ["author", "body", "createdAt"]))
+
 
 if __name__ == "__main__":
     unittest.main()
