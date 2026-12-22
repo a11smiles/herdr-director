@@ -95,6 +95,12 @@ class RecordMoved(Refused):
     is now and takes the step from there, so this is no refusal to say and no failure to count."""
 
 
+def outcome_of(error):
+    """How a Task's step that raised is named in the pass's line."""
+    return ("record-moved" if isinstance(error,RecordMoved) else "conflict" if isinstance(error,Conflict)
+            else "refused: "+fault(error) if isinstance(error,Refused) else "failed: "+fault(error))
+
+
 class _Turn:
     """One task's publication step: the checkout, the observed journal state and its fenced collaborators."""
     def __init__(self,**fields):
@@ -484,7 +490,7 @@ class TaskPublication:
         self.restarting = lambda:False
         # The clock the pass is timed with, and the report of the pass in hand (the steps lane only).
         self.clock = time.monotonic
-        self._report = None
+        self._report,self._said = None,{}
 
     def advance(self,*,publish=publish_task,materialize=source_for,complete=complete_task,start=start_task):
         if not self.enabled():
@@ -609,7 +615,7 @@ class TaskPublication:
                     except Exception as error:
                         # Native project commands can supply their own refusal types. One task cannot starve its peers.
                         if self._report:
-                            self._report.ended("refused: "+fault(error))
+                            self._report.failed(error,lambda error:"refused: "+fault(error))
                         detail = save_bytes(witness.with_suffix(".pr-evidence"),str(error).encode())
                         changes = dict(publicationError=dict(stage=task["stage"],error=fault(error),detail=detail))
                         if starting:
@@ -649,7 +655,7 @@ class TaskPublication:
             if self.lane=="steps":
                 # Nearest to the merge first: a published Task's completion check before a pull request to publish.
                 order.sort(key=step_order)
-            report = self._report = PassReport("Steps",self.clock) if self.lane=="steps" else None
+            report = self._report = PassReport("Steps",self.clock,self._said) if self.lane=="steps" else None
             try:
                 for index,(key,task) in enumerate(order):
                     if self.restarting() and lane_of(task)==self.lane:
@@ -672,8 +678,7 @@ class TaskPublication:
                         clear(self,"Publication step",key)
                     except Exception as error:
                         if report:
-                            report.ended("record-moved" if isinstance(error,RecordMoved) else "conflict" if isinstance(error,Conflict)
-                                         else "refused: "+fault(error) if isinstance(error,Refused) else "failed: "+fault(error))
+                            report.failed(error,outcome_of)
                         # One Task whose step fails (a read, a write of the journal, a host answer) is tried again next pass
                         # and the Tasks after it are served as usual.
                         self._task_fault(key,error)
@@ -689,7 +694,10 @@ class TaskPublication:
             self._follow_up(binding,state)
 
     def _unserved(self,rows):
-        return [(key,task.get("stage")) for key,task in rows if lane_of(task)==self.lane]
+        try:
+            return [(key,task.get("stage")) for key,task in rows if lane_of(task)==self.lane]
+        except Exception:
+            return []
 
     @contextmanager
     def _write_lock(self):
@@ -1483,7 +1491,7 @@ class TaskPublication:
                 return
             except Conflict:
                 if self._report:
-                    self._report.lost_append()
+                    self._report.retried()
                 # Other writers moved the journal between this read and the write. A step that took minutes is not
                 # thrown away for them: the next reading waits a little longer, so it lands between their writes.
                 time.sleep(RECORD_PAUSE*(attempt+1))
@@ -1491,6 +1499,8 @@ class TaskPublication:
             except Exception as error:
                 if not transient(error) or attempt==RECORD_TRIES-1:
                     raise
+        if self._report:
+            self._report.lost_append(RECORD_TRIES)
         raise Conflict("PR publication readback needs journal reconciliation")
 
     def _follow_up(self,binding,state):

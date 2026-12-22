@@ -1,40 +1,72 @@
 """One line about a pass of a lane that took long or left something unserved: what each Task took and how it ended, which
 Tasks the pass did not reach, how long it waited for the write lock, and what it lost. It only reports: it changes
 nothing that is served, in what order, or recorded."""
+import functools
 import sys
 
 # A pass longer than this many seconds is said, however it ended.
 SLOW=10
+# The same content (same Tasks, same outcomes) is said again no sooner than this many seconds.
+REPEAT=300
+
+
+def safe(method):
+    """Reporting never alters a pass: a failure inside it is swallowed and changes nothing."""
+    @functools.wraps(method)
+    def guarded(self,*args,**kwargs):
+        try:
+            return method(self,*args,**kwargs)
+        except Exception:
+            return None
+    return guarded
 
 
 class PassReport:
-    def __init__(self,name,clock):
+    def __init__(self,name,clock,memory=None):
         self.name,self.clock=name,clock
+        # What the last line said and when, kept by the lane across passes.
+        self.memory=memory if memory is not None else {}
+        self.retries,self.lost_tries=0,0
         self.began=clock()
-        self.rows,self.unreached,self.waited,self.moved,self.lost=[],[],0.0,0,0
+        self.rows,self.unreached,self.waited,self.moved=[],[],0.0,0
         self.current=None
 
+    @safe
     def serving(self,key,stage):
         self.current=dict(key=key,stage=stage,began=self.clock(),waited=0.0,outcome=None,wrote=False)
 
+    @safe
     def locked(self,seconds):
         """Seconds this Task waited for the pull request write lock."""
         self.waited+=seconds
         if self.current:
             self.current["waited"]+=seconds
 
+    @safe
     def wrote(self):
         if self.current:
             self.current["wrote"]=True
 
-    def lost_append(self):
-        self.lost+=1
+    @safe
+    def retried(self):
+        self.retries+=1
 
+    @safe
+    def lost_append(self,tries):
+        self.lost_tries=tries
+
+    @safe
+    def failed(self,error,describe):
+        """The Task in hand ended with this error; `describe` names its outcome."""
+        self.ended(describe(error))
+
+    @safe
     def record_moved(self):
         if self.current and self.current["outcome"]!="record-moved":
             self.moved+=1
             self.current["outcome"]="record-moved"
 
+    @safe
     def ended(self,outcome=None):
         """The Task in hand is finished; its outcome is the one named, else what was noted, else whether it wrote."""
         row=self.current
@@ -45,6 +77,7 @@ class PassReport:
         row["outcome"]=outcome or row["outcome"] or ("advanced" if row["wrote"] else "unchanged")
         self.rows.append(row)
 
+    @safe
     def not_reached(self,rows,why):
         self.unreached.extend((key,stage,why) for key,stage in rows)
 
@@ -52,7 +85,7 @@ class PassReport:
         """The one line to say, or None for a quick pass that served everything."""
         total=self.clock()-self.began
         plain=("advanced","unchanged")
-        if total<=SLOW and not self.unreached and not self.moved and not self.lost:
+        if total<=SLOW and not self.unreached and not self.moved and not self.lost_tries:
             return None
         parts,quiet=[],0
         for row in self.rows:
@@ -66,11 +99,21 @@ class PassReport:
         parts.extend(f"#{key} not reached ({why})" for key,stage,why in self.unreached)
         if round(self.waited)>=1:
             parts.append(f"waited {round(self.waited)} s for the pull request write lock (held by another lane)")
-        if self.lost:
-            parts.append(f"{self.lost} lost journal appends")
+        if self.lost_tries:
+            parts.append(f"journal append lost after {self.lost_tries} tries")
+        elif self.retries:
+            parts.append(f"{self.retries} journal append retries")
         return f"{self.name} pass took {round(total)} s: "+"; ".join(parts)
 
+    @safe
     def say(self):
         text=self.line()
-        if text:
-            print(text,file=sys.stderr,flush=True)
+        if not text:
+            return
+        now=self.clock()
+        sign=([(row["key"],row["outcome"]) for row in self.rows],self.unreached,self.moved>0,self.lost_tries,self.retries>0,
+              round(self.waited)>=1)
+        if self.memory.get("sign")==sign and now-self.memory["at"]<REPEAT:
+            return
+        self.memory.update(sign=sign,at=now)
+        print(text,file=sys.stderr,flush=True)
