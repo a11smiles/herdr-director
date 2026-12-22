@@ -159,11 +159,10 @@ def correction_items(state,context,result):
             order=(f"{reason} The Requirement's written criteria win: correct this Task's criterion to match the Requirement's. "
                    "Nobody is asked.")
         else:
-            latest=max((c for q in context.get("questions",[]) for c in q.get("ownerComments",[])),
-                       key=lambda c:(c.get("created") or "",c["id"]),default=None)
+            latest=dict(id=gap.get("answerComment"))
             targets=[number]
             order=(f"{reason} The later recorded owner statement wins over the older written text"
-                   +(f" (owner comment {latest['id']})" if latest else "")+": rewrite the criterion from that answer, quoting its comment id. "
+                   +f" (owner comment {latest['id']})"+": rewrite the criterion from that answer, quoting its comment id. "
                    "Nobody is asked.")
         for target in targets:
             if (target,order) not in seen:
@@ -799,13 +798,14 @@ def conflict_question(requirement,issue,gap):
     reason=" ".join(gap["reason"].split())
     number=gap.get("criterion")
     where=f"Criterion {number} of #{gap['issue']}" if number else f"The written criterion of #{gap['issue']}"
+    who=f"Task #{issue} cannot start" if issue!=requirement else "its Tasks that deliver them cannot start"
     title=f"Requirement #{requirement}: "+(re.split(r"(?<=[.])\s",reason)[0] if len(reason)>110 else reason)
     options=(f"A. {where} stands as written, and the other source it conflicts with is changed to match it.",
              f"B. The other source wins, and {where[0].lower()+where[1:]} is amended to match it.",
              "C. Other: answer in your own words.")
     return dict(title=title[:200].rstrip(),
                 body=f"### Question\n{reason}\n\n### Why it matters\nThe review of Requirement #{requirement} found its written "
-                     f"criteria in conflict, and Task #{issue} cannot start until the owner rules.\n\n### Options\n"+"\n".join(options))
+                     f"criteria in conflict, and {who} until the owner rules.\n\n### Options\n"+"\n".join(options))
 
 
 def file_conflicts(cfg,store,binding,enabled,requirement,issue,verdict,*,raise_question=None):
@@ -818,9 +818,13 @@ def file_conflicts(cfg,store,binding,enabled,requirement,issue,verdict,*,raise_q
     found={}
     for gap in conflicts(verdict):
         key=conflict_key(requirement,gap)
+        # The Question belongs to the Task(s) the contradiction names, never to the Task that happened to be under review: a Task
+        # a Question is filed for is held and taken off the train, so one the gap does not name is left alone. A contradiction
+        # among the Requirement's own criteria names no Task and is filed under the Requirement.
+        owner=next((i for i in gap.get("affected",[]) if i!=requirement),requirement)
         try:
-            found[key]=(gap,raise_question(cfg,store,binding,enabled,issue,verdict.get("receipt"),dict(requirement=dict(number=requirement)),
-                                           conflict_question(requirement,issue,gap),conflict=key))
+            found[key]=(gap,raise_question(cfg,store,binding,enabled,owner,verdict.get("receipt"),dict(requirement=dict(number=requirement)),
+                                           conflict_question(requirement,owner,gap),conflict=key))
         except RulingCovers as covered:
             # The owner already ruled on this conflict: no Question is filed, the correction applies the ruling.
             print(f"Requirement #{requirement}: no Question is raised for a conflict that Question #{covered.ruling['number']} "
