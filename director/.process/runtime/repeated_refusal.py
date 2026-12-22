@@ -86,5 +86,5 @@ def hold(state,issue,record):
     found=repeated(state,issue,record)
     if not found:
         return None
-    return dict(route="implement",choice=HOLD,refusalTurn=found[0]["id"],ruledBy="process-repeated-refusal",
+    return dict(route="implement",choice=HOLD,refusalTurn=found[0]["id"],ruledBy="process",
                 closure=f"the process refused the {found[0]['stage']} turn for {SAID} on one head and plan, and no turn could clear it: {found[1][:300]}")
