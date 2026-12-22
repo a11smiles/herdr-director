@@ -165,13 +165,14 @@ def _abandon(project,key,found,clock):
 
 def sweep(clock=time.monotonic):
     """Abandon every step that has run longer than STUCK_AFTER, whoever is asked about now: a Task that left the queue is never asked
-    about again, and its Requirement's other steps and its permit would be held for ever. A record of hangs nobody asked about for
-    BACKOFF (and whose step is not running) is dropped. Called with LOCK held."""
+    about again, and its Requirement's other steps and its permit would be held for ever. A record of hangs that was neither abandoned nor
+    asked about for BACKOFF (and whose step is not running) is dropped: a Task still asked about keeps its count, so the wait stays at
+    its cap and the fault stays raised. Called with LOCK held."""
     for key,found in list(RUNNING.items()):
         if not found[0].done() and found[4].started is not None and clock()-found[4].started>STUCK_AFTER:
             _abandon(key[0],key,found,clock)
     for key,row in list(HUNG.items()):
-        if key not in RUNNING and clock()-row["at"]>BACKOFF:
+        if key not in RUNNING and clock()-max(row["at"],row.get("asked",row["at"]))>BACKOFF:
             HUNG.pop(key,None)
 
 
@@ -224,6 +225,8 @@ def bounded(project,issue,step,wait,*,group=None,clock=time.monotonic,budget=Non
         _prune(clock)
         sweep(clock)
         found=RUNNING.get(key)
+        if key in HUNG:
+            HUNG[key]["asked"]=clock()
         if found is None and held_back(key,clock):
             return dict(issue=issue,ready=False,next="await-requirement-review",preparing=True,gaps=[],
                         held=True,waits=f"the review step of Task #{issue}'s Requirement hung {HUNG[key]['count']} times; it is tried again after the backoff")
