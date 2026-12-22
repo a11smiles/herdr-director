@@ -613,7 +613,7 @@ def advance(cfg,store,binding,requirement,enabled,result=None,*,read=query,revie
     if len(daily)>=ROUNDS and not owed:
         # Turns of one Requirement are bounded whatever the reviewer words next: the items of a reviewer that finds something
         # new each time are a new set each time, and no set would ever be spent. The gaps are released and filed once.
-        fault(f"had {len(daily)} correction turns in the last day and its review still finds it wrong"+unmeetable(context,result),
+        fault(f"had {len(daily)} correction turns in the last day and its review still finds it wrong",
               "no further turn is sent for a day")
         return OWNER
     recent=[at for at in row.get("dispatches",[]) if clock()-at<HOUR]
@@ -625,9 +625,10 @@ def advance(cfg,store,binding,requirement,enabled,result=None,*,read=query,revie
             update(cfg,store,binding,enabled,requirement,lambda r:r.update(churn=recent[0]))
         return OWNER
     if spent>=ATTEMPTS and not owed:
-        wait=BACKOFF*2**min(spent-ATTEMPTS,6)
+        wait=BACKOFF*2**min(spent-ATTEMPTS,2)
         if clock()-row.get("at",0)<wait:
-            fault(f"was tried {spent} times and its review still finds it wrong")
+            fault(f"was tried {spent} times and its review still finds it wrong",f"the next turn is sent in {int(wait-(clock()-row.get('at',0)))//60+1} min, "
+                  "or when its items change")
             return OWNER
     if answer is None:
         from .question_hold import recorded_answer
@@ -654,20 +655,6 @@ def advance(cfg,store,binding,requirement,enabled,result=None,*,read=query,revie
         update(cfg,store,binding,enabled,requirement,dispatched)
         print(f"Requirement #{requirement} correction dispatched: {problem}",file=out,flush=True)
     return CORRECTING
-
-
-def unmeetable(context,result):
-    """What the review demands that no description can supply, when that is the cause: a criterion nobody owns on a
-    Requirement that already holds the most Tasks an agent files (the validator wants an owning Task for every criterion; the
-    owner's rules are ten Tasks filed by an agent and no existing Requirement ever split). Empty for any other gap."""
-    from .planning_filing import TASK_LIMIT
-    ownerless=re.compile(r"(?i)\bno (?:owning |implementing |verifying )?Task\b|\bmissing Task\b|\bhas no owner\b|\bno Task (?:owns|adds|verifies)\b")
-    if (result.get("proposedTasks") or any(ownerless.search(str(gap.get("reason",""))) for gap in result.get("gaps",[]))) \
-            and len(context["tasks"])>=TASK_LIMIT:
-        return (f" (the validator wants an owning Task for each criterion, but the Requirement holds {len(context['tasks'])} "
-                f"Tasks, an agent files at most {TASK_LIMIT} and an existing Requirement is never split: no description meets "
-                "it, so it is filed for the architect and holds no Task)")
-    return ""
 
 
 def standing(cfg,state,requirement):

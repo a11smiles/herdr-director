@@ -43,13 +43,15 @@ class PlanningFilingTests(unittest.TestCase):
         self.created={}
         self.calls=[]
         self.interrupt=False
+        self.gaps=[]
 
     def run_batch(self,file=None):
-        def write(source,receipt,spec,kind,parent,p,*,planning,check_only=False,recover=False):
+        def write(source,receipt,spec,kind,parent,p,*,planning,check_only=False,recover=False,gap=None):
             self.assertTrue(planning)
             self.calls.append((p["title"],check_only))
             if check_only:
                 return
+            self.gaps.append(gap)
             body=p["body"]
             self.assertEqual(recover,body in self.created)
             if body not in self.created:
@@ -68,7 +70,7 @@ class PlanningFilingTests(unittest.TestCase):
             return file(adapters)
         return file_missing_tasks(self.cfg,self.store,self.binding,2,"proof",lambda:True,**adapters)
 
-    def test_tasks_proposed_for_unowned_criteria_are_filed_despite_other_findings_and_go_to_the_backlog_when_the_iteration_is_full(self):
+    def test_tasks_proposed_for_unowned_criteria_are_filed_as_coverage_gaps_in_the_requirements_iteration_despite_a_full_iteration(self):
         # the review also found the iteration full and said so as a gap: before, nothing was filed at all
         self.ctx["capacity"]=dict(additionalTasks=[],assigned=187,availableSlots=0,durationDays=14,fits=True,iteration="i",limit=150)
         self.report["gaps"]=[dict(issue=2,reason="The missing Tasks do not fit the iteration: 187 assigned against a limit of 150.")]
@@ -76,31 +78,23 @@ class PlanningFilingTests(unittest.TestCase):
         self.store.state["actions"]["proof"].update(evidence=save_bytes(archive,canonical(dict(context=self.ctx))),
                                                     assessment=save_bytes(archive,canonical(self.report)))
         self.live=deepcopy(self.ctx)
-        # The reviewer's capacity finding is advice, so the batch is not refused for it; filing into the full
-        # iteration is refused for its slots, and the placed filing below puts the Tasks in the backlog.
+        # Filed through the plain (capacity-measured) batch the iteration's room refuses; the placed filing is the owner's exception.
         with self.assertRaisesRegex(Refused,"proposed Tasks exceed the measured family or iteration capacity"):
             self.run_batch()
-        moved,notes,out=[],[],io.StringIO()
+        out=io.StringIO()
         from kit.runtime import planning_filing
-        planning_filing.UNFILED.clear()  # what an earlier run could not file is remembered for ten minutes
-        def moving(number):
-            moved.append(number)
-            self.live["size"]["otherIteration"]=sorted(moved)  # a Task in the backlog is outside its Requirement's iteration
+        planning_filing.UNFILED.clear()  # what an earlier run could not file is remembered for two minutes
         clock=[1000]
         def file(adapters,verdict=dict(receipt="proof",proposedTasks=3)):
-            return file_proposed(self.cfg,self.store,self.binding,2,verdict,lambda:True,move=moving,note=notes.append,out=out,
-                                 clock=lambda:clock[0],**adapters)
+            return file_proposed(self.cfg,self.store,self.binding,2,verdict,lambda:True,out=out,clock=lambda:clock[0],**adapters)
         self.assertEqual(self.run_batch(file),[10,11,12])
-        self.assertEqual(moved,[10,11,12])
+        self.assertEqual(self.gaps,[dict(identity="proof",criterion=1),dict(identity="proof",criterion=1),dict(identity="proof",criterion=2)])
         said=out.getvalue().splitlines()
-        self.assertEqual(said[0],"Requirement #2: criterion 1 has no owning Task; Task #10 filed in the backlog (its Requirement's "
-                                 "iteration has 0 free Task slots: 187 assigned against a limit of 150)")
-        self.assertEqual((len(said),len(notes)),(3,1))
-        self.assertIn("Program manager: criterion 1 has no owning Task; Task #10 filed in the backlog",notes[0])
-        # said and filed once, however often the review is read again
+        self.assertEqual(said[0],"Requirement #2: criterion 1 has no owning Task; Task #10 filed in its Requirement's iteration")
+        self.assertEqual(len(said),3)
         calls=list(self.calls)
         self.assertEqual(self.run_batch(file),[10,11,12])
-        self.assertEqual((self.calls,len(out.getvalue().splitlines()),len(notes)),(calls,3,1))
+        self.assertEqual((self.calls,len(out.getvalue().splitlines())),(calls,3))
         # a filing that is refused is said once and tried again later, never every pass
         self.store.state["plannedTaskBatches"].clear()
         self.live["questions"].append(dict(number=5))
@@ -109,8 +103,8 @@ class PlanningFilingTests(unittest.TestCase):
         self.assertEqual(out.getvalue().count("are not filed yet: Requirement or its owner decisions changed before Task filing"),1)
         self.assertIsNone(file({},dict(receipt="proof")))
 
-    def test_proposals_beyond_the_task_limit_are_left_unfiled_and_recorded_once_for_the_architect(self):
-        """Requirement #134 holds nine Tasks and needs three more: one is filed, the rest is recorded once, nothing is split."""
+    def test_a_requirement_at_the_task_limit_still_gets_the_tasks_for_its_unowned_criteria(self):
+        """Requirement #134 holds nine Tasks and needs three more: the owner's exception files all three, none is left unfiled."""
         tasks=[dict(number=100+i,criteria=[f"Existing result {i}."],state="open") for i in range(9)]
         self.ctx["tasks"]=tasks
         self.report["outcomes"]+=[dict(issue=t["number"],results=["One result."]) for t in tasks]
@@ -123,14 +117,30 @@ class PlanningFilingTests(unittest.TestCase):
         out=io.StringIO()
         def file(adapters):
             return file_proposed(self.cfg,self.store,self.binding,2,dict(receipt="proof",proposedTasks=3),lambda:True,
-                                 move=lambda n:None,note=lambda text:None,out=out,clock=lambda:1000,**adapters)
-        self.assertEqual(self.run_batch(file),[10])
-        said=out.getvalue().splitlines()
-        self.assertIn("Requirement #2: 2 proposed Tasks are not filed, an agent files no more than 10: criterion 1 verification, criterion 2 implementation",said)
-        findings=list(self.store.state["incidentalFindings"].values())
-        self.assertEqual([(f["issue"],f["status"]) for f in findings],[(2,"awaiting-architect")])
-        self.assertEqual(self.run_batch(file),[10])
-        self.assertEqual((len(self.store.state["incidentalFindings"]),sum("not filed, an agent" in l for l in out.getvalue().splitlines())),(1,1))
+                                 out=out,clock=lambda:1000,**adapters)
+        self.assertEqual(self.run_batch(file),[10,11,12])
+        self.assertEqual(self.store.state.get("incidentalFindings",{}),{})
+        self.assertNotIn("not filed, an agent",out.getvalue())
+
+    def test_changes_the_review_does_not_count_do_not_refuse_the_filing_but_a_changed_criterion_does(self):
+        """Live #479: a process comment, a budget line or a delivered Task changed since the signed review; 41 refusals."""
+        tasks=[dict(number=100,criteria=["Existing result."],state="open",budget=None,ownerComments=[],dependencies=[])]
+        self.ctx["tasks"]=tasks
+        self.report["outcomes"]+=[dict(issue=100,results=["One result."])]
+        archive=Path(self.cfg["witness"]).with_suffix(".requirement-evidence")
+        self.store.state["actions"]["proof"].update(evidence=save_bytes(archive,canonical(dict(context=self.ctx))),
+                                                    assessment=save_bytes(archive,canonical(self.report)))
+        from kit.runtime import planning_filing
+        planning_filing.UNFILED.clear()
+        self.live=deepcopy(self.ctx)
+        self.live["tasks"][0]["ownerComments"]=[dict(id=1,body="<!-- process-advisory -->",created="a",updated="a")]
+        self.assertEqual(self.run_batch(),[10,11,12])
+        self.store.state["plannedTaskBatches"].clear()
+        self.created.clear()
+        self.live=deepcopy(self.ctx)
+        self.live["tasks"][0]["criteria"]=["Existing result, changed."]
+        with self.assertRaisesRegex(Refused,"native Task ownership changed outside the signed batch"):
+            self.run_batch()
 
     def test_current_iteration_accepts_only_the_direct_parents_live_signed_task_scope(self):
         def assess(spec, parent=2, criteria=None):

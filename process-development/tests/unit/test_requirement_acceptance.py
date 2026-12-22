@@ -244,6 +244,27 @@ class GapTaskTests(unittest.TestCase):
         self.assertEqual(self.send.call_count, 1)
 
 
+    def test_a_criterion_nobody_owns_is_a_coverage_gap_exempt_like_an_acceptance_gap_and_only_for_its_review(self):
+        from kit.runtime.authority import canonical
+        from kit.runtime.plans import save_bytes
+        archive = Path(self.cfg["witness"]).with_suffix(".requirement-evidence")
+        receipt = "b" * 64
+        report = dict(newTasks=[dict(title="t", body="b", covers=[dict(criterion=4, role="implementation")])])
+        self.db.state["acceptance"] = {}
+        self.db.state.update(stages={"90/requirement-review": [receipt]},
+                             actions={receipt: dict(id=receipt, issue=90, status="settled", disposition="approved",
+                                                    assessment=save_bytes(archive, canonical(report)))})
+        with self.assertRaisesRegex(Refused, "split Requirement"):
+            self.submit()
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertEqual(self.submit(acceptanceGap=dict(identity=receipt, criterion=4))["number"], 12)
+        with self.assertRaisesRegex(Refused, "not the one its review recorded"):
+            self.submit(acceptanceGap=dict(identity=receipt, criterion=5), title="other")
+        with self.assertRaisesRegex(Refused, "not the one its review recorded"):
+            self.submit(acceptanceGap=dict(identity="c" * 64, criterion=4), title="another")
+
+
 class PlacementTests(unittest.TestCase):
     def test_a_task_takes_its_requirements_iteration_whatever_the_room(self):
         ni = runpy.run_path(str(SCRIPTS / "new_issue.py"))

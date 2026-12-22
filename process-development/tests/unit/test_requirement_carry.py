@@ -57,7 +57,43 @@ class StalledAnchorTests(unittest.TestCase):
                            step=lambda cfg, store, binding, requirement, anchor, enabled, capacity: steps.append((requirement, anchor)))
         self.assertEqual((steps, done), ([(131, 770)], [131]))
 
-    def test_an_anchor_that_reached_its_requirement_is_not_carried_twice(self):
-        reached = lambda *a: dict(issue=770, requirement=131, ready=False, next="await-requirement-review")
-        drive.drive({}, self.store, BINDING, lambda: True, None, memory={}, review=reached, clock=lambda: 1000,
-                    step=lambda *a: self.fail("carried twice"))
+    def test_an_anchor_that_reached_its_requirement_is_carried_too_because_task_review_always_names_the_requirement(self):
+        """The shape task_review really returns (assess/evaluate set `requirement`): carry was dead code behind `requirement is None`."""
+        steps = []
+        reached = lambda *a: dict(issue=770, requirement=131, ready=False, next="correct-requirement", receipt="r", gaps=[])
+        done = drive.drive({}, self.store, BINDING, lambda: True, None, memory={}, review=reached, clock=lambda: 1000,
+                           step=lambda cfg, store, binding, requirement, anchor, enabled, capacity: steps.append((requirement, anchor)))
+        self.assertEqual((steps, done), ([(131, 770)], [131]))
+
+    def test_the_live_131_shape_a_review_that_asks_a_correction_nobody_can_write_ends_the_correction_through_drive(self):
+        verdict = dict(ready=False, next="correct-requirement", receipt="r", requirement=131, gaps=[
+            dict(issue=341, reason="dup", conflict="duplicate-owner", affected=[341, 923]),
+            dict(issue=863, reason="same", conflict="contradiction", affected=[131, 863])])
+        calls = []
+        def step(cfg, store, binding, requirement, anchor, enabled, capacity):
+            return drive.carry(cfg, store, binding, requirement, anchor, enabled, capacity, assess=lambda *a, **k: dict(verdict),
+                               advance=lambda *a, **k: None, release=lambda *a: calls.append(("release", a[4])),
+                               file=lambda *a: calls.append(("file", a[4])),
+                               update=lambda cfg, store, binding, enabled, req, change: change(store.state["requirementCorrections"][str(req)]),
+                               out=io.StringIO())
+        drive.drive({}, self.store, BINDING, lambda: True, None, memory={},
+                    review=lambda *a: dict(verdict, issue=770), clock=lambda: 1000, step=step)
+        self.assertEqual(calls, [("release", 131), ("file", 131)])
+        self.assertEqual(self.store.state["requirementCorrections"]["131"]["status"], "closed")
+
+
+class UnrowedTests(unittest.TestCase):
+    def test_a_settled_review_that_asks_a_correction_with_no_row_is_driven_once_per_receipt(self):
+        from unittest import mock
+        state = dict(stages={"140/requirement-review": ["rcpt"], "141/requirement-review": ["x"]}, requirementCorrections={})
+        verdict = dict(ready=False, next="correct-requirement")
+        context = dict(tasks=[dict(number=7, state="open", criteria=["c"])])
+        memory = {}
+        with mock.patch("kit.runtime.requirement_correction.standing", lambda cfg, st, n: (context, verdict) if n == 140 else None), \
+                mock.patch("kit.runtime.requirement_correction.unstarted_tasks", lambda st, ctx: [7]), \
+                mock.patch("kit.runtime.requirement_correction.unheld", lambda *a: False):
+            self.assertEqual(drive.unrowed({}, state, memory), [(140, 7)])
+            self.assertEqual(drive.unrowed({}, state, memory), [], "a receipt already read is not read again")
+            state["requirementCorrections"]["140"] = dict(status="closed")
+            memory.clear()
+            self.assertEqual(drive.unrowed({}, state, memory), [], "a closed correction is the end of one")
