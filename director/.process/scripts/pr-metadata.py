@@ -1653,6 +1653,18 @@ def count(value):
     return value if isinstance(value, (int, float)) and not isinstance(value, bool) else 0
 
 
+def whole(value):
+    """A recorded count as a whole number: a missing or null one is zero (the writer's own entries carry zeros)."""
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else 0
+
+
+def unwhole(entry):
+    """Whether an agent entry has a count that is negative, fractional or not a number (a null one is zero)."""
+    lines = entry.get("lines") if isinstance(entry.get("lines"), dict) else {}
+    return any(n is not None and (isinstance(n, bool) or not isinstance(n, int) or n < 0)
+               for n in (entry.get("commits"), lines.get("added"), lines.get("removed")))
+
+
 def attributed(entry):
     """Whether an agent entry records commits or lines."""
     lines = entry.get("lines") if isinstance(entry.get("lines"), dict) else {}
@@ -1969,6 +1981,9 @@ def block_failures(value, computed, settings):
     listed = [a.get("id") for a in value.get("agents") or [] if isinstance(a, dict)]
     failures += ["agents has %d entries with the id %s; an id names one agent" % (listed.count(i), json.dumps(i))
                  for i in sorted({i for i in listed if listed.count(i) > 1}, key=str)]
+    failures += ["agent %s has a count that is negative or not a whole number (commits, lines.added, lines.removed)"
+                 % json.dumps(a["id"]) for a in value.get("agents") or []
+                 if isinstance(a, dict) and isinstance(a.get("id"), str) and unwhole(a)]
     ids = set(listed)
     for name in ("assessments.confidence.assessor", "assessments.risk.assessor"):
         assessor = get(name)
@@ -2273,15 +2288,16 @@ def recorded_contribution(pr, commits, found, settings, train_head, train_counts
     agents = {}
     for entry in value.get("agents") or []:
         if isinstance(entry, dict) and isinstance(entry.get("id"), str):
-            # An entry the notes don't measure carries no count: a negative or non-numeric one would be added to the train.
+            # An entry the notes don't measure carries no credit: a count that is not a whole number is no count (the
+            # member's own --validate refuses it, and a train never stops for it).
             lines = entry.get("lines") if isinstance(entry.get("lines"), dict) else {}
-            if any(isinstance(n, bool) or not isinstance(n, int) or n < 0
-                   for n in (entry.get("commits", 0), lines.get("added", 0), lines.get("removed", 0))):
-                raise Stale("#%d's agents differ from the notes at the train head: %s counts" % (number, entry["id"]))
             agent = json.loads(json.dumps(entry))
             for key, default in (("sessions", []), ("commits", 0), ("wallSeconds", None), ("activeSeconds", None),
                                  ("tokens", None), ("lines", {"added": 0, "removed": 0})):
                 agent.setdefault(key, default)
+            agent["commits"] = whole(agent["commits"])
+            agent["lines"] = {key: whole((agent["lines"] if isinstance(agent["lines"], dict) else {}).get(key))
+                              for key in ("added", "removed")}
             agents[agent["id"]] = agent
     return agents, actual
 
@@ -2357,8 +2373,10 @@ def train_description(slug, train, default_branch, found, settings, notes_only=F
                 agents[ident] = json.loads(json.dumps(agent))
                 continue
             into = agents[ident]
-            if any(into.get(key) != agent.get(key) for key in ("role", "harness", "model")):
-                raise Stale("#%d's agent %s is named with different identities by the train's members" % (number, ident))
+            if any(into.get(key) != agent.get(key) for key in ("role", "harness", "model")) and attributed(agent) \
+                    and not attributed(into):
+                # An id with no credit so far is the identity of whoever is credited with it; neither stops the train.
+                into.update({key: agent[key] for key in ("role", "harness", "model")})
             into["sessions"] = sorted(set(into["sessions"]) | set(agent["sessions"]))
             into["commits"] += agent["commits"]
             for key in ("wallSeconds", "activeSeconds"):

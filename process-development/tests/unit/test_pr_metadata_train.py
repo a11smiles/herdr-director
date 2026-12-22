@@ -172,7 +172,7 @@ class PrMetadataTrainTests(unittest.TestCase):
         self.assertIn("- agent \"ghost\" has a count that is negative or not a whole number", out)
         # The wording has an owner: the member is returned to the author of its description, and a train goes on without it.
         from kit.runtime import metadata_owners
-        line = next(row[2:] for row in out.splitlines() if row.startswith("- "))
+        line = next(row[2:] for row in out.splitlines() if row.startswith("- ") and "has a count" in row)
         self.assertEqual(metadata_owners.kind(line), ("agent-count-invalid", "drop"))
         # Should such a member reach a train build, its counts are no credit and nothing is added to the train.
         code, out, err, _ = self.invoke({9: member, 20: self.train_pr()}, "--train", "20", "--notes-only", "--json")
