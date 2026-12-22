@@ -98,6 +98,14 @@ class AgentFieldTests(unittest.TestCase):
             self.assertNotIn("obsolete agent ghost", " ".join(said))
             self.assertEqual(self.train({10: self.member(10), 11: member})[:2], (0, ""))
 
+    def test_an_entry_the_notes_no_longer_credit_loses_its_time_and_tokens_so_the_block_it_is_rewritten_into_validates(self):
+        old = self.ghost(id="gone", commits=3, lines={"added": 4, "removed": 0}, sessions=["x"], wallSeconds=50, activeSeconds=40,
+                         tokens={"input": 1, "cachedInput": 0, "cacheWrite": 0, "output": 2, "reasoning": 0})
+        entry = META["merge_agents"]([old], {}, keep_recorded=True)[0]
+        self.assertEqual((entry["commits"], entry["sessions"], entry["wallSeconds"], entry["activeSeconds"], entry["tokens"]),
+                         (0, [], None, None, None))
+        self.assertEqual(META["unearned"](entry), [])
+
 
 if __name__ == "__main__":
     unittest.main()

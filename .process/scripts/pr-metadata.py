@@ -1749,8 +1749,10 @@ def merge_agents(existing, computed, keep_recorded=False):
             kept.append(merged)
             seen.add(ident)
         elif keep_recorded and isinstance(entry, dict) and attributed(entry):
+            # The time and tokens it recorded were for work the notes no longer credit to it: an entry no commit or line is
+            # credited to carries none (the member's own --validate refuses it otherwise).
             kept.append(dict(entry, sessions=[], commits=0, lines={"added": 0, "removed": 0},
-                             wallSeconds=None, activeSeconds=None, tokens=None))
+                             **{key: None for key in RECORDED if key in entry}))
         else:
             kept.append(entry)
     kept += [computed[ident] for ident in sorted(computed) if ident not in seen]
