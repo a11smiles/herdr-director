@@ -14,7 +14,7 @@ import sys
 import time
 
 from .authority import canonical
-from .dispatch import Refused,check_epoch
+from .dispatch import Refused,Unreadable,check_epoch
 from .journal import Conflict
 from .plans import read_plan,save_bytes
 from .seat_yield import fault
@@ -220,8 +220,14 @@ def carried_row(state,row):
     posted=((state.get("deadTrainCarry") or {}).get(row.get("thread")) or {}).get("posted")
     if not row.get("train") or not posted or posted.get("resolved"):
         return row
+    return carried_into(row,posted)
+
+
+def carried_into(row,posted):
+    """The one row a Task's packet holds for a comment carried to its pull request: the packet's row with the carried
+    comment's identity, place and (for a general comment) text, and the dead thread it came from."""
     return dict({name:value for name,value in row.items() if name!="train"},via=row["thread"],
-                **{name:posted[name] for name in ("thread","path","line","url","general","commentId") if name in posted})
+                **{name:posted[name] for name in ("thread","path","line","url","general","commentId","body") if name in posted})
 
 
 def owed_registered(state,key,task,storage=None):
@@ -353,16 +359,22 @@ def close_registered(binding,state,issue,task,storage,fence,live_head,*,answers=
     done=list(task.get("threadsResolved",[]))
     tried=dict(task.get("threadsTried") or {})
     closed=[]
+    unread=[]
     for digest,packet,action in answering_actions(state,issue,task,storage):
-        if not contains(binding,action["head"],live_head,read=read) or not on_train(binding,action["head"],packet["threads"],read=read):
+        try:
+            if not contains(binding,action["head"],live_head,read=read) or not on_train(binding,action["head"],packet["threads"],read=read):
+                continue
+            said=(answers or developer_answers)(binding,action["inputHead"],action["head"])
+            if not packet.get("numbered"):
+                # A correction sent before answer lines were asked for answered every comment with its one commit.
+                said={number:"corrected - the developer's correction "+action["head"][:12]
+                      for number in range(1,len(packet["threads"])+1)}
+            confirmed=confirmed_head(state,issue,action["head"])
+            now=(resolve or resolve_answered)(binding,published["pr"],live_head,packet["threads"],said,fence,confirmed=confirmed)
+        except Unreadable as error:
+            # A packet whose thread GitHub does not serve is tried again on the next pass; it holds back no other packet.
+            unread.append(error)
             continue
-        said=(answers or developer_answers)(binding,action["inputHead"],action["head"])
-        if not packet.get("numbered"):
-            # A correction sent before answer lines were asked for answered every comment with its one commit.
-            said={number:"corrected - the developer's correction "+action["head"][:12]
-                  for number in range(1,len(packet["threads"])+1)}
-        confirmed=confirmed_head(state,issue,action["head"])
-        now=(resolve or resolve_answered)(binding,published["pr"],live_head,packet["threads"],said,fence,confirmed=confirmed)
         closed+=now
         # A comment with an answer that the resolve passed over (the pull request moved under it, or its thread could
         # not be read) is tried again on the next passes, TRIES times; then the next read owes it as a new round.
@@ -374,6 +386,8 @@ def close_registered(binding,state,issue,task,storage,fence,live_head,*,answers=
         tried.pop(digest,None)
         done.append(digest)
     if done==list(task.get("threadsResolved",[])) and tried==dict(task.get("threadsTried") or {}):
+        if unread:
+            raise unread[0]
         return None
     result=dict(threadsResolved=done,closedThreads=closed)
     general={row["thread"] for _,packet,_ in answering_actions(state,issue,task,storage) for row in packet["threads"] if row.get("general")}

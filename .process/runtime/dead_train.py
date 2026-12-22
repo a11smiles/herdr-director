@@ -25,7 +25,7 @@ import time
 
 from .dispatch import Refused,check_epoch
 from .journal import Conflict
-from .review_threads import CARRIED,SETTLED
+from .review_threads import CARRIED,SETTLED,carried_into
 from .security_threads import RESOLVE
 from .tracker import query
 
@@ -432,9 +432,7 @@ class Carrier:
                     continue
                 if not any(row.get("thread")==dead for row in packet.get("threads",[])):
                     continue
-                packet["threads"]=[dict({name:value for name,value in row.items() if name!="train"},thread=owed["thread"],
-                                        path=owed["path"],line=owed.get("line"),url=owed.get("url"))
-                                   if row.get("thread")==dead else row for row in packet["threads"]]
+                packet["threads"]=[carried_into(row,owed) if row.get("thread")==dead else row for row in packet["threads"]]
                 moved[digest]=save_bytes(self.storage,canonical(packet))
             if not moved:
                 return
