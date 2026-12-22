@@ -139,22 +139,79 @@ class HeadCacheTests(unittest.TestCase):
         subprocess.run(["git", "--git-dir", str(self.remote), "update-ref", "refs/heads/process-state", good, bad], check=True)
         self.assertEqual(self.serving.read()[0], good)
 
-    def test_readers_and_a_writer_on_many_threads_each_see_a_whole_head(self):
-        self.serving.read()
-        seen, failures = [], []
-        def read():
+    def test_readers_and_a_writer_on_many_threads_each_see_a_whole_head_and_never_an_older_one_than_before(self):
+        first, _ = self.serving.read()
+        seen, failures = {}, []
+        def read(name):
             try:
                 for _ in range(15):
                     head, state = self.serving.read()
-                    seen.append((head, state["n"], len(state["actions"])))
+                    seen.setdefault(name, []).append((head, state["n"], len(state["actions"])))
             except Exception as error:
                 failures.append(error)
-        threads = [threading.Thread(target=read) for _ in range(4)]
+        threads = [threading.Thread(target=read, args=(i,)) for i in range(4)]
         for thread in threads: thread.start()
-        heads = {self.write_elsewhere(n): n for n in (1, 2, 3)}
+        heads = {first: 0}
+        for n in (1, 2, 3):
+            heads[self.write_elsewhere(n)] = n
         for thread in threads: thread.join()
         self.assertEqual(failures, [])
-        self.assertTrue(all(heads.get(head, 0) == n and size == 3000 for head, n, size in seen if head in heads or n == 0))
+        every = [row for rows in seen.values() for row in rows]
+        self.assertTrue(every and all(heads.get(head) == n and size == 3000 for head, n, size in every))
+        for rows in seen.values():
+            self.assertEqual([n for _, n, _ in rows], sorted(n for _, n, _ in rows))
+
+    def test_a_reader_never_returns_an_older_head_than_one_it_returned_before(self):
+        self.serving.read()
+        newest = self.write_elsewhere(1)
+        self.assertEqual(self.serving.view()[0], newest)
+        older = subprocess.run(["git", "--git-dir", str(self.remote), "rev-parse", newest + "^"], capture_output=True, text=True,
+                               check=True).stdout.strip()
+        subprocess.run(["git", "--git-dir", str(self.remote), "update-ref", "refs/heads/process-state", older, newest], check=True)
+        with self.assertRaises(Exception):
+            self.serving.read()
+        with self.assertRaises(Exception):
+            self.serving.view()
+
+    def test_the_state_kept_after_this_processes_own_write_is_the_one_every_other_process_reads(self):
+        tip, state = self.serving.read()
+        shuffled = dict(zz=1, project="fixture", nested=dict(b=1, a=[dict(y=1, x=2)]), version=1, owner=None, n=3, actions={})
+        head = self.serving.append(tip, shuffled)
+        mine = self.serving.read()[1]
+        theirs = self.rival.read()[1]
+        self.assertEqual((head, list(mine), list(mine["nested"]), list(mine["nested"]["a"][0]), json.dumps(mine)),
+                         (head, list(theirs), list(theirs["nested"]), list(theirs["nested"]["a"][0]), json.dumps(theirs)))
+        self.assertEqual(json.dumps(self.serving.view()[1]), json.dumps(theirs))
+
+    def test_a_write_freezes_nothing_until_a_caller_asks_for_a_view(self):
+        from kit.runtime import journal
+        tip, state = self.serving.read()
+        with patch.object(journal, "_freeze", side_effect=journal._freeze) as frozen:
+            state["n"] = 4
+            self.serving.append(tip, state)
+            self.serving.read()
+            self.assertEqual(frozen.call_count, 0)
+            self.serving.view()
+            self.assertGreater(frozen.call_count, 0)
+
+    def test_a_linked_worktrees_gitdir_as_the_remote_is_asked_and_an_all_zero_ref_is_not_a_head(self):
+        main = self.root / "main"
+        git = lambda *a, cwd=main: subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *a], cwd=cwd, check=True,
+                                                  capture_output=True, text=True).stdout.strip()
+        main.mkdir()
+        git("init", "-q")
+        git("commit", "-q", "--allow-empty", "-m", "x")
+        git("branch", "process-state")
+        git("worktree", "add", "-q", "--detach", str(self.root / "linked"))
+        gitdir = main / ".git" / "worktrees" / "linked"
+        expected = git("rev-parse", "process-state")
+        journal = Journal(self.root / "linked-cache", str(gitdir))
+        self.assertEqual(journal.head(), expected)
+        self.assertIsNone(journal._local_head())
+        zero = Journal(self.root / "zero-cache", str(self.remote))
+        (self.remote / "refs" / "heads" / "process-state").write_text("0" * 40 + "\n")
+        self.assertIsNone(zero._local_head())
+
 
     def test_only_the_last_two_heads_are_kept(self):
         for n in range(1, 5):

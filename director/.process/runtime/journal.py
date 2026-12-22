@@ -219,7 +219,8 @@ class Journal:
         if not remote.is_absolute():
             return None
         try:
-            if not (remote / "HEAD").is_file() or (remote / "reftable").exists():
+            if (not (remote / "HEAD").is_file() or (remote / "reftable").exists()
+                    or (remote / "commondir").exists() or not (remote / "refs").is_dir()):
                 return None
             try:
                 text = (remote / REF).read_text().strip()
@@ -238,6 +239,8 @@ class Journal:
                 else:
                     return (None,)
             self._validate_oid(text)
+            if set(text) == {"0"}:
+                return None
             return (text,)
         except (OSError, ValueError):
             return None
@@ -574,13 +577,13 @@ class SignedJournal:
             while len(self._heads) > KEEP_HEADS:
                 self._heads.popitem(last=False)
 
-    def _read_verified(self, view=False):
+    def _read_verified(self, view=False, want=True):
         trusted = self._trusted()
         current = self.journal.head() if trusted is not None else None
         held = self._held(current, trusted) if trusted is not None else None
         if held is not None:
             self._observe(current)
-            return current, (held.shown() if view else held.private())
+            return current, (None if not want else held.shown() if view else held.private())
         head, envelope = self.journal.read(current) if trusted is not None else self.journal.read()
         if head is None:
             self._observe(None)
@@ -599,10 +602,10 @@ class SignedJournal:
             raise ValueError("invalid journal provenance")
         self._observe(head)
         if trusted is None:
-            return head, (_freeze(event["state"]) if view else event["state"])
+            return head, (None if not want else _freeze(event["state"]) if view else event["state"])
         held = Held(event["state"])
         self._keep(head, trusted, held)
-        return head, (held.shown() if view else event["state"])
+        return head, (None if not want else held.shown() if view else event["state"])
 
     def append(self, parent, state):
         from .step_clock import charge
@@ -628,7 +631,7 @@ class SignedJournal:
             raise ValueError("journal signing authority required")
         # Never sign state on top of an untrusted or unrelated predecessor.
         trusted = self._trusted()
-        observed, _ = self._read_verified(view=True)
+        observed, _ = self._read_verified(want=False)
         if observed != parent:
             raise Conflict("journal parent changed")
         event = {"version": 1, "project": self.project, "purpose": "project-state",
@@ -641,5 +644,5 @@ class SignedJournal:
         self._observe(head, commission=parent is None)
         if trusted is not None:
             # This process has just signed, verified and pushed exactly this event on the parent it verified: the head is as good as one read.
-            self._keep(head, trusted, Held(json.loads(json.dumps(state, allow_nan=False))))
+            self._keep(head, trusted, Held(json.loads(json.dumps(state, sort_keys=True, allow_nan=False, separators=(",", ":")))))
         return head
