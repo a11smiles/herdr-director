@@ -1,19 +1,19 @@
-"""A review item about recorded dependency edges is never the business analyst's to correct.
+"""A review item that is structurally about dependency edges (the kit's own `unsupported dependency #T -> #B:` finding) whose edge is
+no longer recorded is moot; every other item, including one that mentions a dependency, goes to the analyst as it always did.
 
-Live shape: a Requirement's criteria review found "Native dependencies on #A and #B are recorded though the Task says 'Blocked by:
-none'". Only descriptions can be returned by the analyst, so every turn it was sent ended refused and was sent again for ever.
-The edges are the project manager's: an item whose edges are no longer recorded is moot and holds nothing; an item whose edges
-are still recorded stays a standing gap that the kit's own unsupported-dependency path (question_hold.disputed_by, then
-release_disputed) ends, and in neither case is a turn dispatched to the analyst."""
+Live shape: a Requirement's criteria review found an unsupported edge that the project manager had already removed. Only descriptions
+can be returned by the analyst, so every turn it was sent ended refused and was sent again for ever. Nothing is routed anywhere else:
+an item whose edge is still recorded is sent to the analyst exactly as before, and a text that merely says "blocked by" is never taken
+for a dependency item."""
 import runtime_loaded  # noqa: F401  (before anything here replaces a runtime name)
 import io
 import unittest
 from unittest.mock import Mock, patch
 
-from kit.runtime import analyst, question_hold, requirement_correction as rc, requirement_drive as drive
-from test_requirement_correction import CorrectionCase, REVIEW
+from kit.runtime import analyst, requirement_correction as rc, requirement_drive as drive
+from test_requirement_correction import CorrectionCase, NUMBERED, REVIEW
 
-REASON = "Native dependencies on #701 and #702 are recorded though the Task says 'Blocked by: none' and the owner ruled they are not needed."
+REASON = "unsupported dependency #601 -> #701: the Task's criterion uses nothing #701 delivers."
 BINDING = dict(slug="o/r", root=".", project=dict(tracker=dict(requirementCoverage=True)))
 
 
@@ -74,17 +74,68 @@ class MootEdgeTests(DependencyItemCase):
         self.assertEqual(self.sent, [])
 
 
+class NotDependencyTests(DependencyItemCase):
+    def sent_to_analyst(self, reason, recorded=()):
+        self.verdict["gaps"] = self.verdict["findings"] = [dict(issue=601, reason=reason)]
+        self.assertEqual(self.step(self.verdict, recorded=lambda issue: set(recorded)), rc.CORRECTING)
+        self.assertEqual(len(self.sent), 1, "the item goes to the analyst")
+        self.assertNotIn("mootItems", self.row())
+
+    def test_a_text_mixing_a_description_gap_with_a_blocked_by_clause_goes_to_the_analyst(self):
+        self.sent_to_analyst("Criterion 2 never says what verify returns; the Task is also blocked by #701, which delivers nothing it uses.")
+
+    def test_a_text_saying_a_screen_is_blocked_by_a_modal_goes_to_the_analyst(self):
+        self.sent_to_analyst("The screen is blocked by a modal, so criterion 1 cannot be observed.")
+
+    def test_the_untyped_native_dependencies_wording_goes_to_the_analyst(self):
+        self.sent_to_analyst("Native dependencies on #701 and #702 are recorded though the Task says 'Blocked by: none'.")
+
+    def test_a_typed_dependency_finding_that_also_states_a_description_gap_goes_to_the_analyst(self):
+        self.sent_to_analyst(REASON + " Criterion 3 is also missing a measure.")
+
+
 class LiveEdgeTests(DependencyItemCase):
-    def test_an_item_about_edges_still_recorded_goes_to_the_unsupported_dependency_path_and_dispatches_no_analyst(self):
-        self.recorded[601] = [701, 702]
-        results = self.drive_once()
-        self.assertEqual(self.sent, [], "no analyst turn is dispatched for an item that is about dependency edges")
-        self.assertEqual(self.row()["routedEdges"], [[601, 701], [601, 702]])
-        self.assertEqual(self.row()["status"], "written")
-        # the words the Task stays held with (analyst.py composes them as "#<issue> <reason>") are the ones the kit's own path reads to end exactly those edges
-        self.assertEqual(question_hold.disputed_by(f"#601 {REASON}", 601, [701, 702], [701, 702]), {701, 702})
-        self.assertFalse(results[-1]["ready"], "the Task stays held until the kit's path ends the edges")
-        self.assertIn("goes to the unsupported-dependency path", self.out.getvalue())
+    def test_an_item_whose_edge_is_still_recorded_goes_to_the_analyst_as_it_always_did(self):
+        self.verdict["gaps"] = self.verdict["findings"] = [dict(issue=601, reason=REASON)]
+        self.assertEqual(self.step(self.verdict, recorded=lambda issue: {701}), rc.CORRECTING)
+        self.assertEqual(len(self.sent), 1)
+        self.assertNotIn("routedEdges", self.row())
+        self.assertNotIn("goes to the unsupported-dependency path", self.out.getvalue())
+
+
+class ReadTests(DependencyItemCase):
+    def test_the_tracker_is_read_once_for_a_task_however_many_items_name_it(self):
+        reads = []
+        def recorded(issue):
+            reads.append(issue)
+            return set()
+        self.verdict["gaps"] = self.verdict["findings"] = [dict(issue=601, reason=REASON),
+                                                          dict(issue=601, reason=REASON.replace("#701", "#702"))]
+        self.step(self.verdict, recorded=recorded)
+        self.assertEqual(reads, [601])
+
+    def test_a_failed_read_keeps_the_item_for_the_analyst(self):
+        def recorded(issue):
+            raise rc.Refused("tracker unavailable")
+        self.verdict["gaps"] = self.verdict["findings"] = [dict(issue=601, reason=REASON)]
+        self.assertEqual(self.step(self.verdict, recorded=recorded), rc.CORRECTING)
+        self.assertEqual(len(self.sent), 1)
+
+
+class RepeatedFindingTests(DependencyItemCase):
+    def test_a_fresh_review_that_repeats_the_moot_finding_is_released_not_awaited_for_ever(self):
+        self.bodies[32] = NUMBERED
+        self.assertEqual(self.step(self.verdict, recorded=lambda issue: set()), rc.REVIEWING)
+        again = "e" * 64
+        self.store.state["actions"][again] = dict(self.store.state["actions"][REVIEW], id=again, ordinal=2)
+        self.store.state["stages"]["32/requirement-review"] = [REVIEW, again]
+        repeated = dict(self.verdict, receipt=again)
+        self.assertEqual(self.step(repeated, recorded=lambda issue: set()), rc.OWNER)
+        self.assertIn(601, self.row()["faultIssues"], "the Task the finding named no longer holds")
+        self.assertEqual(len(self.store.state["incidentalFindings"]), 1)
+        self.assertEqual(self.sent, [])
+        self.assertEqual(self.step(repeated, recorded=lambda issue: set()), rc.OWNER)
+        self.assertEqual(len(self.store.state["incidentalFindings"]), 1, "released once, and quiet after")
 
 
 if __name__ == "__main__":
