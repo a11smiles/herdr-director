@@ -181,12 +181,13 @@ def returned_holds(state, issue):
 
 def record_delivered(store, snapshot, enabled, read=None):
     """Record on the journal what GitHub says: each registered, undelivered Task whose pull request is merged or whose issue is closed
-    is marked (publication.merged, or closedOnGithub when it has no pull request) in one journal write. The journal never sees a merge a
+    is marked in one journal write: publication.merged when its pull request is merged, closedOnGithub when its issue is closed with no merged
+    pull request (cleared when a later read shows the issue open again). The journal never sees a merge a
     person or another machine made; every reading of who holds files or a blocker (admission.merged_release) then treats it as delivered.
-    One batched read (merged_close.read_delivered) serves the pass; a read that fails leaves the record as it is. Returns the Tasks marked."""
+    One batched read (merged_close.read_states) serves the pass; a read that fails leaves the record as it is. Returns the Tasks marked."""
     from .dispatch import check_epoch
     from .journal import Conflict
-    from .merged_close import read_delivered
+    from .merged_close import read_states
     for _ in range(8):
         tip, state = store.read()
         check_epoch(state, snapshot["epoch"])
@@ -195,30 +196,40 @@ def record_delivered(store, snapshot, enabled, read=None):
         rows = {}
         for key, task in (state.get("tasks") or {}).items():
             if str(key).isdigit() and isinstance(task, dict) and key not in (state.get("landedTasks") or {}):
-                from .admission import merged_release
-                pr = (task.get("publication") or {}).get("pr") if isinstance(task.get("publication"), dict) else None
-                if not merged_release(task):
-                    rows[int(key)] = pr if type(pr) is int else None
+                publication = task.get("publication") if isinstance(task.get("publication"), dict) else {}
+                released = any(isinstance(row, dict) and row.get("reason") == "merged" for row in (task.get("claimReleases") or {}).values())
+                if not publication.get("merged") and not released:
+                    # a Task recorded closed on GitHub is read again: the issue may be open again
+                    rows[int(key)] = publication.get("pr") if type(publication.get("pr")) is int else None
         if not rows:
             return []
         try:
-            done = (read or read_delivered)(state, rows)
+            found = (read or read_states)(state, rows)
         except Exception as error:
             say(("delivered", str(error)[:60]), "Delivered Tasks could not be read from GitHub: " + " ".join(str(error).split())[:160])
             return []
-        for key in sorted(done & set(rows)):
+        if not isinstance(found, dict):
+            # a reader that names the delivered Tasks only: merged when it has a pull request, else closed
+            found = {n: ("merged" if rows.get(n) else "closed") for n in found}
+        marked = []
+        for key in sorted(set(found) & set(rows)):
             task = state["tasks"][str(key)]
-            if rows[key]:
-                task["publication"]["merged"] = True
-            else:
+            if found[key] == "merged":
+                task.setdefault("publication", {})["merged"] = True
+                marked.append(key)
+            elif found[key] == "closed":
+                if not task.get("closedOnGithub"):
+                    marked.append(key)
                 task["closedOnGithub"] = True
-        if not done & set(rows):
+            elif task.pop("closedOnGithub", None):
+                marked.append(key)
+        if not marked:
             return []
         try:
             store.append(tip, state)
         except Conflict:
             continue
-        return sorted(done & set(rows))
+        return marked
     return []
 
 
