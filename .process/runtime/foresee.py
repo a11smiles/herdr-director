@@ -420,6 +420,19 @@ def waiting_row(state, key, now, cap):
     return dict(issue=int(key), stage=stage, place=place, who=who, reason=detail, since=since)
 
 
+def apart(state, rows):
+    """(the rows of the queue, the rows of Tasks kept under an undelivered blocker). A registered Task that waits for the Tasks
+    that block it is never queue: it is reported apart, with its blockers, so that nothing in the queue has a blocker."""
+    queue, blocked = [], []
+    for row in rows:
+        own = ((state.get("tasks") or {}).get(str(row.get("issue"))) or {}).get("ownerDecision") or {}
+        if row.get("place") == "parked" and own.get("waitsOnTasks") and not own.get("waitsOn"):
+            blocked.append(dict(row, blockedBy=sorted(own["waitsOnTasks"])))
+        else:
+            queue.append(row)
+    return queue, blocked
+
+
 def under_work(store, *, now=None, cfg=None):
     """The broker's read-only `under-work` command: the waiting of every Task under work, from the journal alone."""
     _, state = store.read()
@@ -432,12 +445,13 @@ def under_work(store, *, now=None, cfg=None):
         cap = session_cap(cfg) if cfg else None
     except Exception:
         pass
-    rows = waiting(state, now, cap)
-    reading = dict(project=state.get("project"), epoch=state.get("epoch"), rows=rows)
+    every = waiting(state, now, cap)
+    rows, blocked = apart(state, every)
+    reading = dict(project=state.get("project"), epoch=state.get("epoch"), rows=rows, blocked=blocked)
     try:
         # Additive and read-only: the waits past their bound, for the control panel (wait_faults).
         from .wait_faults import faults
-        reading["waitFaults"] = [{k: v for k, v in fault.items() if k not in ("text", "cleared")} for fault in faults(state, rows, now, cap)]
+        reading["waitFaults"] = [{k: v for k, v in fault.items() if k not in ("text", "cleared")} for fault in faults(state, every, now, cap)]
         from .requirement_acceptance import faults as acceptance_faults
         reading["waitFaults"] += acceptance_faults(state, now)
     except Exception:

@@ -874,6 +874,15 @@ def declared_body(body,task):
     return body[:found.start(1)]+"\n"+names+"\n\n"+body[found.end(1):]
 
 
+def features_of(binding):
+    """The project's featureBlockers mode, as the issue editor needs it to know whether a Feature's block holds a Task."""
+    try:
+        from .iteration_limits import feature_mode
+        return feature_mode(binding)
+    except Exception:
+        return "order"
+
+
 def edit(binding,verb,task,question,*,text=None,answer=False,run=subprocess.run):
     """Write through the project's registered issue editor: the blocked-by relationship, or a Question's text."""
     from .config import registered_program
@@ -882,7 +891,7 @@ def edit(binding,verb,task,question,*,text=None,answer=False,run=subprocess.run)
         root=Path(source["root"])
         result=run([*argv_for(registered_program(source,"editIssue")),verb,str(task),str(question)],cwd=root,
                    **(dict(input=text) if text is not None else dict(stdin=subprocess.DEVNULL)),capture_output=True,text=True,timeout=300,
-                   env=dict(os.environ,PROCESS_PROJECT_ROOT=str(root),
+                   env=dict(os.environ,PROCESS_PROJECT_ROOT=str(root),PROCESS_FEATURE_BLOCKERS=features_of(binding),
                             **({"PROCESS_ANSWER_BLOCKER":f"{task}:{question}"} if answer else {})))
     if result.returncode:
         raise Refused(f"issue editor refused {verb} #{task} #{question}: "+" ".join((result.stderr or "").split())[:300])

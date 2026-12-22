@@ -126,20 +126,50 @@ class EditIssueLinkTests(unittest.TestCase):
         self.listing = [{"number": 10}]
         self.assertEqual(self.w["link"]("blocked-by", 5, 6), 0)
         self.assertEqual(self.calls[-1][2:4], ("POST", "repos/org/project/issues/9/dependencies/blocked_by"))
-        # The broker's answer blocker links two open Tasks of different Requirements; anything else keeps the rule.
-        results["boundary"] = [([], [], "a Task can't be blocked by that")]
+        # The broker's answer blocker never links Tasks of different Requirements: the block is recorded at their parents.
         task = lambda number, state="open": {"id": number * 100, "number": number, "state": state, "type": {"name": "Task"}}
-        self.issues(i5=task(5), i6=task(6))
+        records = {5: ni.Parent(5, "Task", None, 9, ()), 6: ni.Parent(6, "Task", None, 9, ()),
+                   7: ni.Parent(7, "Task", None, 10, ()), 9: ni.Parent(9, "Requirement", None, 20, ()),
+                   10: ni.Parent(10, "Requirement", None, 20, ()), 11: ni.Parent(11, "Task", None, 12, ()),
+                   12: ni.Parent(12, "Requirement", None, 21, ()), 20: ni.Parent(20, "Feature", None, None, ()),
+                   21: ni.Parent(21, "Feature", None, None, ())}
+        patches[0].stop()
+        reading = patch.object(ni, "read_issue", lambda number, as_blocker=False: records[number])
+        reading.start()
+        self.addCleanup(reading.stop)
+        results["boundary"] = [([6], [], None)]
+        self.issues(i5=task(5), i6=task(6), i7=task(7), i11=task(11), i9={"id": 900, "number": 9}, i10={"id": 1000, "number": 10},
+                    i20={"id": 2000, "number": 20}, i21={"id": 2100, "number": 21})
         self.listing = [{"number": 6}]
         with patch.dict("os.environ", {"PROCESS_ANSWER_BLOCKER": "5:6"}):
             self.assertEqual(self.w["link"]("blocked-by", 5, 6), 0)
             self.assertEqual(self.calls[-1][2:4], ("POST", "repos/org/project/issues/5/dependencies/blocked_by"))
+            results["boundary"] = [([], [], "a Task can't be blocked by that")]
             self.issues(i6=task(6, "closed"))
             with self.assertRaises(ni.Refusal):
                 self.w["link"]("blocked-by", 5, 6)
         self.issues(i6=task(6))
         with patch.dict("os.environ", {"PROCESS_ANSWER_BLOCKER": "5:7"}), self.assertRaises(ni.Refusal):
             self.w["link"]("blocked-by", 5, 6)
+        # Requirements 9 and 10 share Feature 20: the block of Task 5 by Task 7 is recorded Requirement 9 blocked by 10.
+        results["boundary"] = [([10], [], None)]
+        self.listing = [{"number": 10}]
+        calls = len(self.calls)
+        with patch.dict("os.environ", {"PROCESS_ANSWER_BLOCKER": "5:7"}):
+            self.assertEqual(self.w["link"]("blocked-by", 5, 7), 0)
+            self.assertEqual(self.calls[-1][2:4], ("POST", "repos/org/project/issues/9/dependencies/blocked_by"))
+            self.assertFalse([c for c in self.calls[calls:] if "issues/5/dependencies/blocked_by" in c[3:4] and "POST" in c])
+        # Requirements under different Features: the Features are linked.
+        results["boundary"] = [([21], [], None)]
+        self.listing = [{"number": 21}]
+        with patch.dict("os.environ", {"PROCESS_ANSWER_BLOCKER": "5:11", "PROCESS_FEATURE_BLOCKERS": "planned"}):
+            self.assertEqual(self.w["link"]("blocked-by", 5, 11), 0)
+            self.assertEqual(self.calls[-1][2:4], ("POST", "repos/org/project/issues/20/dependencies/blocked_by"))
+        # Under "order" a Feature's block holds no Task: the block stays on the Task, and the process says so.
+        self.listing = [{"number": 11}]
+        with patch.dict("os.environ", {"PROCESS_ANSWER_BLOCKER": "5:11", "PROCESS_FEATURE_BLOCKERS": "order"}):
+            self.assertEqual(self.w["link"]("blocked-by", 5, 11), 0)
+            self.assertEqual(self.calls[-1][2:4], ("POST", "repos/org/project/issues/5/dependencies/blocked_by"))
 
     def test_iteration_is_set_cleared_or_refused_and_always_read_back(self):
         ni, st = self.ni, self.st
