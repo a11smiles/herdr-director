@@ -148,6 +148,27 @@ def correction_items(state,context,result):
                                                     "criterion of the Requirement"))
             answers.append(dict(question=route["issue"],title=question.get("title"),comment=comment["id"],text=comment["body"],
                                 criteria=route.get("criteria") or []))
+    seen=set()
+    for gap in result.get("gaps",[]):
+        how=gap.get("resolution")
+        if gap.get("conflict")!="contradiction" or not how:
+            continue
+        reason=" ".join(str(gap.get("reason","")).split())
+        if how=="task-text":
+            targets=[i for i in gap.get("affected",[]) if i!=number and i in open_tasks]
+            order=(f"{reason} The Requirement's written criteria win: correct this Task's criterion to match the Requirement's. "
+                   "Nobody is asked.")
+        else:
+            latest=max((c for q in context.get("questions",[]) for c in q.get("ownerComments",[])),
+                       key=lambda c:(c.get("created") or "",c["id"]),default=None)
+            targets=[number]
+            order=(f"{reason} The later recorded owner statement wins over the older written text"
+                   +(f" (owner comment {latest['id']})" if latest else "")+": rewrite the criterion from that answer, quoting its comment id. "
+                   "Nobody is asked.")
+        for target in targets:
+            if (target,order) not in seen:
+                seen.add((target,order))
+                items.append(dict(issue=target,reason=order))
     # A review that proposes Tasks found criteria nobody owns: what it says about the Requirement is then about the
     # missing Tasks, which a rewritten description cannot supply.
     proposed=bool(result.get("proposedTasks"))
@@ -625,7 +646,7 @@ def advance(cfg,store,binding,requirement,enabled,result=None,*,read=query,revie
             update(cfg,store,binding,enabled,requirement,lambda r:r.update(churn=recent[0]))
         return OWNER
     if spent>=ATTEMPTS and not owed:
-        wait=BACKOFF*2**min(spent-ATTEMPTS,2)
+        wait=backoff(spent)
         if clock()-row.get("at",0)<wait:
             fault(f"was tried {spent} times and its review still finds it wrong",f"the next turn is sent in {int(wait-(clock()-row.get('at',0)))//60+1} min, "
                   "or when its items change")
@@ -702,9 +723,70 @@ def conflicts(result):
     routed={route["issue"] for route in result.get("questionRoutes",[])}
     found={}
     for gap in result.get("gaps",[]):
-        if gap.get("conflict")=="contradiction" and gap.get("issue") not in routed:
+        # A contradiction the written record decides (gap["resolution"]) is the analyst's to write, never a Question.
+        if gap.get("conflict")=="contradiction" and gap.get("issue") not in routed and not gap.get("resolution"):
             found.setdefault(" ".join(str(gap.get("reason","")).split()),gap)
     return list(found.values())
+
+
+def backoff(spent):
+    """Seconds the same unmet items wait after ATTEMPTS turns: 10, 20, then 40 minutes at most, never longer."""
+    return BACKOFF*2**min(max(spent-ATTEMPTS,0),2)
+
+
+def started(state,number):
+    """Whether a team has taken this Task up: its description is registered and approved, so no analyst turn may rewrite it."""
+    taken=set(state.get("migrationInventory",{}))|set(state.get("landedTasks",{}))
+    return str(number) in taken or (str(number) in state.get("tasks",{}) and not untouched(state,number))
+
+
+def architect_gaps(state,verdict):
+    """The gaps no analyst turn can write, which go to the architect in the first pass: a dependency or duplicate-owner conflict,
+    and a contradiction of Task text against its Requirement (`task-text`) whose Tasks have all started. The finding names the
+    Tasks, the Requirement criterion that wins and the text change owed; the started Task's own lead applies it inside that Task."""
+    from .correction_release import unsupported
+    number=verdict.get("requirement")
+    owed=[gap for gap in verdict.get("gaps",[]) if gap.get("conflict")=="contradiction" and gap.get("resolution")=="task-text"
+          and not any(i!=number and not started(state,i) for i in gap.get("affected",[]))]
+    return unsupported(verdict)+[dict(gap,origin=gap["reason"],reason=f"{gap['reason']} The Requirement's written criteria win: the started Task(s) "
+                                      +", ".join(f"#{i}" for i in gap.get("affected",[]) if i!=number)
+                                      +" must be corrected to match it, and the Task's own lead applies that text change inside the Task.")
+                                 for gap in owed]
+
+
+OWNED={}
+
+
+def say_owner(requirement,issue,verdict,held,step,*,out=None,routed=()):
+    """One line, once for each review and Task, that names who owns the next move on what holds the Task: the business analyst
+    (a criterion it writes), the architect (a dependency or duplicate owner no description settles) or the owner (a product
+    contradiction, asked as a Question). Nothing waits on a step nobody is told about."""
+    from .correction_release import KINDS
+    who={}
+    for gap in held.get("gaps",[]):
+        kind=gap.get("conflict")
+        name=("the architect, who decides the dependency or duplicate owner (filed once)" if kind in KINDS else
+              "the architect, whose finding has the started Task's own lead correct its text to match the Requirement"
+              if kind=="contradiction" and " ".join(str(gap.get("reason","")).split()) in routed else
+              "the business analyst, who resolves it from the written record (the Requirement's criteria, the owner's recorded answer)"
+              if kind=="contradiction" and gap.get("resolution") else
+              "the owner, who answers its one product Question (no recorded statement decides it)" if kind=="contradiction" else
+              "the business analyst, who rewrites the written criteria"+(" (turn under way)" if step==CORRECTING else "")
+              if step in (CORRECTING,REVIEWING) else
+              "the owner, who answers the Question the correction raised" if step==QUESTION else
+              "the process, which files the Tasks the review proposes for criteria nobody owns" if verdict.get("proposedTasks") else
+              "the architect, who decides what no description settles (filed once)")
+        who.setdefault(name,[]).append(f"#{gap.get('issue')}")
+    key=(requirement,issue,verdict.get("receipt"),tuple(sorted(who)))
+    if who and OWNED.get((requirement,issue))!=key:
+        OWNED[(requirement,issue)]=key
+        decided=sum(1 for gap in verdict.get("gaps",[]) if gap.get("resolution"))
+        asked=len(conflicts(verdict))
+        if decided or asked:
+            print(f"Requirement #{requirement}: {decided} gap(s) resolved from the record, {asked} Question(s) for the owner",
+                  file=out or sys.stderr,flush=True)
+        print(f"Requirement #{requirement} holds Task #{issue}; next move: "+"; ".join(f"{name} (gaps on {', '.join(sorted(set(nums)))})" for name,nums in sorted(who.items())),
+              file=out or sys.stderr,flush=True)
 
 
 def conflict_key(requirement,gap):
