@@ -227,6 +227,17 @@ def pending_rows(observed):
     return [row for row in (observed or {}).get("excluded",[]) if str(row.get("detail") or "").startswith(NOT_READY)]
 
 
+def slot_members(binding,slot,*,read=query,branch=None):
+    """The pull requests the open draft train of this slot's build already carries; none when it has no draft or the
+    read fails (the order of measurement is all that depends on it)."""
+    try:
+        wanted=branch or build_branch(binding,slot)
+        draft=next((node for node in open_trains(binding,read=read) if node["headRefName"]==wanted and node["isDraft"]),None)
+        return frozenset(members(draft.get("body"))) if draft else frozenset()
+    except Exception:
+        return frozenset()
+
+
 def kept_members(state,binding,slot,observed,*,read=query,branch=None,log=None):
     """An inventory in which a member of this slot's open draft train that was left out only because its measurement
     ran out of time ("not ready this build") stays a candidate: the train it already rides is built as it was for

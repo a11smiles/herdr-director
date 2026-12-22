@@ -189,7 +189,8 @@ def work(rt, args, collect, *, building=None, life=LIFE):
         try:
             record_fault(rt.store, job, words, slot)
         except Exception as problem:
-            print(f"Job fault: {job} the failure could not be recorded", type(problem).__name__, file=sys.stderr, flush=True)
+            from .seat_yield import fault as words_of
+            print(f"Job fault: {job} the failure could not be recorded", words_of(problem), file=sys.stderr, flush=True)
         return words
 
     with (building or hold)(lock_path(cfg, job)) as mine:
