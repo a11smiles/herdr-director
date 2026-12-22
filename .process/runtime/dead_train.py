@@ -32,9 +32,11 @@ from .tracker import query
 
 FAILURES=(Refused,OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError)
 REPLY="""mutation($id:ID!,$body:String!){addPullRequestReviewThreadReply(input:{pullRequestReviewThreadId:$id,body:$body}){comment{id}}}"""
-THREAD="""query($id:ID!){node(id:$id){... on PullRequestReviewThread{id isResolved
+THREAD="""query($id:ID!,$after:String){node(id:$id){... on PullRequestReviewThread{id isResolved
   first:comments(first:1){nodes{body diffHunk author{login}}} last:comments(last:1){nodes{body}}
-  all:comments(first:30){nodes{body createdAt author{login}}}}}}"""
+  all:comments(first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{body createdAt author{login}}}}}}"""
+# The most comments of one thread that are read; a longer thread may hold a reviewer's reply that is not seen.
+READ_MOST=300
 HUNK=re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
 MARKER=CARRIED+"%s -->"
 CARRIED_SAID="This draft train was closed without merging."
@@ -94,7 +96,15 @@ def original_of(thread,*,read=query):
         return None
     last=((node.get("last") or {}).get("nodes") or [first])[0]
     # What was said on the thread after its first comment, in order, except the process's own notes of where it went.
-    said=((node.get("all") or {}).get("nodes") or [])[1:]
+    page=node.get("all") or {}
+    said=list(page.get("nodes") or [])
+    while (page.get("pageInfo") or {}).get("hasNextPage") is True and len(said)<READ_MOST:
+        cursor=page["pageInfo"].get("endCursor")
+        if not isinstance(cursor,str) or not cursor:
+            break
+        page=((read(["api","graphql","-f","query="+THREAD,"-f","id="+thread,"-f","after="+cursor]).get("data") or {}).get("node") or {}).get("all") or {}
+        said+=page.get("nodes") or []
+    said=said[1:]
     # The process's own notes (where the comment went, the developer's confirmed reason it posted) are not a reviewer's reply.
     said=[row for row in said if not (row.get("body") or "").startswith((CARRIED_SAID,OWN_SAID))]
     replies=[((row.get("author") or {}).get("login") or "a reviewer",row.get("body") or "") for row in said]
