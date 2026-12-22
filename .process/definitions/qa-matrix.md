@@ -82,7 +82,7 @@ Each row records:
 | Head | The full commit SHA it ran at (or the assessed head for a run exemption); G30 carry-forward also identifies the earlier result head and its required diff evidence |
 | Exit | The exit code, or `none` for an explicit run exemption |
 | Summary | The runner's summary line, with its counts (passed, failed, skipped), or `not run` for an explicit run exemption |
-| Result | PASS, FAIL, or BLOCKED with its reason; a result exemption adds EXEMPT and its ruling. An explicit run exemption records `EXEMPT: <ruling, who gave it and when it was received>`, never PASS |
+| Result | PASS, FAIL, or BLOCKED with its reason; a result exemption adds EXEMPT and its ruling. An explicit run exemption records `EXEMPT: <ruling, who gave it and when it was received>`, never PASS. A row only measurable after the PR is published is `PENDING-PUBLICATION` until then (the process has QA record its measured result after publication, and a published PR that still has one fails G13); a row the delivery reviewer runs itself at review time is `REVIEWER` |
 
 The PR body's QA section carries one such row for every `matrix` row QA runs
 (rule 1).

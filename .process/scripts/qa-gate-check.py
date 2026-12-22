@@ -82,8 +82,9 @@ RUNNER_TIMEOUT = 900  # seconds each runner may take
 STOP_WAIT = 5  # seconds a stopped runner's process group gets to clean up before it's killed
 HEADER = ["Row", "Command", "Head", "Exit", "Summary", "Result"]
 RESULTS = ("PASS", "FAIL", "BLOCKED", "EXEMPT")
+TOKENS = ("PENDING-PUBLICATION", "REVIEWER")  # PENDING-PUBLICATION: not measurable before the PR exists; REVIEWER: run at review
 HOLDS = ("FAIL", "BLOCKED")  # results that hold Complete (G13, DoC 4)
-RESULT_WORD = re.compile(r"[*`\s]*([A-Za-z]+)")  # a Result cell's first word; anything after it is allowed
+RESULT_WORD = re.compile(r"[*`\s]*([A-Za-z]+(?:-[A-Za-z]+)*)")  # a Result cell's first word; anything after it is allowed
 RULING = re.compile(r"\"[^\"]+\"|“[^”]+”")  # a double-quoted ruling, in the Summary or Result cell
 SHA = re.compile(r"[0-9a-fA-F]{40}")
 SHORT_SHA = re.compile(r"[0-9a-fA-F]{7,39}")
@@ -285,8 +286,10 @@ def check_lines(text, head):
     return problems, closed
 
 
-def check_tables(lines, head, required):
-    """G2, G12, G13, DoC 4: the QA tables' rows, Head cells and Result words."""
+def check_tables(lines, head, required, published=True):
+    """G2, G12, G13, DoC 4: the QA tables' rows, Head cells and Result words. A PENDING-PUBLICATION row holds Complete
+    once the pull request is published (and a check is always made on a published one); REVIEWER is the delivery
+    reviewer's own gate and holds nothing here."""
     problems, seen, tables, in_table = [], {}, 0, False
     for line in lines:
         row = cells(line)
@@ -304,7 +307,11 @@ def check_tables(lines, head, required):
             result = row[5] if len(row) > 5 else ""
             match = RESULT_WORD.match(result)
             word = match.group(1) if match else result.strip()
-            if word not in RESULTS:
+            if word == "PENDING-PUBLICATION" and published:
+                problems.append("G13: row %s is PENDING-PUBLICATION: measure it now the pull request is published" % name)
+            elif word in TOKENS:
+                pass
+            elif word not in RESULTS:
                 problems.append("G12: row %s: Result %s isn't one of %s" % (name, word or "(empty)", ", ".join(RESULTS)))
             elif word in HOLDS:
                 problems.append("G13: row %s is %s" % (name, word))
