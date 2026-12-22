@@ -747,9 +747,9 @@ def repair_pull(cfg,state,binding,pr,head,issue,*,measure,write=write_block,log=
             return incomplete(pr,before,log) or (log("PR #%d metadata invalid: %s"%(pr,before)) or "invalid")
         fence()
         write(binding,pr,head,assess)
-    except Refused:
+    except Refused as error:
         # The writer exited non-zero: nothing was written, so this is not the block's refusal to be repaired.
-        log("PR #%d metadata invalid: %s"%(pr,before))
+        log("PR #%d the process could not write its block: %s; tried again next pass"%(pr,(str(error).strip() or before)[:300]))
         return "not written"
     after=measure(binding,pr,head)
     if after.get("valid"):

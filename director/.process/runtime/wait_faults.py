@@ -21,6 +21,7 @@ BOUNDS={
     "answer-unapplied":15, # a Question is answered or closed and its answer is not applied
     "lead-unmoved":30,     # a lead is seated for a team step the Task owes, and no turn has come out of it
     "unknown":60,
+    "governor-case-unsettled":30,  # a Governor case waits to be tried again behind another case of the Task that is not settled
 }
 RULED_AT=3          # rulings of the Governor on one stop receipt that are one too many
 REPEAT=30           # minutes between two sayings of the same fault
@@ -158,6 +159,31 @@ def faults(state,rows,now,cap=None,seen=None,free=None):
     from .coverage_wait import hung_faults
     found+=hung_faults(now)
     found+=assessment_faults(state)
+    found+=unsettled_faults(state,now,seen)
+    return found
+
+
+def unsettled_key(issue,blocking):
+    return "governor-case|%s|%s"%(issue,blocking)
+
+
+def unsettled_faults(state,now,seen):
+    """A Governor case that waits to be tried again behind another case of the Task that is not settled, for 30 minutes
+    (`seen` holds when the wait was first seen, under unsettled_key). Said until the other case settles."""
+    from .governor import unsettled_waits
+    found=[]
+    try:
+        waits=unsettled_waits(state)
+    except (AttributeError,KeyError,TypeError,ValueError):
+        return found
+    for issue,blocking in waits:
+        since=seen.get(unsettled_key(issue,blocking))
+        if since is None or now-since<BOUNDS["governor-case-unsettled"]*60:
+            continue
+        text="Task #%s: its Governor case waits for its earlier case %s to settle (%d min)"%(issue,blocking,int((now-since)//60))
+        found.append(dict(key="%s|governor-case-unsettled|%s"%(issue,blocking),issue=issue,kind="governor-case-unsettled",place="governor",
+                          stage=record_of(state,issue).get("stage"),minutes=int((now-since)//60),bound=BOUNDS["governor-case-unsettled"],
+                          blocking=blocking,reason=text,text="Wait fault: "+text,cleared="Wait fault cleared: "+text))
     return found
 
 
@@ -320,13 +346,18 @@ class WaitFaults(OwnerStops):
             cap=None
         rows=waiting(state,int(now),cap)
         from .blocked_seat import seated_faults
+        from .governor import unsettled_waits
         keys={seen_key(row) for row in rows}|{"blocked|%d"%issue for issue,_ in seated_faults(state)}
+        try:
+            keys|={unsettled_key(issue,blocking) for issue,blocking in unsettled_waits(state)}
+        except (AttributeError,KeyError,TypeError,ValueError):
+            pass
         self.seen={key:value for key,value in self.seen.items() if key in keys}
         for row in rows:
             if row.get("since") is None:
                 self.seen.setdefault(seen_key(row),now)
         for key in keys:
-            if key.startswith("blocked|"):
+            if key.startswith(("blocked|","governor-case|")):
                 self.seen.setdefault(key,now)
         current={fault["key"]:fault for fault in faults(state,rows,now,cap,self.seen,self.free)}
         for key,fault in sorted(current.items()):

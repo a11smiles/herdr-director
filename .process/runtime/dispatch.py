@@ -582,9 +582,7 @@ def reserve(state, issue, stage, cause, epoch, *, approved_correction=False, new
     require_released(state,issue,stage)
     history = state["stages"].get(stage_key, [])
     if history:
-        previous = state["actions"][history[-1]]
-        if previous["status"] != "settled":
-            raise Refused("prior delivery needs reconciliation")
+        previous = require_reconciled(state, history)
         # Five turns bound the review of one written state of a Requirement. A review of an earlier state is no
         # attempt at this one: the process's own filing, correction and notes each write a state that needs a review.
         earlier=stage=="requirement-review" and not same_written(previous["cause"],cause)
@@ -636,6 +634,44 @@ def reserve(state, issue, stage, cause, epoch, *, approved_correction=False, new
     state["actions"][action_id] = action
     state["stages"].setdefault(stage_key, []).append(action_id)
     return action
+
+
+def require_reconciled(state, history):
+    """The newest delivery of a stage is settled before another is reserved or tried again; returns it."""
+    previous = state["actions"][history[-1]]
+    if previous["status"] != "settled":
+        raise Refused("prior delivery needs reconciliation")
+    return previous
+
+
+def reopen(state, action_id, epoch, *, repair_worker=None, process_case=False):
+    """A Governor try again of a case whose provider did not answer is the one action put back as a reservation: the same
+    checks and fields as `reserve` gives a new one (the current epoch, the stage's budget, the ordinal), and no turn is
+    spent when a check refuses."""
+    check_epoch(state, epoch)
+    row = state["actions"][action_id]
+    issue, stage = row["issue"], row["stage"]
+    check_request(state, issue, stage, row["cause"], False)
+    stage_key = f"{issue}/{stage}"
+    check_native_review(state, stage_key)
+    from .directions import require_released
+    require_released(state, issue, stage)
+    # Put again, the case is the newest of its stage as a reservation is: whatever settled meanwhile came before it.
+    later = [key for key in state["stages"].get(stage_key, []) if key != action_id]
+    if later:
+        require_reconciled(state, later)
+    task = reservation_task(state, issue, stage, backlog=False, project_scope=False, existing_qa=False, train_repair=False,
+                            repair_worker=repair_worker, process_case=process_case)
+    available = stage_turns(state, stage, stage_key, task, existing_qa=False, train_repair=False, repair_worker=repair_worker)
+    used = [key for key in state["stages"].get(stage_key, []) if key != action_id and not uncounted(state["actions"][key])]
+    granted = owner_turns(state, issue, stage) + refunded_turns(state, issue, stage)
+    if type(available) != int or not 0 <= available <= 5 or len(used) >= available + granted:
+        raise BudgetExhausted("stage limit reached")
+    row.update(epoch=epoch, status="reserved", ordinal=5 - available + len(used) + 1)
+    for field in ("disposition", "failure", "diagnostic", "settledAt", "terminal"):
+        row.pop(field, None)
+    state["stages"][stage_key] = [*later, action_id]
+    return row
 
 
 def record_launch(state, action_id, epoch, terminal):
