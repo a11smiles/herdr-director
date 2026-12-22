@@ -76,6 +76,49 @@ def scope_conflicts(items,rows,tasks):
     return failures
 
 
+def answered_criteria(context,rows):
+    """The owner's recorded answers that decide Requirement criteria: for each Question in the owner's Answered state (resolved)
+    that the review applies to criteria, the criteria and the id of the answer comment the review cites, when that comment is the
+    owner's own (never one the process wrote). Nothing for a Question that is open, uncited or applies to no criterion."""
+    from .requirement_context import own_comment
+    native={q["number"]:q for q in context.get("questions",[])}
+    found=[]
+    for row in rows if isinstance(rows,list) else []:
+        q=native.get(row.get("issue")) if isinstance(row,dict) and type(row.get("issue"))==int else None
+        answer=row.get("answer") if q else None
+        applies=row.get("criteria") if q else None
+        # A malformed report is refused where its questions are validated (question_routes), never broken here.
+        if (not q or not q.get("resolved") or not isinstance(applies,list) or not applies
+                or any(type(i)!=int for i in applies) or not isinstance(answer,dict)):
+            continue
+        comment=answer.get("comment")
+        comment=int(comment) if isinstance(comment,str) and comment.strip().isdigit() else comment
+        mine=[c for c in q.get("ownerComments",[]) if c["id"]==comment and not own_comment(c["body"])]
+        if mine and isinstance(answer.get("quote"),str) and answer["quote"] in mine[0]["body"]:
+            found.append(dict(question=q["number"],criteria=set(applies),comment=comment))
+    return found
+
+
+def record_resolution(found,number,answers):
+    """Mark each contradiction the written record already decides, so that an agent resolves it and the owner is never asked:
+    a Task's text against its Requirement is decided by the Requirement's written criteria (`task-text`: the Task is corrected
+    to match); a contradiction that cites a Requirement criterion an answered Question of the owner decides is decided by that
+    answer (`owner-answer`, with the answer's comment id: the criterion is rewritten from it). Anything else, including an
+    unrelated answered Question, is a genuine product choice and stays unmarked: one Question."""
+    for gap in found:
+        if gap["conflict"]!="contradiction":
+            continue
+        cited={g["criterion"] for g in found if g["reason"]==gap["reason"] and g["issue"]==number}
+        decided=next((a for a in answers if a["criteria"]&cited),None)
+        # The later recorded owner statement wins over the Requirement's older written text, so an answer that decides a cited
+        # criterion is looked at first: only without one does the Requirement's text decide the Task's.
+        if decided:
+            gap["resolution"]="owner-answer"
+            gap["answerComment"]=decided["comment"]
+        elif number in gap["affected"] and any(issue!=number for issue in gap["affected"]):
+            gap["resolution"]="task-text"
+
+
 def verify_prerequisites(dependencies, tasks, repository, verify_existing, *, delivered=(), reviewed=None):
     """Check each reviewed prerequisite against the native edge and both written criteria. The edge on a producer
     that was delivered since the review closes with that Task: it counts as it stood in the reviewed context."""
@@ -228,7 +271,9 @@ def evaluate(context,report,verify_existing,*,split_sources=(),reviewed=None):
     items={number:root,**tasks}
     failures=[]
     if "conflicts" in fields:
-        failures.extend(scope_conflicts(items,report["conflicts"],tasks))
+        found=scope_conflicts(items,report["conflicts"],tasks)
+        record_resolution(found,number,answered_criteria(context,report.get("questions")))
+        failures.extend(found)
     measured=iteration_gaps(context)
     failures.extend(gap for gap in measured if not advisory(gap))
     advice=[gap for gap in measured if advisory(gap)]
