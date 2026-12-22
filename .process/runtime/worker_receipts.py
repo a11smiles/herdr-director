@@ -49,11 +49,13 @@ def publish_grant_reply(path,result):
     os.replace(out.name,path)
 
 
-def source_for(cfg, state, issue):
+def source_for(cfg, state, issue, stage=None):
     """Where this Task's turn starts: its delivered head or admitted base, brought up to the default branch by the
-    process before a developer is given it (base_refresh)."""
+    process before a developer is given it (base_refresh), and for a plan's drafting and review to its present head
+    (fresh_source)."""
     from .base_refresh import apply
-    return apply(cfg,state["tasks"][str(issue)],plain_source(cfg,state,issue))
+    from .fresh_source import current
+    return apply(cfg,state["tasks"][str(issue)],current(cfg,state,issue,plain_source(cfg,state,issue),stage))
 
 
 def plain_source(cfg, state, issue):
