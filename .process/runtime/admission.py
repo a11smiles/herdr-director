@@ -38,12 +38,27 @@ def awaits_start(task):
                 and (task.get("started") or {}).get("plan")!=task.get("approvedPlan"))
 
 
+def pending_stage(task):
+    """The stage a Task parked at owner-decision returns to when only the Governor's ruling is pending (no question for the
+    owner, no wait on other Tasks, no defect hold): it is back at that stage a moment later, so it holds its files as it will
+    then. None for any other Task. Both the seat order (files_free) and the dispatch (check_files) read the claim through
+    releases, so neither seats nor sends for files this Task is about to take up again."""
+    own=task.get("ownerDecision")
+    if (task.get("stage")!="owner-decision" or not isinstance(own,dict) or not own.get("governor") or own.get("defect")
+            or own.get("ask") or own.get("waitsOnTasks") or own.get("waitsOn") or own.get("productQuestion")
+            or own.get("ownerChoice")):
+        return None
+    stage=own.get("resume") or own.get("stage")
+    return stage if isinstance(stage,str) and stage!="owner-decision" else None
+
+
 def releases(task):
     """Whether this Task edits nothing now: it is complete, parked or held for its owner, waits for a team slot,
     waits on its own start, or is at a stage the process carries on its delivered head. Its file claims hold nobody back meanwhile; it claims them again when development next
     starts."""
-    return (task.get("stage") in RELEASED or bool(task.get("slotWait")) or awaits_start(task)
-            or (task.get("stage") in CARRIED and not task.get("active")))
+    stage=pending_stage(task) or task.get("stage")
+    return (stage in RELEASED or bool(task.get("slotWait")) or awaits_start(task)
+            or (stage in CARRIED and not task.get("active")))
 
 
 def overlap_holder(state,issue):
