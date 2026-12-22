@@ -44,10 +44,22 @@ class ThreadPull(E2E):
         self.assertEqual(self.call("--method", "PATCH", "repos/o/r/issues/comments/99999", "-f", "body=x")[0], 1)
 
     def test_the_resolver_reads_a_real_thread_of_the_pull_request_replies_with_the_reason_and_resolves_it(self):
+        from pathlib import Path
+        from kit.runtime import review_threads
+        from kit.runtime.authority import canonical
+        from kit.runtime.plans import save_bytes
         binding = project_binding(self.root)
-        row = dict(thread=self.thread, path="a.txt", line=1)
-        done = security_threads.resolve_answered(binding, self.pr, self.head, [row], {1: "not an issue - generated"}, lambda: None)
-        self.assertEqual(done, [self.thread])
+        storage = Path(self.tmp) / "evidence.pr-evidence"
+        packet = dict(gate="threads", issue=123, pr=self.pr, head=self.head, checks=[], numbered=True,
+                      threads=[dict(thread=self.thread, path="a.txt", line=1, number=1)])
+        state = dict(tasks={"123": dict(publication=dict(pr=self.pr, head=self.head))}, stages={"123/development": ["turn"],
+                     "123/conformance": ["conf"]}, actions=dict(
+            turn=dict(id="turn", issue=123, status="settled", disposition="approved", head=self.head, inputHead=self.head,
+                      gateEvidence=save_bytes(storage, canonical(packet))),
+            conf=dict(status="settled", disposition="approved", inputHead=self.head)))
+        done = review_threads.close_registered(binding, state, 123, state["tasks"]["123"], storage, lambda: None, self.head,
+                                               answers=lambda *a: {1: "not an issue - generated"})
+        self.assertEqual(done["closedThreads"], [self.thread])
         model, = self.gh.model()["threads"][str(self.pr)]
         self.assertEqual((model["isResolved"], [c["body"] for c in model["comments"]][1:]),
                          (True, [security_threads.ANSWERED % (self.head, "not an issue - generated")]))

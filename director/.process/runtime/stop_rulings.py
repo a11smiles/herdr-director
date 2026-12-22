@@ -980,6 +980,16 @@ def close_comment(binding,pr,head,thread,text,fence=lambda:None,*,read=None,body
     from .security_threads import RESOLVE,TAIL
     from .tracker import query
     read=read or query
+    if str(thread).startswith("general-"):
+        # A comment carried to the pull request as a general comment (dead_train) has no thread: the reason is a comment of
+        # the pull request, posted once.
+        text_of=body or f"Governor ruling for this pull request: {text}"
+        said=[row.get("body") for page in read(["api","--paginate","--slurp",f'repos/{binding["slug"]}/issues/{pr}/comments?per_page=100'])
+              for row in page]
+        if text_of not in said:
+            fence()
+            read(["api","--method","POST",f'repos/{binding["slug"]}/issues/{pr}/comments',"-f","body="+text_of])
+        return True
     reply=read(["api","graphql","-f","query="+TAIL,"-f","id="+thread])
     node=(reply.get("data") or {}).get("node") or {}
     pull=node.get("pullRequest") or {}
