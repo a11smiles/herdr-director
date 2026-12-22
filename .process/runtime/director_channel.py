@@ -861,7 +861,7 @@ class DirectorChannel:
                 self.free_seat(None)
                 seated=dict(next="dispatched",issue=result["issue"],receipt=assigned["id"],
                             terminal=assigned.get("terminal"),stage=assigned["stage"])
-                if own and self.seat_free() and self.queued_pulls(self.store.read()[1],claimed|{result["issue"]}):
+                if own and self.seat_free() and self.queued_pulls(self.store.read()[1],frozenset(claimed)|{result["issue"]}):
                     # A seat is still free and another queued pull request waits for it: it is seated in this pass too, in the
                     # queue's order. Nothing is measured for the seat that is left over; the next pass does that.
                     filled.append(seated)
