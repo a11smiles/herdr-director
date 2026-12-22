@@ -201,7 +201,8 @@ class RouteTests(unittest.TestCase):
         state = self.state(gateRechecked="review1")
         complete, _, flagged = self.advance(state, done, flagged={"7"})
         self.assertEqual((complete.call_count, flagged), (1, set()))
-        complete, _, _ = self.advance(self.state(gateRechecked="review1"), done)
+        # Measured already for its gates and once for its record (qaRecordRaised): nothing is owed again.
+        complete, _, _ = self.advance(self.state(gateRechecked="review1", qaRecordRaised=HEAD), done)
         complete.assert_not_called()
 
     def test_the_risk_recheck_is_one_uncharged_conformance_turn_that_returns_to_the_completion_check(self):

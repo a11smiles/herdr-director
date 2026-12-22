@@ -1268,8 +1268,9 @@ class TaskPublication:
         result = turn.funcs["complete"](binding,state,issue,witness.with_suffix(".pr-evidence"),
                                         witness.with_suffix(".qa-evidence"),turn.fence,**asked)
         changes = dict(completionCheck=result)
-        if stalled and result["next"]!="refresh-qa-record":
-            # Asked once for the head: the record needed nothing, or the check is waiting on something else first.
+        if asked and (result["next"]=="complete" or (result["next"]=="resolve-task-gates" and result.get("failed") in ([],["qa"]))):
+            # Asked once for the head: the check reached the record decision and the record needed nothing. A check still
+            # waiting on something else (checks pending, another gate failing) has not decided, and is asked again.
             changes["qaRecordRaised"] = (task.get("publication") or {}).get("head")
         try:
             # The review comments a correction answered are closed once it is the published head.
