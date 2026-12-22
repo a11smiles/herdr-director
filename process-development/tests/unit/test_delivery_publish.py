@@ -126,7 +126,7 @@ class DeliveryPublishTests(unittest.TestCase):
                 return write_verdict(self.binding,self.action,answer,verdict,approved),seen
         receipt,seen = run()
         self.assertEqual(receipt,dict(status="Not Ready",head=self.action["head"],pr=50,issue=self.action["issue"]))
-        self.assertEqual(seen["comment"],"- finding one\n\ncheck one\n")
+        self.assertEqual(seen["comment"],"Findings:\n- finding one\n\nChecks:\ncheck one\n")
         receipt,seen = run(approved=True,verdict="Ready",result="already set",status_before="Ready",read_back=None)
         self.assertNotIn("comment",seen)
         for label,kwargs in (("exit",dict(stdout="",code=3)),("wrong head",dict(head="f"*40)),

@@ -31,9 +31,9 @@ class FindingCountTests(unittest.TestCase):
     def test_the_sub_points_stay_in_the_comment_as_indented_continuation_lines(self):
         text = delivery_publish.verdict_comment(dict(findings=["Stale rows:\n- typecheck\n- lint"],checks=["Verified."]))
         lines = text.splitlines()
-        self.assertEqual(lines[0],"- Stale rows:")
-        self.assertTrue(all(line.startswith("  ") and not line.strip().startswith(("-","*")) for line in lines[1:3]))
-        self.assertIn("typecheck",lines[1])
+        self.assertEqual(lines[:2],["Findings:","- Stale rows:"])
+        self.assertTrue(all(line.startswith("  ") and not line.strip().startswith(("-","*")) for line in lines[2:4]))
+        self.assertIn("typecheck",lines[2])
 
 
 class CheckLinesTests(unittest.TestCase):
