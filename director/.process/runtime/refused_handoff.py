@@ -60,18 +60,19 @@ def own_step(action):
             "process stops this turn for a ruling and frees the seat")
 
 
-UNCORRECTABLE = "delivery gate correction requires a new commit"
+def uncorrectable(cfg, action):
+    """Whether this third refusal names nothing the worker or its lead can correct: the correction it answers is readable and
+    holds no check and no review comment, so the lead's step only says the process stops."""
+    from .check_report import REFUSED
+    from .comment_rounds import empty_packet
+    refusal = action["receiptRefusal"]
+    return str(refusal["reason"]).startswith(REFUSED) and refusal.get("count", 0) >= 3 and bool(cfg) and empty_packet(cfg, action)
 
 
-def uncorrectable(action):
-    """Whether this refusal names nothing the worker or its lead can correct: the lead's step then only says the process stops."""
-    return str(action["receiptRefusal"]["reason"]).startswith(UNCORRECTABLE) and action["receiptRefusal"].get("count", 0) >= 3
-
-
-def beyond_team(state, action, now):
+def beyond_team(state, action, now, cfg=None):
     """Whether the lead was told of this refusal as often as a step is repeated and a grace period passed since, or the
     refusal names nothing to correct."""
-    if uncorrectable(action):
+    if uncorrectable(cfg, action):
         return True
     from .issue_team import LEAD_REMINDERS, refused_receipt_step
     lead = state["actions"].get(state.get("issueTeams", {}).get(str(action["issue"]))) or {}
@@ -129,13 +130,13 @@ def sweep(cfg, store, snapshot, enabled, *, write=None, clock=time.time, observe
             continue
         wrong = mistaken(snapshot, action)
         if not wrong:
-            if not beyond_team(snapshot, action, now):
+            if not beyond_team(snapshot, action, now, cfg):
                 continue
             try:
                 info = (observe or launch_info)(action["id"], worker_launch_parent(snapshot, action["id"]), cfg["worktree"])
             except (OSError, KeyError, ValueError, RuntimeError):
                 continue
-            if working(action, info) and not uncorrectable(action):
+            if working(action, info) and not uncorrectable(cfg, action):
                 continue
 
         refusal = dict(action["receiptRefusal"])
