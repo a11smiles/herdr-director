@@ -1,0 +1,102 @@
+"""The process lane serves different Tasks at the same time: one Task's slow measurement never holds another Task's step.
+
+#345's measurement waited 24 minutes behind the other Tasks' measurements because one worker served the lane. A Task's own
+steps stay one at a time; the journal's fence and conflict retry keep concurrent records correct."""
+import runtime_loaded  # noqa: F401  (before anything here replaces a runtime name)
+import tempfile
+import threading
+import unittest
+from unittest.mock import patch
+
+from kit.runtime import task_publication as tp
+
+HEAD, OLD = "2" * 40, "e" * 40
+
+
+def store_with(*keys):
+    from test_effects import MemoryStore
+
+    class Locked(MemoryStore):
+        guard = threading.Lock()
+
+        def read(self):
+            with self.guard:
+                return super().read()
+
+        def append(self, base, state):
+            with self.guard:
+                return super().append(base, state)
+    store = Locked()
+    store.state.update(owner=dict(machine="m"), project="o/r", tasks={
+        key: dict(stage="verify-task-completion", active=None, publication=dict(pr=800 + int(key), head=HEAD),
+                  completionCheck=dict(head=OLD, next="complete", pr=800 + int(key))) for key in keys})
+    return store
+
+
+class ConcurrentLaneTests(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.cfg = dict(machine="m", witness=self.dir.name + "/head", worktree=self.dir.name, targets={})
+        for p in (patch.object(tp, "project_binding", return_value=dict(slug="o/r")), patch.object(tp, "advance_migrations"),
+                  patch.object(tp.gate_findings, "resolve_threads", return_value=None)):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def run_lane(self, store, complete, security=None, timeout=10):
+        job = tp.TaskPublication(self.cfg, store, lambda: True, security=security, lane="steps")
+        self.addCleanup(job.close)
+        thread = threading.Thread(target=lambda: job.advance(complete=complete), daemon=True)
+        thread.start()
+        return thread
+
+    def test_a_second_tasks_step_and_review_complete_while_the_first_tasks_measurement_is_blocked(self):
+        store = store_with("1", "2")
+        release, second_reviewed = threading.Event(), threading.Event()
+        self.addCleanup(release.set)
+
+        def complete(binding, state, issue, storage, qa_storage, fence):
+            if issue == 1:
+                release.wait(20)
+            return dict(next="review-task-security", head=HEAD, pr=800 + issue)
+
+        def security(binding, state, issue, storage, fence):
+            fence()
+            if issue == 2:
+                second_reviewed.set()
+            return {}
+        thread = self.run_lane(store, complete, security)
+        self.assertTrue(second_reviewed.wait(8), "the second Task waits behind the first Task's blocked measurement")
+        self.assertEqual(store.state["tasks"]["2"]["completionCheck"]["next"], "review-task-security")
+        self.assertEqual(store.state["tasks"]["1"]["completionCheck"]["head"], OLD, "the first is still being measured")
+        release.set()
+        thread.join(10)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(store.state["tasks"]["1"]["completionCheck"]["head"], HEAD)
+
+    def test_two_tasks_recording_in_the_same_instant_both_land(self):
+        store = store_with("1", "2", "3")
+        gate = threading.Barrier(3, timeout=8)
+
+        def complete(binding, state, issue, storage, qa_storage, fence):
+            gate.wait()   # every measurement ends, and writes, at once
+            return dict(next="await-task-checks", head=HEAD, pr=800 + issue, checks=["pr-metadata"])
+        self.run_lane(store, complete).join(15)
+        self.assertEqual([store.state["tasks"][k]["completionCheck"]["head"] for k in "123"], [HEAD] * 3)
+
+    def test_one_task_is_never_served_twice_at_once(self):
+        store = store_with("1")
+        inside, seen = [], []
+
+        def complete(binding, state, issue, storage, qa_storage, fence):
+            inside.append(1)
+            seen.append(len(inside))
+            threading.Event().wait(0.3)
+            inside.pop()
+            return dict(next="await-task-checks", head=HEAD, pr=801, checks=["pr-metadata"])
+        self.run_lane(store, complete).join(15)
+        self.assertEqual(max(seen), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
