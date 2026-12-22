@@ -189,9 +189,31 @@ def _manual_target(binding,state,job,now):
     return coming[0],None
 
 
+PAUSES = (0.5,1,2,4)
+
+
+def settled(observe,binding,slot):
+    """The observation of a renamed train, read again after each pause of PAUSES while the host does not yet show it (a read
+    that lags a write is not a failed run); the words of the state it was left in when it never shows."""
+    last = "the train is not readable under its new name"
+    for pause in (0,)+tuple(PAUSES):
+        time.sleep(pause)
+        try:
+            found = observe(binding,slot)
+            if found["train"] is not None:
+                return found
+            last = "no train is readable under that name yet"
+        except (Refused,OSError,subprocess.SubprocessError,ValueError,KeyError) as error:
+            last = f"the host's read failed ({str(error)[:200]})"
+    from .train_naming import minute_branch
+    name = minute_branch(binding["project"]["train"],datetime.datetime.fromisoformat(slot.rsplit("/",1)[-1]))
+    return (f"the train was renamed to {name} for this promotion and is not readable under that name ({last}); "
+            "run the promotion again and it is taken from there")
+
+
 def _collect_now(cfg, store, now, job, read_queue, read_reviews, observe, read_questions, read_progress, director_window,
                  read_riders, on_fault=None, bring=None):
-    from .manual_job import mark, receipt, refusal
+    from .manual_job import clock, mark, receipt, refusal
     group = {"train":cfg.get("trainEnabled") is True,"session-timers":cfg.get("sessionTimersEnabled") is True}
     window = director_window(cfg,store.read()[1])
     if window is None:
@@ -213,17 +235,31 @@ def _collect_now(cfg, store, now, job, read_queue, read_reviews, observe, read_q
         return [refusal(job,slot,(state.get("jobs") or {}).get(slot,{}).get("state"),why)]
     if job == "train-promotion":
         # Only a train that is open can be promoted: the promotion of an empty slot would end the slot before its train.
-        if observe(binding,slot)["train"] is None:
-            return [refusal(job,slot,None,f"not started: no train is open for the {slot.rsplit('/',1)[-1][11:16]} promotion")]
-        # A promotion run ahead of its slot renames the train to the minute it merges, and takes that minute's own slot.
-        from .train_naming import bring_forward
+        from .train_naming import adopt, bring_forward, open_names
         coming = slot
-        try:
-            slot = (bring or bring_forward)(binding,state,coming,now)
-            if slot != coming and observe(binding,slot)["train"] is None:
-                raise Refused("the renamed train is not yet readable under its new name")
-        except Refused as error:
-            return [refusal(job,coming,None,f"not started: {error}")]
+        if observe(binding,slot)["train"] is None:
+            # A train a run ahead of its slot already renamed for its own minute is the train of this request.
+            try:
+                found = adopt(binding,state,now)
+            except (Refused,OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError) as error:
+                return [refusal(job,coming,None,f"not started: {fault(error)}: {str(error)[:300]}")]
+            if not found:
+                return [refusal(job,slot,None,f"not started: no train is open for the {clock(slot)} promotion "
+                                f"(open trains: {open_names(binding)})")]
+            slot = found[0]
+        else:
+            # A promotion run ahead of its slot renames the train to the minute it merges, and takes that minute's slot.
+            try:
+                slot = (bring or bring_forward)(binding,state,coming,now)
+            except Refused as error:
+                return [refusal(job,coming,None,f"not started: {error}")]
+        if slot != coming:
+            seen = settled(observe,binding,slot)
+            if isinstance(seen,str):
+                return [refusal(job,coming,None,f"not started: {seen}")]
+            # The read that showed the renamed train is the observation of its slot: no second read may say otherwise.
+            known = {slot:seen}
+            observe = (lambda first: lambda b,s: known[s] if s in known else first(b,s))(observe)
     try:
         record = collect_job(cfg,store,state,binding,job,slot,now,read_queue=read_queue,read_reviews=read_reviews,
                              read_questions=read_questions,read_progress=read_progress,observe=observe,

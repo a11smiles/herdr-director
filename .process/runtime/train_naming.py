@@ -10,6 +10,8 @@ import json
 import re
 import subprocess
 import sys
+from datetime import timedelta
+from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
 from .dispatch import Refused
@@ -40,23 +42,75 @@ def renamed_body(body, name):
     return METADATA.sub(restate, RECORD.sub(restate, body or ""))
 
 
+ADOPT_WINDOW = timedelta(minutes=15)
+
+
 def rename_train(binding, node, name, *, run=subprocess.run):
-    """Rename the open train `node` to the branch `name`: the branch, then the title and description. Refused, with the
-    host's words, when either step fails; a branch renamed whose description could not be written is named again by the
-    next build's check."""
+    """Make the open train `node` the train `name`: its branch, then its title and description. Each half is written only
+    when it is not already so, so a rename that applied one half is completed by running it again. Refused, with the
+    host's words, when either step fails; a branch renamed whose description could not be written is completed by the
+    next run that finds it (a promotion, or the next build's check). The branch is sent percent-encoded: a slash in a
+    path segment of the host's route is otherwise read as another segment."""
     config, slug, old = binding["project"]["train"], binding["slug"], node["headRefName"]
-    reply = run(["gh", "api", "--method", "POST", f"repos/{slug}/branches/{old}/rename", "-f", f"new_name={name}"],
-                text=True, capture_output=True, timeout=90)
-    if reply.returncode:
-        raise Refused(f"train #{node['number']} could not be renamed to {name}: " + reply.stderr.strip()[:300])
-    data = dict(title=f'[train] {name.removeprefix(config["branchPrefix"])}: {len(members(node.get("body")))} PRs',
-                body=renamed_body(node.get("body"), name))
+    renaming = old != name
+    if renaming:
+        reply = run(["gh", "api", "--method", "POST", f"repos/{slug}/branches/{quote(old, safe='')}/rename", "-f",
+                     f"new_name={name}"], text=True, capture_output=True, timeout=90)
+        if reply.returncode:
+            raise Refused(f"train #{node['number']} could not be renamed to {name}: " + reply.stderr.strip()[:300])
+    body = renamed_body(node.get("body"), name)
+    if body == (node.get("body") or "") and not (renaming and RECORD.search(node.get("body") or "") is None):
+        return name
+    data = dict(title=f'[train] {name.removeprefix(config["branchPrefix"])}: {len(members(node.get("body")))} PRs', body=body)
     reply = run(["gh", "api", "--method", "PATCH", f"repos/{slug}/pulls/{node['number']}", "--input", "-"],
                 input=json.dumps(data), text=True, capture_output=True, timeout=90)
     if reply.returncode:
         raise Refused(f"train #{node['number']} was renamed to {name} but its title could not be written: "
                       + reply.stderr.strip()[:300])
     return name
+
+
+def adopt(binding, state, now, *, read=query, run=subprocess.run):
+    """The slot of a draft train a promotion run ahead of its slot already renamed for its own minute, as (slot, number),
+    or None. It is the train of a run that stopped after the rename (a read that did not show it, a title that could not
+    be written), of a second request in that minute, or one named for a time the schedule dropped: a draft named for a
+    minute on no schedule, not later than now and within ADOPT_WINDOW of it, that no promotion on record has taken. It
+    is named for the minute it is promoted (a half-written description is completed under that name)."""
+    config, prefix = (binding.get("project") or {}).get("train") or {}, binding["slug"] + "/train-promotion/"
+    if "branchPrefix" not in config or "timeZone" not in config or "promotions" not in config:
+        return None
+    at = now.astimezone(timezone.utc).replace(second=0, microsecond=0)
+    held = promotions(binding, state)
+    rows = open_trains(binding, read=read)
+    for node in sorted(rows, key=lambda row: row["number"]):
+        instant = node["instant"]
+        if (not node["isDraft"] or instant.strftime("%H:%M") in config["promotions"] or instant in held
+                or not at - ADOPT_WINDOW <= instant.astimezone(timezone.utc) <= at):
+            continue
+        slot = prefix + at.isoformat()
+        if instant.astimezone(timezone.utc) != at:
+            # A name that is neither a schedule time nor this minute (a time the schedule dropped, or a run that stopped
+            # before): the train that merges now says the minute it merges.
+            name = minute_branch(config, at)
+            if at in held:
+                raise Refused(f"the {at.strftime('%H:%M')} UTC promotion is already {held[at].get('state')}")
+            if any(row["headRefName"] == name for row in rows):
+                raise Refused(f"a train named {name} is already open")
+            rename_train(binding, node, name, run=run)
+        else:
+            rename_train(binding, node, node["headRefName"], run=run)
+        return slot, node["number"]
+    return None
+
+
+def open_names(binding, *, read=query):
+    """The open trains in words, for a refusal that says what is open: "none", or each branch with its state."""
+    try:
+        rows = open_trains(binding, read=read)
+    except (Refused, OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
+        return f"the open trains could not be read ({str(error)[:120]})"
+    return ", ".join(f"{row['headRefName']} (#{row['number']}{'' if row['isDraft'] else ', not a draft'})"
+                     for row in rows) or "none"
 
 
 def bring_forward(binding, state, coming, now, *, read=query, run=subprocess.run, say=None):
