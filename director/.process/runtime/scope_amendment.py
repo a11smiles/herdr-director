@@ -953,11 +953,22 @@ def command(issue, files):
             + ' --reason "<why the criteria need them>"')
 
 
-def draft_refusal(issue, extra):
-    """The refusal of a successor draft whose Scope differs from the decision, with the command that admits it."""
+def draft_refusal(issue, extra, missing=(), decided=None, given=None, resources=None):
+    """The refusal of a successor draft whose Scope differs from the decision: each file the draft adds and each it leaves out,
+    with the recorded list and the given list, and the command that admits an added file."""
+    detail = ""
+    if missing:
+        detail += ": the draft leaves out " + ", ".join(missing)
+    if decided is not None and given is not None:
+        detail += ("; " if detail else ": ") + "recorded Scope " + ", ".join(decided) + "; given Scope " + (", ".join(given) or "none")
+    if resources and resources[0] != resources[1]:
+        keys = sorted(k for k in set(resources[0]) | set(resources[1]) if k != "files" and resources[0].get(k) != resources[1].get(k))
+        detail += ("; " if detail else ": ") + "resources differ in " + ", ".join(
+            f"{k} (recorded {resources[0].get(k)!r}, given {resources[1].get(k)!r})" for k in keys)
     if not extra:
-        return DRAFT_MARK + ": the draft's Scope must list exactly the files of the decision"
-    return (DRAFT_MARK + ": the draft adds " + ", ".join(extra) + ". If the criteria need them, run "
+        return DRAFT_MARK + (detail or ": the draft's Scope must list exactly the files of the decision") \
+            + ". List exactly the recorded files (or fewer) under ## Scope"
+    return (DRAFT_MARK + (detail + "; the draft adds " if detail else ": the draft adds ") + ", ".join(extra) + ". If the criteria need them, run "
             + command(issue, extra) + " and settle this draft again. That widens the recorded decision for this "
             "successor and keeps its review count; you decide it, not the Director. Otherwise keep the Scope to the "
             "recorded files")

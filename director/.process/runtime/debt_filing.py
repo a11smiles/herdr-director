@@ -424,6 +424,17 @@ def with_ticking(body):
 from .lane_default import with_lane  # one Lane default for every filing path
 
 
+def writer_reason(stderr):
+    """What the writer refused, from its error text: its own `new-issue: <reason>` lines. The usage it prints beside a refusal and the
+    command line a failed step echoes are not the reason; with no such line the text that is neither is kept."""
+    lines=[" ".join(line.split()) for line in stderr.splitlines() if line.strip()]
+    own=[line for line in lines if line.startswith("new-issue:")]
+    if own:
+        return " ".join(own)
+    return " ".join(line for line in lines if not line.startswith("usage:") and "--milestone <title>" not in line
+                    and not re.match(r"(gh|git|python3?|/\S+) \S+.* --\S+",line))
+
+
 def file_native(binding,identity,spec,kind,parent,row,*,check_only=False,planning=False,recover=False,gap=None):
     root=Path(binding["root"]).resolve(strict=True)
     writer=registered_program(binding, "newIssue")
@@ -461,7 +472,7 @@ def file_native(binding,identity,spec,kind,parent,row,*,check_only=False,plannin
                               text=True,capture_output=True,timeout=900,stdin=subprocess.DEVNULL)
         if result.returncode:
             # The writer prints its reason first and its usage after it: the reason is what is kept.
-            said=" ".join(result.stderr.split(" usage: ")[0].split("\nusage: ")[0].split())[:300] if isinstance(getattr(result,"stderr",None),str) else ""
+            said=writer_reason(result.stderr)[:300] if isinstance(getattr(result,"stderr",None),str) else ""
             error=Refused(f"registered {'product' if kind=='Question' else 'debt'} {kind} writer needs readback "
                           f"(exit {result.returncode})"+(": "+said if said else ""))
             # Exit 2 is the writer's refusal of what it was given: the same arguments are refused again.

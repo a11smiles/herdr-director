@@ -237,6 +237,13 @@ def destination(config,store,stage):
                       "The project's registered independent plan reviewer decides approval.")
             from .operational import DRAFT_NOTE
             brief += DRAFT_NOTE
+            from .probe_evidence import required_note
+            brief += required_note(task.get("probeContracts") or [])
+            earlier=[state["actions"][key] for key in state.get("stages",{}).get(f'{action["issue"]}/refinement',[])
+                     if key!=action["id"] and (state["actions"].get(key) or {}).get("lastRefusal")]
+            if earlier:
+                brief += ("\nThe worker of the turn before yours was refused for: "+earlier[-1]["lastRefusal"]
+                          +" Your first draft must already do what that names.")
             if action.get(PLAN_MARK):
                 brief += PLAN_DRAFT_NOTE
             if task.get("resourceAssessment"):
