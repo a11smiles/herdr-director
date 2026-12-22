@@ -92,7 +92,23 @@ def stalled(cfg,state,now):
     return lines
 
 
-def drive(cfg,store,binding,enabled,capacity,*,memory,review=None,clock=time.time,out=None):
+def carry(cfg,store,binding,requirement,anchor,enabled,capacity,*,assess=None,advance=None):
+    """Move the Requirement's own correction one step, with no regard for the readiness of the Task that carries it. A
+    review of the anchor Task answers first for that Task (a Task blocked by an undelivered Task is never reviewed past its
+    readiness, so its Requirement's `written` correction was never reviewed again); the Requirement's text is reviewed and
+    the verdict worked here, as task_review does for a Task that is ready."""
+    if assess is None:
+        from .analyst import assess
+    if advance is None:
+        from .requirement_correction import advance
+    advance(cfg,store,binding,requirement,enabled)
+    verdict=dict(assess(cfg,store,binding,requirement,enabled,capacity,behalf=anchor),issue=anchor)
+    if not verdict.get("ready") and verdict.get("next")=="correct-requirement":
+        advance(cfg,store,binding,requirement,enabled,verdict)
+    return verdict
+
+
+def drive(cfg,store,binding,enabled,capacity,*,memory,review=None,clock=time.time,out=None,step=None):
     """Advance each Requirement correction once per EVERY seconds. A failure of one never stops the others. Returns the
     Requirement numbers driven."""
     out=out or sys.stderr
@@ -109,6 +125,12 @@ def drive(cfg,store,binding,enabled,capacity,*,memory,review=None,clock=time.tim
         print(f"Ruling faults not read for their corrections: {' '.join(str(error).split())[:200]}",file=out,flush=True)
     try:
         for said,line in stalled(cfg,state or {},clock()):
+            # A step that has not moved for its bound is driven again by the Requirement itself, not by a Task's readiness.
+            if said[0] not in {str(n) for n,_ in rows}:
+                found=((state or {}).get("requirementCorrections",{}).get(said[0]) or {}).get("anchor")
+                found=found if isinstance(found,int) else anchor_of(cfg,state or {},int(said[0]))
+                if found:
+                    rows.append((int(said[0]),found))
             if memory.get(("stall",said[0]))!=said:
                 memory[("stall",said[0])]=said
                 print(line,file=out,flush=True)
@@ -122,7 +144,10 @@ def drive(cfg,store,binding,enabled,capacity,*,memory,review=None,clock=time.tim
             continue
         memory[requirement]=clock()+EVERY
         try:
-            review(cfg,store,binding,anchor,enabled,capacity)
+            result=review(cfg,store,binding,anchor,enabled,capacity)
+            if isinstance(result,dict) and not result.get("ready") and result.get("requirement") is None:
+                # The anchor Task was held on its own readiness before its Requirement was reached: the Requirement is carried here.
+                (step or carry)(cfg,store,binding,requirement,anchor,enabled,capacity)
             done.append(requirement)
         except (LaunchHeld,CapacityFull):
             continue  # a seat or an admission hold: the next bound tries again
