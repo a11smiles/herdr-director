@@ -11,11 +11,10 @@ import test_delivery_publish as base
 
 OPERATION = ("G12 / required plan operation O2: the filtered test command exited 1. All 14 assertions passed, but function "
              "coverage was 43.75% against 100%. Verify the required invocation exits 0 at the submitted head.")
-CODE = "G12 / required plan operation O2: the filtered test command exited 1. G13 fails: the card title is 12px, not 14px."
+CODE = "G13: the card title measures 12px, not 14px."
 TABLE = ("| Gate | Result | Evidence |\n|---|---|---|\n| G1 | BLOCKED | PR head verification pending publication. |\n"
          "| G12 | FAIL | Local checks executed; plan O2 filtered command failed global coverage. |\n")
-OTHER_ROW = TABLE.replace("| G12 | FAIL | Local checks executed; plan O2 filtered command failed global coverage. |",
-                          "| G13 | FAIL | The card title measured 12px. |")
+OTHER_ROW = TABLE + "| G13 | FAIL | The card title measured 12px. |\n"
 RISK = ("G20 PR metadata: assessments.risk.rationale attributes R2 to authorization changes. All 17 changed paths are markup.")
 
 
@@ -77,7 +76,7 @@ class PlanOperationRoutingTests(unittest.TestCase):
         self.assertEqual((task["stage"], "planReturn" in task), ("development", False))
         task.update(stage="complete")
         task.pop("gateCorrection")
-        task, _ = self.verdict([CODE], table=OTHER_ROW, again=True)
+        task, _ = self.verdict([OPERATION, CODE], table=OTHER_ROW, again=True)
         self.assertEqual((task["stage"], "planReturn" in task), ("development", False))
 
     def test_a_failed_row_that_names_no_plan_operation_and_a_risk_finding_keep_their_routes(self):
