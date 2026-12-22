@@ -252,7 +252,7 @@ class UndecidedTests(unittest.TestCase):
         self.assertIn("the Governor's own turns for this Task are used up", packet["evidence"])
         self.assertEqual((ruling["route"], own.get("defect"), own["scopeAsked"]["files"]), ("owner", None, API))
         self.assertIn("waits for the owner's scope decision", own["reason"])
-        self.assertTrue(self.asked(dict(route="implement", choice=stop_rulings.HOLD, closure="cannot tell"))[0])
+        self.assertFalse(self.asked(dict(route="implement", choice=stop_rulings.HOLD, closure="cannot tell"))[0], "a hold refuses the scope")
         self.assertFalse(self.asked(dict(route="implement", choice=stop_rulings.GRANT_SCOPE))[0], "a ruling is carried out")
         state = journal()
         self.assertFalse(referral.ask_owner({}, Store(state), state, 451, self.packet(), dict(route="owner"), queue=self.fail),
@@ -328,7 +328,7 @@ class TaskChoiceTests(unittest.TestCase):
                               build=lambda *a, **k: again.append(1))
         self.assertEqual(again, [], "it waits for the answer: no new case and no second Alert")
         ruled, _ = self.ruled(dict(route="implement", choice=stop_rulings.HOLD, closure="cannot tell"))
-        self.assertIn("ownerChoice", ruled.state["tasks"]["7"]["ownerDecision"], "a hold on a scope choice goes to the owner too")
+        self.assertNotIn("ownerChoice", (ruled.state["tasks"]["7"].get("ownerDecision") or {}), "a hold on a scope choice is a refusal")
 
     def test_each_answer_is_routed_through_the_alert_answers_as_for_an_existing_pull_request(self):
         from kit.runtime import alerts

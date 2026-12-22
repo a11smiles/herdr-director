@@ -425,9 +425,9 @@ def ask_owner(cfg, store, state, issue, packet, result, *, queue=None):
     True when the owner is asked: the stop is then no defect hold. The same for a registered Task and for an
     existing pull request."""
     from .journal import Conflict
-    from .stop_rulings import HOLD
     scope = json.loads(packet["evidence"]).get("scopeRequest")
-    undecided = result.get("route") == "owner" or (result.get("route") == "implement" and result.get("choice") == HOLD)
+    # A hold for process repair is a refusal of the scope (the Task goes on without the files), not an undecided case.
+    undecided = result.get("route") == "owner"
     if not scope or not scope.get("files") or not undecided:
         return False
     record, registered = held_record(state, issue)
