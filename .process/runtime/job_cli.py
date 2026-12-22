@@ -154,22 +154,30 @@ def _collect_due(cfg, store, now, read_queue, read_reviews, *, job_name, since, 
 
 def collect_now(cfg, store, now, job_name, *, read_queue=train_inventory, read_reviews=None, observe=observe_train,
                 read_questions=None, read_progress=progress_inventory, director_window=automation_window,
-                read_riders=None, budget=300, on_fault=None, bring=None):
-    """Start one managed job on demand: the receipt rows (one) of the manual slot, or of the refusal in words."""
+                read_riders=None, budget=300, on_fault=None, bring=None, on_demand=False):
+    """Start one managed job on demand: the receipt rows (one) of the manual slot, or of the refusal in words. With `on_demand`
+    the request is the process's own (not a person's): the slot is marked so, and a start that is refused or fails leaves no
+    slot behind."""
     from . import check_budget
     check_budget.start(budget)
     try:
         return _collect_now(cfg,store,now,job_name,read_queue,read_reviews,observe,read_questions,read_progress,
-                            director_window,read_riders,on_fault,bring)
+                            director_window,read_riders,on_fault,bring,on_demand)
     finally:
         check_budget.clear()
 
 
-def _manual_target(binding,state,job,now):
+def _manual_target(binding,state,job,now,on_demand=False):
     """The slot a manual request would take and the reason it cannot, as (slot, why). A promotion takes the slot of the
-    train that is open; a build that would be deferred for a promotion is not started."""
+    train that is open; a build that would be deferred for a promotion is not started. The process's own request for the
+    review job is stopped by the slot that stops it in the broker's eyes (review_on_demand.blocking_slot), no other."""
     from .manual_job import clock, in_flight, manual_slot
-    flight = in_flight(state,job)
+    if on_demand and job == "completed-work-review":
+        from .review_on_demand import blocking_slot
+        blocked = blocking_slot(state,now,False)
+        flight = (blocked[0],{"state":blocked[1]}) if blocked else None
+    else:
+        flight = in_flight(state,job)
     if flight:
         return flight[0],f"already running: {job} {clock(flight[0])} ({flight[1].get('state')})"
     if job != "train-promotion":
@@ -212,8 +220,8 @@ def settled(observe,binding,slot):
 
 
 def _collect_now(cfg, store, now, job, read_queue, read_reviews, observe, read_questions, read_progress, director_window,
-                 read_riders, on_fault=None, bring=None):
-    from .manual_job import clock, mark, receipt, refusal
+                 read_riders, on_fault=None, bring=None, on_demand=False):
+    from .manual_job import clock, discard, mark, receipt, refusal
     group = {"train":cfg.get("trainEnabled") is True,"session-timers":cfg.get("sessionTimersEnabled") is True}
     window = director_window(cfg,store.read()[1])
     if window is None:
@@ -230,7 +238,13 @@ def _collect_now(cfg, store, now, job, read_queue, read_reviews, observe, read_q
     _, state = store.read()
     if not state or (state["owner"] or {}).get("machine") != cfg["machine"]:
         raise Refused("schedule requires current ownership")
-    slot, why = _manual_target(binding,state,job,now)
+    if on_demand and job == "completed-work-review":
+        from .review_on_demand import release_gone
+        # The worker holds the job's lock itself: a slot left with no inventory is the work of one that is gone.
+        if release_gone(store,state["epoch"],state,now,False,lambda slot,why:print(
+                f"Delivery review slot {slot.rsplit('/',1)[-1]} cleared: {why}",file=sys.stderr,flush=True)):
+            _, state = store.read()
+    slot, why = _manual_target(binding,state,job,now,on_demand)
     if why:
         return [refusal(job,slot,(state.get("jobs") or {}).get(slot,{}).get("state"),why)]
     if job == "train-promotion":
@@ -265,13 +279,17 @@ def _collect_now(cfg, store, now, job, read_queue, read_reviews, observe, read_q
                              read_questions=read_questions,read_progress=read_progress,observe=observe,
                              read_riders=read_riders or (riding_trains if read_queue is train_inventory else None))
     except Refused as error:
+        if on_demand:
+            discard(store,state["epoch"],slot)
         return [refusal(job,slot,None,f"not started: {error}")]
     except Exception as error:
+        if on_demand:
+            discard(store,state["epoch"],slot)
         if on_fault:
             on_fault(error,slot)
         raise
-    mark(store,state["epoch"],slot)
-    return [receipt(job,slot,record)]
+    mark(store,state["epoch"],slot,"onDemand" if on_demand else "manual")
+    return [receipt(job,slot,dict(record,onDemand=True) if on_demand else record)]
 
 
 def slot_rows(cfg, store, job, slot):

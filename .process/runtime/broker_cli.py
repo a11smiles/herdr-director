@@ -642,6 +642,7 @@ def _parse(argv):
     parser.add_argument("--since-ms",type=int)
     parser.add_argument("--now",action="store_true",help="inventory-due: start this job now, as one manual slot")
     parser.add_argument("--slot",help="inventory-due: read the state of this slot of the job")
+    parser.add_argument("--on-demand",action="store_true",help="inventory-due --now: the slot is the process's own request, not a person's")
     parser.add_argument("--worker",type=Path,help="inventory-due: the worker of a detached check; its answer is written to this file")
     parser.add_argument("--worker-at",help="inventory-due: the instant the detached check was asked at")
     parser.add_argument("--terminal")
@@ -705,6 +706,8 @@ def _check_arguments(parser,args):
         parser.error("--now, --slot and --since-ms are alternatives")
     if (args.now or args.slot is not None) and not args.job:
         parser.error("--now and --slot name a job")
+    if args.on_demand and not (args.operation == "inventory-due" and args.now):
+        parser.error("--on-demand belongs to inventory-due --now")
     if (args.worker is None) != (args.worker_at is None) or (args.worker is not None and not (
             args.operation == "inventory-due" and args.job and (args.now or args.since_ms is not None))):
         parser.error("--worker and --worker-at belong to a detached inventory-due of one job")
@@ -973,7 +976,7 @@ class ServeServices:
             return launch_reviewer(cfg,store,rt.capacity,workers_enabled,slot,row,prepared,cause)
         def publish_hourly(slot,row,action_id):
             return publish(cfg,store,train_enabled,slot,row,action_id)
-        self.scheduled_reviews = ScheduledReview(cfg,store,train_enabled,launch=launch_hourly,publish=publish_hourly)
+        self.scheduled_reviews = ScheduledReview(cfg,store,train_enabled,launch=launch_hourly,publish=publish_hourly,config=config)
         self.adjudicator = ReviewService(cfg,store,rt.trust,rt.dispatch_on)
         self.release = ReleaseWatch()
         self.watch_release(store)
@@ -1344,7 +1347,8 @@ def _inventory_due(rt, args):
 
 def _collect_inline(rt, args, now, on_fault=None, resume=False):
     if args.now:
-        return collect_now(rt.cfg,rt.store,now,args.job,on_fault=on_fault) if on_fault else collect_now(rt.cfg,rt.store,now,args.job)
+        options = ({"on_fault":on_fault} if on_fault else {})|({"on_demand":True} if getattr(args,"on_demand",False) else {})
+        return collect_now(rt.cfg,rt.store,now,args.job,**options)
     if args.slot is not None:
         return slot_rows(rt.cfg,rt.store,args.job,args.slot)
     since = datetime.fromtimestamp(args.since_ms/1000,timezone.utc) if args.since_ms is not None else None
