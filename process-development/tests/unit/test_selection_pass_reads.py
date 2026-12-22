@@ -68,6 +68,7 @@ class World:
             return dict(requirement=requirement, ready=True, next="ready", taskCriteria={str(r["number"]): "x" for r in context["tasks"]})
         def coverage(issue):
             return analyst.task_review(self.cfg, self.store, self.binding, issue, lambda: True, lambda: (3, set()), review=review)
+        requirement_context.CONTEXT_MEMO.clear()      # what an earlier pass read of a Requirement is not this pass's
         scope_intake.SWEPT.clear()
         scope_intake.VERDICTS.clear()
         coverage_wait.RUNNING.clear()
@@ -93,12 +94,13 @@ class WholePassTests(unittest.TestCase):
         self.assertNotIn("ran out of time", result.get("reason", ""))
         self.assertLess(took, 60 / SCALE)
 
-    def test_no_candidate_costs_more_than_eleven_reads_of_github(self):
+    def test_the_project_is_read_once_for_each_requirement_and_no_candidate_costs_more_than_twelve_reads_of_github(self):
         world = World(0)
         self.addCleanup(world.close)
         result, took, said, reads = world.run()
         kinds = collections.Counter(row["method"] + " " + row["path"].split("?")[0] for row in reads)
-        self.assertLessEqual(len(reads), 11 * 18, kinds.most_common(8))
+        self.assertLessEqual(kinds["PROJECT VIEW 1 --owner org --format json"], 4, kinds.most_common(8))
+        self.assertLessEqual(len(reads), 12 * 18, kinds.most_common(8))
 
 
 if __name__ == "__main__":
