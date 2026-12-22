@@ -638,6 +638,31 @@ def reserve(state, issue, stage, cause, epoch, *, approved_correction=False, new
     return action
 
 
+def reopen(state, action_id, epoch, *, repair_worker=None, process_case=False):
+    """A Governor try again of a case whose provider did not answer is the one action put back as a reservation: the same
+    checks and fields as `reserve` gives a new one (the current epoch, the stage's budget, the ordinal), and no turn is
+    spent when a check refuses."""
+    check_epoch(state, epoch)
+    row = state["actions"][action_id]
+    issue, stage = row["issue"], row["stage"]
+    check_request(state, issue, stage, row["cause"], False)
+    stage_key = f"{issue}/{stage}"
+    check_native_review(state, stage_key)
+    from .directions import require_released
+    require_released(state, issue, stage)
+    task = reservation_task(state, issue, stage, backlog=False, project_scope=False, existing_qa=False, train_repair=False,
+                            repair_worker=repair_worker, process_case=process_case)
+    available = stage_turns(state, stage, stage_key, task, existing_qa=False, train_repair=False, repair_worker=repair_worker)
+    used = [key for key in state["stages"].get(stage_key, []) if key != action_id and not uncounted(state["actions"][key])]
+    granted = owner_turns(state, issue, stage) + refunded_turns(state, issue, stage)
+    if type(available) != int or not 0 <= available <= 5 or len(used) >= available + granted:
+        raise BudgetExhausted("stage limit reached")
+    row.update(epoch=epoch, status="reserved", ordinal=5 - available + len(used) + 1)
+    for field in ("disposition", "failure", "diagnostic", "settledAt", "terminal"):
+        row.pop(field, None)
+    return row
+
+
 def record_launch(state, action_id, epoch, terminal):
     """The terminal exists. Only an independent worker response may acknowledge the task."""
     check_epoch(state, epoch)
