@@ -6,7 +6,7 @@ from kit.runtime import admission, scope_amendment
 
 
 def world(stage="plan", files=("f.yml", "g.ts")):
-    """Task 12 holds f.yml and g.ts; Task 11 waits (in line, earlier) for f.yml."""
+    """Task 12 holds f.yml and g.ts; Task 11 (no pull request, so later in the line) waits for f.yml."""
     grant = lambda *names: dict(policy="launch-rules", hotFiles=[], writeFiles=list(names))
     decision = dict(approved="old", criteria=["c"], source="lead", reason="r", resources=dict(files=list(files), sql=False, heavy=False))
     return dict(project="o/r", epoch=1, landedTasks={}, actions={}, issueTeams={},
@@ -14,7 +14,7 @@ def world(stage="plan", files=("f.yml", "g.ts")):
                 tasks={"11": dict(stage="development", active=None, slotWait=5, iterationStart="2026-12-01",
                                   launchAdmission=grant("h.ts")),
                        "12": dict(stage=stage, active=None, slotWait=None, iterationStart="2026-12-01", criteria=["c"],
-                                  scopeDecision="dec", scopeDecisions=dict(dec=decision), resources=decision["resources"],
+                                  publication=dict(pr=2), scopeDecision="dec", scopeDecisions=dict(dec=decision), resources=decision["resources"],
                                   launchAdmission=grant(*files))})
 
 
