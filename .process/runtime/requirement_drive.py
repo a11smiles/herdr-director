@@ -63,9 +63,11 @@ def unrowed(cfg,state,memory):
             said=' '.join(str(error).split())[:200]
             if not isinstance(error,OSError):
                 memory[("unrowed",number)]=history[-1]   # an unreadable packet is named once and not read again until its turn changes
-            if memory.get(("unrowed","skipped",number))!=said:
-                memory[("unrowed","skipped",number)]=said
-                print(f"Requirement #{number} review not read for its correction ({type(error).__name__}: {said}); the others are read",file=sys.stderr,flush=True)
+            from .seat_yield import fault
+            line=f"Requirement #{number} review not read for its correction ({fault(error)}: {said}); the others are read"
+            if memory.get(("unrowed","skipped",number))!=line:
+                memory[("unrowed","skipped",number)]=line
+                print(line,file=sys.stderr,flush=True)
             continue
         if held:
             rows.append((int(number),held[0]))
