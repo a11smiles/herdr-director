@@ -69,7 +69,13 @@ def provenance_stage(stage):
 
 def merge_stage(stage):
     binding,observation,candidate,storage = stage.binding,stage.observation,stage.candidate,stage.storage
-    failed = stage.member_checks(binding,stage.read_record(binding,observation["train"])["included"],require_passing=True)
+    included = stage.read_record(binding,observation["train"])["included"]
+    from .train_delivered import failures
+    # A member whose Task the journal no longer has delivered is dropped like one whose hosted checks fail.
+    undelivered = failures(stage.state,included) if isinstance(stage.state,dict) else {}
+    if undelivered:
+        return observation,dict(candidate,next="drop-failed-member-checks",failedMembers=undelivered),None
+    failed = stage.member_checks(binding,included,require_passing=True)
     if failed is None:
         waiting("a member pull request's hosted checks are still running")
         return observation,candidate,None
@@ -108,5 +114,5 @@ def finish(binding,observation,slot,candidate,state,storage,lock,read_record,obs
     if handler is None:
         raise Refused("unknown final promotion stage")
     return handler(_Stage(binding=binding,observation=observation,slot=slot,candidate=candidate,storage=storage,lock=lock,
-                          read_record=read_record,observe=observe,fence=fence,describe=describe,write=write,
+                          read_record=read_record,observe=observe,fence=fence,describe=describe,write=write,state=state,
                           measure=measure,merge=merge,member_checks=member_checks))
