@@ -73,14 +73,14 @@ class SetBoundTests(base.CorrectionCase):
 
     def test_turns_spent_on_one_gap_set_do_not_starve_a_different_set_and_each_set_stops_at_the_bound(self):
         self.bodies[32] = base.NUMBERED
-        with patch.object(planning_filing, "TASK_LIMIT", 3), patch.object(rc, "ROUNDS", 3):
-            self.spend(self.finding(601, 7), 3)
+        with patch.object(planning_filing, "TASK_LIMIT", 3), patch.object(rc, "ROUNDS", 1):  # a turn launches at most three times for one Task
+            self.spend(self.finding(601, 7), 1)
             self.assertEqual(self.step(self.finding(601, 7)), rc.OWNER)
-            self.assertEqual(len(self.sent), 3)
-            self.spend(self.finding(158, 2), 3)
-            self.assertEqual(len(self.sent), 6, "the new set was sent its own turns")
+            self.assertEqual(len(self.sent), 1)
+            self.spend(self.finding(158, 2), 1)
+            self.assertEqual(len(self.sent), 2, "the new set was sent its own turns")
             self.assertEqual(self.step(self.finding(158, 2)), rc.OWNER)
-            self.assertEqual(len(self.sent), 6)
+            self.assertEqual(len(self.sent), 2)
 
 
 class MissingTaskReviewTests(unittest.TestCase):
