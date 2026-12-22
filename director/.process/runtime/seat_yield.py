@@ -30,14 +30,15 @@ HELD_AFTER = 1800
 HELD_REST = 1800
 # How long an existing pull request that is verified complete keeps its seat: only the hourly delivery review is left,
 # and that review needs no team.
-FINISHED_AFTER = 120
+FINISHED_AFTER = 60
 # How long a seat is kept while the next move is the process's own (a stage it carries, a step it holds, a gate outside
-# the team): the lead has nothing to do, so the seat goes to the queue and to selection after the same short wait.
-PROCESS_AFTER = 120
+# the team): the lead has nothing to do, so the seat goes to the queue and to selection after the same short wait. None
+# of these three waits for anything outside the process: they are the minute the lead's terminal must stand still (LEAD_STILL).
+PROCESS_AFTER = 60
 # How long a seat is kept for a dispatch that waits for files another Task is editing. Nothing is the lead's to do
 # and the process sends the dispatch itself, so the seat goes to the queue at once; the Task keeps its place in line
 # for the files (admission.file_line) and for a seat (director.slot_queue).
-FILES_AFTER = 120
+FILES_AFTER = 60
 # Worker stages whose idle turns idle_worker ends: an acknowledged turn of one of them has its own bound.
 ATTENDED = ("plan", "conformance", "qa", "development", "security")
 STAMPS = ("reservedAt", "sendClaimedAt", "acknowledgedAt", "settledAt")
@@ -551,7 +552,8 @@ def step_key(step):
 
 
 def reason(step, bound=IDLE_AFTER):
-    return f"yielded its seat after {bound // 60} idle minutes: {' '.join(str(step).split())[:900]}"
+    minutes = f"{bound // 60} idle minute{'s' if bound >= 120 else ''}"
+    return f"yielded its seat after {minutes}: {' '.join(str(step).split())[:900]}"
 
 
 def give_up(state, lead, step, now, *, kind="owed", bound=IDLE_AFTER, ends=(), cfg=None, told=False):
@@ -672,7 +674,8 @@ def resting(state, issue, now):
                 return bool(record.get("active") or no_team_reason(state, issue, now))
             return mark(state, issue) == last.get("mark")
         return mark(state, issue) == last.get("mark") and now - since < HELD_REST
-    return now - since < REST
+    # Any other yield rests for the queue and selection to have the seat first; a change of the Task's own state ends the rest.
+    return now - since < REST and mark(state, issue) == last.get("mark")
 
 
 def comments_since(state, issue, record, last):

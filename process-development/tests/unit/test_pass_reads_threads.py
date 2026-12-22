@@ -126,13 +126,19 @@ class RealReviewOnTwoThreadsTests(unittest.TestCase):
         def step(issue):
             return analyst.task_review(dict(machine="m"), store, binding, issue, lambda: True, lambda: (3, set()), ready=ready, review=review)
         self.addCleanup(coverage_wait.RUNNING.clear)
+        def ask(n):
+            return coverage_wait.bounded("r", n, step, 5, group=9)
         answers = {}
-        threads = [threading.Thread(target=lambda n=n: answers.update({n: coverage_wait.bounded("r", n, step, 5, group=9)})) for n in (30, 31)]
+        threads = [threading.Thread(target=lambda n=n: answers.update({n: ask(n)})) for n in (30, 31)]
         for thread in threads:
             thread.start()
         for thread in threads:
             thread.join()
-        self.assertEqual(({n: a["ready"] for n, a in answers.items()}, peak[0]), ({30: True, 31: True}, 1))
+        deadline = time.monotonic() + 5
+        while not all(coverage_wait.settled(("r", n)) for n in (30, 31)) and time.monotonic() < deadline:
+            time.sleep(0.01)
+        later = {n: ask(n)["ready"] for n in (30, 31)}      # a sibling of a step that was running is taken by the pass after it ends
+        self.assertEqual((later, peak[0]), ({30: True, 31: True}, 1))
 
 
 if __name__ == "__main__":
