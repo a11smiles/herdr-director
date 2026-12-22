@@ -459,7 +459,7 @@ def reopens(state, issue, stage, cause, previous, *, backlog, approved_correctio
     reopen = (
         approved_correction is True
         and ((stage == "development" and cause.startswith("correction/"))
-             or (stage=="refinement" and cause.startswith(("after/","governor/","return/")))
+             or (stage=="refinement" and cause.startswith(("after/","governor/","return/","reregistered/")))
              or (stage in {"conformance", "qa", "completion"} and cause.startswith("recheck/")))
         and approved
     )
@@ -484,6 +484,10 @@ def reopens(state, issue, stage, cause, previous, *, backlog, approved_correctio
     if (decision and decision in task.get("scopeDecisions",{}) and cause=="successor/"+decision
             and stage in {"refinement","plan","development","conformance","qa","completion"}
             and approved):
+        reopen=True
+    if (stage=="plan" and approved and task.get("replanned") and not task.get("approvedPlan")
+            and task.get("candidatePlan") and task["candidatePlan"]!=previous.get("plan")):
+        # A Task registered again after a return with a changed scope: the new draft is reviewed as any plan.
         reopen=True
     if stage in REOPENING_REVIEWS and verified_delivery_head and approved:
         reopen = True
