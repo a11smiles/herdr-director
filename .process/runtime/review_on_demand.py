@@ -4,28 +4,51 @@ reviewed (the head, the inputs, the rerun limit) is decided where it always was 
 import hashlib
 import json
 
-from .delivery_review import RERUNS, repair_owed, rerun_owed, review_cause, review_holder, review_runs
+from .delivery_review import repair_owed, review_cause, review_holder, review_runs, review_step
 from .dispatch import check_epoch
 from .journal import Conflict, waited
 
 
+def holders(state):
+    """{issue key: (holder, pr, head)} of what the scheduled review judges: each registered Task that is Complete at a
+    published head, and each adopted existing pull request whose completion check passed at its head."""
+    found = {}
+    for key, task in state.get("tasks", {}).items():
+        published = task.get("publication") or {}
+        if task.get("stage") == "complete" and not task.get("active") and published.get("pr") and published.get("head"):
+            found[str(key)] = (task, published["pr"], published["head"])
+    for key, entry in state.get("migrationInventory", {}).items():
+        result = entry.get("completionCheck") or {}
+        if (str(key) not in found and str(key) not in state.get("tasks", {}) and entry.get("verifyCompletion") and not entry.get("active")
+                and entry.get("completionSource") == entry.get("evidence") and result.get("next") == "complete"
+                and entry.get("pr") and entry.get("head") and (result.get("pr"), result.get("head")) == (entry["pr"], entry["head"])):
+            found[str(key)] = (entry, entry["pr"], entry["head"])
+    return found
+
+
 def owed_reviews(state):
-    """{issue: mark} of the registered Tasks that are Complete at a published head no delivery review has judged (or
-    whose last review the process runs again by itself), whose request has not been made, and that the process is not
-    still repairing. The mark names the head and how many reviews it has had, so a corrected head is a new request."""
+    """{issue: mark} of the Tasks (and adopted pull requests) the scheduled review would take at its next slot, whose request has
+    not been made, and that the process is not still repairing: Complete at a published head that no review has judged, whose last
+    review the process runs again by the same decision (delivery_review.review_step), or that the train left out and returned to
+    Complete for its review. The mark names the head, how many reviews it has had and, for a return, the build that left it out,
+    so a corrected head and a second return are each a new request."""
     asked = state.get("reviewRequests", {})
     found = {}
-    for key, task in sorted(state.get("tasks", {}).items()):
-        published = task.get("publication") or {}
-        head = published.get("head")
-        if (not str(key).isdigit() or task.get("stage") != "complete" or task.get("active") or not published.get("pr")
-                or not head or key in state.get("landedTasks", {}) or repair_owed(state, key)):
+    for key, (holder, pr, head) in sorted(holders(state).items()):
+        if not key.isdigit() or key in state.get("landedTasks", {}) or repair_owed(state, key):
             continue
         runs = [state["actions"][name] for name in state.get("stages", {}).get(f"{key}/delivery-review", [])
                 if state["actions"][name].get("head") == head]
-        if runs and not (len(runs) <= RERUNS and rerun_owed(state, key, runs[-1], "")):
-            continue
+        step = review_step(state, key, runs, "")[0]
         mark = f"{head}/{len(runs)}"
+        if step not in ("launch", "again") and key in state.get("tasks", {}):
+            from .ready_left_out import RETURNED, build_row
+            slot, back = build_row(state, key, holder, RETURNED)
+            if not back or step == "held":
+                continue
+            mark += f"/{slot}"
+        elif step not in ("launch", "again"):
+            continue
         entry = asked.get(key) or {}
         if not (entry.get("mark") == mark and entry.get("made")):
             found[key] = mark

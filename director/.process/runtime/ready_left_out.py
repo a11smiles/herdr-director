@@ -15,6 +15,7 @@ import sys
 import time
 
 REASONS = ("head-moved", "missing-ready-head", "security-review-owed", "metadata-out-of-compliance")
+RETURNED = ("head-moved", "missing-ready-head")   # the reasons for which the completion check returns it to Complete for its review
 TRIES = 2
 SPACING = 300
 
@@ -36,6 +37,20 @@ def latest_build(state):
     return max(builds, key=lambda pair: pair[0]) if builds else (None, None)
 
 
+def build_row(state, key, task, reasons):
+    """(slot, row) of the newest train build's record that it left this finished Task's pull request out at its published
+    head for one of `reasons`, else (None, None) (or the slot and None when the build did not)."""
+    slot, job = latest_build(state)
+    published = task.get("publication") or {}
+    if (not job or task.get("stage") != "complete" or task.get("active") or key in (state.get("landedTasks") or {})
+            or not published.get("head")):
+        return None, None
+    found = next((row for row in job["excluded"] if isinstance(row, dict) and str(row.get("issue")) == key
+                  and row.get("reason") in reasons and row.get("head") == published["head"]
+                  and row.get("pr") == published.get("pr")), None)
+    return slot, found
+
+
 class LeftOut:
     """Which finished Tasks the last build left out for a reason their completion check clears, one try at a time."""
 
@@ -48,15 +63,7 @@ class LeftOut:
     def row(self, state, key, task):
         """The build's record of this finished Task's pull request, or None when the build did not leave it out for
         one of REASONS or the record is of another head."""
-        slot, job = latest_build(state)
-        published = task.get("publication") or {}
-        if (not job or task.get("stage") != "complete" or task.get("active") or key in (state.get("landedTasks") or {})
-                or not published.get("head")):
-            return None, None
-        found = next((row for row in job["excluded"] if isinstance(row, dict) and str(row.get("issue")) == key
-                      and row.get("reason") in REASONS and row.get("head") == published["head"]
-                      and row.get("pr") == published.get("pr")), None)
-        return slot, found
+        return build_row(state, key, task, REASONS)
 
     def pick(self, state, key, task):
         """The reason this finished Task's completion is measured again for now, or None. A try is counted when it is

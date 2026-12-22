@@ -81,6 +81,24 @@ def rerun_owed(state,issue,last,slot):
     return None
 
 
+def review_step(state,issue,runs,slot):
+    """What the scheduled review does with a candidate whose reviews of this evidence are `runs`, as (step, why, counted): "launch"
+    (none yet), "again" (the process runs the last one again), "stop" (it was run again as often as it is and would say the same:
+    the Governor rules), "held" (stopped on this review for the Governor) or None (nothing to launch). The reviews a Governor ruling
+    came after grounded that stop and are not counted again. ONE answer for the scheduled job and for the request made on demand."""
+    if not runs:
+        return "launch",None,0
+    from .stop_rulings import STOP
+    stopped=review_holder(state,issue).get("ownerDecision") or {}
+    if stopped.get("governor")==STOP and stopped.get("stage")=="delivery-review":
+        return "held",None,0
+    why=rerun_owed(state,issue,runs[-1],slot)
+    if not why:
+        return None,None,0
+    counted=[run for run in runs if not ruled_since(state,issue,run)]
+    return ("again" if len(counted)<=RERUNS else "stop"),why,len(counted)
+
+
 def extend_review(state,issue,stage,last,slot):
     """Give the review stage one more turn when its last turn does not end it: that turn gave no verdict, judged
     an earlier head, or named gates the process has since measured again. Recorded, and at most RERUNS times."""
