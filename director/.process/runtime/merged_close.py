@@ -47,6 +47,26 @@ def read_open(state, rows):
     return found_open
 
 
+def read_delivered(state, rows):
+    """{issue} that GitHub says are delivered: the pull request is merged or the issue is closed. `rows` is {issue: pull request or
+    None}; one read for each batch (the same aliased query as read_open). GitHub is the record: the journal may never have seen a merge, and a
+    person may have closed the issue."""
+    from .tracker import query
+    owner, _, name = str(state["project"]).partition("/")
+    done = set()
+    issues = sorted(rows)
+    for at in range(0, len(issues), BATCH):
+        chunk = issues[at:at + BATCH]
+        fields = " ".join(f"i{n}: issue(number:{n}){{ state }}" + (f" p{n}: pullRequest(number:{rows[n]}){{ merged }}" if rows[n] else "")
+                          for n in chunk)
+        found = query(["api", "graphql", "-f", f"query=query($o:String!,$r:String!){{ repository(owner:$o,name:$r){{ {fields} }} }}",
+                       "-f", f"o={owner}", "-f", f"r={name}"])["data"]["repository"]
+        for n in chunk:
+            if (found.get(f"i{n}") or {}).get("state") == "CLOSED" or (found.get(f"p{n}") or {}).get("merged") is True:
+                done.add(n)
+    return done
+
+
 def close_issue(binding, issue, pr, merge):
     from .planning_filing import edit_issue
     from .pull_review import review_checkout

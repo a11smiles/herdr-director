@@ -718,11 +718,11 @@ def repair_out(state, number):
 
 
 def holds_files(state, number):
-    """Whether this Task still edits: it is neither landed nor released (admission.releases), or a repair of its
-    pull request is out."""
-    from .admission import releases
+    """Whether this Task still edits: it is not landed and writes now (admission.writes_now), or a repair of its pull
+    request is out."""
+    from .admission import writes_now
     task = state.get("tasks", {}).get(str(number))
-    if task and str(number) not in state.get("landedTasks", {}) and not releases(task):
+    if task and str(number) not in state.get("landedTasks", {}) and writes_now(state, number, task):
         return True
     return repair_out(state, number)
 
