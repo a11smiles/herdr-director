@@ -825,10 +825,17 @@ class DirectorChannel:
             own=eligible is None and required_status is None
             refused=[]
             booked=set()
+            filled=[]   # the queued pull requests this pass seated: the last one is what the pass answers when nothing else starts
             while True:
                 skipped={issue for issue,_ in refused}
-                result=past_conflicts(lambda:register_selected(self.cfg,self.store,binding,queue,frozenset(claimed)|skipped,
-                                                               epoch,enabled,**options))
+                try:
+                    result=past_conflicts(lambda:register_selected(self.cfg,self.store,binding,queue,frozenset(claimed)|skipped,
+                                                                   epoch,enabled,**options))
+                except (Refused,RuntimeError):
+                    # A seat this pass already gave stands and is the pass's answer; what failed is tried on the next pass.
+                    if not filled:
+                        raise
+                    return filled[-1]
                 if own and bookkeeping(result) and len(booked)<BOOKKEEPING_LIMIT:
                     # Recording a merge that already landed seats nobody: the pass goes on to the next answer.
                     booked.add(result["issue"])
@@ -837,6 +844,8 @@ class DirectorChannel:
                 if own:
                     self.report_open_iterations(binding,queue,result,claimed)
                 if result["next"]!="resume-existing-pr":
+                    if filled and result["next"] in {"no-eligible-task","refresh-selection"}:
+                        return filled[-1]
                     break
                 try:
                     assigned=self.assign_team(result["issue"],self.store.read()[1])
@@ -844,12 +853,21 @@ class DirectorChannel:
                     # One existing pull request that cannot be seated never keeps the seat from the next one. A
                     # launch that failed is not a refusal, and it ends the pass no more than a refusal does.
                     if not own or len(refused)>=3 or (isinstance(error,CapacityFull) and not self.seat_free()):
+                        if filled:
+                            return filled[-1]
                         raise
                     refused.append((result["issue"],seat_failure(error)))
                     continue
                 self.free_seat(None)
-                return dict(next="dispatched",issue=result["issue"],receipt=assigned["id"],
+                seated=dict(next="dispatched",issue=result["issue"],receipt=assigned["id"],
                             terminal=assigned.get("terminal"),stage=assigned["stage"])
+                if own and self.seat_free() and self.queued_pulls(self.store.read()[1],claimed|{result["issue"]}):
+                    # A seat is still free and another queued pull request waits for it: it is seated in this pass too, in the
+                    # queue's order. Nothing is measured for the seat that is left over; the next pass does that.
+                    filled.append(seated)
+                    claimed=frozenset(claimed)|{result["issue"]}
+                    continue
+                return seated
             if own:
                 self.free_seat(result,refused)
             return result
@@ -857,6 +875,14 @@ class DirectorChannel:
         if eligible is None and required_status is None:
             self.report_open_iterations(binding,queue,result,claimed)
         return result
+
+    def queued_pulls(self,state,claimed):
+        """The queued existing pull requests that wait for a seat and that selection would hand out from the queue itself."""
+        from .director import slot_queue
+        from .owner_park import parked
+        receipts=state.get("migrationInventory",{})
+        return [number for number in slot_queue(state) if number not in claimed and str(number) not in state.get("tasks",{})
+                and (receipts.get(str(number)) or {}).get("next")=="resume-existing-pr" and not parked(receipts.get(str(number)))]
 
     def seat_free(self):
         """Whether a team seat is free right now. False when that cannot be measured."""
