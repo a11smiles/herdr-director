@@ -10,6 +10,7 @@ import runpy
 import subprocess
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from kit.runtime.task_start import start_task
@@ -20,8 +21,10 @@ APPROVED = '{"issue":1,"result":"approved","criteria":[{"number":1,"text":"Keep 
 
 
 class StartFromReadyTests(unittest.TestCase):
-    def start(self, status, returned="1"):
-        """main(--start-task 1) with the board answering `status`; the exit code and the board writes made."""
+    def start(self, status, returned=True, environment=""):
+        """main(--start-task 1) with the board answering `status`; the exit code and the board writes made. `returned`
+        is what the readiness broker's task-ready --for-start receipt says; `environment` is what the caller's own
+        environment claims (PROCESS_RETURNED_TASKS), which nothing trusts."""
         adapter = runpy.run_path(str(SCRIPTS / "set_status.py"))
         env = adapter["main"].__globals__
         record = dict(number=1, state="open", type={"name": "Task"}, repository_url=URL,
@@ -31,12 +34,13 @@ class StartFromReadyTests(unittest.TestCase):
             writes.append((number, new))
             board["status"] = new
             return 0
-        gate = lambda args, **kwargs: subprocess.CompletedProcess(args, 0, APPROVED)
+        ready = json.dumps(dict(issue=1, ready=True, returned=returned))
+        gate = lambda args, **kwargs: subprocess.CompletedProcess(args, 0, ready if "task-ready" in args else APPROVED)
         with patch.dict(env, REPOSITORY="example/project", IN_PROGRESS="In Progress", PROJECT_ERROR=None, SKIPPED=None,
-                        SETTABLE=("In Progress",), ISSUES={}, issue=lambda n: dict(record), cap_refusal=lambda n: None,
+                        SETTABLE=("In Progress",), PROJECT_FILE="/p/.process/project.json", ISSUES={}, issue=lambda n: dict(record), cap_refusal=lambda n: None,
                         project_item=lambda *a: dict(board), coverage_refusal=lambda *a: None, set_status=write,
                         read_back=lambda n, s: None), \
-                patch.dict(os.environ, PROCESS_RETURNED_TASKS=returned), patch("subprocess.run", gate), \
+                patch.dict(os.environ, PROCESS_RETURNED_TASKS=environment), patch("subprocess.run", gate), \
                 contextlib.redirect_stderr(io.StringIO()):
             code = adapter["main"](["--start-task", "1"])
         return code, writes
@@ -45,8 +49,11 @@ class StartFromReadyTests(unittest.TestCase):
         self.assertEqual(self.start("Ready"), (0, [(1, "In Progress")]))
 
     def test_a_ready_task_the_journal_did_not_return_is_still_refused_and_never_written(self):
-        self.assertEqual(self.start("Ready", returned=""), (3, []))
-        self.assertEqual(self.start("Ready", returned="2,7"), (3, []))
+        self.assertEqual(self.start("Ready", returned=False), (3, []))
+        self.assertEqual(self.start("Ready", returned=None), (3, []))
+
+    def test_an_environment_variable_naming_the_task_is_not_a_returned_fact_and_nothing_is_written(self):
+        self.assertEqual(self.start("Ready", returned=False, environment="1"), (3, []))
 
     def test_done_and_merged_are_never_started_or_written_even_for_a_returned_task(self):
         for status in ("Done", "Merged"):
@@ -54,8 +61,26 @@ class StartFromReadyTests(unittest.TestCase):
                 self.assertEqual(self.start(status), (3, []))
 
 
+class BrokerReceiptTests(unittest.TestCase):
+    """task-ready --for-start carries `returned`, the journal's own fact, in the receipt the broker prints."""
+    def receipt(self, task):
+        from kit.runtime import broker_cli
+        rt = SimpleNamespace(cfg=dict(worktree="/w"), store="s", dispatch_on=None, capacity=None)
+        state = dict(tasks={"3": task} if task is not None else {})
+        with patch.object(broker_cli, "project_binding", return_value={}), patch.object(broker_cli, "check_iteration"), \
+                patch("kit.runtime.analyst.task_review", return_value=dict(issue=3, ready=True)), \
+                patch("kit.runtime.journal.look", return_value=(None, state)):
+            return broker_cli._assess_task(rt, SimpleNamespace(operation="task-ready", for_start=True, issue=3))
+
+    def test_a_task_with_a_published_pull_request_or_a_correction_is_returned_and_a_fresh_one_is_not(self):
+        self.assertIs(self.receipt(dict(publication=dict(pr=9)))["returned"], True)
+        self.assertIs(self.receipt(dict(gateCorrection=dict(head="h", digest="d")))["returned"], True)
+        self.assertIs(self.receipt({})["returned"], False)
+        self.assertIs(self.receipt(None)["returned"], False)
+
+
 class ReturnedNamedTests(unittest.TestCase):
-    """start_task names the Tasks the journal returned to the project's start (PROCESS_RETURNED_TASKS)."""
+    """start_task no longer hands the project's start a returned-Tasks environment variable."""
     def named(self, task):
         digest = "d" * 64
         state = dict(tasks={"3": dict(stage="development", approvedPlan=digest, criteria=["c"], **task)}, actions={}, stages={"3/plan": ["p"]})
@@ -77,7 +102,5 @@ class ReturnedNamedTests(unittest.TestCase):
                        current_status=lambda *a: "In Progress")
         return seen
 
-    def test_a_task_with_a_published_pull_request_or_a_correction_is_named_and_a_fresh_one_is_not(self):
-        self.assertEqual(self.named(dict(publication=dict(pr=9))), ["3"])
-        self.assertEqual(self.named(dict(gateCorrection=dict(head="h", digest="d"))), ["3"])
-        self.assertEqual(self.named({}), [""])
+    def test_the_start_environment_carries_no_returned_claim(self):
+        self.assertEqual(self.named(dict(publication=dict(pr=9))), [None])
