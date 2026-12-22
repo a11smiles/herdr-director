@@ -63,7 +63,8 @@ def query(argv):
     if result.returncode:
         refused = Unreadable("GitHub Project inventory unavailable")
         # The host's answer, where `gh` printed one: "... (HTTP 422)". A caller that tells a refused request from a failed one reads it.
-        found = re.search(r"\(HTTP (\d{3})\)",getattr(result,"stderr","") or "")
+        said = getattr(result,"stderr",None)
+        found = re.search(r"\(HTTP (\d{3})\)",said) if isinstance(said,str) else None
         refused.status = int(found.group(1)) if found else None
         raise refused
     try:
