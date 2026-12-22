@@ -50,16 +50,33 @@ def latest(state,issue,record):
     return last
 
 
+def run(state,issue,last):
+    """The turns of the last turn's stage that ended in a row on refusals (none of them delivered), on the head and plan of the
+    last turn, oldest first."""
+    turns=[row for row in settled(state,issue) if row.get("stage")==last["stage"]]
+    found=[]
+    for row in reversed(turns[:turns.index(last)+1]):
+        if row.get("disposition")==DELIVERED or not told(row) or (row.get("inputHead"),row.get("previousPlan"))!=(last.get("inputHead"),last.get("previousPlan")):
+            break
+        found.insert(0,row)
+    return found
+
+
 def repeated(state,issue,record):
-    """(the turn, the refusal) when the last turn and the one before it in its stage were refused for the same words on
-    the same head and plan, else None. A turn already held for this is not held again: a release gets its turn."""
+    """(the turn, the refusal) when the process has refused the Task's turns with nothing new, else None. Every refusal a
+    turn was told is kept as a digest (worker_receipts.remember_refusal, at most ten distinct); a turn that did not deliver
+    ended on the set of them. The last turn and the turns before it, on one head and plan, are held when
+      two in a row ended on the identical set (the same words again), or
+      three in a row, the last set within the union of the two before it (the words alternate: nothing was said that was
+      not said before, and nothing was cleared).
+    A new refusal is progress, a delivered turn ends the run, and a turn already held for this is not held again: a
+    release gets its turn."""
     last=latest(state,issue,record)
     if not last:
         return None
-    before=[row for row in settled(state,issue) if row.get("stage")==last["stage"]]
-    before=before[before.index(last)-1] if before.index(last) else {}
-    if (before.get("lastRefusal") and before.get("disposition")!=DELIVERED and told(before)[-1:]==told(last)[-1:]
-            and (before.get("inputHead"),before.get("previousPlan"))==(last.get("inputHead"),last.get("previousPlan"))):
+    turns=run(state,issue,last)
+    sets=[set(told(row)) for row in turns]
+    if len(sets)>=2 and sets[-1]==sets[-2] or len(sets)>=3 and sets[-1]<=(sets[-2]|sets[-3]):
         return last,last["lastRefusal"]
     return None
 
