@@ -54,3 +54,11 @@ class ReviewRestopTests(unittest.TestCase):
         job.launch.assert_not_called()
         self.assertEqual((state["tasks"]["12"]["stage"], "ownerDecision" in state["tasks"]["12"]), ("development", False))
         self.assertEqual([line for line in said if "Governor" in line], [])
+
+    def test_a_new_review_of_the_resumed_task_that_answers_not_ready_again_still_stops_it_for_the_governor(self):
+        state = resumed_task(stage="complete")
+        state["tasks"]["12"]["governorRulings"][0]["at"] = 400
+        job, store = self.job(state)
+        with patch("builtins.print"):
+            self.assertTrue(job.advance(Mock(), Mock()))
+        self.assertEqual(state["tasks"]["12"]["ownerDecision"]["governor"], STOP)
