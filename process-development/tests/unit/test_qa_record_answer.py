@@ -1,13 +1,15 @@
 """What the process accepts back from QA for a stale record, and when the once-per-head memory is spent: QA settled at least one
 row, or named for every row it left why the packet could not measure it. A row the packet measured that stays unsettled is
 QA's fault and is refused, as is a row left without a reason; a refused answer spends nothing."""
+import json
 from pathlib import Path
 import tempfile
 import unittest
 
 from kit.runtime.dispatch import Refused
-from qa_record_support import HEAD,finding_of,honest_refresh,refresh_answer
+from qa_record_support import HEAD,completion,finding_of,honest_refresh,refresh_answer,unsettled_ids
 
+SHAPES = json.loads((Path(__file__).resolve().parents[1]/"fixtures/qa-record/real-shapes.json").read_text())
 REAL = (Path(__file__).resolve().parents[1]/"fixtures/qa-record/published-body.md").read_text()
 WHY = [dict(row="G17",reason="the project's delivery check is not in the packet")]
 
@@ -47,3 +49,21 @@ class AnswerTests(unittest.TestCase):
                 with self.assertRaises(Refused):
                     refresh_answer(tmp,finding,only,notes,task=task)
             self.assertNotIn("qaRecordRaised",task)
+
+
+class RealShapesTests(unittest.TestCase):
+    def test_after_an_honest_refresh_from_the_packet_only_rows_the_packet_could_not_measure_stay_and_each_is_named(self):
+        raised = 0
+        for number,body in enumerate(SHAPES):
+            with self.subTest(number), tempfile.TemporaryDirectory() as tmp:
+                if not unsettled_ids(body):
+                    continue
+                raised += 1
+                _,finding,_ = finding_of(body,tmp)
+                recorded,left = honest_refresh(body,finding["measured"])
+                # Every row still unsettled is one the packet lists as unmeasured, and none is a row it measured.
+                self.assertEqual(sorted(set(unsettled_ids(recorded))),sorted(set(finding["measured"]["unmeasured"])))
+                self.assertEqual(sorted(set(left)),sorted(set(finding["measured"]["unmeasured"])))
+                notes = [dict(row=row,reason="the process measured nothing for it") for row in dict.fromkeys(left)]
+                self.assertEqual(refresh_answer(tmp,finding,recorded,notes)["qaRecordRaised"],HEAD)
+        self.assertGreaterEqual(raised,7)

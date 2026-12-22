@@ -14,7 +14,6 @@ SPECIFIC=(("delivery-check",r"delivery[- ]check"),("mergeable",r"mergeab"),("thr
           ("metadata",r"metadata|pr body|description"),("security",r"security"))
 GENERIC=("checks",r"hosted|\bci\b|matrix")
 REVIEWERS=re.compile(r"(?i)\breviewer\b")
-LATER=re.compile(r"(?i)after publication|at review|pushed[- ]head")
 
 
 def row_text(cells):
@@ -23,8 +22,8 @@ def row_text(cells):
 
 
 def reviewer_owned(cells):
-    text=row_text(cells)
-    return bool(REVIEWERS.search(text) and LATER.search(text))
+    """Whether the row's own text names the reviewer: the same rule the QA gate check holds a REVIEWER result to."""
+    return bool(REVIEWERS.search(row_text(cells)))
 
 
 def gates_for(text):
