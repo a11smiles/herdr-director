@@ -367,5 +367,63 @@ class TaskChoiceTests(unittest.TestCase):
                          ("owner-decision", True, False, True))
 
 
+
+class RefusedScopeTests(unittest.TestCase):
+    """A Governor answer that refuses a scope is a decision: the Task goes on without the file, nobody is asked."""
+
+    def ruled(self, result, scope=("lib/extra.py",)):
+        decision = dict(approved="old", criteria=["It works."], source="lead", reason="first",
+                        resources=dict(files=["lib/main.py"], sql=False, heavy=False))
+        own = dict(stage="development", resume="development", governor="stop", stopped="the developer asks for lib/extra.py",
+                   reason="the developer asks for lib/extra.py", asked="stop7", receipt="ref1", at=40, noticed=True, scope=list(scope))
+        task = dict(stage="owner-decision", active=None, candidatePlan="cand", approvedPlan="plan1", artifact="art1",
+                    criteria=["It works."], scopeDecision="dec", scopeDecisions=dict(dec=decision), resources=decision["resources"],
+                    scopeAmendments=[], ownerDecision=own, governorRulings=[])
+        state = dict(project="o/r", epoch=3, owner=dict(machine="m", terminal="t0"), actions={}, stages={}, landedTasks={},
+                     tasks={"7": task}, migrationInventory={}, questions={}, incidentalFindings={})
+        store, queued = Store(state), []
+        options = [stop_rulings.GRANT_SCOPE, stop_rulings.RESUME_TURNS, stop_rulings.PRODUCT, stop_rulings.HOLD]
+        with tempfile.TemporaryDirectory() as scratch, \
+                patch("kit.runtime.stop_rulings.decide", return_value=result), \
+                patch("kit.runtime.alerts.queue_question", lambda cfg, store_, epoch, packet, ruling: queued.append(packet) or "q1"), \
+                patch("kit.runtime.stop_rulings.ruling_target", return_value={}), patch("kit.runtime.stop_rulings.reexamine", return_value=None):
+            stop_rulings.rule(dict(machine="m", project="o/r", witness=str(Path(scratch) / "w.json")), store, None,
+                              evaluate=lambda packet: None, clock=lambda: 50,
+                              build=lambda cfg, state_, issue, task_, own_, **k: dict(
+                                  issue=issue, action="stop/task/stop7/0", options=options, criteria=["It works."],
+                                  evidence=json.dumps(dict(scopeRequest=dict(files=own_["scope"])))))
+        return store.state["tasks"]["7"], queued
+
+    def test_a_hold_for_process_repair_on_a_scope_case_is_a_refusal_not_a_question_to_the_owner(self):
+        from kit.runtime import base_refresh
+        task, queued = self.ruled(dict(route="implement", choice=stop_rulings.HOLD,
+                                       closure="No scope is granted: the checkout lacks a change already merged on main."))
+        self.assertEqual(queued, [], "no Alert is raised")
+        self.assertEqual((task["stage"], "ownerChoice" in (task.get("ownerDecision") or {}), task["resources"]["files"]),
+                         ("development", False, ["lib/main.py"]))
+        self.assertEqual(task["governorRulings"][-1]["choice"], stop_rulings.RESUME_TURNS)
+        self.assertTrue(base_refresh.due(task), "the next development dispatch refreshes the base")
+
+    def test_a_plain_refusal_on_a_scope_case_goes_on_without_the_file_and_asks_nobody(self):
+        from kit.runtime import base_refresh
+        task, queued = self.ruled(dict(route="implement", choice=stop_rulings.RESUME_TURNS, criterion="It works.",
+                                       closure="The criteria are met without lib/extra.py."))
+        self.assertEqual(queued, [])
+        self.assertEqual((task["stage"], task["resources"]["files"], task["governorRulings"][-1]["choice"]),
+                         ("development", ["lib/main.py"], stop_rulings.RESUME_TURNS))
+        self.assertTrue(base_refresh.due(task))
+
+    def test_a_grant_goes_to_plan_and_an_explicit_owner_route_is_still_asked(self):
+        task, queued = self.ruled(dict(route="implement", choice=stop_rulings.GRANT_SCOPE, criterion="It works.",
+                                       closure="The criteria need lib/extra.py."))
+        self.assertEqual((queued, task["governorRulings"][-1]["case"]), ([], "stop/task/stop7/0"), "a grant is carried out, nobody is asked")
+        task, queued = self.ruled(dict(route="owner", reason="three scope decisions were already made"))
+        self.assertEqual((len(queued), task["stage"]), (1, "owner-decision"))
+
+    def test_a_hold_on_a_case_that_names_no_files_is_held_forward_as_before(self):
+        task, queued = self.ruled(dict(route="implement", choice=stop_rulings.HOLD, closure="a process defect"), scope=())
+        self.assertEqual((queued, task["governorRulings"][-1]["choice"]), ([], stop_rulings.RESUME_TURNS))
+
+
 if __name__ == "__main__":
     unittest.main()
