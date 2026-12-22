@@ -106,6 +106,21 @@ class AgentFieldTests(unittest.TestCase):
                          (0, [], None, None, None))
         self.assertEqual(META["unearned"](entry), [])
 
+    def test_credit_the_notes_do_not_show_is_the_members_refusal_and_the_train_validates_without_counting_it(self):
+        from kit.runtime import metadata_owners
+        clean = self.train({10: self.member(10), 11: self.member(11, self.ghost()), 12: self.member(12)})
+        for fields in (dict(commits=3), dict(lines={"added": 4, "removed": 0}), dict(commits=2, lines={"added": 9, "removed": 1}, wallSeconds=50)):
+            with self.subTest(fields=fields):
+                member = self.member(11, self.ghost(**fields))
+                code, said = self.refused(member)
+                named = [row for row in said if "ghost" in row]
+                self.assertEqual((code, [metadata_owners.kind(row) for row in named]),
+                                 (1, [("agent-count-invalid", "drop")] * len(named)))
+                self.assertTrue(named)
+                held = self.train({10: self.member(10), 11: member, 12: self.member(12)})
+                self.assertEqual(held[:2], (0, ""))
+                self.assertEqual((held[2]["totals"], held[2]["agents"]), (clean[2]["totals"], clean[2]["agents"]))
+
 
 if __name__ == "__main__":
     unittest.main()
