@@ -2,6 +2,7 @@
 Tasks the pass did not reach, how long it waited for the write lock, and what it lost. It only reports: it changes
 nothing that is served, in what order, or recorded."""
 import functools
+import math
 import sys
 
 # A pass longer than this many seconds is said, however it ended.
@@ -32,12 +33,20 @@ class PassReport:
         self.current=None
 
     @safe
-    def serving(self,key,stage):
-        self.current=dict(key=key,stage=stage,began=self.clock(),waited=0.0,outcome=None,wrote=False)
+    def serving(self,key,task,in_lane):
+        """A Task of this lane is about to be served: `in_lane` decides it, and a failure there means it is not reported."""
+        self.current=None
+        if in_lane(task):
+            self.current=dict(key=key,stage=task.get("stage"),began=self.clock(),waited=0.0,outcome=None,wrote=False)
 
     @safe
-    def locked(self,seconds):
-        """Seconds this Task waited for the pull request write lock."""
+    def asking(self):
+        self.asked=self.clock()
+
+    @safe
+    def locked(self):
+        """This Task has the pull request write lock: the seconds it waited for it."""
+        seconds=self.clock()-self.asked
         self.waited+=seconds
         if self.current:
             self.current["waited"]+=seconds
@@ -111,8 +120,8 @@ class PassReport:
         if not text:
             return
         now=self.clock()
-        sign=([(row["key"],row["outcome"]) for row in self.rows],self.unreached,self.moved>0,self.lost_tries,self.retries>0,
-              round(self.waited)>=1)
+        sign=([(row["key"],row["stage"],row["outcome"],round(math.log2(row["seconds"]+1))) for row in self.rows],self.unreached,
+              self.moved>0,self.lost_tries,self.retries,round(self.waited)>=1)
         if self.memory.get("sign")==sign and now-self.memory["at"]<REPEAT:
             return
         self.memory.update(sign=sign,at=now)

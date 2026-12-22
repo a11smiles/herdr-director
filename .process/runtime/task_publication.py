@@ -655,7 +655,7 @@ class TaskPublication:
             if self.lane=="steps":
                 # Nearest to the merge first: a published Task's completion check before a pull request to publish.
                 order.sort(key=step_order)
-            report = self._report = PassReport("Steps",self.clock,self._said) if self.lane=="steps" else None
+            report = self._report = self._new_report()
             try:
                 for index,(key,task) in enumerate(order):
                     if self.restarting() and lane_of(task)==self.lane:
@@ -664,8 +664,8 @@ class TaskPublication:
                         if report:
                             report.not_reached(self._unserved(order[index:]),"restart pending")
                         return
-                    if report and lane_of(task)==self.lane:
-                        report.serving(key,task.get("stage"))
+                    if report:
+                        report.serving(key,task,lambda task:lane_of(task)==self.lane)
                     try:
                         with self._write_lock():
                             stop = serve(key,task) is STOP
@@ -693,6 +693,13 @@ class TaskPublication:
             self._host_refusal(binding,state)
             self._follow_up(binding,state)
 
+    def _new_report(self):
+        """The report of this pass (the steps lane only); one that cannot be made means no report, nothing else."""
+        try:
+            return PassReport("Steps",self.clock,self._said) if self.lane=="steps" else None
+        except Exception:
+            return None
+
     def _unserved(self,rows):
         try:
             return [(key,task.get("stage")) for key,task in rows if lane_of(task)==self.lane]
@@ -706,10 +713,11 @@ class TaskPublication:
         if self.lane!="steps":
             yield
             return
-        asked=self.clock()
+        if self._report:
+            self._report.asking()
         with PR_WRITES:
             if self._report:
-                self._report.locked(self.clock()-asked)
+                self._report.locked()
             yield
 
     def _moved(self):
