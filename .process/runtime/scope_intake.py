@@ -947,6 +947,7 @@ def register_selected(cfg,store,binding,queue,claimed,epoch,enabled,**options):
                   file=sys.stderr,flush=True)
 
 
+COVERAGE_WAIT=8        # seconds a pass waits for one candidate's Requirement review before it goes on to the next candidate
 SELECTION_BUDGET=60   # seconds one selection pass may measure candidates while a seat waits
 SWEPT={}              # project -> the candidates measured unstartable since the last pass that ran to its end
 
@@ -1003,6 +1004,11 @@ def _select_next(cfg,store,binding,queue,claimed,epoch,enabled,*,swept=None,obse
             keep_verdict(ctx,dict(issue=issue),"blockers",list(numbers),numbers=list(numbers))
             return numbers
         ctx.blockers=kept_blockers
+    if ctx.coverage:
+        # The review of a Requirement is carried on beside the pass (coverage_wait): one candidate's review never holds the rest.
+        from . import coverage_wait
+        carried=ctx.coverage
+        ctx.coverage=lambda issue:coverage_wait.bounded(binding.get("slug"),issue,carried,COVERAGE_WAIT)
     for name in ("observe","ready","coverage","blockers"):
         if getattr(ctx,name,None):
             setattr(ctx,name,timed(name,getattr(ctx,name)))
