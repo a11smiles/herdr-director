@@ -204,10 +204,13 @@ def verify_confidence(report):
 def approvals(state,issue,head):
     """The newest approved conformance and QA turns on a Task's delivered head."""
     found={}
+    from .narrow_correction import reviewed_heads
+    # A narrow correction (narrow_correction) is judged by the approvals of the head it corrected.
+    heads=reviewed_heads(state,issue,state.get("tasks",{}).get(str(issue)) or {},head)
     for action in state.get("actions",{}).values():
         if (action.get("issue")==issue and action.get("stage") in {"conformance","qa"}
                 and action.get("status")=="settled" and action.get("disposition")=="approved"
-                and action.get("inputHead")==head):
+                and action.get("inputHead") in heads):
             held=found.get(action["stage"])
             if held is None or action.get("settledAt",0)>=held.get("settledAt",0):
                 found[action["stage"]]=action
@@ -273,6 +276,12 @@ def recorded(cfg,state,issue,head,evidence,*,load=read_plan):
     confidence=dict(level=level,assessor=approver(cfg,"qa",qa) if qa else approver(cfg,"conformance",conformance))
     ruled=[row["limitation"] for row in state.get("tasks",{}).get(str(issue),{}).get("governorRulings",[])
            if row.get("limitation") and row.get("head")==head]
+    from .narrow_correction import base_for,limitation
+    own=state.get("tasks",{}).get(str(issue)) or {}
+    if base_for(state,issue,own,head):
+        # The block never claims conformance and QA reviewed this head: it says which head they reviewed.
+        ruled.append(limitation(own["narrow"]))
+        notes.append("conformance and QA approved "+own["narrow"]["base"]+"; this head is a narrow correction of it")
     if ruled:
         # A review settled by a Governor ruling is stated where the confidence is read.
         confidence["limitations"]=ruled

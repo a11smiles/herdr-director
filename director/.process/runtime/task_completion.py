@@ -216,7 +216,8 @@ def signed_qa_report(state,issue,task,qa_storage,head):
     signed = state["actions"][task["qaReceipt"]]
     raw = read_plan(qa_storage,signed["assessment"])
     qa = json.loads(raw)
-    if (signed["stage"]!="qa" or signed["disposition"]!="approved" or qa["head"]!=head or qa["issue"]!=issue
+    from .narrow_correction import stands
+    if (signed["stage"]!="qa" or signed["disposition"]!="approved" or not stands(state,issue,task,qa["head"],head) or qa["issue"]!=issue
             or qa["plan"]!=task["approvedPlan"]):
         raise Refused("completion requires the QA report for this Task's published head and plan")
     return signed,raw,qa
@@ -229,7 +230,7 @@ def handoff_unchanged(pull,binding,qa):
 def qa_ledger_stale(task_source,qa,head):
     """The Task's QA ledger has criterion problems or lacks the signed evidence for the published head."""
     return bool(task_source["criterionProblems"]) or any(
-        task_source["qaRecords"].get(str(r["number"]),{}).get("evidence")!=head+" "+signed_row["evidence"].strip()
+        task_source["qaRecords"].get(str(r["number"]),{}).get("evidence")!=qa.get("head",head)+" "+signed_row["evidence"].strip()
         for r,signed_row in zip(task_source["criteria"],qa["criteria"]))
 
 

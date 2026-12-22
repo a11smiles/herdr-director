@@ -380,7 +380,7 @@ query($owner:String!, $repo:String!, $number:Int!, $reviewer:String!, $after:Str
       commits(last:1) { nodes { commit { oid statusCheckRollup { state """+CONTEXTS+""" } } } }
       reviewThreads(first:100,after:$after) {
         totalCount pageInfo { hasNextPage endCursor }
-        nodes { id isResolved path line originalLine }
+        nodes { id isResolved isOutdated path line startLine originalLine }
       }
     }
   }
@@ -593,7 +593,9 @@ def inspect_pull(binding, number, head, *, read=query,include_body=False,promoti
             seen.add(key)
             if not row["isResolved"]:
                 unresolved.append(dict(thread=key,path=row["path"],
-                                       line=row["line"] if row["line"] is not None else row["originalLine"]))
+                                       line=row["line"] if row["line"] is not None else row["originalLine"],
+                                       **({"start":row["startLine"]} if row.get("startLine") is not None else {}),
+                                       **({"outdated":True} if row.get("isOutdated") is True or ("isOutdated" in row and row["line"] is None) else {})))
         info = page["pageInfo"]
         if info["hasNextPage"] is False:
             break

@@ -318,12 +318,34 @@ def verify_worker_head(cfg, area, state, action, head, attribution=None):
         action["outOfPlan"] = sorted(beyond)
     else:
         action.pop("outOfPlan",None)
+    if not action.get("repairPr") and not merge and not source.get("main") and action.get("gateEvidence") and action.get("narrowFor")!=head:
+        judge_correction(cfg,area,state,action,head)
     if not action.get("repairPr") and source.get("main"):
         merge = dict(files=state["tasks"][str(action["issue"])]["baseConflict"]["files"])
     if merge:
         left = unresolved(area/("verified-"+head+".git"),head,merge["files"])
         if left:
             raise Refused("conflict markers remain in "+", ".join(left)+": resolve them and commit again")
+
+
+def judge_correction(cfg, area, state, action, head):
+    """Decide from the commits whether this correction changes only the lines its review comments pointed at
+    (narrow_correction), and record the decision on the turn with one log line. Anything unreadable is not narrow."""
+    from . import narrow_correction
+    task=state["tasks"][str(action["issue"])]
+    packets=[]
+    for digest in dict.fromkeys((action.get("gateEvidence"),action.get("threadEvidence"))):
+        if digest:
+            try:
+                packets.append(json.loads(read_plan(witness_area(cfg,".pr-evidence"),digest)))
+            except (OSError,ValueError,Refused):
+                packets.append(None)
+    record,line=narrow_correction.decide(state,action["issue"],task,action,area/("verified-"+head+".git"),packets,head)
+    action.pop("narrow",None)
+    if record:
+        action["narrow"]=record
+    action["narrowFor"]=head
+    narrow_correction.say(line)
 
 
 def verify_worker_finding(cfg, area, state, action, digest):
@@ -1164,11 +1186,13 @@ def receive(cfg, store, action_id, *, enabled=None):
 
 
 def verify_pr_handoff(state,action,report):
+    from . import narrow_correction
     task = state["tasks"][str(action["issue"])]
     qa = state["actions"][task["qaReceipt"]]
     if (not isinstance(report,dict) or set(report)!={"issue","head","qa","branch","title","body"}
             or (report["issue"],report["head"],report["qa"])!=(action["issue"],action["inputHead"],qa["assessment"])
-            or qa["status"]!="settled" or qa["disposition"]!="approved" or qa["inputHead"]!=action["inputHead"]
+            or qa["status"]!="settled" or qa["disposition"]!="approved"
+            or not narrow_correction.stands(state,action["issue"],task,qa["inputHead"],action["inputHead"])
             or not isinstance(report["branch"],str) or not report["branch"] or report["branch"].startswith(("-","refs/"))
             or not isinstance(report["title"],str) or not re.fullmatch(r"\[[^\[\]\r\n]+\] [^\r\n]+",report["title"])
             or not isinstance(report["body"],str) or not report["body"].strip()):
