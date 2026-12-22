@@ -58,3 +58,13 @@ class RefusedRefreshTests(unittest.TestCase):
     def test_a_refreshed_record_that_changes_another_row_is_refused_with_the_row_named(self):
         with self.assertRaisesRegex(Refused,"G2"):
             self.settle(CLEAN.replace("| G2 | PASS |","| G2 | FAIL |"))
+
+
+class DuplicateRowTests(unittest.TestCase):
+    def test_a_change_to_the_earlier_of_two_rows_with_one_id_is_a_change_to_another_row(self):
+        head = "| Row | Result |\n| --- | --- |\n"
+        old = head+"| a | BLOCKED: pending publication |\n| b | PASS one |\n| b | FAIL two |\n"
+        new = head+"| a | PASS |\n| b | PASS CHANGED |\n| b | FAIL two |\n"
+        self.assertEqual(changed_rows(old,new,["a"]),["b"])
+        self.assertEqual(changed_rows(old,old.replace("| b | FAIL two |","| b | FAIL changed |"),["a"]),["b"])
+        self.assertEqual(changed_rows(old,new.replace("| b | PASS CHANGED |","| b | PASS one |"),["a"]),[])
