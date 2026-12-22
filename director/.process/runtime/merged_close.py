@@ -47,24 +47,47 @@ def read_open(state, rows):
     return found_open
 
 
-def read_delivered(state, rows):
-    """{issue} that GitHub says are delivered: the pull request is merged or the issue is closed. `rows` is {issue: pull request or
-    None}; one read for each batch (the same aliased query as read_open). GitHub is the record: the journal may never have seen a merge, and a
-    person may have closed the issue."""
+def read_states(state, rows):
+    """{issue: "merged" | "closed" | "open"} as GitHub says, for each issue it could be read for. `rows` is {issue: pull request or
+    None}; one aliased query for each batch (as read_open). "merged": the pull request is merged; "closed": the issue is closed and its
+    pull request is not merged; "open": neither. A batch GitHub answers with an error (one pull request that cannot be read fails the
+    whole answer) is read again in halves until the one item it cannot read is alone; that item is left out and the others stand."""
     from .tracker import query
     owner, _, name = str(state["project"]).partition("/")
-    done = set()
-    issues = sorted(rows)
-    for at in range(0, len(issues), BATCH):
-        chunk = issues[at:at + BATCH]
+    states = {}
+
+    def read(chunk):
         fields = " ".join(f"i{n}: issue(number:{n}){{ state }}" + (f" p{n}: pullRequest(number:{rows[n]}){{ merged }}" if rows[n] else "")
                           for n in chunk)
-        found = query(["api", "graphql", "-f", f"query=query($o:String!,$r:String!){{ repository(owner:$o,name:$r){{ {fields} }} }}",
-                       "-f", f"o={owner}", "-f", f"r={name}"])["data"]["repository"]
+        try:
+            found = query(["api", "graphql", "-f", f"query=query($o:String!,$r:String!){{ repository(owner:$o,name:$r){{ {fields} }} }}",
+                           "-f", f"o={owner}", "-f", f"r={name}"])["data"]["repository"]
+            if not isinstance(found, dict):
+                raise TypeError("no repository in the answer")
+        except (Refused, KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError):
+            if len(chunk) == 1:
+                return
+            read(chunk[:len(chunk) // 2])
+            read(chunk[len(chunk) // 2:])
+            return
         for n in chunk:
-            if (found.get(f"i{n}") or {}).get("state") == "CLOSED" or (found.get(f"p{n}") or {}).get("merged") is True:
-                done.add(n)
-    return done
+            if (found.get(f"p{n}") or {}).get("merged") is True:
+                states[n] = "merged"
+            elif isinstance(found.get(f"i{n}"), dict):
+                states[n] = "closed" if found[f"i{n}"].get("state") == "CLOSED" else "open"
+
+    issues = sorted(rows)
+    for at in range(0, len(issues), BATCH):
+        read(issues[at:at + BATCH])
+    if issues and not states:
+        raise Refused("GitHub could not be read for any Task")
+    return states
+
+
+def read_delivered(state, rows):
+    """{issue} that GitHub says are delivered: the pull request is merged or the issue is closed. GitHub is the record: the journal may
+    never have seen a merge, and a person may have closed the issue."""
+    return {n for n, kind in read_states(state, rows).items() if kind != "open"}
 
 
 def close_issue(binding, issue, pr, merge):
