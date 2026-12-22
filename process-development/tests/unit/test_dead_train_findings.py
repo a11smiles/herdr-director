@@ -186,3 +186,126 @@ class Quiet(World):
         self.observe(step=130)
         self.assertEqual(len(self.gh.attempted_writes()), before, "the fourth pass is inside the wait: nothing is tried")
         self.assertEqual(self.owed(456), [], "inside the wait the finding is still not owed: its thread is resolved")
+
+
+class Developing(World):
+    """Task 123 is in development on a correction packet that names the train's thread, as the process built it."""
+    HUNK = "@@ -10,3 +13,4 @@\n const a = 1;\n+const token = read();"
+
+    def storage(self):
+        return Path(self.tmp) / "evidence.pr-evidence"
+
+    def observe(self, step=1000, **more):
+        return super().observe(step, storage=self.storage(), **more)
+
+    def packet_for(self, dead):
+        from kit.runtime.authority import canonical
+        from kit.runtime.plans import save_bytes
+        row = dict(thread=dead, path="src/a.ts", line=14, author="copilot-pull-request-reviewer", body="[R1] Handle the empty token.",
+                   number=1, train=dict(pr=self.train))
+        packet = dict(gate="threads", issue=123, pr=456, head=self.heads[456], checks=[], threads=[row], numbered=True,
+                      instruction="Answer every comment.")
+        return save_bytes(self.storage(), canonical(packet))
+
+    def develop(self, digest, active=False):
+        state = self.store.state
+        state["tasks"]["123"].update(stage="development", correction=digest, gateFindings=[digest],
+                                     gateCorrection=dict(head=self.heads[456], digest=digest), active="turn" if active else None)
+        state["actions"]["turn"] = dict(id="turn", issue=123, stage="development", status="running" if active else "settled",
+                                        gateEvidence=digest, inputHead=self.heads[456], head=self.heads[456])
+        state["stages"]["123/development"] = ["turn"]
+
+    def finish(self, said):
+        """The developer settles its turn on a correcting commit whose message holds the answer line; conformance approves it."""
+        base = self.heads[456]
+        head = self.gh.commit("m1", said, files=[change("src/a.ts", A_PATCH)])
+        state = self.store.state
+        state["actions"]["turn"].update(status="settled", disposition="approved", head=head, inputHead=base)
+        state["actions"]["conf"] = dict(id="conf", issue=123, stage="conformance", status="settled", disposition="approved", inputHead=head)
+        state["stages"]["123/conformance"] = ["conf"]
+        state["tasks"]["123"].update(stage="complete", active=None, correction=None, gateCorrection=None, artifact="turn",
+                                     publication=dict(pr=456, head=head, handoff="h", pushed=head))
+        state["tasks"]["123"]["gateFindings"] = state["tasks"]["123"].get("gateFindings", [])
+        self.heads[456] = head
+        return head
+
+    def route(self):
+        state = self.store.read()[1]
+        return review_threads.route_registered(self.binding, state, "123", state["tasks"]["123"], self.storage())
+
+    def close(self, head):
+        state = self.store.read()[1]
+        return review_threads.close_registered(self.binding, state, 123, state["tasks"]["123"], self.storage(), lambda: None, head)
+
+    def test_a_finding_the_developer_already_answered_on_the_dead_thread_is_not_carried_as_owed_and_is_resolved_with_that_answer(self):
+        dead = self.remark("src/a.ts", 14, "[R1] Handle the empty token.", hunk=self.HUNK)
+        self.observe()
+        self.develop(self.packet_for(dead))
+        self.finish("Thread 1: corrected - guarded the token")
+        self.die()
+        self.observe()
+        self.observe()
+        self.assertEqual((self.carried(456), self.general(456)), ([], []))
+        old, = self.threads(self.train)
+        self.assertTrue(old["isResolved"])
+        self.assertIn("guarded the token", old["comments"][1]["body"])
+        self.assertEqual(self.owed(456), [])
+        self.assertIsNone(self.route(), "the finding is not sent to a developer a second time")
+
+    def test_a_developer_out_on_the_old_packet_settles_the_carried_comment_with_its_answer_and_the_finding_is_one_round(self):
+        from kit.runtime import comment_rounds
+        dead = self.remark("src/a.ts", 14, "[R1] Handle the empty token.", hunk=self.HUNK)
+        digest = self.packet_for(dead)
+        self.observe()
+        self.develop(digest, active=True)
+        self.die()
+        self.observe()
+        thread, = self.carried(456)
+        state = self.store.read()[1]
+        self.assertEqual(state["deadTrainCarry"][dead]["posted"]["thread"], thread["id"], "the journal maps the dead thread to the carried one")
+        self.assertEqual(state["tasks"]["123"]["correction"], digest, "a developer that is out is not handed another packet")
+        head = self.finish("Thread 1: corrected - guarded the token")
+        self.observe()
+        self.assertIsNone(self.route(), "the carried comment is the finding the developer just answered: no second turn")
+        closed = self.close(head)
+        self.assertEqual(closed["closedThreads"], [thread["id"]])
+        self.assertTrue([t for t in self.threads(456) if t["id"] == thread["id"]][0]["isResolved"])
+        state = self.store.read()[1]
+        self.assertEqual(comment_rounds.rounds(state, 123, state["tasks"]["123"], self.storage()), 1)
+
+    def test_the_replies_on_the_dead_thread_are_part_of_the_carried_comment_in_order(self):
+        self.gh.thread(self.train, path="src/a.ts", line=14, author="copilot-pull-request-reviewer", body="[R1] Handle the empty token.",
+                       hunk=self.HUNK, replies=[("dev", "This cannot be empty here."), ("copilot-pull-request-reviewer", "It can after a retry.")])
+        self.observe()
+        self.die()
+        self.observe()
+        text = self.carried(456)[0]["comments"][0]["body"]
+        self.assertLess(text.index("[R1] Handle the empty token."), text.index("dev: This cannot be empty here."))
+        self.assertLess(text.index("dev: This cannot be empty here."), text.index("copilot-pull-request-reviewer: It can after a retry."))
+
+    def test_a_task_in_development_on_a_packet_that_names_a_dead_thread_gets_it_carried_and_repointed_though_the_record_is_empty(self):
+        dead = self.remark("src/a.ts", 14, "[R1] Handle the empty token.", hunk=self.HUNK)
+        digest = self.packet_for(dead)
+        self.develop(digest)
+        self.assertEqual(self.owed(456), [])
+        self.die()
+        self.observe()
+        thread, = self.carried(456)
+        task = self.store.read()[1]["tasks"]["123"]
+        self.assertNotEqual(task["correction"], digest)
+        moved = json.loads(read_plan(self.storage(), task["correction"]))
+        self.assertEqual([(row["thread"], row["number"], row.get("train")) for row in moved["threads"]], [(thread["id"], 1, None)])
+        self.assertTrue(self.threads(self.train)[0]["isResolved"])
+        self.gh.clear_log()
+        self.observe()
+        self.assertEqual(self.gh.writes(), [])
+
+    def test_a_task_in_development_on_a_packet_that_names_a_thread_of_a_merged_train_is_never_written_to_and_the_train_is_read_once(self):
+        dead = self.remark("src/a.ts", 14, "[R1] Handle the empty token.", hunk=self.HUNK)
+        self.develop(self.packet_for(dead))
+        self.die(merged=True)
+        self.gh.clear_log()
+        for _ in range(3):
+            self.observe()
+        self.assertEqual(self.gh.writes(), [])
+        self.assertEqual(len([r for r in self.gh.log() if r["method"] == "GET" and r["path"].endswith("pulls/%d" % self.train)]), 1)
