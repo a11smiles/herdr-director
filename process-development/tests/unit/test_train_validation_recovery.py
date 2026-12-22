@@ -118,7 +118,7 @@ class HostedValidatorTests(unittest.TestCase):
             base = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
             pull = dict(number=number, body="b", headRefOid=head, headRefName="release/x")
             (root/"pr.json").write_text(json.dumps(pull))
-            (root/"event.json").write_text(json.dumps(dict(pull_request=dict(
+            (root/"event.json").write_text(json.dumps(dict(repository=dict(full_name="o/r", default_branch="main"), pull_request=dict(
                 number=number, body="b", base=dict(ref="main", sha=base), head=dict(ref="release/x", sha=head)))))
             env = dict(os.environ, GITHUB_EVENT_PATH=str(root/"event.json"), GITHUB_REPOSITORY="o/r", GITHUB_SHA=base,
                        GITHUB_REF="refs/heads/main", GITHUB_OUTPUT=str(root/"out"), STUB_PR=str(root/"pr.json"),

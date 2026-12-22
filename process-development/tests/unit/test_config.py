@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 from kit.runtime.config import project_binding, registered_program, Refused
-from kit.runtime.registration import initialize_project
+from kit.runtime.registration import VALIDATOR_SCRIPTS, initialize_project
 from kit.runtime.train_source import git
 
 
@@ -107,7 +107,7 @@ print(json.dumps([tool['risk_floor']([p],settings)[:2] for p in ['README.md','ap
             kit = Path(__file__).resolve().parents[2]/"kit"
             workflow = ".github/workflows/trusted-train.yml"
             assets = {workflow: kit/"templates/trusted-train.yml"}
-            for name in ("agent_logs.py", "train_project.py", "pr-metadata.py"):
+            for name in VALIDATOR_SCRIPTS:
                 assets[".github/process-validator/"+name] = kit/"scripts"/name
             self.assertEqual(set(result["installed"]), {*assets, ".process/journal.allowed-signers"})
             self.assertEqual((file.parent/"journal.allowed-signers").read_text(), "process-journal ssh-ed25519 fixture-journal\n")
