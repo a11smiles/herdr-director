@@ -31,7 +31,7 @@ class Model:
         if op == "mutation":
             return self.mutations()
         return {"repository": self.repository, "node": self.node, "viewer": lambda a: login("bot"),
-                "repositoryOwner": self.owner, "rateLimit": self.rate_limit()}
+                "repositoryOwner": self.owner, "organization": self.owner, "user": self.owner, "rateLimit": self.rate_limit()}
 
     def rate_limit(self):
         """rateLimit as recorded (fixtures/github/gq-rate-limit.json): a full hourly budget, one point per request."""
@@ -174,7 +174,7 @@ class Model:
             keep = [n for n, it in sorted(p["items"].items(), key=lambda kv: int(kv[0]))]
             wanted = args.get("query")
             if wanted:
-                found = __import__("re").fullmatch(r'\s*status:"?(.*?)"?\s*', wanted)
+                found = __import__("re").fullmatch(r'\s*"?[Ss]tatus"?:\s*"?(.*?)"?\s*', wanted)
                 if found:
                     keep = [n for n in keep if p["items"][n]["status"] == found.group(1)]
             return Conn(self.item(n) for n in keep)
