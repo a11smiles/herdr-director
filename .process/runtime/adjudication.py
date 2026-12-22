@@ -151,6 +151,12 @@ def forward_gate(task,decision,now):
         task.pop("gateDecision",None)
         task.update(stage="verify-task-completion",gateFindings=[],resolved=[],active=None,gateForward=dict(head=head,step="measured",at=now))
         return "its finding counts are reset and the completion check measures it again on head "+str(head)[:12]
+    if decision.get("gate")=="qa-record":
+        # The QA record is measured by QA and published by the architect: no developer turn, which would make a new head
+        # and void every review. QA's answer, whatever it wrote, stands; the completion check goes on with it.
+        task.pop("gateDecision",None)
+        task.update(stage="verify-task-completion",active=None,qaRecordRaised=head,gateForward=dict(head=head,step="answered",at=now))
+        return "the Task completes with the QA record as QA wrote it on head "+str(head)[:12]
     if decision.get("gate")=="provenance":
         turns["completion"]=turns.get("completion",0)+1
         task.pop("gateDecision",None)
@@ -185,7 +191,7 @@ def adjudicate_gate(cfg,store,state,issue,authority,evaluate,*,repair=repair_pub
         evidence=comment_rounds.evidence(evidence,decision,count)
         options=[comment_rounds.ANSWER,comment_rounds.CORRECT]
     metadata=decision.get("gate")=="metadata"
-    if decision.get("gate")=="provenance":
+    if decision.get("gate") in ("provenance","qa-record"):
         options=["retain-delivery-hold"]
     elif metadata and decision["reason"]=="unchanged after remeasurement":
         options=["retain-delivery-hold"]
@@ -245,8 +251,8 @@ def adjudicate_gate(cfg,store,state,issue,authority,evaluate,*,repair=repair_pub
             result=dict(route="hold",reason=GATE_HELD[1])
         else:
             result=dict(route="implement",choice="remeasure-published-metadata")
-    elif decision.get("gate")=="provenance":
-        result=dict(route="hold",reason="The delivery provenance gate failed")
+    elif decision.get("gate") in ("provenance","qa-record"):
+        result=dict(route="hold",reason="The delivery "+decision["gate"]+" gate failed")
     else:
         if cases and clock()-decision.get("caseAt",0)<GATE_RETRY:
             return

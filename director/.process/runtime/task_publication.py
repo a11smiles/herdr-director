@@ -447,6 +447,11 @@ def provenance_handoff(state,task,issue,result,gate="provenance"):
     history=state["stages"].get(f"{issue}/qa",[])
     repeated=any(state["actions"][entry].get("gateEvidence")==digest for entry in history)
     closed=exhausted_stages(state,task,issue,("qa","completion"))
+    if gate=="qa-record":
+        # Raised once for a head. QA's answer, or a spent stage, ends it: the Task completes with the record as written.
+        if repeated or closed:
+            return dict(stage="verify-task-completion",qaRecordRaised=result["head"])
+        return dict(stage="qa",qaRecordRaised=result["head"],rechecks=dict(task.get("rechecks",{}),qa=digest,completion=digest))
     if repeated or closed:
         return dict(stage="adjudicate-delivery-gate",gateDecision=dict(
             gate=gate,head=result["head"],digest=digest,receipt=task["qaReceipt"],exhausted=closed,
@@ -1240,8 +1245,10 @@ class TaskPublication:
 
     def _completion_changes(self,turn):
         binding,state,issue,task,witness = turn.binding,turn.state,turn.issue,turn.task,turn.witness
+        # Only a finished Task whose delivery review answered Not Ready has its QA record raised again (qa_record).
+        asked = dict(qa_record=True) if getattr(turn,"returned",False) and returned_gate(state,turn.key,task) else {}
         result = turn.funcs["complete"](binding,state,issue,witness.with_suffix(".pr-evidence"),
-                                        witness.with_suffix(".qa-evidence"),turn.fence)
+                                        witness.with_suffix(".qa-evidence"),turn.fence,**asked)
         changes = dict(completionCheck=result)
         try:
             # The review comments a correction answered are closed once it is the published head.

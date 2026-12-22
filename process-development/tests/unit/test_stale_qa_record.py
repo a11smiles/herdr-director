@@ -95,12 +95,12 @@ class StaleQaRecordTests(unittest.TestCase):
                     task = state["tasks"]["7"]
                     self.assertEqual(task["stage"],"qa")
                     self.assertEqual((task["rechecks"]["qa"],task["rechecks"]["completion"]),(result["digest"],result["digest"]))
-                    # QA answered and the same rows are still BLOCKED: the process does not ask a second time.
+                    # QA answered and the same rows are still BLOCKED: the process does not ask a second time, and the Task completes with the record as written.
                     state["actions"]["again"] = dict(gateEvidence=result["digest"])
                     state["stages"]["7/qa"] = ["again"]
                     task.update(stage="verify-task-completion",rechecks={})
                     job.advance(complete=lambda *args:result)
-                self.assertEqual(state["tasks"]["7"]["stage"],"adjudicate-delivery-gate")
+                self.assertEqual(state["tasks"]["7"]["stage"],"verify-task-completion")
             finally:
                 job.close()
 
