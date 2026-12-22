@@ -62,7 +62,7 @@ class WriteVerdictTests(unittest.TestCase):
         receipt, calls = self.write(approved=False, reply=done)
         self.assertEqual(receipt, dict(status="Not Ready", head=HEAD, pr=50, issue=7))
         args, kw, comment = calls[0]
-        self.assertEqual(comment, "F1\n\nC1\n")
+        self.assertEqual(comment, "- F1\n\nC1\n")
         self.assertEqual(past_interpreter(args)[1:6], ["7", "Not Ready", "--head", HEAD, "--expected-pr"])
         self.assertEqual((kw["stdin"], kw["timeout"]), (subprocess.DEVNULL, 300))
         ready = SimpleNamespace(returncode=0, stdout=json.dumps(dict(issue=7, verdict="Ready", head=HEAD, pr=[dict(number=50, head=HEAD)],

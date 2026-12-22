@@ -316,7 +316,7 @@ def destination(config,store,stage):
                 brief += ("\n"+correction["instruction"]+" The files in conflict are: "+", ".join(correction["files"])
                           +". The same facts are in /run/process-grant/correction.json. Every new commit carries the "
                           "task's usual Refs and Lane lines.")
-            elif correction.get("gate") in {"checks","threads","train-conflict"} and correction.get("instruction"):
+            elif correction.get("gate") in {"checks","threads","train-conflict","qa-record"} and correction.get("instruction"):
                 brief += ("\n"+correction["instruction"]+" The same facts are in /run/process-grant/correction.json.")
                 from .comment_rounds import ruling
                 brief += ruling(task,action["gateEvidence"])

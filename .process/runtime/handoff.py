@@ -220,7 +220,7 @@ def task_evidence_members(state):
             required.add("pr-evidence/"+task["gateDecision"]["digest"])
         if task.get("metadataCorrection"):
             required.add("pr-evidence/"+task["metadataCorrection"]["digest"])
-        if (task.get("completionCheck") or {}).get("next")=="correct-provenance-report":
+        if (task.get("completionCheck") or {}).get("next") in ("correct-provenance-report","refresh-qa-record"):
             required.add("pr-evidence/"+task["completionCheck"]["digest"])
         for receipt in (task.get("active"),task.get("prReceipt")):
             if receipt and state["actions"][receipt].get("metadataEvidence"):

@@ -92,14 +92,14 @@ class StaleQaRecordTests(unittest.TestCase):
             try:
                 with patch("kit.runtime.task_publication.project_binding",return_value=dict(slug="o/r")):
                     job.advance(complete=lambda *args:result)
-                task = state["tasks"]["7"]
-                self.assertEqual(task["stage"],"qa")
-                self.assertEqual((task["rechecks"]["qa"],task["rechecks"]["completion"]),(result["digest"],result["digest"]))
-                # QA answered and the same rows are still BLOCKED: the process does not ask a second time.
-                state["actions"]["again"] = dict(gateEvidence=result["digest"])
-                state["stages"]["7/qa"] = ["again"]
-                task.update(stage="verify-task-completion",rechecks={})
-                job.advance(complete=lambda *args:result)
+                    task = state["tasks"]["7"]
+                    self.assertEqual(task["stage"],"qa")
+                    self.assertEqual((task["rechecks"]["qa"],task["rechecks"]["completion"]),(result["digest"],result["digest"]))
+                    # QA answered and the same rows are still BLOCKED: the process does not ask a second time.
+                    state["actions"]["again"] = dict(gateEvidence=result["digest"])
+                    state["stages"]["7/qa"] = ["again"]
+                    task.update(stage="verify-task-completion",rechecks={})
+                    job.advance(complete=lambda *args:result)
                 self.assertEqual(state["tasks"]["7"]["stage"],"adjudicate-delivery-gate")
             finally:
                 job.close()

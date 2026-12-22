@@ -299,7 +299,7 @@ def authorize_stage(state,issue,stage,epoch):
         # The published head's review comments ride this correction: its commit answers both.
         action["threadEvidence"]=task.pop("threadRider")
     finding=task.get("completionCheck") or {}
-    if stage=="qa" and finding.get("next")=="correct-provenance-report" and recheck==finding["digest"]:
+    if stage=="qa" and finding.get("next") in ("correct-provenance-report","refresh-qa-record") and recheck==finding["digest"]:
         action["gateEvidence"]=recheck
     if stage=="completion" and task.get("metadataCorrection"):
         consume_metadata_correction(state,task,action,recheck)

@@ -441,7 +441,7 @@ def risk_recheck(task,result,storage):
                 rechecks=dict(task.get("rechecks",{}),conformance=digest))
 
 
-def provenance_handoff(state,task,issue,result):
+def provenance_handoff(state,task,issue,result,gate="provenance"):
     from .dispatch import exhausted_stages
     digest=result["digest"]
     history=state["stages"].get(f"{issue}/qa",[])
@@ -449,8 +449,8 @@ def provenance_handoff(state,task,issue,result):
     closed=exhausted_stages(state,task,issue,("qa","completion"))
     if repeated or closed:
         return dict(stage="adjudicate-delivery-gate",gateDecision=dict(
-            gate="provenance",head=result["head"],digest=digest,receipt=task["qaReceipt"],exhausted=closed,
-            reason="stage limit" if closed else "unchanged provenance finding"))
+            gate=gate,head=result["head"],digest=digest,receipt=task["qaReceipt"],exhausted=closed,
+            reason="stage limit" if closed else f"unchanged {gate} finding"))
     return dict(stage="qa",rechecks=dict(task.get("rechecks",{}),qa=digest,completion=digest))
 
 
@@ -1260,6 +1260,8 @@ class TaskPublication:
                 lambda text:print(text,file=sys.stderr,flush=True),f"Task #{turn.key}: PR #{task['publication']['pr']}")
         if result["next"]=="correct-provenance-report":
             changes.update(provenance_handoff(state,task,issue,result))
+        if result["next"]=="refresh-qa-record":
+            changes.update(provenance_handoff(state,task,issue,result,gate="qa-record"))
         if result["next"]=="correct-task-metadata":
             changes.update(self._metadata_changes(turn,result))
         if result["next"]=="recheck-task-risk":

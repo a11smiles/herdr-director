@@ -361,6 +361,18 @@ def complete_task(binding,state,issue,storage,qa_storage,fence,*,inspect=inspect
                             digest=save_bytes(storage,canonical(finding)))
         if failed:
             return dict(next="resolve-task-gates",head=head,failed=failed,evidence=save_bytes(storage,canonical(packet)))
+        from .qa_record import stale_rows
+        stale=stale_rows(pull["body"])
+        if stale:
+            # Every hosted gate has run and holds, yet the description still reports them BLOCKED before publication:
+            # the QA analyst who wrote that record writes it again from what is measured now, before anyone reviews it.
+            finding=dict(gate="qa-record",issue=issue,pr=pr,head=head,rows=stale,
+                         instruction=f"The description of PR #{pr} still marks these QA rows and gates BLOCKED for a publication "
+                                     f"or hosted run that has since happened: {', '.join(stale)}. Every hosted check of head "
+                                     f"{str(head)[:12]} has run and the delivery gates hold. Measure each of those rows and gates "
+                                     "again on the published head, and report its result as measured: PASS with its evidence, "
+                                     "or FAIL or BLOCKED with the reason it is not met now.")
+            return dict(next="refresh-qa-record",head=head,pr=pr,rows=stale,digest=save_bytes(storage,canonical(finding)))
         fence()
         if pull_facts(inspect(trusted,pr,head,include_body=True))!=pull_facts(pull) or current_status(trusted,issue)!=starting:
             raise Refused("task PR changed before its Complete write")

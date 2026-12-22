@@ -3,6 +3,7 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 
@@ -88,6 +89,16 @@ def verdict_name(binding,approved):
     return statuses[0] if approved else negative
 
 
+LISTED=re.compile(r"^\s*(?:[-*]|\d+\.)\s+\S")
+
+
+def verdict_comment(answer):
+    """The comment a Not Ready verdict posts: each finding is a list line, which is how the review queue counts a
+    verdict's findings; the checks follow, after a blank line, as they were reported."""
+    findings=[line if LISTED.match(line) else "- "+line for line in answer["findings"]]
+    return "\n".join(findings+[""]+answer["checks"])+"\n"
+
+
 def write_verdict(binding,action,answer,verdict,approved):
     command = Path(__file__).resolve().parents[1]/"adapters/codex/scripts/set-verdict"
     with review_checkout(binding) as source, tempfile.TemporaryDirectory(prefix="delivery-verdict-") as tmp:
@@ -96,7 +107,7 @@ def write_verdict(binding,action,answer,verdict,approved):
         args = [*argv_for(command),str(action["issue"]),verdict,"--head",action["head"],"--expected-pr",str(action["pr"]),"--json"]
         if not approved:
             comment = Path(tmp)/"findings.md"
-            comment.write_text("\n".join(answer["findings"]+[""]+answer["checks"])+"\n")
+            comment.write_text(verdict_comment(answer))
             args.extend(["--comment-file",comment])
         result = subprocess.run(args,cwd=source["root"],env=dict(os.environ,PROCESS_PROJECT_ROOT=source["root"],
                                 TMPDIR=tmp),capture_output=True,text=True,stdin=subprocess.DEVNULL,timeout=300)
