@@ -53,6 +53,20 @@ def ruled_since(state,issue,review):
                for row in task.get("governorRulings",[]))
 
 
+CORRECTING=("conformance","security","qa")
+
+
+def corrected_since(state,issue,review):
+    """Whether what this review judged was corrected after it: the Governor ruled on a stop of the Task, or a conformance (risk
+    recheck), security or QA turn of the Task that was reserved after the review settled ended approved. The review was the
+    ground of that stop, and what is judged now is the Task as corrected: its earlier reviews are not counted against the limit."""
+    settled=review.get("settledAt") or 0
+    return ruled_since(state,issue,review) or any(
+        state["actions"][name].get("status")=="settled" and state["actions"][name].get("disposition")=="approved"
+        and (state["actions"][name].get("reservedAt") or 0)>settled
+        for stage in CORRECTING for name in state.get("stages",{}).get(f"{issue}/{stage}",[]) if name in state["actions"])
+
+
 def review_runs(state,issue,cause):
     """Every review admitted for this evidence, in order: the first and the ones the process ran again."""
     base=cause.split(AGAIN)[0]
@@ -93,9 +107,11 @@ def review_step(state,issue,runs,slot):
     if stopped.get("governor")==STOP and stopped.get("stage")=="delivery-review":
         return "held",None,0
     why=rerun_owed(state,issue,runs[-1],slot)
+    if not why and runs[-1].get("disposition")!="approved" and corrected_since(state,issue,runs[-1]):
+        why="what it judged was corrected after it"
     if not why:
         return None,None,0
-    counted=[run for run in runs if not ruled_since(state,issue,run)]
+    counted=[run for run in runs if not corrected_since(state,issue,run)]
     return ("again" if len(counted)<=RERUNS else "stop"),why,len(counted)
 
 
@@ -104,11 +120,13 @@ def extend_review(state,issue,stage,last,slot):
     an earlier head, or named gates the process has since measured again. Recorded, and at most RERUNS times."""
     own=review_holder(state,issue)
     given=own.get("reviewExtensions",[])
-    if not own or not last or last["id"] in given or len(given)>=RERUNS:
+    spent=[name for name in given if name not in state["actions"] or not corrected_since(state,issue,state["actions"][name])]
+    if not own or not last or last["id"] in given or len(spent)>=RERUNS:
         return False
     current=own.get("head") or (own.get("publication") or {}).get("head")
     if not (rerun_owed(state,issue,last,slot) or (last.get("disposition")=="exhausted" and (
-            last.get("head")!=current or own.get("gateRechecked")==last["id"]))):
+            last.get("head")!=current or own.get("gateRechecked")==last["id"]
+                                                                        or corrected_since(state,issue,last)))):
         return False
     turns=dict(own.get("ownerTurns",{}))
     turns[stage]=turns.get(stage,0)+1

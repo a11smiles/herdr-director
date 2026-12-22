@@ -322,7 +322,10 @@ class ScheduledReview:
     def launch_review(self,state,slot,job,row,prepared,key,cause,history):
         issue = row["issue"]
         prior_stop = state.get("deliveryReviewStops",{}).get(str(issue))
-        if prior_stop:
+        from .delivery_review import corrected_since
+        stopped_on = state["actions"].get(prior_stop["last"]) if prior_stop else None
+        if prior_stop and not (stopped_on and corrected_since(state,issue,stopped_on)):
+            # A limit reached with nothing changed since is the stop the Director reads (record_preparation); one the process corrected after is lifted.
             self.record(state,slot,job,issue,dict(next="review-limit",pr=row["pr"],head=row["head"],
                                                   evidence=prior_stop["evidence"],last=prior_stop["last"]),prepared)
             return True
