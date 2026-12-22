@@ -97,6 +97,46 @@ class ConcurrentLaneTests(unittest.TestCase):
         self.run_lane(store, complete).join(15)
         self.assertEqual(max(seen), 1)
 
+    def test_with_one_task_blocked_every_other_task_finishes_its_step_in_the_one_pass(self):
+        keys = [str(n) for n in range(1, 9)]
+        store = store_with(*keys)
+        release = threading.Event()
+        self.addCleanup(release.set)
+
+        def complete(binding, state, issue, storage, qa_storage, fence):
+            if issue == 1:
+                release.wait(20)
+            return dict(next="await-task-checks", head=HEAD, pr=800 + issue, checks=["pr-metadata"])
+        thread = self.run_lane(store, complete)
+        deadline = __import__("time").monotonic() + 8
+        while __import__("time").monotonic() < deadline and any(store.state["tasks"][k]["completionCheck"]["head"] != HEAD for k in keys[1:]):
+            threading.Event().wait(0.05)
+        self.assertEqual([store.state["tasks"][k]["completionCheck"]["head"] for k in keys[1:]], [HEAD] * 7)
+        self.assertTrue(thread.is_alive(), "the pass is still in hand of the blocked Task")
+        release.set()
+        thread.join(10)
+
+    def test_a_hung_worker_is_replaced_for_its_task_alone_and_leaves_no_thread_behind(self):
+        store = store_with("1", "2")
+        release, calls = threading.Event(), []
+        self.addCleanup(release.set)
+
+        def complete(binding, state, issue, storage, qa_storage, fence):
+            calls.append(issue)
+            if issue == 1 and calls.count(1) == 1:
+                release.wait(20)   # the first worker of Task 1 never returns
+            return dict(next="await-task-checks", head=HEAD, pr=800 + issue, checks=["pr-metadata"])
+        with patch.object(tp, "STEP_HANG", 0.5), patch.object(tp, "STEP_GAP", 30):
+            thread = self.run_lane(store, complete)
+            thread.join(10)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(calls.count(1), 2, "Task 1 got a new worker")
+        self.assertEqual(calls.count(2), 1, "Task 2 was not touched")
+        self.assertEqual(store.state["tasks"]["1"]["completionCheck"]["head"], HEAD)
+        release.set()
+        threading.Event().wait(0.5)
+        self.assertEqual([t.name for t in threading.enumerate() if t.name.startswith("step-")], [])
+
 
 if __name__ == "__main__":
     unittest.main()
