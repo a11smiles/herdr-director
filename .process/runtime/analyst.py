@@ -127,8 +127,24 @@ def task_review(cfg,store,binding,issue,enabled,capacity,*,ready=task_readiness,
             except (Conflict,OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError) as error:
                 import sys
                 print(f"Requirement #{parent['requirement']} conflict not filed for the architect: {error}",file=sys.stderr,flush=True)
+        # A product contradiction is the owner's whatever else the review found: its Question is filed in the first pass, not after
+        # the analyst's turns that cannot touch it. (A dependency or duplicate-owner conflict was released to the architect above.)
+        from .requirement_correction import conflicts as contradictions,file_conflicts as ask_contradictions
+        found=contradictions(verdict)
+        filed=[]
+        if found and (conflict is not None or review is None):
+            try:
+                filed=(conflict or ask_contradictions)(cfg,store,binding,enabled,parent["requirement"],issue,dict(verdict,gaps=found)) or []
+            except LaunchHeld:
+                raise
+            except (Conflict,OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError) as error:
+                import sys
+                print(f"Requirement #{parent['requirement']} contradiction not filed as a Question: {error}",file=sys.stderr,flush=True)
         _,live=store.read()
         result=blocking(verdict,issue,digests,fault_pairs(live,parent["requirement"])|holds_nothing(live,parent["requirement"],verdict))
+        if not result["ready"]:
+            from .requirement_correction import say_owner
+            say_owner(parent["requirement"],issue,verdict,result,step)
         if step and not result["ready"]:
             result=dict(result,next=step)
             from .requirement_correction import QUESTION,conflicts,file_conflicts
@@ -136,7 +152,8 @@ def task_review(cfg,store,binding,issue,enabled,capacity,*,ready=task_readiness,
             if owed and conflict is None and review is None:
                 conflict=file_conflicts
             # The Task waits on a Question: each conflict it cites has its own, so the owner is asked about every one.
-            owed=(conflict(cfg,store,binding,enabled,parent["requirement"],issue,dict(verdict,gaps=owed)) or []) if owed and conflict else []
+            reasons={" ".join(gap["reason"].split()) for gap in owed}
+            owed=[(gap,number) for gap,number in filed if " ".join(gap["reason"].split()) in reasons] if owed and conflict else []
             if owed:
                 named={" ".join(gap["reason"].split()):f" (Question #{number})" if number else " (its Question is being filed)"
                        for gap,number in owed}
@@ -297,7 +314,27 @@ under outcomes and, if it is worth saying, add it to notes ([{issue,reason}]). N
 nothing back. Iteration capacity is the program manager's to settle: report work that does not fit the iteration in
 notes, never in gaps. Never write in gaps that an existing Requirement or Task should be split or restructured. Gaps are
 for written criteria that are missing, vague or wrong, for Tasks that are missing, and for rulings without a
-recorded answer."""
+recorded answer.
+
+The process refuses a report that breaks these rules, and each refusal costs another review, so follow them the first time.
+Each newTasks entry has exactly the keys title, body, covers. Its title is one line of at most 256 characters. Its body has a
+non-empty "### Outcome" section and exactly one numbered, unchecked criterion written "- [ ] 1. <result>". The words "and" must
+not appear in the title, in the Outcome, or in the result after "then": name one independent outcome, or split it into two
+proposals. Accepted shape: title "Pricing page states per athlete per month", body "### Outcome\nThe built Pricing page names its
+unit.\n\n### Acceptance criteria\n\n- [ ] 1. Given the built Pricing page, when its text is read, then it says \"per athlete per
+month\"." Each covers entry is {"criterion":<whole number>,"role":"implementation"|"verification"}, one entry for each unowned
+(criterion, role) pair and each pair in one proposal only; never propose a criterion text an existing Task already has. In
+criteria, each implementation or verification entry is {"task":<whole number>,"criterion":<whole number>}: criterion is the
+number of that direct Task's written criterion as listed in packet.numberedTaskCriteria, never its text, and a pair is named once.
+Each conflicts citation is exactly {"issue":<number>,"criterion":<number>,"quote":"<verbatim text of that criterion>"} and a
+conflict cites at least two distinct criteria; a duplicate-owner conflict cites two distinct delivery Tasks.
+Decide a conflict from the written record before you report it, and word the gap with its resolution so that an agent can apply it
+without asking anyone: when a Task's criterion contradicts its Requirement, the Requirement's written criteria win (resolve: correct
+the Task's text to match the Requirement's criterion N); when two criteria of the Requirement contradict each other, or a criterion
+contradicts an owner's recorded answer, the later recorded owner statement wins (resolve: rewrite criterion N from the answer in
+comment ID); when an owner's answer is in no written criterion, say which criterion must carry it (resolve: write it from comment ID).
+A dependency or duplicate owner between Tasks is the architect's to settle; name the Task that should own the work or the edge to end.
+Only a choice that no recorded statement decides is a product choice for the owner; report it once, as one gap, never as several."""
 
 
 REQUIREMENT_HOLDS=("correct-requirement","await-requirement-review","refresh-requirement-review","resolve-requirement-review",

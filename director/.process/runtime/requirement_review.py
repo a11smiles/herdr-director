@@ -76,6 +76,22 @@ def scope_conflicts(items,rows,tasks):
     return failures
 
 
+def record_resolution(found,number,context):
+    """Mark each contradiction the written record already decides, so that an agent resolves it and the owner is never asked:
+    a Task's text against its Requirement is decided by the Requirement's written criteria (`task-text`: the Task is corrected
+    to match); a contradiction among the Requirement's own criteria, or against a recorded owner answer, is decided by the later
+    recorded owner statement (`owner-answer`: the criterion is rewritten from the answer's comment). Only a contradiction no
+    recorded statement decides stays unmarked, and that one is a genuine product choice for one Question."""
+    answered=any(row.get("ownerComments") for row in context.get("questions",[]))
+    for gap in found:
+        if gap["conflict"]!="contradiction":
+            continue
+        if number in gap["affected"] and any(issue!=number for issue in gap["affected"]):
+            gap["resolution"]="task-text"
+        elif answered:
+            gap["resolution"]="owner-answer"
+
+
 def verify_prerequisites(dependencies, tasks, repository, verify_existing, *, delivered=(), reviewed=None):
     """Check each reviewed prerequisite against the native edge and both written criteria. The edge on a producer
     that was delivered since the review closes with that Task: it counts as it stood in the reviewed context."""
@@ -228,7 +244,9 @@ def evaluate(context,report,verify_existing,*,split_sources=(),reviewed=None):
     items={number:root,**tasks}
     failures=[]
     if "conflicts" in fields:
-        failures.extend(scope_conflicts(items,report["conflicts"],tasks))
+        found=scope_conflicts(items,report["conflicts"],tasks)
+        record_resolution(found,number,context)
+        failures.extend(found)
     measured=iteration_gaps(context)
     failures.extend(gap for gap in measured if not advisory(gap))
     advice=[gap for gap in measured if advisory(gap)]
