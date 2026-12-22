@@ -45,6 +45,10 @@ def invocation_failure(error):
         found["refused"]=str(error)[:200]
     if getattr(error,"reasked",False):
         found["reasked"]=True
+    answers=getattr(error,"answers",None)
+    if answers:
+        # What the provider said, kept as a digest: an unreadable answer is the same as another only when its content is.
+        found["digest"]=hashlib.sha256(json.dumps([str(text)[:ANSWER_LIMIT] for text in answers[:4]]).encode()).hexdigest()[:16]
     return found
 
 
