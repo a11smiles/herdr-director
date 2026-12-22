@@ -236,7 +236,7 @@ def qa_ledger_stale(task_source,qa,head):
 def complete_task(binding,state,issue,storage,qa_storage,fence,*,inspect=inspect_pull,evidence=task_evidence,
                   ledger=write_qa,measure=review_packet,metadata=review_metadata,refresh=refresh_attribution,
                   write=write_status,current_status=task_status,checkout=review_checkout,comment=metadata_comment,
-                  assess=None,config=None,qa_record=False):
+                  assess=None,config=None,qa_record=False,changed=None):
     task = state["tasks"][str(issue)]
     pr,head = (task["publication"][k] for k in ("pr","head"))
     signed,raw,qa = signed_qa_report(state,issue,task,qa_storage,head)
@@ -364,16 +364,30 @@ def complete_task(binding,state,issue,storage,qa_storage,fence,*,inspect=inspect
         from .qa_record import stale_rows
         # Raised before the head's first completion, or after a delivery review answered Not Ready on it, and once for a
         # head: a finished Task another caller measures again keeps its Complete, and a record QA answered stands.
-        stale=stale_rows(pull["body"]) if (not already_written or qa_record) and task.get("qaRecordRaised")!=head else []
-        if stale:
-            # Every hosted gate has run and holds, yet the description still reports them BLOCKED before publication:
-            # the QA analyst who wrote that record writes it again from what is measured now, before anyone reviews it.
-            finding=dict(gate="qa-record",issue=issue,pr=pr,head=head,rows=stale,
-                         instruction=f"The description of PR #{pr} still marks these QA rows and gates BLOCKED for a publication "
-                                     f"or hosted run that has since happened: {', '.join(stale)}. Every hosted check of head "
-                                     f"{str(head)[:12]} has run and the delivery gates hold. Measure each of those rows and gates "
-                                     "again on the published head, and report its result as measured: PASS with its evidence, "
-                                     "or FAIL or BLOCKED with the reason it is not met now.")
+        raise_now=(not already_written or qa_record) and task.get("qaRecordRaised")!=head
+        stale=stale_rows(pull["body"]) if raise_now else []
+        review=task.get("reviewFindings") or {}
+        said=[]
+        if raise_now and review.get("head")==head and not stale:
+            # The review said Not Ready with every criterion passed and names no file of this diff: its findings are
+            # about the record, whatever words they use, and QA gets them as they were written.
+            from .qa_record import about_the_record
+            from .gate_findings import changed_files
+            if about_the_record(review.get("findings") or [],(changed or changed_files)(binding,pr)):
+                said=list(review["findings"])
+        if stale or said:
+            if stale:
+                instruction=(f"The description of PR #{pr} still marks these QA rows and gates BLOCKED for a publication "
+                             f"or hosted run that has since happened: {', '.join(stale)}. Every hosted check of head "
+                             f"{str(head)[:12]} has run and the delivery gates hold. Measure each of those rows and gates "
+                             "again on the published head, and report its result as measured: PASS with its evidence, "
+                             "or FAIL or BLOCKED with the reason it is not met now.")
+            else:
+                instruction=(f"The delivery review answered Not Ready on head {str(head)[:12]} of PR #{pr} with every criterion "
+                             "passed, and its findings name no file of the pull request, so they are about the QA record in "
+                             "the description. The findings, word for word:\n"+"\n".join("- "+text for text in said)
+                             +"\nMeasure what each finding says on the published head and report each row or gate as measured.")
+            finding=dict(gate="qa-record",issue=issue,pr=pr,head=head,rows=stale,reviewerFindings=said,instruction=instruction)
             return dict(next="refresh-qa-record",head=head,pr=pr,rows=stale,digest=save_bytes(storage,canonical(finding)))
         fence()
         if pull_facts(inspect(trusted,pr,head,include_body=True))!=pull_facts(pull) or current_status(trusted,issue)!=starting:

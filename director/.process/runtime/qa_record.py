@@ -58,3 +58,18 @@ def stale_rows(body):
             if OWN.search(reason) and not ELSEWHERE.search(reason):
                 found.append(name)
     return found
+
+
+def names_file(text,files):
+    """Whether `text` names a path of `files`, by its full path or by its file name."""
+    for path in files:
+        for name in {path,path.rsplit("/",1)[-1]}:
+            if name and re.search(r"(?<![\w./-])"+re.escape(name)+r"(?![\w-])",text):
+                return True
+    return False
+
+
+def about_the_record(findings,files):
+    """Whether Not Ready findings are about the description's record: the host named the files of the diff and no
+    finding names one of them. A diff the host does not name leaves the finding to its existing route."""
+    return bool(findings) and files is not None and not any(names_file(str(text),files) for text in findings)

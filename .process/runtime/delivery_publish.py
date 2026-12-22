@@ -76,7 +76,8 @@ def route_rejected_delivery(state,receipt,assessment,storage):
         task.update(stage="qa",rechecks=dict(task.get("rechecks",{}),qa=receipt["action"],completion=receipt["action"]))
     else:
         # Every criterion passed: the finding is a delivery gate, and the completion check measures the gates again.
-        task.update(stage="verify-task-completion",gateRechecked=receipt["action"])
+        task.update(stage="verify-task-completion",gateRechecked=receipt["action"],
+                    reviewFindings=dict(head=receipt["head"],action=receipt["action"],findings=list(assessment.get("findings") or [])))
 
 
 def verdict_name(binding,approved):
