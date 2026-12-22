@@ -57,7 +57,9 @@ def valid(state,issue,task,head):
                 or not SHA.fullmatch(str(entry.get("head")))):
             return None
         prior=entry["head"]
-        lines+=entry.get("lines") if type(entry.get("lines")) is int else TOTAL_LINES+1
+        if type(entry.get("lines")) is not int or entry["lines"]<0:
+            return None
+        lines+=entry["lines"]
     try:
         standing=approved(state,issue,task,record["base"])
     except (KeyError,AttributeError,TypeError):
