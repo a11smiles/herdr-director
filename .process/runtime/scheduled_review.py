@@ -141,14 +141,13 @@ class ScheduledReview:
         if stopped.get("governor")==STOP and stopped.get("stage")=="delivery-review":
             # Stopped on this review for the Governor: its ruling moves it, not another hour.
             return False
-        from .delivery_review import ruled_since
-        if ruled_since(state,issue,admitted):
-            # The Governor ruled on the stop these reviews grounded: only a new review of the Task's then-current
-            # state can stop it again, not these reviews counted a second time.
-            return False
         why = rerun_owed(state,issue,admitted,slot)
         if why:
-            if len(runs)<=RERUNS:
+            # The reviews the Governor ruled on (settled before the ruling) grounded that stop and are not counted toward
+            # the limit again: only the runs since the ruling are, so a stop for them is the new reviews' own.
+            from .delivery_review import ruled_since
+            counted = [run for run in runs if not ruled_since(state,issue,run)]
+            if len(counted)<=RERUNS:
                 said = self.__dict__.setdefault("rerunsSaid",set())
                 if admitted["id"] not in said:
                     said.add(admitted["id"])
@@ -157,7 +156,7 @@ class ScheduledReview:
                 return self.launch_review(state,slot,job,row,prepared,key,cause+AGAIN+str(len(runs)),history)
             # The review was run again as often as the process runs it and would say the same: nothing more is
             # the process's or the team's to do, so the Governor rules. Said once; later hours find it stopped.
-            return self.stop_spent(state,issue,row,admitted,len(runs),why)
+            return self.stop_spent(state,issue,row,admitted,len(counted),why)
         if self.publish and admitted["status"]=="settled" and str(issue) not in job.get("verdicts",{}):
             return self.publish_verdict(state,slot,job,row,prepared,key,admitted)
         return False
