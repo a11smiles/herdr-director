@@ -946,7 +946,9 @@ def read_git(m):
     for line in out("log", "--all", "--format=%H %P").splitlines():
         sha, *parents = line.split()
         if sha not in m["commits"]:
-            m["commits"][sha] = dict(parents=parents, message=out("log", "-1", "--format=%B", sha).rstrip("\n"), files=[])
+            names = out("show", "--name-only", "--format=", sha).split()
+            m["commits"][sha] = dict(parents=parents, message=out("log", "-1", "--format=%B", sha).rstrip("\n"),
+                                     files=[dict(filename=n) for n in names])
     # GitHub keeps refs/pull/N/head at the head of each pull request, which the process fetches to verify a head
     for number, p in m["pulls"].items():
         head = m["branches"].get(p["head"], {}).get("sha")

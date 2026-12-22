@@ -148,11 +148,22 @@ class Model:
                                           for i, r in enumerate(m["reviews"].get(str(number), []), 1)
                                           if not a.get("author") or r["author"] == a["author"])),
                 "reviewThreads": lambda a: Conn(self.thread(t) for t in m["threads"].get(str(number), [])),
+                "files": lambda a: Conn({"__typename": "PullFile", "path": n} for n in self.changed_files(head, base)),
                 "closingIssuesReferences": lambda a: Conn(self.issue(i["number"]) for i in self.closing(p)),
                 "comments": Conn({"__typename": "IssueComment", "body": c["body"], "author": login(c["user"]),
                                    "createdAt": c.get("created", "2026-01-01T00:00:00Z"),
                                    "url": "https://github.example/%s/pull/%d#issuecomment-%s" % (m["slug"], number, c["id"])}
                                  for c in m["comments"].get(str(number), []))}
+
+    def changed_files(self, head, base):
+        """The paths the commits of the head that the base lacks changed, as a pull request's files list them."""
+        from github_stub import ancestry
+        if not head or head not in self.m["commits"]:
+            return []
+        names = []
+        for sha in sorted(ancestry(self.m, head) - (ancestry(self.m, base) if base else set()), key=lambda s: len(ancestry(self.m, s))):
+            names += [f["filename"] for f in self.m["commits"][sha]["files"] if f["filename"] not in names]
+        return names
 
     def status_commit(self, sha):
         """A commit with its status check rollup (statusCheckRollup is null for a commit no check ran on, as on GitHub)."""
