@@ -52,6 +52,7 @@ def group_admission_inputs(state, issue, grant):
     """Exclude only disjoint sibling architect receipts from this request's input snapshot."""
     task = state["tasks"][str(issue)]
     group = task["startGroup"]
+    from .admission import claimed_files
     files = set(grant.get("writeFiles", [])) | set(grant.get("hotFiles", []))
     tasks = dict(state["tasks"])
     siblings = set()
@@ -59,8 +60,7 @@ def group_admission_inputs(state, issue, grant):
         if number == str(issue) or sibling.get("startGroup") != group or sibling.get("slotEpoch") != state["epoch"]:
             continue
         claim = sibling.get("launchAdmission", {})
-        if claim and ("writeFiles" not in claim or files.intersection(claim["writeFiles"])
-                      or files.intersection(claim.get("hotFiles", []))):
+        if claim and ("writeFiles" not in claim or files.intersection(claimed_files(sibling))):
             continue
         siblings.add(int(number))
         tasks[number] = {k:v for k,v in sibling.items() if k not in {"launchAdmission", "active"}}

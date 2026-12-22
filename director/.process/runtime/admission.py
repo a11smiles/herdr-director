@@ -2,6 +2,7 @@
 import os
 import hashlib
 import json
+import logging
 import re
 from pathlib import Path, PurePosixPath
 import subprocess
@@ -317,9 +318,9 @@ def check_files(binding,state,issue,names):
             # A Task that is complete, parked, held or waiting for a slot edits nothing: its claims hold nobody back.
             # Neither does one that waits in the file queue behind this Task with no turn out.
             continue
-        if files.intersection(prior.get("hotFiles",[])):
+        if files.intersection(reconciled(task,"hotFiles")):
             raise FilesHeld(f"hot-file claim held by task #{number}",files)
-        prior_files=prior.get("writeFiles",[])
+        prior_files=reconciled(task,"writeFiles")
         active=state.get("actions",{}).get(task.get("active"),{})
         if ("writeFiles" not in prior and prior.get("policy")=="launch-rules" and active.get("stage")=="development"
                 and active.get("status")!="settled"):
@@ -394,7 +395,34 @@ def ancestors_hold(binding,issue):
     return current(binding).reason(issue)
 
 
+_SAID=set()
+
+
+def reconciled(task,name):
+    """The files this Task claims under `name` (writeFiles or hotFiles): the recorded claim that its approved scope still
+    lists. A claim left behind by a narrowing that was recorded before claims were trimmed holds nothing. A row without a
+    recorded scope keeps every claim; so does one with a turn out (a narrowing is never recorded then, so it is an
+    inconsistent row, and its developer may be writing the file), which is said once. Nothing is written."""
+    held=(task.get("launchAdmission") or {}).get(name) or []
+    scope=(task.get("resources") or {}).get("files")
+    if scope is None:
+        return list(held)
+    outside=sorted(set(held)-set(scope))
+    if outside and task.get("active"):
+        key=(str(task["active"]),name,tuple(outside))
+        if key not in _SAID:
+            _SAID.add(key)
+            logging.getLogger(__name__).warning("task with a turn out claims %s outside its scope %s; kept: %s",name,sorted(scope),outside)
+        return list(held)
+    return [item for item in held if item in scope]
+
+
 def claimed_files(task):
+    return sorted(set(reconciled(task,"writeFiles"))|set(reconciled(task,"hotFiles")))
+
+
+def raw_claims(task):
+    """Every file the row records as claimed, whatever its scope says: what a release of claims checks against."""
     admission=task.get("launchAdmission") or {}
     return sorted(set(admission.get("writeFiles",[]))|set(admission.get("hotFiles",[])))
 
@@ -421,7 +449,7 @@ def release_claims(task, files, reason, evidence):
     if key in task.get("claimReleases",{}):
         return False
     admission = task.get("launchAdmission") or {}
-    held = set(claimed_files(task))
+    held = set(raw_claims(task))
     if task.get("active") or not set(names) <= held:
         raise Refused("release requires the idle holding task")
     admission["hotFiles"] = sorted(set(admission.get("hotFiles",[])).difference(names))
