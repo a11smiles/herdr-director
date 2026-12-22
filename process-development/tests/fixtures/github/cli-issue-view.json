@@ -1,0 +1,24 @@
+{
+ "recorded": "2026-12-22",
+ "how": "read-only `gh issue view N --json ...` through the rate-limited gateway; anonymised to key structure (strings become class tokens, lists keep two elements)",
+ "kind": "cli",
+ "call": "gh issue view N --json number,title,body,state,labels,url,author,createdAt,closed,assignees,id,updatedAt,stateReason",
+ "answer": {
+  "assignees": [],
+  "author": {"id": "<node-id>", "is_bot": false, "login": "<text>", "name": "<text>"},
+  "body": "<text>",
+  "closed": false,
+  "createdAt": "<time>",
+  "id": "<node-id>",
+  "labels": [
+   {"id": "<node-id>", "name": "<text>", "description": "<text>", "color": "<text>"},
+   {"id": "<node-id>", "name": "<text>", "description": "<text>", "color": "<text>"}
+  ],
+  "number": 994,
+  "state": "OPEN",
+  "stateReason": "<text>",
+  "title": "<text>",
+  "updatedAt": "<time>",
+  "url": "<url>"
+ }
+}

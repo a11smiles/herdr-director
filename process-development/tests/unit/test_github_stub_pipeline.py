@@ -21,6 +21,20 @@ class PipelineStubTests(unittest.TestCase):
         self.assertEqual(code, 0, error)
         self.assertEqual(body["data"]["repository"]["name"], "r")
 
+    def test_issue_view_answers_the_requested_fields_in_the_recorded_shape_and_refuses_an_unknown_issue(self):
+        self.gh.issue(9, title="Nine", body="Body nine", kind="Task", labels=["debt"], status="Todo")
+        every = "number,title,body,state,labels,url,author,createdAt,closed,assignees,id,updatedAt,stateReason"
+        code, body, error = self.call("issue", "view", "9", "--repo", "o/r", "--json", every)
+        self.assertEqual(code, 0, error)
+        base.same_structure(self, body, self.recorded("cli-issue-view"))
+        self.assertEqual((body["title"], body["body"], body["state"], body["closed"], body["number"]), ("Nine", "Body nine", "OPEN", False, 9))
+        self.assertEqual([l["name"] for l in body["labels"]], ["debt"])
+        code, body, error = self.call("issue", "view", "9", "--json", "title,body")             # no --repo: the checkout's own
+        self.assertEqual((code, sorted(body)), (0, ["body", "title"]))
+        code, body, error = self.call("issue", "view", "999", "--repo", "o/r", "--json", "title")
+        self.assertEqual(code, 1)
+        self.assertIn("Could not resolve to an issue or pull request with the number of 999", error)
+
 
 if __name__ == "__main__":
     unittest.main()
