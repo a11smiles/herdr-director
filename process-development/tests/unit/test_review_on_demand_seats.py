@@ -5,6 +5,7 @@ import datetime
 import json
 import types
 import unittest
+from datetime import timedelta
 from unittest.mock import Mock, patch
 
 from kit.runtime import broker_cli, job_cli
@@ -12,6 +13,7 @@ from kit.runtime.dispatch import Refused
 from kit.runtime.scheduled_review import ScheduledReview
 from test_effects import MemoryStore
 from test_review_on_demand import JOB, Inline, complete
+from test_review_on_demand_repairs import NOW, RepairBase, open_slot
 from test_review_slot_progress import prepared as prep
 from test_review_slot_progress import row as qrow
 
@@ -178,3 +180,30 @@ class RefusalMemoTests(unittest.TestCase):
         complete(self.db.state, 20)
         self.passes(3)
         self.assertEqual(len(self.lines()), 2, self.said)
+
+
+EVIDENCE = dict(next="review-evidence", pr=105, head="a" * 40, evidence="e" * 8, inputs="i" * 8)
+
+
+class OneTaskFailsTests(RepairBase):
+    """One Task's refused launch or failed preparation ends no pass before the request for the Tasks delivered meanwhile."""
+
+    def setUp(self):
+        super().setUp()
+        self.job.now = lambda: NOW
+        complete(self.db.state, 19)
+
+    def test_a_refused_launch_for_one_task_does_not_hold_back_the_request_for_the_task_just_delivered(self):
+        open_slot(self.db, NOW - timedelta(minutes=7), issues=(5,), prepared={"5": dict(EVIDENCE)})
+        del self.job.continue_prepared
+        self.job.launch = Mock(side_effect=OSError("the terminal refused"))
+        with self.assertRaises(OSError):
+            self.step()
+        self.assertEqual(len(self.collected), 1)
+
+    def test_a_failed_preparation_for_one_task_does_not_hold_back_the_request_for_the_task_just_delivered(self):
+        open_slot(self.db, NOW - timedelta(minutes=7), issues=(5,))
+        self.job.prepare_row = Mock(side_effect=OSError("the checkout is gone"))
+        with self.assertRaises(OSError):
+            self.step()
+        self.assertEqual(len(self.collected), 1)
