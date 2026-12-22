@@ -52,6 +52,7 @@ class OnDemandTests(unittest.TestCase):
         with patch("kit.runtime.scheduled_review.ThreadPoolExecutor", return_value=Inline()):
             job = ScheduledReview(dict(machine="host", worktree="/nowhere", witness="/nowhere/w"), self.db, lambda: True)
         job.collect = self.collect
+        job.prepare_row = Mock(return_value=False)    # the slot's own preparation is tested in test_scheduled_review
         return job
 
     def collect(self):
@@ -97,14 +98,18 @@ class OnDemandTests(unittest.TestCase):
         self.assertEqual(self.db.state["jobs"][self.collected[0]]["issues"], [19, 20, 21])
 
     def test_a_task_completing_while_a_review_runs_gets_exactly_one_follow_up_after_it(self):
-        complete(self.db.state, 19)
-        self.step()
-        complete(self.db.state, 20)
-        self.step()
-        self.assertEqual(len(self.collected), 1)          # never a second run beside the running one
-        self.db.state["jobs"][self.collected[0]]["state"] = "complete"
-        self.step()
-        self.step()
+        clock = Mock(return_value=0)
+        with patch("kit.runtime.scheduled_review.time.monotonic", clock):
+            complete(self.db.state, 19)
+            self.step()
+            complete(self.db.state, 20)
+            clock.return_value = 61
+            self.step()
+            self.assertEqual(len(self.collected), 1)          # never a second run beside the running one
+            self.db.state["jobs"][self.collected[0]]["state"] = "complete"
+            self.step()
+            clock.return_value = 130
+            self.step()
         self.assertEqual(len(self.collected), 2)
         self.assertEqual(self.db.state["jobs"][self.collected[1]]["issues"], [19, 20])
 
