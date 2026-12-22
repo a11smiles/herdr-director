@@ -71,6 +71,19 @@ class GapLineTests(unittest.TestCase):
             self.assertIn(step, line)
         self.assertIn("waited for its turn in the process lane", line)
 
+    def test_a_wait_is_named_from_the_steps_the_process_lane_recorded_with_their_times(self):
+        prior = turn("done", "application-architect", "completion", reservedAt=100, acknowledgedAt=130, settledAt=1000)
+        later = turn("sec", "codex-reviewer", "security", reservedAt=4440, sendClaimedAt=4446, acknowledgedAt=4580)
+        log = [dict(stage="publish-task-pr", begun=1100, ended=1700, waited=0, said="published PR #836"),
+               dict(stage="verify-task-completion", begun=1800, ended=3900, waited=40, said="completion measured")]
+        state = dict(actions=dict(done=prior, sec=later), tasks={"7": dict(stage="verify-task-completion", processLog=log)})
+        line = handoff_gap.gap_line(state, later)
+        self.assertIn("publish-task-pr 10.0 min", line)
+        self.assertIn("verify-task-completion 35.0 min (40 s of it waiting for the pull request's lock)", line)
+        self.assertIn("the longest of them verify-task-completion", line)
+        self.assertIn("between the steps", line)
+        self.assertNotIn("lead was seated", line)
+
     def test_a_quick_hand_off_and_a_turn_with_nothing_before_it_say_nothing_and_a_seated_lead_is_named(self):
         state, later = self.state()
         self.assertIsNone(handoff_gap.gap_line(state, dict(later, reservedAt=1300, sendClaimedAt=1310, acknowledgedAt=1400)))

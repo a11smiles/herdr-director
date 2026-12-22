@@ -151,6 +151,22 @@ class ConcurrentLaneTests(unittest.TestCase):
         self.assertEqual([store.state["tasks"][k]["completionCheck"]["head"] for k in keys], [HEAD] * 8)
         self.assertLessEqual(len(appends), 2, "each worker wrote the journal itself")
 
+    def test_a_step_that_took_time_is_logged_and_recorded_on_the_tasks_row_with_what_it_waited_for(self):
+        import io
+        from contextlib import redirect_stderr
+        store = store_with("1")
+
+        def complete(binding, state, issue, storage, qa_storage, fence):
+            threading.Event().wait(0.3)
+            return dict(next="await-task-checks", head=HEAD, pr=801, checks=["pr-metadata"])
+        with patch.object(tp, "STEP_NOTE", 0.1), redirect_stderr(io.StringIO()) as said:
+            self.run_lane(store, complete).join(15)
+        row = store.state["tasks"]["1"]["processLog"]
+        self.assertEqual([entry["stage"] for entry in row], ["verify-task-completion"])
+        self.assertGreaterEqual(row[0]["ended"] - row[0]["begun"], 0)
+        self.assertIn("waited", row[0])
+        self.assertRegex(said.getvalue(), r"Process step of Task #1 at verify-task-completion took 0\.\d s")
+
 
 if __name__ == "__main__":
     unittest.main()
