@@ -115,3 +115,30 @@ def honest_refresh(report,measured):
 def unsettled_ids(report):
     from kit.runtime.qa_record import unsettled_rows
     return [name for name,_ in unsettled_rows(report)]
+
+
+def refresh_answer(tmp,finding,report,unmeasured=None,*,record=True):
+    """QA's settle JSON for a stale-record turn, taken through the real receipt assessment (worker_receipts.assess_qa): returns
+    the Task as it stands after the receipt was accepted; a refusal is raised."""
+    import hashlib
+    from kit.runtime.authority import canonical
+    from kit.runtime.plans import save_bytes
+    from kit.runtime.worker_receipts import Assessment,assess_qa
+    from test_worker_grants import CRITERIA
+    area = Path(tmp)/"area"
+    (area/"grant").mkdir(parents=True)
+    (area/"outbox").mkdir()
+    cfg = dict(witness=str(Path(tmp)/"head"))
+    task = dict(artifact="art",approvedPlan="p"*64,criteria=CRITERIA,publication=dict(pr=77,head=HEAD))
+    state = dict(tasks={"7":task},actions=dict(art=dict(head=HEAD)))
+    action = dict(issue=7,stage="qa",inputHead=HEAD,plan="p"*64)
+    if record:
+        action["gateEvidence"] = save_bytes(Path(tmp)/"head.pr-evidence",canonical(finding))
+    given = dict(issue=7,head=HEAD,plan="p"*64,report=report,criteria=[dict(criterion=CRITERIA[0],evidence="Observed.")])
+    if unmeasured is not None:
+        given["unmeasured"] = unmeasured
+    raw = json.dumps(given).encode()
+    digest = hashlib.sha256(raw).hexdigest()
+    (area/"outbox"/(digest+".assessment")).write_bytes(raw)
+    assess_qa(Assessment(cfg,area,state,action,digest,"approved"))
+    return task

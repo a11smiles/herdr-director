@@ -38,7 +38,10 @@ class HandoffTests(unittest.TestCase):
         state,task = self.setup(3)
         result = dict(next="refresh-qa-record",pr=77,head=HEAD,rows=["lint"],digest="d"*64)
         changes = provenance_handoff(state,task,7,result,gate="qa-record")
-        self.assertEqual((changes["stage"],changes["qaRecordRaised"],changes["rechecks"]["qa"]),("qa",HEAD,"d"*64))
+        # The head is marked raised when QA's answer is accepted (assess_qa), never by the raise: an answer that settles nothing
+        # and names nothing spends no memory.
+        self.assertEqual((changes["stage"],changes["rechecks"]["qa"]),("qa","d"*64))
+        self.assertNotIn("qaRecordRaised",changes)
 
     def test_a_spent_qa_stage_does_not_adjudicate_the_record_it_completes_with_it_as_written(self):
         state,task = self.setup(0)
@@ -72,7 +75,7 @@ class CallerTests(unittest.TestCase):
         verdict = dict(action="rv",status="Not Ready",pr=77,head=HEAD)
         task = self.run_pass(complete,verdict)
         self.assertEqual(complete.call_args.kwargs.get("qa_record"),True)
-        self.assertEqual((task["stage"],task["qaRecordRaised"]),("qa",HEAD))
+        self.assertEqual((task["stage"],task.get("qaRecordRaised")),("qa",None))
         complete = Mock(return_value=dict(next="complete",pr=77,head=HEAD,status="Complete"))
         self.run_pass(complete,None,stage="verify-task-completion")
         self.assertFalse(complete.call_args.kwargs.get("qa_record"))
@@ -83,7 +86,7 @@ class CallerTests(unittest.TestCase):
         complete = Mock(return_value=answer)
         task = self.run_pass(complete,verdict,extra=dict(gateRechecked="rv"))
         self.assertEqual(complete.call_args.kwargs.get("qa_record"),True)
-        self.assertEqual((task["stage"],task["qaRecordRaised"]),("qa",HEAD))
+        self.assertEqual((task["stage"],task.get("qaRecordRaised")),("qa",None))
         complete = Mock(return_value=dict(next="complete",pr=77,head=HEAD,status="Complete"))
         task = self.run_pass(complete,verdict,extra=dict(gateRechecked="rv"))
         self.assertEqual(task["qaRecordRaised"],HEAD)
