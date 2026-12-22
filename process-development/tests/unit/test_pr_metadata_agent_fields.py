@@ -129,6 +129,20 @@ class AgentFieldTests(unittest.TestCase):
                 self.assertEqual(held[:2], (0, ""))
                 self.assertEqual((held[2]["totals"], held[2]["agents"]), (clean[2]["totals"], clean[2]["agents"]))
 
+    def test_a_block_whose_agents_are_not_a_list_is_the_members_refusal_and_never_an_exception_of_the_train_or_the_validator(self):
+        meta = json.loads(self.member(9)["body"].split("<!-- pr-metadata:\n", 1)[1].rsplit("\n-->", 1)[0])
+        meta["attribution"]["retained"] = dict.fromkeys(meta["attribution"]["retained"], 0)
+        for value in (5, True, -1.5, "x", {"a": 1}):
+            with self.subTest(agents=value):
+                body = "Lane: Standard\n<!-- pr-metadata:\n%s\n-->" % json.dumps(dict(meta, agents=value))
+                try:
+                    META["recorded_contribution"](pull(self.fixture, number=11, body=body), {self.fixture.head: "x"}, {},
+                                                  META["settings_of"](PROJECT), self.fixture.head, {})
+                except Exception as error:
+                    self.assertEqual(type(error).__name__, "Stale")
+                code, _, _, _ = self.invoke({11: pull(self.fixture, number=11, body=body)}, "11", "--notes-only", "--validate")
+                self.assertEqual(code, 1)
+
 
 if __name__ == "__main__":
     unittest.main()
