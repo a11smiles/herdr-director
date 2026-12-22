@@ -9,20 +9,39 @@ BINDING = dict(project=dict(tracker=dict(requirementCoverage=True)))
 
 
 class CarryTests(unittest.TestCase):
-    def test_the_requirement_is_reviewed_and_its_verdict_worked_whatever_the_anchor_task_waits_for(self):
-        calls = []
-        verdict = dict(ready=False, next="correct-requirement", receipt="r")
-        result = drive.carry({}, None, BINDING, 131, 770, True, None,
-                             assess=lambda *a, **k: calls.append(("assess", a[3], k)) or dict(verdict),
-                             advance=lambda *a, **k: calls.append(("advance", a[3], a[5].get("next") if len(a) > 5 else None)))
-        self.assertEqual(calls, [("advance", 131, None), ("assess", 131, dict(behalf=770)), ("advance", 131, "correct-requirement")])
-        self.assertEqual(result["issue"], 770)
+    def setUp(self):
+        self.store = MemoryStore()
+        self.store.state["requirementCorrections"] = {"131": dict(status="written", anchor=770, turns=2)}
+        self.calls = []
+
+    def run_carry(self, verdict, moved):
+        out = io.StringIO()
+        def advance(*a, **k):
+            self.calls.append(("advance", len(a) > 5))
+            return moved if len(a) > 5 else None
+        result = drive.carry({}, self.store, BINDING, 131, 770, True, None, assess=lambda *a, **k: dict(verdict), advance=advance,
+                             release=lambda *a: self.calls.append(("release", a[4], len(a[7]))),
+                             file=lambda *a: self.calls.append(("file", a[4], len(a[6]["gaps"]))), update=lambda cfg, store, binding, enabled, requirement, change: change(store.state["requirementCorrections"][str(requirement)]), out=out)
+        return result, out.getvalue()
+
+    def test_a_verdict_the_analyst_carries_is_left_to_it(self):
+        verdict = dict(ready=False, next="correct-requirement", receipt="r", gaps=[])
+        result, said = self.run_carry(verdict, "await-requirement-correction")
+        self.assertEqual((self.calls, result["issue"], said), ([("advance", False), ("advance", True)], 770, ""))
 
     def test_a_verdict_that_asks_no_correction_is_not_advanced_again(self):
-        calls = []
-        drive.carry({}, None, BINDING, 131, 770, True, None, assess=lambda *a, **k: dict(ready=True, next="ready"),
-                    advance=lambda *a, **k: calls.append(a))
-        self.assertEqual(len(calls), 1)
+        result, _ = self.run_carry(dict(ready=True, next="ready"), None)
+        self.assertEqual(self.calls, [("advance", False)])
+
+    def test_a_verdict_with_nothing_for_the_analyst_is_released_filed_and_ended_so_no_task_waits_on_no_one(self):
+        """Live #131: its review finds a duplicate owner and a product contradiction, no gap the analyst may write."""
+        verdict = dict(ready=False, next="correct-requirement", receipt="r", gaps=[
+            dict(issue=341, reason="dup", conflict="duplicate-owner", affected=[341, 923]),
+            dict(issue=863, reason="same", conflict="contradiction", affected=[131, 863])])
+        _, said = self.run_carry(verdict, None)
+        self.assertEqual(self.calls, [("advance", False), ("advance", True), ("release", 131, 1), ("file", 131, 1)])
+        self.assertEqual(self.store.state["requirementCorrections"]["131"]["status"], "closed")
+        self.assertIn("Requirement #131 correction ended", said)
 
 
 class StalledAnchorTests(unittest.TestCase):
