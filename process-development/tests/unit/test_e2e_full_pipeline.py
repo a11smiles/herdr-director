@@ -160,6 +160,9 @@ class Pipeline(unittest.TestCase):
                 print("IDLE AT complete:", {k: (str(v)[:300]) for k, v in task.items() if k not in ("history",)})
                 print("actions:", [(a["stage"], a["status"], a.get("disposition")) for a in s["actions"].values() if a["issue"] == ISSUE])
                 print("log:\n" + "\n".join((rh.root / "broker.err").read_text().splitlines()[-25:]))
+                print("WRITES:", [(w[0], str(w[1])[:90], str(w[2])[:200]) for w in rh.gh.writes()][-14:])
+                print("JOBS:", {k: {f: str(v)[:160] for f, v in j.items() if f in ("job", "state", "published", "preparations", "verdicts")} for k, j in s.get("jobs", {}).items()})
+                print("REVIEW ACTIONS:", [{f: str(v)[:120] for f, v in a.items() if f in ("stage", "status", "disposition", "head", "pr", "assessment")} for a in s["actions"].values() if a["stage"] == "delivery-review"])
                 break
             time.sleep(1)
         print("stages after publish:", seen)
