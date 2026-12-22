@@ -571,7 +571,14 @@ def advance(cfg,store,binding,requirement,enabled,result=None,*,read=query,revie
             return CORRECTING
         if action.get("disposition")=="approved" and action.get("assessment"):
             return apply(packet,json.loads(read_plan(archive,action["assessment"])),action["id"])
-        update(cfg,store,binding,enabled,requirement,lambda r:r.update(status="failed"))
+        from .prior_work import never_delivered
+        def failed(r):
+            r.update(status="failed")
+            if never_delivered(action) and r.get("action")==action["id"]:
+                # A turn no worker delivered is no try at the items: the stage's own turn bound counts it, and neither the
+                # try count nor the hourly and daily bounds that release the gaps are spent on it.
+                r.update(turns=max(r.get("turns",0)-1,0),dispatches=r.get("dispatches",[])[:-1],undelivered=r.get("undelivered",0)+1)
+        update(cfg,store,binding,enabled,requirement,failed)
         return CORRECTING
     if not result or result.get("next")!="correct-requirement" or not result.get("receipt"):
         return idle(requirement,"no review verdict asks for a correction" if result else "no verdict was given to it",
@@ -666,6 +673,11 @@ def advance(cfg,store,binding,requirement,enabled,result=None,*,read=query,revie
     receipt=reviewed.get("receipt")
     if reviewed["next"]=="reviewed":
         return apply(packet,{k:reviewed[k] for k in ("bodies","question") if k in reviewed},receipt)
+    if reviewed.get("undelivered") and receipt:
+        # No worker delivered a correction in the turns sent: nothing was said, so no gap is released. The Tasks stay held
+        # and the next turn goes to a fresh worker after the wait.
+        return idle(requirement,"fault: no worker delivered a correction in the turns sent (their sessions stopped or their "
+                    "receipts were refused); its gaps stay held, nobody is asked, and a fresh turn is sent after a wait",receipt,out) or CORRECTING
     if not reviewed["next"].startswith("await-") or not receipt:
         fault("could not be sent to the business analyst")
         return OWNER

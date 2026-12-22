@@ -2,6 +2,7 @@
 import json
 from pathlib import Path,PurePosixPath
 import subprocess
+import time
 
 from .dispatch import Refused,unstarted
 from .delivery import SHA
@@ -35,6 +36,20 @@ An approved settlement records the assessment even when a criterion has unresolv
 def review_task(cfg,store,binding,packet,enabled,capacity,*,checkout=None,send=None):
     return planning_review(cfg,store,binding,packet,enabled,capacity,subject="task",stage="prior-work-review",
                            archive_name="prior-work-evidence",brief=BRIEF,report_fields=("criteria",),checkout=checkout,send=send)
+
+
+UNDELIVERED_WAIT=60
+
+
+def clock():
+    return time.time()
+
+
+def never_delivered(row):
+    """Whether this settled turn ended without its worker ever delivering a verdict or a correction: a launch that was not
+    delivered, or a turn the process ended because its session stopped or its receipt was refused without end."""
+    return bool(row and (row.get("disposition")=="not-delivered"
+                         or (row.get("disposition") in ("interrupted","exhausted") and (row.get("idleClosed") or row.get("endedBy")))))
 
 
 def planning_review(cfg,store,binding,packet,enabled,capacity,*,subject,stage,archive_name,brief,report_fields,checkout=None,send=None):
@@ -85,8 +100,15 @@ def planning_review(cfg,store,binding,packet,enabled,capacity,*,subject,stage,ar
     if last and last["contextDigest"]==packet["digest"] and last.get("assessment"):
         report=json.loads(read_plan(archive,last["assessment"]))
         return result("reviewed",last,digest=packet["digest"],**{k:report[k] for k in report_fields if k in report})
-    if last and ((last["ordinal"]>=5 and not unstarted(last)) or (last["contextDigest"]==packet["digest"] and last["disposition"]!="not-delivered")):
-        return result("resolve-"+kind+"-review",last)
+    again=False
+    if last and ((last["ordinal"]>=5 and not unstarted(last)) or (last["contextDigest"]==packet["digest"] and not never_delivered(last))):
+        if not (never_delivered(last) and last["contextDigest"]==packet["digest"]):
+            return result("resolve-"+kind+"-review",last)
+        # Five turns of this text ended without any worker delivering: nothing was said about it, so nothing is released.
+        # It stays held as a named fault and a fresh attempt follows the wait.
+        if clock()-int(last.get("settledAt") or 0)<UNDELIVERED_WAIT:
+            return result("await-"+kind+"-review",last,undelivered=True)
+        again=True
     require_capacity(state,capacity,issue)
     proof=save_bytes(archive,canonical(packet))
     cause=kind+"/"+packet["digest"]+("/after/"+last["id"] if last else "")
@@ -95,7 +117,7 @@ def planning_review(cfg,store,binding,packet,enabled,capacity,*,subject,stage,ar
                 or live["stages"].get(stage_key,[])!=history):
             raise Refused("planning review lost its current assignment")
         require_capacity(live,capacity,issue)
-        row=reserve(live,*args,verified_delivery_head=True,iteration_key=iteration_key)
+        row=reserve(live,*args,verified_delivery_head=True,iteration_key=iteration_key,reassessment=again)
         row.update(evidence=proof,inputHead=packet["revision"],contextDigest=packet["digest"],planningSubject=subject)
         return row
     with checkout(binding) as source:

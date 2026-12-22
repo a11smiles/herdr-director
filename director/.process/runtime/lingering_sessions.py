@@ -89,7 +89,10 @@ def refused_out(row, now):
 def end_turn(state, row, now, reason):
     """Settle one open turn as not delivered, free the Task's slot and its recheck, and say why on the row."""
     from .workflow import restore_recheck
-    spent = (row.get("ordinal", 0) >= FILING_LAST if row["stage"] == "backlog-filing" else bool(last_turn(state, row)))
+    # A Requirement's review and correction turns are bounded by their stage's count, never parked as spent: the next turn of
+    # a fresh worker is the process's own way out.
+    spent = (row.get("ordinal", 0) >= FILING_LAST if row["stage"] == "backlog-filing"
+             else row["stage"] != "requirement-review" and bool(last_turn(state, row)))
     row.update(status="settled", disposition="exhausted" if spent else "interrupted", settledAt=now,
                endedBy=dict(reason=reason, at=now, terminal=row.get("terminal")))
     restore_recheck(state, row)

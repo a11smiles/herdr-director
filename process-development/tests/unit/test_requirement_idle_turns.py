@@ -20,13 +20,22 @@ def open_turn(case):
 
 
 def end_idle(case):
-    """The idle worker's turn is ended the way idle_worker.attend ends it, whatever the journal then says of it."""
+    """The turn is ended the way idle_worker.attend ends it, and every other one the way lingering_sessions ends a refused one."""
     state, row = open_turn(case)
-    idle_worker.end_turn(state, row, case.now, False)
+    if len(case.sent) % 2:
+        idle_worker.end_turn(state, row, case.now, False)
+    else:
+        lingering_sessions.end_turn(state, row, case.now, "its receipt was refused 3 times")
     return row
 
 
 class IdleCorrectionTests(CorrectionCase):
+    def setUp(self):
+        super().setUp()
+        patcher = patch("kit.runtime.prior_work.clock", lambda: self.now)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def prime(self):
         """A second turn under the same text: the first was lost, then the Task's text changed, so the digest is stable."""
         self.assertEqual(self.step(verdict()), "await-requirement-correction")
@@ -64,12 +73,11 @@ class IdleCorrectionTests(CorrectionCase):
             end_idle(self)
             self.now += 1000
             self.assertEqual(self.step(verdict()), "await-requirement-correction")
+            self.assertEqual(self.step(verdict()), "await-requirement-correction")
             if len(self.sent) >= 5:
                 break
         end_idle(self)
-        self.now += 1000
-        sent = len(self.sent)
-        self.assertEqual(sent, 5)
+        self.assertEqual(len(self.sent), 5)
         for _ in range(3):
             self.assertEqual(self.step(verdict()), "await-requirement-correction")
         row = self.store.state["requirementCorrections"]["32"]
@@ -110,8 +118,7 @@ class IdleReviewTests(unittest.TestCase):
             return "t2"
         clock = [1000]
         def review():
-            with patch("kit.runtime.analyst.git", return_value="a" * 40), patch("kit.runtime.analyst.time") as t:
-                t.time.return_value = clock[0]
+            with patch("kit.runtime.analyst.git", return_value="a" * 40), patch("kit.runtime.prior_work.clock", lambda: clock[0]):
                 return assess(cfg, store, dict(slug="r", root="/x"), 2, lambda: True, lambda: (3, ["t1"]),
                               observe=lambda *_: dict(ctx), checkout=lambda _: nullcontext(dict(root="/x")), send=send)
         import tempfile
@@ -124,7 +131,7 @@ class IdleReviewTests(unittest.TestCase):
                 row = store.state["actions"][launches[-1]]
                 row.update(status="acknowledged", terminal="t2")
                 idle_worker.end_turn(store.state, row, clock[0], False)
-                clock[0] += 1000
+                clock[0] += 1000 if turn < 5 else 1
             held = review()
             self.assertNotEqual(held.get("next"), "ready")
             self.assertFalse(held.get("ready"))
