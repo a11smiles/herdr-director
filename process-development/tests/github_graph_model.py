@@ -121,15 +121,36 @@ class Model:
                 "mergeCommit": {"__typename": "Commit", "oid": p["merge_commit"]} if p.get("merge_commit") else None,
                 "labels": Conn({"name": n} for n in p["labels"]),
                 "repository": {"__typename": "Repository", "nameWithOwner": m["slug"]},
+                "commits": lambda a: Conn([{"__typename": "PullRequestCommit", "commit": self.status_commit(head)}]),
                 "reviews": lambda a: Conn(({"__typename": "PullRequestReview", "id": r["id"], "state": r["state"], "body": r["body"],
                                            "submittedAt": r["submittedAt"], "author": login(r["author"]), "authorAssociation": "MEMBER",
                                            "url": "https://github.example/%s/pull/%d#pullrequestreview-%d" % (m["slug"], number, i),
                                            "commit": {"__typename": "Commit", "oid": r["commit"] or head}}
-                                          for i, r in enumerate(m["reviews"].get(str(number), []), 1))),
+                                          for i, r in enumerate(m["reviews"].get(str(number), []), 1)
+                                          if not a.get("author") or r["author"] == a["author"])),
                 "reviewThreads": lambda a: Conn(self.thread(t) for t in m["threads"].get(str(number), [])),
                 "closingIssuesReferences": lambda a: Conn(self.issue(i["number"]) for i in self.closing(p)),
                 "comments": Conn({"__typename": "IssueComment", "body": c["body"], "author": login(c["user"])}
                                  for c in m["comments"].get(str(number), []))}
+
+    def status_commit(self, sha):
+        """A commit with its status check rollup (statusCheckRollup is null for a commit no check ran on, as on GitHub)."""
+        runs = self.m["checks"].get(sha, [])
+        base = {"__typename": "Commit", "oid": sha}
+        if not runs:
+            return dict(base, statusCheckRollup=None)
+        def state(r):
+            if r.get("status", "completed") != "completed":
+                return "PENDING"
+            return "SUCCESS" if r.get("conclusion", "success") in ("success", "skipped", "neutral") else "FAILURE"
+        states = [state(r) for r in runs]
+        rollup = "FAILURE" if "FAILURE" in states else "PENDING" if "PENDING" in states else "SUCCESS"
+        nodes = Conn({"__typename": "CheckRun", "id": "CR_%s" % r["id"], "databaseId": r["id"], "name": r["name"],
+                      "status": r.get("status", "completed").upper(), "conclusion": r.get("conclusion", "success").upper() if r.get("status", "completed") == "completed" else None,
+                      "checkSuite": {"__typename": "CheckSuite", "id": "CS_%s" % r["id"], "workflowRun": {
+                          "__typename": "WorkflowRun", "id": "WFR_%s" % r.get("run", 1), "databaseId": r.get("run", 1), "runAttempt": 1,
+                          "workflow": {"__typename": "Workflow", "name": r.get("workflow", "CI")}}}} for r in runs)
+        return dict(base, statusCheckRollup={"__typename": "StatusCheckRollup", "state": rollup, "contexts": nodes})
 
     def closing(self, p):
         return [i for i in self.m["issues"].values() if i["number"] in p.get("closes", [])]
