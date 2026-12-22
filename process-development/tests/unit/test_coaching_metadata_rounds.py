@@ -134,3 +134,22 @@ class RealLaunch(unittest.TestCase):
                     job["metadataRounds"] = 1
                     launch()
                     self.assertEqual(len(state["stages"][slot + "/metadata"]), tries + 1)
+
+
+class Correction(unittest.TestCase):
+    def test_a_blocking_security_finding_resets_the_metadata_rounds_with_the_turn(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            storage, archive, head, slot = Path(tmp) / "review", Path(tmp) / "coaching", "d" * 40, "window"
+            packet = dict(issue=None, pr=12, head=head, slot=slot, blockAtLevel="R2")
+            action = dict(issue=None, pr=12, head=head, stage="security", slot=slot, status="settled",
+                          disposition="revision-required", evidence=save_bytes(storage, canonical(packet)))
+            finding = dict(level="R2", path="a.md", line=4, body="Remove it.")
+            report = dict(issue=None, pr=12, head=head, evidence=action["evidence"], verdict="fail", findings=[finding])
+            action["assessment"] = save_bytes(storage, canonical(report))
+            job = dict(published=dict(pr=12, head=head), publishedFiles=["a.md"], metadataRounds=2, retryAt=5,
+                       undelivered=["interrupted"], metadataFault=dict(round=2))
+            state = dict(jobs={slot: job}, actions=dict(signed=action), stages={})
+            changes = coaching_metadata.correction_from_security(
+                state, slot, dict(action="signed", head=head, verdict="fail", review=9), storage, archive)
+        self.assertEqual((changes["metadataFault"], changes["metadataRounds"], changes["undelivered"], changes["retryAt"]),
+                         (None, 0, [], 0))
