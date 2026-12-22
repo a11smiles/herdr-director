@@ -5,7 +5,7 @@ import { h_flex, v_flex, InputState, TextareaState, Textarea } from "gpui-base";
 import { theme, run, exec } from "herdr";
 import { glyph, chip, pill, button, panel, page, empty, muted, ago, duration, clock, shortDate } from "../lib/ui.js";
 import { repoEntries, repoPaths, identityFor, identityArgv, sessionList, toastError } from "../lib/store.js";
-import { A, automations, automation, runsOf, liveRun, onceDone, lastFailed, saveAutomation, setActive, deleteAutomation, runNow, inFlight, markSeen, ensureScheduler } from "../lib/automations.js";
+import { A, automations, automation, runsOf, liveRun, onceDone, lastFailed, saveAutomation, setActive, deleteAutomation, runNow, inFlight, markSeen, ensureScheduler, isBuiltIn, lastResult, builtInCronProblem } from "../lib/automations.js";
 import { PRESETS, DAYS, toSchedule, fromSchedule, describe, nextCron } from "../lib/cron.js";
 import { pick, setPick, go, openSession, openRepos } from "../lib/nav.js";
 import { label, choice, field } from "./dialogs.js";
@@ -73,7 +73,7 @@ export const automationsView = {
     fill(i.name, a?.name); fill(i.prompt, a?.prompt); fill(i.script, a?.script); fill(i.model, a?.model);
     fill(i.n, s.n); fill(i.time, s.time); fill(i.cron, s.cron); fill(i.date, s.date);
     this.af = {
-      for: a?.id ?? "new", id: a?.id ?? null, error: null, busy: false,
+      for: a?.id ?? "new", id: a?.id ?? null, error: null, busy: false, builtIn: isBuiltIn(a), job: a?.processJob ?? null,
       repo: a?.repo ?? repoEntries()[0]?.repo ?? null, kind: a?.kind ?? "agent", agent: a?.agent ?? "claude", bypass: a?.bypass ?? true, reasoning: a?.reasoning ?? "",
       preset: s.preset, day: s.day, ...i,
     };
@@ -81,6 +81,12 @@ export const automationsView = {
 
   formFields() {
     const f = this.af;
+    if (f.builtIn) { // only the schedule of a built-in job is the owner's to set
+      const cron = f.cron.value().trim().split(/\s+/).join(" ");
+      const problem = builtInCronProblem(f.job, cron);
+      if (problem) throw new Error(problem);
+      return { id: f.id, schedule: { cron } };
+    }
     const name = f.name.value().trim();
     if (!name) throw new Error("Give it a name");
     if (!f.repo) throw new Error("Pick a repository");
@@ -108,8 +114,39 @@ export const automationsView = {
         .children(LEVELS[f.agent].map((l) => choice(`af-r-${l}`, l, f.reasoning === l, set("reasoning", l)))));
   },
 
+  /** The form of a built-in job: its schedule, nothing else. The process takes it within a minute. */
+  builtInForm(a, cx) {
+    const t = theme(), f = this.af;
+    const problem = builtInCronProblem(f.job, f.cron.value());
+    const save = (_e, hcx) => {
+      if (f.busy) return;
+      let fields;
+      try { fields = this.formFields(); } catch (e) { f.error = String(e?.message ?? e); hcx.notify(); return; }
+      f.busy = true; hcx.notify();
+      hcx.spawn(async (cx) => {
+        try { await saveAutomation(fields, undefined); this.af = null; setPick("auto.sel", a.id); }
+        catch (e) { f.error = String(e?.message ?? e); f.busy = false; }
+        cx.notify();
+      });
+    };
+    return page("auto-form",
+      div().text_size(20).font_semibold().child(`Schedule of ${a.name}`),
+      muted(`Built in: the process runs this job for ${a.repo}. The schedule you set here is the one the process uses, from its next check (within a minute).`),
+      v_flex().gap(8).child(label("Schedule (minute hour day month weekday)")).child(field(f.cron))
+        .child(div().text_size(12).text_color(problem ? "#F7A69B" : t.dim).child(problem ?? `${describe({ cron: f.cron.value().trim() })}${a.scheduleZone ? ` · ${a.scheduleZone} time` : ""}`))
+        .child(div().text_size(12).text_color(t.dim).child(a.processJob === "train-promotion"
+          ? "List the hours and minutes, e.g. 30 1,13 * * * promotes at 1:30 and 13:30. A time you remove still runs once if a train is open for it."
+          : "Minutes and hours, e.g. 17 * * * * runs at :17 of every hour; 43 9 * * * once a day at 9:43.")),
+      f.error ? div().text_size(12.5).text_color("#F7A69B").child(f.error) : null,
+      h_flex().gap(8).pt(4)
+        .child(button("af-discard", "Discard", (_e, cx) => { this.af = null; cx.notify(); }, null))
+        .child(div().flex_1())
+        .child(button("af-save", f.busy ? "Saving…" : "Save", save, "primary", { disabled: f.busy })));
+  },
+
   form(cx) {
     const t = theme(), f = this.af;
+    if (f.builtIn) return this.builtInForm(automation(f.id), cx);
     const set = (k, v) => (_e, cx) => { f[k] = v; f.error = null; cx.notify(); };
     const repos = repoEntries();
     const here = f.repo ? repoPaths(f.repo, null) : null;
@@ -249,7 +286,7 @@ export const automationsView = {
     const [st, color] = autoStatus(a);
     const nx = nextRun(a);
     const ident = a.kind !== "script" && a.agent === "claude" ? identityFor(a.repo) : null;
-    const confirmDel = this.del === a.id;
+    const confirmDel = this.del === a.id, builtIn = isBuiltIn(a), last = builtIn ? lastResult(a.id) : null;
     const act = (fn, what) => (_e, hcx) => hcx.spawn(async (cx) => { try { await fn(); } catch (e) { toastError(what, e); } cx.notify(); });
 
     return page("auto-page",
@@ -257,7 +294,8 @@ export const automationsView = {
         .child(glyph(autoGlyph(a)))
         .child(div().text_size(20).font_semibold().child(a.name))
         .child(pill(st, color, true))
-        .child(chip(a.repo.split("/")[1], { mono: true })),
+        .child(chip(a.repo.split("/")[1], { mono: true }))
+        .when(builtIn, (el) => el.child(chip("built in", {}))),
       h_flex().gap(8).flex_wrap()
         .child(button("au-run", inFlight(a) ? "Running…" : "Run now", act(() => runNow(a.id), "Couldn't start it"), "primary", { disabled: !repoPaths(a.repo, null) || directorStopped(a) || inFlight(a) }))
         .child(a.active
@@ -265,21 +303,26 @@ export const automationsView = {
           : button("au-resume", "Resume", act(() => setActive(a.id, true), "Couldn't resume it"), null, { disabled: !repoPaths(a.repo, null) }))
         .child(button("au-edit", "Edit", (_e, cx) => { this.startForm(a); cx.notify(); }))
         .child(div().flex_1())
-        .child(confirmDel
+        .when(!builtIn, (el) => el.child(confirmDel
           ? h_flex().gap(6).child(button("au-del-no", "Keep it", (_e, cx) => { this.del = null; cx.notify(); }))
             .child(button("au-del-yes", "Delete automation and its runs", act(async () => { this.del = null; await deleteAutomation(a.id); setPick("auto.sel", null); }, "Couldn't delete it"), "danger"))
-          : button("au-del", "Delete", (_e, cx) => { this.del = a.id; cx.notify(); }, "danger")),
+          : button("au-del", "Delete", (_e, cx) => { this.del = a.id; cx.notify(); }, "danger"))),
       A.sched && !A.sched.installed && a.active ? h_flex().gap(10).items_center().p(10).rounded(8).bg("#251E10").border(1).border_color("#5C4719")
         .child(div().flex_1().text_size(12.5).text_color(t.blocked).child(`The scheduler job isn't installed${A.sched.error ? `: ${A.sched.error}` : ""}. Nothing runs on schedule until it is.`))
         .child(button("au-install", "Install it", act(() => ensureScheduler(true), "Couldn't install the scheduler job"), "primary", { h: 26 })) : null,
       panel("au-settings", "Settings",
         row("Repository", a.repo),
-        row("Runs", a.kind === "script" ? "A bash script" : `${agentName(a.agent)}, once with the prompt below${ident ? ` · as ${ident.name}` : ""}`),
+        builtIn ? row("Runs", "Built in: the process broker runs it on this schedule. Edit sets the schedule it uses.") : null,
+        builtIn ? null : row("Runs", a.kind === "script" ? "A bash script" : `${agentName(a.agent)}, once with the prompt below${ident ? ` · as ${ident.name}` : ""}`),
         a.kind === "script" ? null : row("Model", describeModel(a)),
         a.kind === "script" ? null : row("Permissions", a.bypass === false ? "Normal: anything needing approval is refused" : "Skip prompts: it acts without asking"),
-        row("Schedule", describe(a.schedule)),
-        row("Next run", a.active ? (onceDone(a) ? "None: it ran once" : when(nx)) : "Paused"),
+        row("Schedule", `${describe(a.schedule)}${builtIn && a.scheduleZone ? ` · ${a.scheduleZone} time` : ""}`),
+        builtIn && a.scheduleError ? row("Not applied", div().text_color("#F7A69B").child(a.scheduleError)) : null,
+        builtIn && a.scheduleNote ? row("Note", a.scheduleNote) : null,
+        builtIn ? row("Last result", last ? `${last.line} · ${ago(last.r.ended ?? last.r.started)}` : "None yet") : null,
+        builtIn ? null : row("Next run", a.active ? (onceDone(a) ? "None: it ran once" : when(nx)) : "Paused"),
         row("Last check", A.state.tick ? ago(A.state.tick) : "Not yet: the scheduler checks every minute"),
+        builtIn ? muted("Command (read-only: what Run now runs)") : null,
         box(a.kind === "script" ? a.script : a.prompt, a.kind === "script")),
       panel("au-runs", `Runs (${runs.length})`,
         runs.length ? v_flex().gap(2).children(runs.map((x) => {

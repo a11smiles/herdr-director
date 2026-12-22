@@ -22,6 +22,27 @@ export const automations = () => A.items ?? [];
 export const automation = (id) => automations().find((a) => a.id === id) ?? null;
 export const runsOf = (id) => A.runs[id] ?? [];
 export const liveRun = (id) => runsOf(id).find((r) => r.state === "live") ?? null;
+/** Built in: a job the process runs itself. Herdr lists it here so its schedule can be set and it can be run now. */
+export const isBuiltIn = (a) => Boolean(a?.processJob);
+export const ownAutomations = () => automations().filter((a) => !isBuiltIn(a));
+export const builtInAutomations = () => automations().filter(isBuiltIn);
+/** What a built-in job's last run did, in one line: the words the process wrote for it. */
+export const lastResult = (id) => {
+  const r = runsOf(id).find((x) => x.state !== "live") ?? null;
+  if (!r) return null;
+  const line = String(r.screen ?? "").split("\n").find((x) => x.trim()) ?? r.state;
+  return { r, line: line.replace(/^(Run now|Broker schedule receipt): /, "").replace(/ [^ ]+\/[^ ]+\/[0-9T:+-]+$/, "") };
+};
+/** Why a built-in job's schedule cannot be what was typed, or null. The process checks it again (and has the last word). */
+export function builtInCronProblem(job, cron) {
+  const f = String(cron ?? "").trim().split(/\s+/);
+  if (f.length !== 5) return "A schedule is five fields: minute hour day month weekday";
+  if (f[2] !== "*" || f[3] !== "*" || f[4] !== "*") return "The process runs its jobs every day: leave day, month and weekday as *";
+  if (f[0] === "*") return "A job needs explicit minutes, not every minute";
+  if (job === "train-promotion" && /[*\/]/.test(f[0] + f[1])) return "A promotion needs explicit times: list its hours and minutes, e.g. 30 1,13 * * *";
+  return null;
+}
+
 /** A once-automation that already ran: nothing more is coming. */
 export const onceDone = (a) => a.schedule?.once != null && A.state.once?.[a.id] === a.schedule.once;
 

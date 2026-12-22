@@ -5,7 +5,7 @@ import { theme, shared, machines, terminals } from "herdr";
 import { glyph, rollUp, pill, icon, STATUS_LABEL, ago, duration, button, chip } from "../lib/ui.js";
 import { S, cfg, trackedProjects, pickedProject, sessionList, requests, requestWhere, allItems, projectKey, statusColor, machineName, isPlainTerminal, sessionLabel, sessionMeta, historyList } from "../lib/store.js";
 import { currentView, openSession, pick, setPick, openRepos } from "../lib/nav.js";
-import { automations, failures } from "../lib/automations.js";
+import { automations, ownAutomations, builtInAutomations, lastResult, failures } from "../lib/automations.js";
 import { autoStatus, autoGlyph, nextRun } from "./automations.js";
 import { describe } from "../lib/cron.js";
 import { awaitingCount, isListed } from "../lib/questions.js";
@@ -129,27 +129,40 @@ function alertsNav() {
 
 function automationsNav() {
   const t = theme(), all = automations(), sel = pick("auto.sel", null) ?? all[0]?.id ?? null;
-  const groups = [...new Set(all.map((a) => a.repo))].sort();
+  const own = ownAutomations(), builtIn = builtInAutomations();
+  const repoName = (g) => String(g).split("/")[1] ?? g;
+  const groupHead = (g, n) => h_flex().h(30).px(6).gap(6).items_center()
+    .child(div().font_family("JetBrains Mono").text_size(12).font_semibold().text_color(t.foreground).child(repoName(g)))
+    .child(div().flex_1())
+    .child(div().text_size(11).text_color(t.dim).child(String(n)));
+  const ownRow = (a) => {
+    const [st] = autoStatus(a), nx = nextRun(a);
+    return row(`au-${a.id}`, sel === a.id, () => { setPick("auto.sel", a.id); setPick("auto.run", null); },
+      div().mt(4).child(glyph(autoGlyph(a))),
+      lines(a.name, `${a.kind === "script" ? "script" : a.agent} · ${describe(a.schedule)}`,
+        st === "Last run failed" ? div().text_size(11.5).text_color(t.blocked).child(st) : nx ? `${st} · next in ${duration(nx - Date.now())}` : st));
+  };
+  const builtInRow = (a) => {
+    const [st] = autoStatus(a), last = lastResult(a.id);
+    return row(`au-${a.id}`, sel === a.id, () => { setPick("auto.sel", a.id); setPick("auto.run", null); },
+      div().mt(4).child(glyph(autoGlyph(a))),
+      lines(a.name, describe(a.schedule),
+        st === "Last run failed" ? div().text_size(11.5).text_color(t.blocked).child(st) : last ? `${last.line} · ${ago(last.r.ended ?? last.r.started)}` : st));
+  };
+  const section = (rows, rowOf) => [...new Set(rows.map((a) => a.repo))].sort().map((g) => {
+    const items = rows.filter((a) => a.repo === g);
+    return v_flex().gap(1).child(groupHead(g, items.length)).children(items.map(rowOf));
+  });
   return v_flex().size_full()
     .child(header("Automations", `${all.filter((a) => a.active).length} active`))
     .child(h_flex().px(14).pb(10).child(button("auto-new", "New automation", () => { setPick("auto.sel", "new"); setPick("auto.run", null); }, "primary", { icon: "plus", h: 28 })))
     .child(v_flex().id("auto-scroll").flex_1().min_h(0).overflow_y_scrollbar().px(8).pb(12).gap(2)
-      .children(groups.map((g) => {
-        const items = all.filter((a) => a.repo === g);
-        return v_flex().gap(1)
-          .child(h_flex().h(30).px(6).gap(6).items_center()
-            .child(div().font_family("JetBrains Mono").text_size(12).font_semibold().text_color(t.foreground).child(String(g).split("/")[1] ?? g))
-            .child(div().flex_1())
-            .child(div().text_size(11).text_color(t.dim).child(String(items.length))))
-          .children(items.map((a) => {
-            const [st] = autoStatus(a), nx = nextRun(a);
-            return row(`au-${a.id}`, sel === a.id, () => { setPick("auto.sel", a.id); setPick("auto.run", null); },
-              div().mt(4).child(glyph(autoGlyph(a))),
-              lines(a.name, `${a.kind === "script" ? "script" : a.agent} · ${describe(a.schedule)}`,
-                st === "Last run failed" ? div().text_size(11.5).text_color(t.blocked).child(st) : nx ? `${st} · next in ${duration(nx - Date.now())}` : st));
-          }));
-      }))
-      .when(all.length === 0, (el) => el.child(div().p(10).text_size(12.5).text_color(t.muted).child("No automations yet."))));
+      .children(section(own, ownRow))
+      .when(own.length === 0, (el) => el.child(div().p(10).text_size(12.5).text_color(t.muted).child("No automations of your own yet.")))
+      .when(builtIn.length > 0, (el) => el
+        .child(div().px(6).pt(12).pb(2).text_size(12).font_semibold().text_color(t.foreground).child("Built in · run by the process"))
+        .child(div().px(6).pb(4).text_size(11.5).text_color(t.dim).child("These belong to the process. Set their schedule and run them now; they are not yours to delete."))
+        .children(section(builtIn, builtInRow))));
 }
 
 function machinesNav() {

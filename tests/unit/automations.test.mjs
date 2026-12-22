@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { T } from "./stubs/stub-herdr.mjs";
-import { A, automationOfSpace, deleteAutomation, ensureScheduler, failures, lastFailed, loadAutomations, markSeen, onceDone, runNow, inFlight, saveAutomation } from "../../mods/director/lib/automations.js";
+import { A, automationOfSpace, deleteAutomation, ensureScheduler, failures, lastFailed, loadAutomations, markSeen, onceDone, runNow, inFlight, saveAutomation, isBuiltIn, ownAutomations, builtInAutomations, lastResult, builtInCronProblem } from "../../mods/director/lib/automations.js";
 
 test("saving a new schedule without activation persists it paused without invoking the scheduler", async () => {
   T.files = {};
@@ -300,4 +300,22 @@ test("Run now of a managed job that started nothing throws the runner's words an
   await assert.rejects(runNow(id), { message: "already running: train-build 19:17 (reserved)" });
   assert.equal(T.shared.get("director.auto.run"), "refused-1");
   assert.equal(A.runs[id][0].state, "refused");
+});
+
+test("the process's own jobs are listed apart from the owner's, with the last result in the process's words", async () => {
+  A.items = [{ id: "mine", name: "Nightly" }, { id: "process-1", name: "train-promotion", processJob: "train-promotion" }];
+  A.runs = { "process-1": [{ id: "r", state: "done", started: 1, ended: 2, screen: "Run now: nothing is eligible for a train\no/r/train-promotion/2026-12-21T18:30:00+00:00" }] };
+  assert.deepEqual([ownAutomations().map((a) => a.id), builtInAutomations().map((a) => a.id)], [["mine"], ["process-1"]]);
+  assert.equal(isBuiltIn(A.items[1]), true);
+  assert.equal(lastResult("process-1").line, "nothing is eligible for a train");
+  assert.equal(lastResult("mine"), null);
+});
+
+test("a built-in schedule is checked the way the process checks it, and says why in words", () => {
+  assert.equal(builtInCronProblem("train-promotion", "30 1,13 * * *"), null);
+  assert.equal(builtInCronProblem("train-build", "*/20 * * * *"), null);
+  assert.match(builtInCronProblem("train-promotion", "30 * * * *"), /explicit times/);
+  assert.match(builtInCronProblem("progress", "* * * * *"), /explicit minutes/);
+  assert.match(builtInCronProblem("progress", "17 * * * 1-5"), /every day/);
+  assert.match(builtInCronProblem("progress", "soon"), /five fields/);
 });
