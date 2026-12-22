@@ -54,3 +54,28 @@ class DetachedWorkerRunsFromTheInstalledKit(unittest.TestCase):
             snapshot, argv = done.stdout.splitlines()
             self.assertIn(str(installed / "bin/process-broker"), argv)
             self.assertNotIn(snapshot, argv)
+
+
+class ADeadWorkerIsNotAnAnswer(unittest.TestCase):
+    def test_a_worker_that_ended_without_an_answer_is_a_fault_the_scheduler_retries_not_a_checked_slot(self):
+        import contextlib
+        import datetime
+        import io
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from kit.runtime import dispatch, job_detach
+        from test_effects import MemoryStore
+        at = datetime.datetime(2026, 12, 22, 6, 17, 5, tzinfo=datetime.timezone.utc)
+        slot = "r/train-build/2026-12-22T06:17:00+00:00"
+        store = MemoryStore()
+        store.state["jobs"] = {slot: dict(job="train-build", slot=slot, state="reserved", epoch=1)}
+        with tempfile.TemporaryDirectory() as cache:
+            rt = SimpleNamespace(cfg=dict(cache=cache), store=store)
+            args = SimpleNamespace(job="train-build", now=False, since_ms=int((at - datetime.timedelta(minutes=5)).timestamp() * 1000),
+                                   slot=None, worker=None, config="c")
+            dead = Mock(poll=Mock(return_value=-9))
+            seen = io.StringIO()
+            with contextlib.redirect_stderr(seen), self.assertRaisesRegex(dispatch.Refused, "ended without an answer"):
+                job_detach.answer(rt, args, ["x"], spawn=lambda *_: dead, now=at)
+            self.assertIn("Job fault: train-build", seen.getvalue())
+            self.assertIn("ended without an answer", store.state["jobs"][slot]["fault"])
