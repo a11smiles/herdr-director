@@ -3,6 +3,9 @@ from .dispatch import Refused,check_epoch
 from .journal import Conflict,waited
 import hashlib
 import json
+import os
+from pathlib import Path
+import sys
 
 
 MANAGED_JOBS = ("completed-work-review", "train-build", "train-promotion", "question-sweep", "progress",
@@ -160,8 +163,35 @@ def finish_review_inventory(job):
         job.update(state="complete",receipt=hashlib.sha256(data).hexdigest())
 
 
-def collect_delivery_queue(store, machine, epoch, job, slot, load):
-    """Persist a complete inventory before any hourly reviewer or train builder acts."""
+def building(path):
+    """Context manager: True while this process alone holds the build lock at `path`; False at once when another live
+    process holds it. The lock is the operating system's, so a build that died holds nothing."""
+    import contextlib
+    import fcntl
+
+    @contextlib.contextmanager
+    def hold():
+        try:
+            Path(path).parent.mkdir(parents=True, exist_ok=True)
+            fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
+        except OSError:
+            yield True  # a lock that cannot be made never stops a build
+            return
+        try:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                yield False
+                return
+            yield True
+        finally:
+            os.close(fd)
+    return hold()
+
+
+def collect_delivery_queue(store, machine, epoch, job, slot, load, lock=None):
+    """Persist a complete inventory before any hourly reviewer or train builder acts. With a `lock` path, a second
+    call while another process is reading the inventory returns the slot's record at once, marked running."""
     if job not in {"completed-work-review","train-build","question-sweep"}:
         raise Refused("this job does not consume an issue status queue")
     _, state = store.read()
@@ -171,7 +201,15 @@ def collect_delivery_queue(store, machine, epoch, job, slot, load):
     if "inventory" in record:
         return record
     # Repeating an interrupted inventory fetch is safe. No external writes occur here.
-    observed = load()
+    if lock:
+        with building(lock) as mine:
+            if not mine:
+                print(f"Train build {slot.rsplit('/',1)[-1]}: another build of this train is running; this call returns at once",
+                      file=sys.stderr,flush=True)
+                return dict(record,running=True)
+            observed = load()
+    else:
+        observed = load()
     if job == "completed-work-review":
         # A Task the process is still repairing after its last review is left for the next hour's queue.
         from .delivery_review import repair_owed

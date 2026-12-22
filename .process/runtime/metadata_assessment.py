@@ -415,7 +415,8 @@ def without_unrecorded(cfg,state,binding,observed,*,count=None,log=None,member_s
     if check_budget.end() is not None:
         last=min(last,check_budget.end())
     out,found=[],[]
-    for row in observed["candidates"]:
+    def read(row):
+        """How many commits of this member's turns have no note yet, or NotesPending when its read ran out of time."""
         try:
             owed=0
             for issue in row["issues"]:
@@ -423,7 +424,18 @@ def without_unrecorded(cfg,state,binding,observed,*,count=None,log=None,member_s
                     raise NotesPending(PENDING)
                 owed+=count(cfg,state,binding,row["pr"],row["head"],issue,
                             **({} if count is not unrecorded else dict(deadline=min(last,time.monotonic()+member_seconds))))
-        except NotesPending:
+            return owed
+        except NotesPending as error:
+            return error
+        except (Refused,OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError):
+            return 0
+    # Each member's read is its own scratch repository: they run side by side, as the metadata checks do.
+    from concurrent.futures import ThreadPoolExecutor
+    from . import train_measure
+    with train_measure.timed("notes"), ThreadPoolExecutor(max_workers=4) as pool:
+        answers=list(pool.map(read,observed["candidates"]))
+    for row,owed in zip(observed["candidates"],answers):
+        if isinstance(owed,NotesPending):
             out.append(row)
             found.extend(dict(issue=issue,pr=row["pr"],head=row["head"],detail=PENDING,
                               reason="metadata-out-of-compliance") for issue in row["issues"])
@@ -432,8 +444,6 @@ def without_unrecorded(cfg,state,binding,observed,*,count=None,log=None,member_s
                 NOTICES[row["pr"]]=(row["head"],line)
                 log(line)
             continue
-        except (Refused,OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError):
-            owed=0
         if owed:
             out.append(row)
             found.extend(dict(issue=issue,pr=row["pr"],head=row["head"],detail=UNRECORDED%owed,

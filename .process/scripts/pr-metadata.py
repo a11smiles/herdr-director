@@ -139,11 +139,13 @@ import hashlib
 import io
 import json
 import os
+from pathlib import Path
 import re
 import subprocess
 import sys
 import tempfile
 import time
+import types
 import zipfile
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
@@ -464,15 +466,51 @@ def agent_author(author, patterns):
     return any(fnmatch.fnmatchcase(author.lower(), pattern.lower()) for pattern in patterns)
 
 
+# Reads that name the same thing for every pull request of one build (the default branch's files and refs, the signed
+# state's rulesets, a commit by sha): a build that validates several pull requests sets PROCESS_GH_READ_CACHE to a
+# folder of its own, and each is asked of GitHub once there. Nothing about one pull request (its body, checks, runs,
+# comments) is ever shared.
+SHARED_READS = re.compile(r"^repos/[^/]+/[^/]+/(?:contents/|git/ref/|git/commits/|rulesets/|rules/branches/|compare/)")
+
+
+def shared_read(args):
+    """The key under which this call's answer is shared within one build, or None when it must be asked every time."""
+    if not os.environ.get("PROCESS_GH_READ_CACHE"):
+        return None
+    if list(args) == ["auth", "token"]:
+        return "token"
+    words = [word for word in args[1:] if not word.startswith("-")]
+    flags = [word for word in args[1:] if word.startswith("-") and word not in ("-H", "--paginate", "--slurp")]
+    if args[:1] != ("api",) or flags or not words or not SHARED_READS.match(words[0]):
+        return None
+    return hashlib.sha256(json.dumps(list(args)).encode()).hexdigest()
+
+
 def gh(*args, parse=True):
     """gh's parsed JSON output, or with parse=False its stdout; a failure is a Failure."""
+    key = shared_read(args)
+    path = Path(os.environ["PROCESS_GH_READ_CACHE"]) / key if key else None
     try:
-        done = subprocess.run(["gh", *args], capture_output=True)
-    except OSError as error:
-        raise Failure("can't run gh: %s" % error)
-    if done.returncode != 0:
-        raise Failure("gh %s failed (exit %d): %s" % (" ".join(args[:2]), done.returncode,
-                                                      done.stderr.decode("utf-8", "replace").strip()))
+        data = path.read_bytes() if path else None
+    except OSError:
+        data = None
+    if data is None:
+        try:
+            done = subprocess.run(["gh", *args], capture_output=True)
+        except OSError as error:
+            raise Failure("can't run gh: %s" % error)
+        if done.returncode != 0:
+            raise Failure("gh %s failed (exit %d): %s" % (" ".join(args[:2]), done.returncode,
+                                                          done.stderr.decode("utf-8", "replace").strip()))
+        data = done.stdout
+        if path:
+            try:
+                scratch = path.with_name("%s.%d" % (key, os.getpid()))
+                scratch.write_bytes(data)
+                os.replace(scratch, path)
+            except OSError:
+                pass
+    done = types.SimpleNamespace(stdout=data)
     if not parse:
         return done.stdout
     try:
@@ -547,6 +585,8 @@ def has_commit(ref):
 def fetch_notes(strict=False):
     """Fetch origin's notes into refs/notes/agent-remote. Strict: a failure is a Failure, and with no notes on origin
     a stale local copy is deleted."""
+    if os.environ.get("PROCESS_NOTES_PREFETCHED") == "1":
+        return  # the caller fetched them into this checkout once, for every pull request it validates
     if not strict:
         git("fetch", "--no-tags", "--quiet", "origin", "+refs/notes/agent:refs/notes/agent-remote", check=False)
     elif git("ls-remote", "origin", "refs/notes/agent").stdout.strip():
