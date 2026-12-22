@@ -123,8 +123,8 @@ class BlockerSeatTests(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
-    def run_pass(self, store, coverage):
-        rows = [dict(issue=601, status="Todo", parent=70, iteration="week"), dict(issue=602, status="Todo", parent=71, iteration="week")]
+    def run_pass(self, store, coverage, sibling=71):
+        rows = [dict(issue=601, status="Todo", parent=70, iteration="week"), dict(issue=602, status="Todo", parent=sibling, iteration="week")]
         with tempfile.TemporaryDirectory() as root, patch("sys.stderr", io.StringIO()):
             return scope_intake._select_next(dict(witness=root + "/head", machine="m"), store, dict(slug="r", root=root),
                                              dict(issues=rows, iteration="week", starts={"week": "2026-12-01"}), [], 1, lambda: True,
@@ -155,6 +155,29 @@ class BlockerSeatTests(unittest.TestCase):
         while not coverage_wait.settled(("r", 601)) and time.monotonic() < deadline:
             time.sleep(0.01)
         second = self.run_pass(store, coverage)
+        self.assertEqual((second["next"], second["issue"]), ("dispatch", 601))
+
+    def test_a_sibling_of_the_blockers_slow_review_waits_for_it_too_and_the_blocker_is_seated_when_it_ends(self):
+        store = MemoryStore()
+        store.state.update(owner=dict(machine="m"), scopeIntake=dict(issue=15, since="2026-12-01T00:00:00+00:00"))
+        store.state.setdefault("tasks", {})["157"] = dict(
+            stage="owner-decision", active=None, slotEpoch=1, scope_evidence="e" * 64, criteria=["It works."],
+            ownerDecision=dict(ask=False, at=1, noticed=True, resume="qa", stage="qa", waitsOnTasks=[601], reason="Task #601 blocks it"))
+        release = threading.Event()
+        self.addCleanup(release.set)
+        def coverage(issue):
+            if issue == 601:
+                release.wait(5)
+            return dict(issue=issue, ready=True, next="ready")
+        began = time.monotonic()
+        first = self.run_pass(store, coverage, sibling=70)       # the same Requirement: its review is the one being prepared
+        self.assertEqual((first["next"], time.monotonic() - began < 2, "601" in store.state.get("slotLent", {})), ("await-requirement-review", True, False))
+        release.set()
+        deadline = time.monotonic() + 5
+        from kit.runtime import coverage_wait
+        while not coverage_wait.settled(("r", 601)) and time.monotonic() < deadline:
+            time.sleep(0.01)
+        second = self.run_pass(store, coverage, sibling=70)
         self.assertEqual((second["next"], second["issue"]), ("dispatch", 601))
 
 

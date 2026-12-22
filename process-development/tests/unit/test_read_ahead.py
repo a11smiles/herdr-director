@@ -37,19 +37,48 @@ class ReadAheadTests(unittest.TestCase):
         while len(self.calls) < count and time.monotonic() < deadline:
             time.sleep(0.01)
 
-    def test_the_candidates_up_to_the_window_are_read_before_the_pass_reaches_them_and_no_more(self):
+    def test_only_the_first_candidate_is_read_until_the_pass_has_found_it_not_startable_and_then_no_more_than_the_window_beyond(self):
         ahead = self.Ahead(Ctx, rows(1, 2, 3, 4, 5), observe=self.observe, window=2)
-        self.wait_for(2)
+        self.wait_for(1)
         time.sleep(0.1)
-        self.assertEqual(sorted(self.calls), [1, 2])
+        self.assertEqual(sorted(self.calls), [1])       # a pass that seats its first candidate has read nothing else
         ahead.reached(1)
         self.wait_for(3)
         time.sleep(0.1)
         self.assertEqual(sorted(self.calls), [1, 2, 3])
 
+    def test_a_pass_that_finds_nothing_startable_reads_each_of_eighteen_candidates_once_and_never_more_than_the_window_ahead(self):
+        numbers = list(range(1, 19))
+        ahead = self.Ahead(Ctx, rows(*numbers), observe=self.observe, window=2)
+        deepest = 0
+        for number in numbers:
+            ahead.first(dict(issue=number), self.observe)
+            deepest = max(deepest, len(set(self.calls)) - number)
+            ahead.reached(number)
+            time.sleep(0.02)
+        self.assertEqual((sorted(self.calls), deepest <= 2), (numbers, True))
+
+    def test_a_read_still_under_way_is_waited_for_only_as_long_as_the_pass_has_budget_and_close_starts_no_more(self):
+        began = threading.Event()
+        def stuck(binding, row):
+            self.calls.append(row["issue"])
+            began.set()
+            self.gate.wait(5)
+            return dict(number=row["issue"])
+        ahead = self.Ahead(Ctx, rows(1, 2, 3), observe=stuck, window=2, remaining=lambda: 0.1)
+        began.wait(5)
+        started = time.monotonic()
+        found = ahead.first(dict(issue=1), lambda binding, row: "by the pass")
+        self.assertEqual((found, time.monotonic() - started < 2), ("by the pass", True))
+        ahead.close()
+        ahead.reached(1)
+        time.sleep(0.1)
+        self.assertEqual(self.calls, [1])
+        self.gate.set()
+
     def test_the_first_read_of_a_task_is_the_one_made_ahead_and_a_second_read_is_made_by_the_pass(self):
         ahead = self.Ahead(Ctx, rows(1, 2), observe=self.observe, window=2)
-        self.wait_for(2)
+        self.wait_for(1)
         live = []
         taken = ahead.first(dict(issue=1), lambda binding, row: live.append(row["issue"]))
         self.assertEqual((taken["number"], live), (1, []))

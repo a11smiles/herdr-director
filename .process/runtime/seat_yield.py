@@ -35,6 +35,13 @@ FINISHED_AFTER = 60
 # the team): the lead has nothing to do, so the seat goes to the queue and to selection after the same short wait. None
 # of these three waits for anything outside the process: they are the minute the lead's terminal must stand still (LEAD_STILL).
 PROCESS_AFTER = 60
+# How long a seat is kept while the next move waits on something outside the process or on another agent (hosted checks, the
+# Governor, a review, a correction, the owner, another Task): a fresh lead session costs tokens, and the lead is told when it ends.
+EXTERNAL_AFTER = 120
+# The steps named `await-*` that the process itself runs, where the lead has nothing to do: they take PROCESS_AFTER. Every other
+# `await-*` step, and an owner decision, waits on something else and takes EXTERNAL_AFTER.
+PROCESS_RUN = ("await-task-start", "await-task-scope", "await-publication-verification", "await-source-readback",
+               "await-security-launch", "await-process-defect-repair", "await-evidence", "await-admission", "await-project-admission")
 # How long a seat is kept for a dispatch that waits for files another Task is editing. Nothing is the lead's to do
 # and the process sends the dispatch itself, so the seat goes to the queue at once; the Task keeps its place in line
 # for the files (admission.file_line) and for a seat (director.slot_queue).
@@ -336,7 +343,7 @@ def process_wait(channel, state, lead):
         named = str(step.get("next") or "")
         if named in PROCESS_HELD or named.startswith("await"):
             why = " ".join(str(step.get("reason") or "").split())
-            return dict(kind="held", bound=PROCESS_AFTER, ends=[], step=f"{named}{': ' + why if why else ''}; the process holds "
+            return dict(kind="held", bound=PROCESS_AFTER if named in PROCESS_RUN else EXTERNAL_AFTER, ends=[], step=f"{named}{': ' + why if why else ''}; the process holds "
                         "this step and a change of the Task's state ends the wait")
         wait = file_wait(state, lead)
         if wait:
@@ -357,7 +364,7 @@ def process_wait(channel, state, lead):
                                  "release of those files ends the wait")
             from .admission import LaunchHeld
             # A gate outside the team (an owner's Question, the iteration, a start) is no step the lead can take.
-            return refused and dict(kind="owed", bound=PROCESS_AFTER if isinstance(error, LaunchHeld) else IDLE_AFTER, ends=[],
+            return refused and dict(kind="owed", bound=EXTERNAL_AFTER if isinstance(error, LaunchHeld) else IDLE_AFTER, ends=[],
                                     step=f"dispatching {stage} is refused: {refused}")
         done = needs_no_team(state, issue) or gates_measured(state, issue)
         if done:
