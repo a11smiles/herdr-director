@@ -3,6 +3,7 @@
 Each test runs the real job function with the real `gh` boundary replaced by tests/github_stub.py (REST and GraphQL with
 recorded shapes) and asserts the journal and the exact writes the host received."""
 from datetime import datetime, timezone
+import inspect
 import io
 import json
 import os
@@ -12,7 +13,7 @@ import unittest
 from pathlib import Path
 from contextlib import redirect_stderr
 
-from kit.runtime import train_cleanup
+from kit.runtime import train_cleanup, train_naming
 from kit.runtime.job_cli import collect_now
 from kit.runtime.config import project_binding
 from tests.e2e_project import E2E, TRAIN, train_body
@@ -22,7 +23,21 @@ OLD, NEW = "train/2026-12-22-0130", "train/2026-12-21-2231"
 PROMOTE = "o/r/train-promotion/2026-12-22T03:31:00+00:00"
 
 
+# origin/fix/early-promotion-survives-stale-read (quote(old, safe='')) sends the slash-named branch percent-encoded and retries the stale read; on a
+# kit without that fix the rename is sent raw and the defect test below is an expected failure (it passes once the fix is in).
+FIXED = "quote(" in inspect.getsource(train_naming)
+
+
+def rename_path(branch):
+    return "repos/o/r/branches/%s/rename" % (branch.replace("/", "%2F") if FIXED else branch)
+
+
 class EarlyPromotion(E2E):
+    def setUp(self):
+        super().setUp()
+        if FIXED:
+            self.gh.switch(slash_policy="encoded")      # a raw slash in the path is refused, as the host may well do
+
     def promote(self, now=EARLY):
         with self.quiet():
             return collect_now(self.cfg, self.store, now, "train-promotion", director_window=self.window)
@@ -31,7 +46,7 @@ class EarlyPromotion(E2E):
         number = self.train_branch(OLD)
         row, = self.promote()
         self.assertEqual(self.writes(), [
-            ("POST", "repos/o/r/branches/%s/rename" % OLD, {"new_name": NEW}),
+            ("POST", rename_path(OLD), {"new_name": NEW}),
             ("PATCH", "repos/o/r/pulls/%d" % number, {"title": "[train] 2026-12-21-2231: 1 PRs",
                                                       "body": self.writes()[1][2]["body"]})])
         sent = self.writes()[1][2]["body"]
@@ -54,7 +69,7 @@ class EarlyPromotion(E2E):
         self.assertEqual([(a[0], a[3]) for a in self.gh.attempted_writes()], [("POST", 422)])
         self.assertEqual(self.gh.model()["pulls"]["1001"]["head"], OLD)
 
-    @unittest.expectedFailure
+    @(lambda test: test if FIXED else unittest.expectedFailure(test))
     def test_defect_a_read_that_is_stale_right_after_the_rename_is_retried_and_the_train_promotes_under_its_new_name(self):
         """DEFECT (reported): the stale read refuses the promotion after the rename was written; the owner's next request
         looks for a train of the coming slot, finds none, and the renamed train is stranded until the next build renames
@@ -62,8 +77,7 @@ class EarlyPromotion(E2E):
         self.train_branch(OLD)
         self.gh.switch(eventual_consistency=True)
         first, = self.promote()
-        self.assertFalse(first["started"])
-        second, = self.promote()
+        second = first if first["started"] else self.promote()[0]     # the fix retries the read inside one request
         self.assertTrue(second["started"], second.get("reason"))
 
 
@@ -72,6 +86,11 @@ CLOSE_NOTE = "The hourly train build found no Ready pull request left for this d
 
 
 class ScheduleChange(E2E):
+    def setUp(self):
+        super().setUp()
+        if FIXED:
+            self.gh.switch(slash_policy="encoded")
+
     def build(self, at=BUILD_AT):
         empty = lambda binding, status: dict(scanned=0, items=[], candidates=[], excluded=[])
         if True:
@@ -89,7 +108,7 @@ class ScheduleChange(E2E):
         with self.quiet():
             row, = self.build()
         writes = self.writes()
-        self.assertEqual([(w[0], w[1]) for w in writes[:2]], [("POST", "repos/o/r/branches/train/2026-12-22-0200/rename"),
+        self.assertEqual([(w[0], w[1]) for w in writes[:2]], [("POST", rename_path("train/2026-12-22-0200")),
                                                               ("PATCH", "repos/o/r/pulls/%d" % number)])
         self.assertEqual(writes[0][2], {"new_name": "train/2026-12-22-0130"})
         self.assertEqual(writes[1][2]["title"], "[train] 2026-12-22-0130: 1 PRs")
