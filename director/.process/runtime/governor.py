@@ -552,7 +552,13 @@ def settle_case(store,machine,epoch,packet,authority,artifact,evaluate,target,*,
         repair_worker = worker if state["actions"].get(worker, {}).get("repairPr") else None
         if reopened:
             before=dict(state["actions"][action_id])
-            action=reopen(state,action_id,epoch,repair_worker=repair_worker,process_case=bool(adopted))
+            try:
+                action=reopen(state,action_id,epoch,repair_worker=repair_worker,process_case=bool(adopted))
+            except Refused as error:
+                if str(error)!="prior delivery needs reconciliation":
+                    raise
+                # Another case of the Task is still open: its settlement comes first, and this one is tried when it has.
+                return dict(route="await-evidence",issue=packet["issue"],receipt=action_id)
             action.update(attempts=before.get("attempts",1)+1,lastDiagnostic=before.get("diagnostic"))
         else:
             measurement_key = str(packet["issue"]) + "/" + packet["measurement"]
