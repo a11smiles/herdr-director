@@ -140,6 +140,7 @@ def observe(store,binding,snapshot,enabled,read_at,*,read=read_threads,clock=tim
     """Read each owned pull request's unresolved comments, record them against the head, and say once what is new."""
     changed=False
     carrier=None
+    shut=set()
     from .train_fault import say as fault_say
     fault_say(snapshot,clock(),out=out)
     # The open threads of the draft train each member Task owes, as that member's own (train_threads).
@@ -164,6 +165,8 @@ def observe(store,binding,snapshot,enabled,read_at,*,read=read_threads,clock=tim
             continue
         read_at.pop(("said",pr),None)
         seen=(snapshot.get("reviewThreads") or {}).get(str(pr)) or {}
+        if found["state"]!="OPEN":
+            shut.add(pr)
         threads=found["threads"] if found["state"]=="OPEN" else []
         if threads or found["state"]=="OPEN":
             threads=threads+[row for row in train_rows.get(pr,[]) if row["thread"] not in {t["thread"] for t in threads}]
@@ -202,6 +205,9 @@ def observe(store,binding,snapshot,enabled,read_at,*,read=read_threads,clock=tim
                   file=out or sys.stderr,flush=True)
     if closed:
         dead_train.seen_closed(store,closed)
+    if extra:
+        # What the carrying kept of a pull request that merged or closed, or of a comment that is settled, is forgotten.
+        dead_train.prune(store,{pr for _,pr in owned(snapshot)},shut,storage,snapshot=snapshot)
     return changed
 
 

@@ -131,6 +131,65 @@ def seen_closed(store,trains):
             continue
 
 
+def pending(state,entry,dead,storage):
+    """Whether the Task that owes this carried comment is still on an answer to it: a developer out or sent after it, or a
+    packet naming it (or the thread it was carried to) that the closing path has not closed."""
+    from .review_threads import answering_actions
+    key=str(entry.get("issue"))
+    task=(state.get("tasks") or {}).get(key) or (state.get("migrationInventory") or {}).get(key)
+    if task is None:
+        return False
+    if task.get("active") or task.get("correction") or task.get("gateCorrection") or task.get("threadRider"):
+        return True
+    if storage is None or key not in (state.get("tasks") or {}):
+        return False
+    names={dead,(entry.get("posted") or {}).get("thread")}
+    return any({row.get("thread"),row.get("via")}&names for _,packet,_ in answering_actions(state,int(key),task,storage)
+               for row in packet["threads"])
+
+
+def prune(store,owned_prs,shut,storage,*,snapshot=None):
+    """Forget what the carrying kept of comments that can no longer matter: those of a pull request that merged or closed (it
+    is no longer owned, or its read says so), each carried comment that is replied, resolved and no longer on any packet of
+    its Task, and a closed train's mark once no comment of it is kept. Nothing is written when there is nothing to forget."""
+    for _ in range(8):
+        tip,live=store.read()
+        if snapshot is not None:
+            check_epoch(live,snapshot["epoch"])
+        carry,seen,marks=live.get("deadTrainCarry") or {},live.get("deadTrainSeen") or {},live.get("deadTrainClosed") or {}
+        gone=lambda pr: pr is not None and (pr not in owned_prs or pr in shut)
+        drop=[dead for dead,entry in carry.items()
+              if gone(entry.get("pr")) or (entry.get("replied") and entry.get("resolved") and not pending(live,entry,dead,storage))]
+        forget=[dead for dead,entry in seen.items() if gone(entry.get("pr"))]
+        left={entry.get("train") for dead,entry in carry.items() if dead not in drop}
+        spent=[train for train,entry in marks.items()
+               if (entry.get("state")=="closed" and entry.get("seen") and int(train) not in left)
+               or (entry.get("state")=="merged" and entry.get("issues") and not any(gone_task(live,owned_prs,issue) is False
+                                                                                    for issue in entry["issues"]))]
+        if not (drop or forget or spent):
+            return
+        for dead in drop:
+            carry.pop(dead)
+        for dead in forget:
+            seen.pop(dead)
+        for train in spent:
+            marks.pop(train)
+        for name in ("deadTrainCarry","deadTrainSeen","deadTrainClosed"):
+            if name in live and not live[name]:
+                live.pop(name)
+        try:
+            store.append(tip,live)
+            return
+        except Conflict:
+            continue
+
+
+def gone_task(state,owned_prs,issue):
+    """False while the Task of this issue still owns an open pull request."""
+    pr=((state.get("tasks") or {}).get(str(issue)) or {}).get("publication",{}).get("pr")
+    return pr not in owned_prs
+
+
 def read_pull(binding,train,*,read=query):
     return read(["api",f'repos/{binding["slug"]}/pulls/{train}'])
 
@@ -363,7 +422,8 @@ class Carrier:
                 pulls[train]=read_pull(binding,train)
             pull=pulls[train]
             if (pull.get("merged") or pull.get("merged_at")) and (state.get("deadTrainClosed") or {}).get(str(train),{}).get("state")!="merged":
-                self.put("deadTrainClosed",str(train),state="merged")
+                self.put("deadTrainClosed",str(train),state="merged",
+                         issues=sorted({*(state.get("deadTrainClosed") or {}).get(str(train),{}).get("issues",[]),int(key)}))
             if not entry.get("posted") and not (pull.get("state")=="closed" and not pull.get("merged") and not pull.get("merged_at")):
                 return None
             original=None
@@ -500,7 +560,7 @@ class Carrier:
         seen=(state.get("deadTrainSeen") or {}).get(dead) or {}
         return seen.get("sig")==sig and bool(seen.get("done") or self.clock()-seen.get("at",0)<RECHECK)
 
-    def remember(self,dead,row,sig,pulls):
+    def remember(self,dead,row,sig,pulls,pr=None):
         """Record what the pass just read of a named thread's train, so that the next passes do not read it again."""
         pull=pulls.get(row["train"]["pr"])
         if pull is None:
@@ -514,9 +574,9 @@ class Carrier:
                 resolved=original_of(dead) is None
             except FAILURES:
                 resolved=False
-            self.put("deadTrainSeen",dead,sig=sig,at=self.clock(),done=resolved)
+            self.put("deadTrainSeen",dead,sig=sig,at=self.clock(),done=resolved,pr=pr)
         elif not carried:
-            self.put("deadTrainSeen",dead,sig=sig,at=self.clock(),done=True)
+            self.put("deadTrainSeen",dead,sig=sig,at=self.clock(),done=True,pr=pr)
 
     def mark_answered(self,binding,pr,dead,posted):
         """Mark the carried general comment answered, so that no train screen counts it again."""
@@ -586,7 +646,7 @@ class Carrier:
             if owed:
                 rows.append(owed)
             if row["thread"] in signed and not owed:
-                self.remember(row["thread"],row,signed[row["thread"]],pulls)
+                self.remember(row["thread"],row,signed[row["thread"]],pulls,pr)
             state=self.store.read()[1]
         seen=set()
         return [row for row in rows if not (row["thread"] in seen or seen.add(row["thread"]))]
