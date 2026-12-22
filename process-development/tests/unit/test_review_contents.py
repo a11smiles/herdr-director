@@ -100,6 +100,27 @@ class RecordTests(unittest.TestCase):
             (outbox / rc.RECORD).symlink_to(outbox / "elsewhere")
             self.assertIsNone(rc.read_record(cfg, TURN))
 
+    def test_an_unreadable_directory_binary_or_huge_record_never_raises(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            cfg = dict(project="o/p", checkoutRoot=scratch)
+            from kit.runtime.worker_receipts import action_area
+            outbox = action_area(cfg, TURN) / "outbox"
+            outbox.mkdir(parents=True)
+            record = outbox / rc.RECORD
+            record.mkdir()
+            self.assertIsNone(rc.read_record(cfg, TURN))
+            record.rmdir()
+            record.write_text("1. ok")
+            record.chmod(0)
+            try:
+                self.assertIn(rc.read_record(cfg, TURN), (None, "1. ok"))
+            finally:
+                record.chmod(0o644)
+            record.write_bytes(b"\xff\xfe\x00 binary")
+            self.assertIsInstance(rc.read_record(cfg, TURN), str)
+            record.write_bytes(b"x" * 5_000_000)
+            self.assertEqual(len(rc.read_record(cfg, TURN)), rc.RECORD_LIMIT)
+
     def test_conformance_is_given_the_record_or_told_there_is_none(self):
         state = dict(actions={TURN: dict(stage="development", beforePush=1)})
         task = dict(artifact=TURN)
