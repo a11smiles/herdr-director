@@ -505,6 +505,51 @@ class Adopted(General):
         self.assertEqual(len(self.general(456)), 1, "nothing more is posted for it")
 
 
+class Reads(Developing):
+    """A packet that names a resolved thread of a draft train costs one read of the train per ten minutes, not one per pass."""
+    def train_reads(self):
+        return len([r for r in self.gh.log() if r["method"] == "GET" and r["path"].endswith("pulls/%d" % self.train)])
+
+    def resolved_on_train(self):
+        dead = self.gh.thread(self.train, path="src/a.ts", line=14, author="copilot-pull-request-reviewer", body="[R1] x", hunk=self.HUNK,
+                              resolved=True)
+        self.develop(self.packet_for(dead))
+        self.gh.clear_log()
+        return dead
+
+    def test_a_packet_naming_a_resolved_thread_of_an_open_train_reads_the_train_once_in_ten_minutes_over_ten_passes(self):
+        self.resolved_on_train()
+        for _ in range(10):
+            self.observe(step=121)
+        self.assertEqual(self.train_reads(), 2, "passes at 121 s: the first, then the first one ten minutes later")
+
+    def test_a_packet_naming_a_resolved_thread_of_a_closed_train_reads_the_train_and_the_thread_once_over_ten_passes(self):
+        from kit.runtime import dead_train
+        self.resolved_on_train()
+        self.die()
+        with patch.object(dead_train, "original_of", wraps=dead_train.original_of) as thread:
+            for _ in range(10):
+                self.observe(step=121)
+        self.assertEqual((self.train_reads(), thread.call_count), (1, 1))
+        self.assertEqual((self.carried(456), self.general(456), self.gh.writes()), ([], [], []))
+
+    def test_a_new_packet_of_the_task_is_read_again_at_once(self):
+        dead = self.resolved_on_train()
+        self.observe(step=121)
+        self.observe(step=121)
+        self.assertEqual(self.train_reads(), 1)
+        self.develop(self.other_packet(dead))
+        self.observe(step=121)
+        self.assertEqual(self.train_reads(), 2)
+
+    def other_packet(self, dead):
+        from kit.runtime.authority import canonical
+        from kit.runtime.plans import save_bytes
+        row = dict(thread=dead, path="src/a.ts", line=14, author="copilot-pull-request-reviewer", body="[R1] x", number=1, train=dict(pr=self.train))
+        return save_bytes(self.storage(), canonical(dict(gate="threads", issue=123, pr=456, head=self.heads[456], checks=[], threads=[row],
+                                                         numbered=True, instruction="Answer every comment, again.")))
+
+
 class Ruled(World):
     """The Governor's closing paths reach a general carried comment as they reach a thread."""
     carry = General.carry
