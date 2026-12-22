@@ -223,3 +223,18 @@ class Quiet(Settled):
         before = str(self.store.read()[0])
         self.assertEqual(self.tips(10, 720), {before})
         self.assertEqual(self.train_reads(), [])
+
+    def test_the_records_of_a_carried_comment_are_gone_once_its_task_has_merged(self):
+        self.remark("src/a.ts", 14, REMARK, hunk=HUNK)
+        self.observe()
+        self.send("first")
+        self.settle("first", "Thread 1: corrected - guarded the token")
+        self.die()
+        self.observe()
+        self.observe()
+        state = self.store.read()[1]
+        self.assertTrue(state.get("deadTrainCarry") or state.get("deadTrainSeen"), "the carrying left its records")
+        self.store.state["tasks"]["123"]["publication"]["merged"] = True
+        self.observe()
+        state = self.store.read()[1]
+        self.assertEqual((state.get("deadTrainCarry") or {}, state.get("deadTrainSeen") or {}), ({}, {}))
