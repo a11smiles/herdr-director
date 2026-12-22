@@ -365,7 +365,7 @@ def complete_task(binding,state,issue,storage,qa_storage,fence,*,inspect=inspect
         # head: a finished Task another caller measures again keeps its Complete, and a record QA answered stands.
         from .qa_refresh import refresh_finding
         raise_now=(not already_written or qa_record) and task.get("qaRecordRaised")!=head
-        found=refresh_finding(binding,issue,task,pull,qa,raise_now,changed)
+        found=refresh_finding(binding,issue,task,pull,qa,raise_now,changed,packet,review["verdict"])
         if found:
             finding,stale=found
             return dict(next="refresh-qa-record",head=head,pr=pr,rows=stale,digest=save_bytes(storage,canonical(finding)))

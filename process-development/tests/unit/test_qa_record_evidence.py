@@ -21,8 +21,10 @@ class MeasuredPacketTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             result,_,storage = completion(STALE,tmp,task=dict(securityReview=dict(verdict="pass",head=HEAD)))
             found = json.loads(read_plan(storage,result["digest"]))
-        self.assertEqual(found["measured"],dict(head=HEAD,checks=dict(rollup="SUCCESS",pending=[]),mergeable="MERGEABLE",
-                                                 unresolvedThreads=0,security=dict(verdict="pass",head=HEAD)))
+        measured = found["measured"]
+        self.assertEqual({key:measured[key] for key in ("head","mergeable","unresolvedThreads","security")},
+                         dict(head=HEAD,mergeable="MERGEABLE",unresolvedThreads=0,security=dict(verdict="pass",head=HEAD)))
+        self.assertEqual((measured["checks"]["rollup"],measured["checks"]["pending"]),("SUCCESS",[]))
         self.assertIn("change no other row",found["qaInstruction"].lower())
 
 
