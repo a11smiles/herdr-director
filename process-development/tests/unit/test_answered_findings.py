@@ -30,7 +30,7 @@ class AnsweredFindingsTests(CommentRoundFixture):
     def test_the_brief_does_not_claim_the_line_numbers_are_the_reviewed_heads(self):
         import inspect
         source = inspect.getsource(reviewer_launch.run_task_security)
-        self.assertIn("AS IT WAS at the commit measuredAt", source)
+        self.assertIn("(not a line of the head you review)", source)
 
 
 if __name__ == "__main__":
