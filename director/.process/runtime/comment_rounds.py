@@ -354,7 +354,11 @@ def answer(cfg,binding,task,decision,closure,*,close=None,load=read_plan,bound=F
     head=decision["head"]
     said=decision.get("answers") or {}
     closed=[]
+    asked={found.get("key") for found in decision.get("standing") or []}
     for number,row in enumerate(_packet(_storage(cfg),decision["digest"],load).get("threads",[]),1):
+        if asked and finding_key(row) not in asked:
+            # A standing ruling is about the findings it was asked: any other comment of the round was never ruled on.
+            continue
         own=said.get(str(number))
         text=((f"Answered with a reason at {head[:12]}: {own} {closure}" if own else closure) if bound
               else f"Answered with a reason at {head[:12]}, which the Governor confirmed: {own} The Governor's ruling: {closure}"
@@ -364,6 +368,18 @@ def answer(cfg,binding,task,decision,closure,*,close=None,load=read_plan,bound=F
             return None
         closed.append(row["thread"])
     return closed
+
+
+def unclosed(cfg,decision,closed,*,load=read_plan):
+    """The digest of the round's comments that `closed` (answer's thread ids) did not resolve, saved as a packet of their
+    own, numbered from 1; None when every comment of the round is closed."""
+    from .plans import save_bytes
+    from .authority import canonical
+    packet=_packet(_storage(cfg),decision["digest"],load)
+    left=[dict(row,number=index) for index,row in enumerate([row for row in packet.get("threads",[]) if row.get("thread") not in closed],1)]
+    if not left:
+        return None
+    return save_bytes(_storage(cfg),canonical(dict(packet,threads=left)))
 
 
 def record(task,decision,result,count,now,*,closed=None):

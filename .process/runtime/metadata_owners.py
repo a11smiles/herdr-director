@@ -27,6 +27,7 @@ KINDS = (
     ("not-an-object", r"the \S+ block isn't a JSON object", DROP),
     ("several-lanes", r"the PR body has \d+ Lane: lines ", DROP),
     ("agent-id-repeated", r"agents has \d+ entries with the id ", DROP),
+    ("agent-count-invalid", r"agent \S+ has a count that is negative or not a whole number", DROP),
     ("no-block", r"(?:the description has|#\d+ has) no pr-metadata block", PROCESS),
     ("stale-block", r"pr-metadata block is stale at ", PROCESS),
     # The writer keeps the version a block states, so a wrong one is its author's to correct.

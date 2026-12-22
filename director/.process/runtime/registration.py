@@ -120,6 +120,14 @@ def registered_remote(binding,profile):
 # these files alone, so every script the validator imports belongs here; the workflow templates copy the folder's
 # files, the measurement key (train_measure.KIT_FILES) and the installation guide name this list.
 VALIDATOR_SCRIPTS = ("agent_logs.py", "narrow_check.py", "pr-metadata.py", "train_project.py")
+# The ways a hand-edited workflow copies the whole validator folder (every script, whatever the set is): a glob of its
+# .py files, a copy of the folder itself, or a shell copy of its files. A workflow this does not recognise is refused,
+# not guessed at: the update pull request is checked by the workflow on the default branch (pull_request_target), so
+# a wrong acceptance would be found only after the merge, by every later pull request's check.
+COPIES_FOLDER = re.compile(
+    rb"""\.glob\(\s*["']\*\.py["']\s*\)"""
+    rb"""|copytree\(\s*(?:trusted|Path\(\s*["']\.github/process-validator/?["']\s*\)|["']\.github/process-validator/?["'])\s*,"""
+    rb"""|\bcp\b[^\n]*\.github/process-validator/(?:\*\.py|\*|\.)(?=["'\s,\]])""")
 
 
 def previous_validator(root, path):
@@ -235,7 +243,7 @@ def project_validator_files(root, *, strict=True):
             ordinary=ordinary.replace(b'KIT_TAG: ""',b'KIT_TAG: "'+tag[1]+b'"').replace(
                 b'KIT_SHA256: ""',b'KIT_SHA256: "'+digest[1]+b'"')
         if not (previous_validator(root,workflow) or prior==ordinary) and b"process-validator" in prior and not (
-                b'trusted.glob("*.py")' in prior or all(name.encode() in prior for name in VALIDATOR_SCRIPTS)):
+                COPIES_FOLDER.search(prior) or all(name.encode() in prior for name in VALIDATOR_SCRIPTS)):
             missing = ", ".join(name for name in VALIDATOR_SCRIPTS if name.encode() not in prior)
             raise Refused(f"update refused: workflow pr-metadata.yml was hand-edited and does not copy {missing}, so the new "
                           "pr-metadata.py would fail with ModuleNotFoundError; restore it from templates/ordinary-pr-metadata.yml "

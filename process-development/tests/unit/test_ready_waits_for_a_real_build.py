@@ -34,9 +34,13 @@ class ReadyNamesTheNextRealBuild(unittest.TestCase):
                          "Ready: waits for the next train build (08:17 UTC); the 06:17 UTC build did not finish")
 
 
-class ACompletedPromotionReservesNothing(unittest.TestCase):
-    def test_a_promotion_that_already_ran_does_not_defer_the_builds_before_its_slot(self):
+class ACompletedPromotionIsNotFedAgain(unittest.TestCase):
+    def test_a_promotion_that_already_ran_is_not_fed_by_a_late_build_of_its_slot_but_a_promotion_run_ahead_reserves_nothing(self):
         from test_train_slots import BINDING, PROMOTION
         early = "o/r/train-build/2026-12-21T01:17:00+00:00"
-        self.assertIsNone(build_deferral(BINDING, {"jobs": {PROMOTION: dict(state="complete")}}, early))
+        # Run ahead of its slot a promotion is keyed by the minute it ran, so the slot it left is not on record.
+        self.assertIsNone(build_deferral(BINDING, {"jobs": {"o/r/train-promotion/2026-12-21T05:00:00+00:00": dict(state="complete")}}, early))
+        # A build of an earlier hour that is still unpublished once its slot's promotion has ended would name a train for
+        # a time that has passed: its Ready pull requests are for the next train.
+        self.assertIn("has already run", build_deferral(BINDING, {"jobs": {PROMOTION: dict(state="complete")}}, early))
         self.assertIn("has reserved its slot", build_deferral(BINDING, {"jobs": {PROMOTION: dict(state="reserved")}}, early))

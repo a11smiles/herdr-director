@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from kit.runtime import adjudication as adj, comment_rounds as cr, gate_findings, reviewer_launch
-from kit.runtime.plans import save_bytes
+from kit.runtime.plans import read_plan, save_bytes
 from test_comment_rounds import BINDING, HEAD, CommentRoundFixture
 import test_launch_reviewer
 
@@ -88,6 +88,36 @@ class StandingRulingTests(StandingFixture):
         self.rule(dict(route="owner", reason="governor invocation failed"), passes=adj.GATE_CASES)
         self.assertEqual(self.task["stage"], "development")
         self.assertTrue(self.task["commentCases"][-1]["standing"])
+
+
+class StandingClosesOnlyWhatItWasAskedTests(StandingFixture):
+    """A standing ruling is about the findings put to the Governor. A first-time defect in the same packet was never ruled on."""
+    DEFECT = "[R3] The token is compared with == (a real defect, first raised here)."
+
+    def mixed(self):
+        self.answered(3)
+        evidence = save_bytes(self.storage, json.dumps(dict(pull=dict(unresolved=[
+            dict(thread="TF", path="w.yml", line=39), dict(thread="TD", path="auth.py", line=4)]))).encode())
+        rows = [dict(thread="TF", path="w.yml", line=39, author=OWNER, body=FINDING),
+                dict(thread="TD", path="auth.py", line=4, author=OWNER, body=self.DEFECT)]
+        return gate_findings.route(BINDING, self.state, 1, self.storage, dict(failed=["threads"], head=HEAD, evidence=evidence),
+                                   comments=lambda binding, found: rows, answers=lambda binding, base, head: {})
+
+    def test_the_defect_beside_a_standing_finding_is_not_resolved_by_the_ruling_and_is_still_owed(self):
+        decision = self.mixed()["gateDecision"]
+        self.assertEqual([row["path"] for row in decision["standing"]], ["w.yml"])
+        self.task.update(stage="adjudicate-delivery-gate", gateDecision=decision)
+        close = Mock(return_value=True)
+        ruling = dict(route="implement", choice=cr.ANSWER, criterion="AC1", closure="No criterion asks for it.")
+        with patch.object(adj, "decide_case", return_value=ruling), patch("kit.runtime.stop_rulings.close_comment", close), patch("builtins.print"):
+            _, state = self.store.read()
+            adj.adjudicate_gate(self.cfg, self.store, state, 1, Mock(), Mock(), clock=lambda: 10 ** 6, binding=lambda cfg: BINDING)
+        self.assertEqual([call.args[3] for call in close.call_args_list], ["TF"])
+        self.assertNotEqual(self.task["stage"], "verify-task-completion")
+        self.assertEqual(self.task["stage"], "development")
+        owed = json.loads(read_plan(self.storage, self.task["gateCorrection"]["digest"]))
+        self.assertEqual([row["thread"] for row in owed["threads"]], ["TD"])
+        self.assertEqual([row["number"] for row in owed["threads"]], [1])
 
 
 class DeliveryReviewerToldTests(unittest.TestCase):
