@@ -433,8 +433,10 @@ def task_readiness(root,issue,*,assign=assign_default_lane,ancestors=False,ances
         from .step_clock import charge
         begun=time.monotonic()
         try:
+            from .pass_reads import share_folder
+            shared=share_folder()
             return subprocess.run([*argv_for(executable), str(issue)], cwd=root,
-                                  env=dict(os.environ, PROCESS_PROJECT_ROOT=str(root)),
+                                  env=dict(os.environ, PROCESS_PROJECT_ROOT=str(root), **({"PROCESS_PASS_READS":shared} if shared else {})),
                                   stdin=subprocess.DEVNULL, capture_output=True, timeout=180)
         finally:
             charge("programs",time.monotonic()-begun)

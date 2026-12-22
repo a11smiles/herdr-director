@@ -32,6 +32,8 @@ class SharedParentListingTests(ReadyCheckBase):
 
     def reads(self, share, numbers):
         self.log.write_text("")
+        if share:
+            os.makedirs(share, exist_ok=True)   # the runtime makes the pass's folder before any check runs
         env = {"PROCESS_PASS_READS": share} if share else {}
         with patch.dict(os.environ, env):
             if not share:
@@ -64,6 +66,7 @@ class SharedParentListingTests(ReadyCheckBase):
             entry.write_text(json.dumps(record))
         question = {"number": 91, "state": "open", "type": {"name": "Question"}, "url": API + "91"}
         self.rest("9/sub_issues", [question])
+        self.rest("91/comments", [])
         codes, calls = self.reads(str(share), [22])
         self.assertEqual((codes, calls.count("repos/o/r/issues/9/sub_issues")), ([1], 1))
 
