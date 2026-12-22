@@ -162,22 +162,8 @@ def advance(director, slot, enabled, *, clock=time.time, say=None):
         fail(store, slot, step[0], error, clock, say)
 
 
-def _delivered(archive, action):
-    """(packet, report) of a settled architect turn that delivered a readable assessment, else None."""
-    import json
-    from .plans import read_plan
-    if action.get("disposition") != "approved" or not action.get("evidence") or not action.get("assessment"):
-        return None
-    try:
-        packet = json.loads(read_plan(archive, action["evidence"]))
-        report = json.loads(read_plan(archive, action["assessment"]))
-    except (ValueError, OSError, Refused):
-        return None
-    return (packet, report) if isinstance(packet, dict) and isinstance(report, dict) else None
-
-
 def turn(director, slot, tip, state, job, enabled, step, say, clock=time.time):
-    from .coaching_metadata import has_assessment, launch_metadata, verify_metadata
+    from .coaching_metadata import delivered_assessment, has_assessment, launch_metadata, verify_metadata
     from .config import project_binding
     from .journal import Conflict
     from .metadata_correction import merge_correction, split_block
@@ -287,7 +273,7 @@ def turn(director, slot, tip, state, job, enabled, step, say, clock=time.time):
         action = state["actions"][action_id]
         if action["status"] != "settled":
             return
-        delivered = _delivered(archive, action)
+        delivered = delivered_assessment(archive, action)
         if delivered is None:
             # An interrupted, idle, refused or exhausted turn settles with no assessment: it did not deliver. The next
             # pass assigns a fresh turn, as many as the round allows.

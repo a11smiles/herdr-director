@@ -65,6 +65,19 @@ def verify_metadata(packet,action,report,outcome):
     return assessed_body(packet,report)
 
 
+def delivered_assessment(archive,action):
+    """(packet, report) of a settled architect turn that delivered a readable assessment, else None: a turn that was
+    interrupted, ended idle, was refused or exhausted settles with a disposition and no assessment."""
+    if action.get("disposition")!="approved" or not action.get("evidence") or not action.get("assessment"):
+        return None
+    try:
+        packet = json.loads(read_plan(archive,action["evidence"]))
+        report = json.loads(read_plan(archive,action["assessment"]))
+    except (ValueError,OSError,Refused):
+        return None
+    return (packet,report) if isinstance(packet,dict) and isinstance(report,dict) else None
+
+
 def launch_metadata(director,binding,slot,state,pull,measurement,archive,patch,fence,enabled,*,kind="coaching",limit=5):
     """Assign the architect's assessment of the PR a project job of `kind` published (at most `limit` turns)."""
     from .reviewer_launch import deliver_train_review
@@ -234,8 +247,11 @@ def check_publication(director,slot,enabled):
         action = state["actions"][receipt]
         if action["status"]!="settled":
             return
-        packet = json.loads(read_plan(archive,action["evidence"]))
-        report = json.loads(read_plan(archive,action["assessment"]))
+        delivered = delivered_assessment(archive,action)
+        if delivered is None:
+            record(metadataAction=None)
+            return
+        packet,report = delivered
         proposed = verify_metadata(packet,action,report,action["disposition"])
         if not job.get("appliedMetadata"):
             current = read_pull()
