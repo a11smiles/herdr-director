@@ -89,19 +89,19 @@ class ScheduledJournal:
 
 def collect_due(cfg, store, now, read_queue=train_inventory, read_reviews=None, *,
                 job_name=None, since=None, observe=observe_train,read_questions=None,read_progress=progress_inventory,
-                director_window=automation_window,read_riders=None,budget=300):
+                director_window=automation_window,read_riders=None,budget=300,on_fault=None,resume=False):
     from . import check_budget
     check_budget.start(budget)
     try:
         return _collect_due(cfg,store,now,read_queue,read_reviews,job_name=job_name,since=since,observe=observe,
                             read_questions=read_questions,read_progress=read_progress,director_window=director_window,
-                            read_riders=read_riders)
+                            read_riders=read_riders,on_fault=on_fault,resume=resume)
     finally:
         check_budget.clear()
 
 
 def _collect_due(cfg, store, now, read_queue, read_reviews, *, job_name, since, observe, read_questions, read_progress,
-                 director_window, read_riders):
+                 director_window, read_riders, on_fault=None, resume=False):
     train=cfg.get("trainEnabled") is True
     session=cfg.get("sessionTimersEnabled") is True
     if not train and not session:
@@ -123,6 +123,10 @@ def _collect_due(cfg, store, now, read_queue, read_reviews, *, job_name, since, 
     if train:
         jobs = jobs + revived_promotions(cfg["project"],store.read()[1],now,jobs,options)
     work = [(job,slot) for job,slot in jobs if job in MANAGED_JOBS and (job_name is None or job == job_name)]
+    if resume and job_name:
+        # A worker that died left its slot reserved with nothing recorded; the tick after it collects that slot again.
+        from .job_detach import unfinished
+        work = sorted(set(work)|set(unfinished(store.read()[1],job_name,now)),key=lambda row:row[1])
     if not work:
         return []
     _, state = store.read()
@@ -140,6 +144,8 @@ def _collect_due(cfg, store, now, read_queue, read_reviews, *, job_name, since, 
             # One job's fault never stops the jobs after it. It is raised once they have run, so the caller knows the
             # tick did not complete and tries it again.
             print(f"Scheduled {job} pending",fault(error),file=sys.stderr,flush=True)
+            if on_fault:
+                on_fault(error,slot)
             failed = failed or error
     if failed is not None:
         raise failed
@@ -148,13 +154,13 @@ def _collect_due(cfg, store, now, read_queue, read_reviews, *, job_name, since, 
 
 def collect_now(cfg, store, now, job_name, *, read_queue=train_inventory, read_reviews=None, observe=observe_train,
                 read_questions=None, read_progress=progress_inventory, director_window=automation_window,
-                read_riders=None, budget=300):
+                read_riders=None, budget=300, on_fault=None):
     """Start one managed job on demand: the receipt rows (one) of the manual slot, or of the refusal in words."""
     from . import check_budget
     check_budget.start(budget)
     try:
         return _collect_now(cfg,store,now,job_name,read_queue,read_reviews,observe,read_questions,read_progress,
-                            director_window,read_riders)
+                            director_window,read_riders,on_fault)
     finally:
         check_budget.clear()
 
@@ -184,7 +190,7 @@ def _manual_target(binding,state,job,now):
 
 
 def _collect_now(cfg, store, now, job, read_queue, read_reviews, observe, read_questions, read_progress, director_window,
-                 read_riders):
+                 read_riders, on_fault=None):
     from .manual_job import mark, receipt, refusal
     group = {"train":cfg.get("trainEnabled") is True,"session-timers":cfg.get("sessionTimersEnabled") is True}
     window = director_window(cfg,store.read()[1])
@@ -215,6 +221,10 @@ def _collect_now(cfg, store, now, job, read_queue, read_reviews, observe, read_q
                              read_riders=read_riders or (riding_trains if read_queue is train_inventory else None))
     except Refused as error:
         return [refusal(job,slot,None,f"not started: {error}")]
+    except Exception as error:
+        if on_fault:
+            on_fault(error,slot)
+        raise
     mark(store,state["epoch"],slot)
     return [receipt(job,slot,record)]
 

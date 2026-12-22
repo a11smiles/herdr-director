@@ -302,6 +302,7 @@
   "runtime/inference.py",
   "runtime/iteration.py",
   "runtime/job_cli.py",
+  "runtime/job_detach.py",
   "runtime/jobs.py",
   "runtime/build_checks.py",
   "runtime/train_candidates.py",

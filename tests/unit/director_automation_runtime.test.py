@@ -380,6 +380,24 @@ class SchedulerTests(Base):
         self.assertFalse(m.record_receipt(runs, auto, dict(row, state="complete"), 1))
         self.assertEqual(len(runs), 1)
 
+    def test_a_scheduled_tick_answered_running_shows_live_and_a_later_tick_shows_it_done(self):
+        m = self.m
+        auto, slot = self.managed()
+        running = dict(job="train-build", slot=slot, state="reserved", epoch=3, running=True)
+        window = {"terminal": "t1", "sinceMs": 5}
+        with patch.object(m, "director_window", return_value=window), patch.object(m, "name_issue_tabs"), \
+                patch.object(m, "process_tick", return_value=[running]), \
+                patch.object(m, "process_slot", return_value=[running]):
+            self.assertEqual(m.tick(), 0)
+        run, = m.load_runs(auto["id"])
+        self.assertEqual((run["id"], run["state"]), (slot, "live"))
+        done = dict(running, state="complete", result="empty-train")
+        with patch.object(m, "director_window", return_value=window), patch.object(m, "name_issue_tabs"), \
+                patch.object(m, "process_tick", return_value=[]), patch.object(m, "process_slot", return_value=[done]):
+            self.assertEqual(m.tick(), 0)
+        run, = m.load_runs(auto["id"])
+        self.assertEqual((run["state"], run["exit"]), ("done", 0))
+
     def test_a_later_scheduled_receipt_finishes_the_run_that_follows_its_slot(self):
         m = self.m
         auto, slot = self.managed()

@@ -8,6 +8,7 @@ import os
 import re
 import subprocess
 import sys
+from .launch_argv import argv_for
 import threading
 import tempfile
 import time
@@ -617,6 +618,8 @@ def _parse(argv):
     parser.add_argument("--since-ms",type=int)
     parser.add_argument("--now",action="store_true",help="inventory-due: start this job now, as one manual slot")
     parser.add_argument("--slot",help="inventory-due: read the state of this slot of the job")
+    parser.add_argument("--worker",type=Path,help="inventory-due: the worker of a detached check; its answer is written to this file")
+    parser.add_argument("--worker-at",help="inventory-due: the instant the detached check was asked at")
     parser.add_argument("--terminal")
     parser.add_argument("--chain",action="append",default=[],help="rebalance-iterations: the iterations to pour into, first to last, comma-separated")
     parser.add_argument("--apply",action="store_true",help="rebalance-iterations: perform the printed plan (the default changes nothing)")
@@ -678,6 +681,9 @@ def _check_arguments(parser,args):
         parser.error("--now, --slot and --since-ms are alternatives")
     if (args.now or args.slot is not None) and not args.job:
         parser.error("--now and --slot name a job")
+    if (args.worker is None) != (args.worker_at is None) or (args.worker is not None and not (
+            args.operation == "inventory-due" and args.job and (args.now or args.since_ms is not None))):
+        parser.error("--worker and --worker-at belong to a detached inventory-due of one job")
 
 
 def _stdin_json(limit,message):
@@ -1298,12 +1304,27 @@ def _ancestor_blockers(rt, args):
 
 
 def _inventory_due(rt, args):
+    from . import job_detach
+    if args.worker is not None:
+        # The detached worker of a check: runs the collection and writes its answer where the caller reads it.
+        at = datetime.fromisoformat(args.worker_at)
+        job_detach.work(rt,args,lambda failed:_collect_inline(rt,args,at,failed,resume=True))
+        return _PRINTED
+    if job_detach.applies(args):
+        return job_detach.answer(rt,args,argv_for(Path(__file__).resolve().parents[1]/"bin/process-broker","inventory-due",
+                                 "--config",args.config,"--job",args.job,*(["--now"] if args.now else ["--since-ms",str(args.since_ms)])))
+    return _collect_inline(rt,args,datetime.now(timezone.utc))
+
+
+def _collect_inline(rt, args, now, on_fault=None, resume=False):
     if args.now:
-        return collect_now(rt.cfg,rt.store,datetime.now(timezone.utc),args.job)
+        return collect_now(rt.cfg,rt.store,now,args.job,on_fault=on_fault) if on_fault else collect_now(rt.cfg,rt.store,now,args.job)
     if args.slot is not None:
         return slot_rows(rt.cfg,rt.store,args.job,args.slot)
     since = datetime.fromtimestamp(args.since_ms/1000,timezone.utc) if args.since_ms is not None else None
-    return collect_due(rt.cfg,rt.store,datetime.now(timezone.utc),job_name=args.job,since=since)
+    if on_fault:
+        return collect_due(rt.cfg,rt.store,now,job_name=args.job,since=since,on_fault=on_fault,resume=resume)
+    return collect_due(rt.cfg,rt.store,now,job_name=args.job,since=since)
 
 
 def _open_director(rt, args):
