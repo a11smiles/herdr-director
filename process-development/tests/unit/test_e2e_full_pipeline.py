@@ -109,6 +109,7 @@ class Pipeline(unittest.TestCase):
         print("stage after publish:", stage(state), [w[:2] for w in rh.gh.writes() if w[0] not in ("ISSUE EDIT", "PROJECT ITEM-EDIT")])
         # from here the broker launches the next turns itself: answer each with its stub role and record what the Task's stage does
         handlers = dict(security=worker.security, **{"delivery-review": worker.delivery_review})
+        idle = 0
         done, seen, started, leads, stages = set(), [], time.time(), {lead["id"]}, []
         while time.time() - started < 900:
             s = rh.journal()
@@ -141,6 +142,13 @@ class Pipeline(unittest.TestCase):
                     stages.append((round(time.time() - started), what, head[:8]))
                     print("lead asked for", what, "->", stage(rh.journal()), flush=True)
             if stage(s) in ("ready", "train", "merged"):
+                break
+            idle = idle + 1 if stage(s) == "complete" and not now[1] else 0
+            if idle == 150:                                                     # 150 s with nothing launched: say what the Task holds
+                task = s["tasks"][str(ISSUE)]
+                print("IDLE AT complete:", {k: (str(v)[:300]) for k, v in task.items() if k not in ("history",)})
+                print("actions:", [(a["stage"], a["status"], a.get("disposition")) for a in s["actions"].values() if a["issue"] == ISSUE])
+                print("log:\n" + "\n".join((rh.root / "broker.err").read_text().splitlines()[-25:]))
                 break
             time.sleep(1)
         print("stages after publish:", seen)
