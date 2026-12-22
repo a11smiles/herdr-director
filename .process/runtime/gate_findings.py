@@ -610,7 +610,7 @@ def route(binding,state,issue,storage,result,*,measure=failed_checks,rerun=rerun
             gate="checks",head=head,digest=digest,receipt=task.get("prReceipt"),exhausted=[],kit=release(),
             reason=f"delivery gates stayed failed: checks ({names} failed with no failure text; {why})"))
     earlier=list(task.get("gateFindings",[]))
-    asked=comment_rounds.owed(state,issue,task,packet,digest,storage)
+    asked=comment_rounds.owed(state,issue,task,packet,digest,storage,before=before)
     if asked:
         # From the third round the comments still open are one Governor case, before any developer is sent again.
         return asked
