@@ -275,7 +275,7 @@ def graphql(state, fields):
             from github_stub import Service
             Service(state).apply_faults("%s graphql" % ("POST",))
         model = Model(state, op == "mutation")
-        if row["write"] and state["switches"].get("eventual_consistency"):
+        if row["write"] and state["switches"].get("eventual_consistency") and not state["stale"]:
             import copy
             state["snapshot"], state["stale"] = copy.deepcopy(state["m"]), 1
         executor = Executor(model.root(op), variables, errors)

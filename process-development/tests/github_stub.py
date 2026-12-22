@@ -343,7 +343,7 @@ def api(state, argv):
         if method == "GET" and state["stale"] > 0 and state["snapshot"] is not None:
             state["stale"] -= 1
             service.reading = state["snapshot"]
-        if method != "GET" and state["switches"].get("eventual_consistency"):
+        if method != "GET" and state["switches"].get("eventual_consistency") and not state["stale"]:
             state["snapshot"] = copy.deepcopy(state["m"])
             state["stale"] = 1
         status, answer = route(service, method, path, body, paginate and method == "GET")

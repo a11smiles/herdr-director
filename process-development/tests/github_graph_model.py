@@ -4,6 +4,8 @@ Each object is a dict of fields; a callable field takes the field's arguments; a
 absent here is an `undefinedField` error to the query that asks for it, so add what a new query needs (and a recording
 of the real shape to fixtures/github/ with a contract check). Shapes: recordings gq-*.json; mutations follow
 https://docs.github.com/en/graphql/reference/mutations ."""
+import json
+
 from github_graphql import Conn
 from github_stub import Failure, invalid, sha_for
 
@@ -35,7 +37,7 @@ class Model:
         if "%s/%s" % (args.get("owner"), args.get("name")) != m["slug"]:
             return Missing("Could not resolve to a Repository with the name '%s/%s'." % (args.get("owner"), args.get("name")))
         return {"__typename": "Repository", "id": "R_1", "name": m["slug"].split("/")[1], "nameWithOwner": m["slug"],
-                "owner": login(m["slug"].split("/")[0]), "defaultBranchRef": {"name": m["default"]},
+                "owner": login(m["slug"].split("/")[0]), "defaultBranchRef": {"__typename": "Ref", "name": m["default"], "target": self.commit(m["branches"][m["default"]]["sha"])},
                 "pullRequest": lambda a: self.pull(a["number"]) if str(a["number"]) in m["pulls"] else Missing(
                     "Could not resolve to a PullRequest with the number of %s." % a["number"]),
                 "issue": lambda a: self.issue(a["number"]) if str(a["number"]) in m["issues"] else Missing(
@@ -49,11 +51,21 @@ class Model:
                 if not states or i["state"].upper() in states]
         return Conn(self.issue(i["number"]) for i in rows)
 
+    def commit(self, sha):
+        from github_stub import ancestry
+        if not sha:
+            return None
+        tree = sha_for("tree:" + json.dumps(sorted((f["filename"], f.get("patch", "")) for s in sorted(ancestry(self.m, sha))
+                                                  for f in self.m["commits"][s]["files"])))
+        return {"__typename": "Commit", "oid": sha, "tree": {"oid": tree}}
+
     def pulls(self, args):
         states = args.get("states")
         states = [states] if isinstance(states, str) else states
         rows = [p for p in sorted(self.m["pulls"].values(), key=lambda p: -p["number"])
-                if not states or self.pr_state(p) in states]
+                if (not states or self.pr_state(p) in states)
+                and (not args.get("headRefName") or p["head"] == args["headRefName"])
+                and (not args.get("baseRefName") or p["base"] == args["baseRefName"])]
         return Conn(self.pull(p["number"]) for p in rows)
 
     def node(self, args):
@@ -88,6 +100,10 @@ class Model:
                 "baseRefName": p["base"], "headRefOid": head, "baseRefOid": base, "mergeable": "MERGEABLE",
                 "url": "https://github.example/%s/pull/%d" % (m["slug"], number), "author": login(p.get("user", "bot")),
                 "updatedAt": "2026-01-01T00:00:00Z", "createdAt": "2026-01-01T00:00:00Z",
+                "headRepository": {"__typename": "Repository", "nameWithOwner": p.get("head_repo", m["slug"])},
+                "headRef": {"__typename": "Ref", "name": p["head"], "target": self.commit(head)} if p["head"] in m["branches"] else None,
+                "baseRef": {"__typename": "Ref", "name": p["base"], "target": self.commit(base)} if p["base"] in m["branches"] else None,
+                "mergeCommit": {"__typename": "Commit", "oid": p["merge_commit"]} if p.get("merge_commit") else None,
                 "labels": Conn({"name": n} for n in p["labels"]),
                 "repository": {"__typename": "Repository", "nameWithOwner": m["slug"]},
                 "reviewThreads": Conn(self.thread(t) for t in m["threads"].get(str(number), [])),
