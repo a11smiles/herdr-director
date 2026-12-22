@@ -6,6 +6,7 @@ from .tracker import ITEMS, project_items, query
 from .admission import claimed_files,release_claims
 import hashlib
 import json
+import subprocess
 
 
 MERGE = """query($owner:String!,$repo:String!,$pr:Int!,$cursor:String) {
@@ -128,5 +129,10 @@ def import_landed_task(store, machine, binding, issue, number, head, *, read=que
             store.append(revision,state)
         except Conflict:
             continue
+        try:
+            from .blocker_links import release_task
+            release_task(binding,issue,read=read)   # the issues it blocked stop waiting on it; the repair sweep retries a failure
+        except (Refused,KeyError,TypeError,ValueError,OSError,subprocess.SubprocessError):
+            pass
         return receipts[key]
     raise Conflict("landed task import needs journal reconciliation")
