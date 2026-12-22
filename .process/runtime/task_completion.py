@@ -368,7 +368,10 @@ def complete_task(binding,state,issue,storage,qa_storage,fence,*,inspect=inspect
         counted = dict(verdict="pass",evidence=f"the security review of {head} passed") if current_review and recorded.get("verdict")=="pass" else dict(
             verdict=review["verdict"],evidence=f"the risk verdict is {review['verdict']}: no security review is required")
         if already_written:
-            return dict(next="complete",pr=pr,head=head,status=starting,measured=dict(head=head,gates=measured_gates(head,packet,counted)))
+            # The delivery check ran at the earlier Complete write; this pass keeps that measurement for this head only.
+            kept = [row for row in ((task.get("completionCheck") or {}).get("measured") or {}).get("gates",[])
+                    if row["name"]=="delivery-check" and task["completionCheck"]["measured"].get("head")==head]
+            return dict(next="complete",pr=pr,head=head,status=starting,measured=dict(head=head,gates=measured_gates(head,packet,counted)+kept))
         try:
             ids=ruling_ids(state,issue)
             write(trusted,issue,status,pr,head,fence,ids) if ids else write(trusted,issue,status,pr,head,fence)
