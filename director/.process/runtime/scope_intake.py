@@ -1153,9 +1153,16 @@ def _select_next(cfg,store,binding,queue,claimed,epoch,enabled,*,swept=None,obse
                     and entry.get("next")=="resume-existing-pr" and not parked(entry)):
                 return dict(issue=number,**{k:v for k,v in entry.items() if k!="row"})
     def rows(after):
-        done=(lambda found:coverage_wait.collected(binding.get("slug"),found["issue"])) if ctx.coverage else (lambda found:False)
-        # What was measured in an earlier pass goes last, and a candidate whose review has ended goes before those still being prepared.
-        order=[row for row in sorted(queue["issues"],key=lambda found:(found["issue"] in swept,not done(found)))
+        slug=binding.get("slug")
+        def rank(found):
+            # A candidate whose review has ended goes first (its answer is waiting), then the candidates no pass has measured, and last
+            # those whose review is still being prepared: they are never swept, and ahead of the unmeasured ones they would take the
+            # whole budget of every pass and leave the rest of the queue unreached.
+            if not ctx.coverage:
+                return 1
+            return 0 if coverage_wait.collected(slug,found["issue"]) else 2 if coverage_wait.age(slug,found["issue"]) is not None else 1
+        # What was measured in an earlier pass goes last.
+        order=[row for row in sorted(queue["issues"],key=lambda found:(found["issue"] in swept,rank(found)))
                if not (row["issue"] in claimed or row["issue"] in seen or later((queue.get("starts") or {}).get(row.get("iteration")))!=after)]
         ahead=reading_ahead(ctx,[row for row in order if not any(kept_verdict(ctx,row,kind) for kind in ("ready","coverage"))],
                             observe,ready) if own else None
