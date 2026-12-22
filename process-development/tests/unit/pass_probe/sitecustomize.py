@@ -22,6 +22,15 @@ def wrap(module):
             note("tick")
             return original(self)
         module.AgentChannel.service_actions = service_actions
+    elif module.__name__ == "runtime.task_publication":
+        original = module.TaskPublication.advance
+        def advance(self, *args, **kwargs):
+            note("run:" + self.lane)
+            try:
+                return original(self, *args, **kwargs)
+            finally:
+                note("end:" + self.lane)
+        module.TaskPublication.advance = advance
     elif module.__name__ == "runtime.broker_cli":
         original = module.ServeServices.guarded
         def guarded(self, name, run):
@@ -32,7 +41,7 @@ def wrap(module):
 
 class Finder(importlib.abc.MetaPathFinder):
     def find_spec(self, name, path, target=None):
-        if name not in ("runtime.transport", "runtime.broker_cli"):
+        if name not in ("runtime.transport", "runtime.broker_cli", "runtime.task_publication"):
             return None
         sys.meta_path.remove(self)
         try:

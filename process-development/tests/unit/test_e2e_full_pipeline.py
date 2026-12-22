@@ -47,7 +47,7 @@ class Handoffs:
         lines = ["%-34s %8s %7s  %s" % ("hand-off", "seconds", "ticks", "service polls")]
         for name, seconds, ticks, counts in self.rows:
             services = ", ".join("%s=%d" % kv for kv in sorted(counts.items()) if kv[0] != "tick" and kv[0] in
-                                 ("process steps", "task starts", "task publication", "receipts", "director channel", "train build", "train promotion"))
+                                 ("run:all", "run:main", "run:steps", "run:starts", "run:publish"))
             lines.append("%-34s %8.1f %7d  %s" % (name, seconds, ticks, services))
         return "\n".join(lines)
 
@@ -99,4 +99,5 @@ class Pipeline(unittest.TestCase):
         conformance = worker.conformance(lead, head)
         stage = lambda s: s["tasks"][str(ISSUE)]["stage"]
         state = self.hand.until("conformance -> next stage", worker.settled_at, lambda s: stage(s) != "conformance")
+        qa = worker.qa(lead, head)
         print("stage after conformance:", stage(state), json.dumps({k: v for k, v in state["tasks"][str(ISSUE)].items() if k in ("stage", "artifact", "head")}))

@@ -159,3 +159,17 @@ BEFORE_PUSH = "\n".join(["1. Linters: `python3 -m py_compile` exit 0; the affect
                          "4. Parsers: no parsers in this diff.",
                          "5. Secrets: no secrets in this diff.",
                          "6. Guards: no guards in this diff."]) + "\n"
+
+
+def _qa(self, lead, head):
+    row = self.ask(lead, "codex-qa-analyst")
+    assert row["stage"] == "qa", row
+    assert row["inputHead"] == head
+    env = self.begin(row)
+    grant = Path(env["PROCESS_WORKER_GRANT"])
+    print("QA grant:", sorted(p.name for p in grant.iterdir()), "packet keys:", sorted(self.packet(row)), "context:", sorted(self.packet(row).get("context", {})))
+    self.finish(row, env, "approved")
+    return row
+
+
+StubWorker.qa = _qa
