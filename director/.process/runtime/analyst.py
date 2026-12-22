@@ -21,6 +21,7 @@ from .task_links import owned_state
 from .train_source import git
 from .tracker import task_readiness
 from .seat_yield import fault
+from .journal import look
 
 
 def task_review(cfg,store,binding,issue,enabled,capacity,*,ready=task_readiness,review=None,correct=None,file=None,conflict=None,observe=None,clock=time.time):
@@ -35,7 +36,7 @@ def task_review(cfg,store,binding,issue,enabled,capacity,*,ready=task_readiness,
             return dict(issue=issue,ready=False,next="reconcile-task-scope",receipt=receipt,
                         gaps=[dict(issue=issue,reason="the approved Task amendment is awaiting native readback")])
     if not binding["project"].get("tracker",{}).get("requirementCoverage"):
-        return amendment(store.read()[1]) or dict(issue=issue,ready=True,next="project-readiness")
+        return amendment(look(store)[1]) or dict(issue=issue,ready=True,next="project-readiness")
     from .iteration_fit import warm_board
     from .tracker import query
     warm_board(binding,query)   # the board's pages are read while this Task is measured, for the Requirement it reaches
@@ -95,7 +96,7 @@ def task_review(cfg,store,binding,issue,enabled,capacity,*,ready=task_readiness,
     under_way=correcting()
     if under_way:
         from .requirement_correction import rewriting
-        if issue in rewriting(cfg,store.read()[1],parent["requirement"]):
+        if issue in rewriting(cfg,look(store)[1],parent["requirement"]):
             return dict(issue=issue,requirement=parent["requirement"],ready=False,next=under_way,
                         gaps=[dict(issue=issue,reason="the business analyst is correcting its written criteria")])
     try:
@@ -127,7 +128,7 @@ def task_review(cfg,store,binding,issue,enabled,capacity,*,ready=task_readiness,
             except (Conflict,OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError) as error:
                 import sys
                 print(f"Requirement #{parent['requirement']} conflict not filed for the architect: {error}",file=sys.stderr,flush=True)
-        _,live=store.read()
+        _,live=look(store)
         result=blocking(verdict,issue,digests,fault_pairs(live,parent["requirement"])|holds_nothing(live,parent["requirement"],verdict))
         if step and not result["ready"]:
             result=dict(result,next=step)
@@ -158,10 +159,10 @@ def task_review(cfg,store,binding,issue,enabled,capacity,*,ready=task_readiness,
             # criterion it delivers, a Question that governs one) and the Tasks its correction may rewrite: a Task that verdict
             # leaves alone, with the criteria that review read, starts now. A first review, with no verdict before it, holds all.
             from .requirement_correction import unheld
-            if unheld(cfg,store.read()[1],parent["requirement"],issue,digests[str(issue)]):
+            if unheld(cfg,look(store)[1],parent["requirement"],issue,digests[str(issue)]):
                 result=dict(result,ready=True,next="ready",gaps=[])
     if result["ready"]:
-        _,state=store.read()
+        _,state=look(store)
         previous=amendment(state) or transferred(state)
         if previous:
             return previous
@@ -334,7 +335,7 @@ def advise(cfg,store,binding,enabled,requirement,result,*,checkout=review_checko
     from .requirement_review import ADVISED
     lines=sorted({f"#{note['issue']}: {note['reason']}" for note in result.get("notes",[]) if note.get("owner")==ADVISED})
     key=hashlib.sha256(canonical(lines)).hexdigest()
-    _,state=store.read()
+    _,state=look(store)
     if not lines or key in state.get("requirementAdvisories",{}).get(str(requirement),{}).get("said",[]):
         return None
     text=("Program manager: "+"; ".join(lines)+". The process measured this about issues that already exist. It holds "

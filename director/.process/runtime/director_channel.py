@@ -12,7 +12,7 @@ import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 
-from .journal import Conflict
+from .journal import Conflict, look
 from datetime import date
 
 from .dispatch import Refused, BudgetExhausted, NoSeat
@@ -759,7 +759,7 @@ class DirectorChannel:
         result=route_split(self.cfg,self.store,binding,owner,epoch,packet["id"],packet["targets"])
         if result["next"]!="register-split-task":
             return result
-        if self.store.read()[1].get("taskIntakePaused"):
+        if look(self.store)[1].get("taskIntakePaused"):
             return dict(next="no-eligible-task",reason="new task assignments are paused")
         issue=result["issue"]
         if not self.cfg.get("automaticSources"):
@@ -781,7 +781,7 @@ class DirectorChannel:
         return route_split(self.cfg,self.store,binding,owner,epoch,packet["id"],packet["targets"])
 
     def select(self, streams, claimed, active,epoch,*,origin=None,eligible=None,required_status=None,start_group=False):
-        if self.store.read()[1].get("taskIntakePaused"):
+        if look(self.store)[1].get("taskIntakePaused"):
             return dict(next="no-eligible-task",reason="new task assignments are paused")
         binding = project_binding(self.cfg["worktree"])
         if binding["slug"] != self.cfg["project"]:
@@ -791,7 +791,7 @@ class DirectorChannel:
         automatic = bool(self.cfg.get("automaticSources"))
         tracked = ()
         if automatic:
-            _, current = self.store.read()
+            _, current = look(self.store)
             tracked = set(map(int,current.get("migrationInventory",{}))) - set(claimed)
         queue = selection_queue(binding, date.today(), streams=streams, active=active,include_items=automatic,tracked=tracked,
                                 selected=selected_iteration(binding))
@@ -804,7 +804,7 @@ class DirectorChannel:
                        existing=[r for r in queue.get("existing",[]) if r["status"]==required_status],finished=[])
         if self.cfg.get("automaticSources"):
             def enabled():
-                _,live=self.store.read()
+                _,live=look(self.store)
                 if live.get("taskIntakePaused"):
                     raise LaunchHeld("new task assignments are paused")
                 if not self.enabled() or live["owner"]["machine"]!=self.cfg["machine"] or live["epoch"]!=epoch:
@@ -884,7 +884,7 @@ class DirectorChannel:
                                   terminal=assigned.get("terminal"),stage=assigned["stage"]))
                 try:
                     more=bool(own and self.broker.capacity and len(given)<SEATS_PER_PASS and self.seat_free()
-                              and self.queued_pulls(self.store.read()[1],frozenset(claimed)|{result["issue"]}))
+                              and self.queued_pulls(look(self.store)[1],frozenset(claimed)|{result["issue"]}))
                 except Exception as error:
                     return failed_after_seating(error,"could not look for the next queued entry")
                 if more:
@@ -917,7 +917,7 @@ class DirectorChannel:
             return True
         try:
             cap,live=self.broker.capacity()
-            return len(occupied_issues(self.store.read()[1],live))<cap
+            return len(occupied_issues(look(self.store)[1],live))<cap
         except (Refused,OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError):
             return False
 
