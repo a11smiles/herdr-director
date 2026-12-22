@@ -28,3 +28,13 @@ class OwnPublicationTests(unittest.TestCase):
                        "credentials pending"):
             with self.subTest(reason):
                 self.assertEqual(stale(reason),[])
+
+
+class NotATableTests(unittest.TestCase):
+    def test_a_tilde_fence_an_html_comment_and_an_indented_code_block_hold_no_table(self):
+        row = TABLE+"| a | BLOCKED | pending publication |\n"
+        for name,text in {"tilde fence":"~~~\n"+row+"~~~\n","comment":"<!--\n"+row+"-->\n","one line comment":"<!-- "+row.replace("\n"," ")+" -->\n",
+                          "indented code":"".join("    "+line+"\n" for line in row.splitlines())}.items():
+            with self.subTest(name):
+                self.assertEqual(stale_rows(text,pr=77),[])
+        self.assertEqual(stale_rows("~~~\ncode\n~~~\n"+row,pr=77),["a"])
