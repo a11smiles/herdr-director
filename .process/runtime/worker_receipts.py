@@ -457,7 +457,9 @@ def assess_refinement(env):
         narrowed=narrows(approved,paths,resources)
         if not narrowed and (paths!=approved["files"] or (resources is not None and resources!=approved)):
             from .scope_amendment import draft_refusal
-            raise Refused(draft_refusal(action["issue"],sorted(set(paths)-set(approved["files"]))))
+            raise Refused(draft_refusal(action["issue"],sorted(set(paths)-set(approved["files"])),
+                                        missing=sorted(set(approved["files"])-set(paths)),decided=approved["files"],given=paths,
+                                        resources=(approved,resources) if resources is not None else None))
     result=dict(plan=sha,resources=resources)
     if task.get("scopeDecision") and narrowed:
         result["narrow"]=paths
