@@ -133,8 +133,8 @@ class VerifiedReuseTests(unittest.TestCase):
         for _ in range(2):
             with self.assertRaises(Exception):
                 self.serving.read()
-        self.assertEqual(self.serving._verified[0], good)
-        self.assertNotIn("evil", self.serving._verified[1])
+        self.assertEqual([key[0] for key in self.serving._heads], [good])
+        self.assertNotIn("evil", next(iter(self.serving._heads.values())).private())
 
     def test_a_change_to_a_nested_part_of_a_read_state_never_reaches_the_next_read(self):
         self.rival.append(self.rival.read()[0], dict(project="fixture", version=1, actions={}, owner=None, nest={"l": [1]}))
