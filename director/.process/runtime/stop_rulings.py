@@ -1122,7 +1122,8 @@ def decide(cfg,store,state,authority,evaluate,target,packet):
     from .governor import decide_case
     run=lambda:decide_case(store,cfg["machine"],state["epoch"],packet,authority,cfg["governorEvidence"],evaluate,target=target)
     from .repeated_refusal import hold as repeated_hold
-    held_result=repeated_hold(state,packet["issue"],(state.get("tasks",{}).get(str(packet["issue"])) or {}))
+    # Only a Task is held for this: an existing-PR entry that is held is forwarded as a defect, so it goes to the Governor.
+    held_result=repeated_hold(state,packet["issue"],state["tasks"][str(packet["issue"])]) if str(packet["issue"]) in state.get("tasks",{}) else None
     if held_result:
         # The worker was refused for the same words twice: another turn is refused again, so the Task is held as a defect.
         return held_result

@@ -67,8 +67,8 @@ def repeated(state,issue,record):
     turn was told is kept as a digest (worker_receipts.remember_refusal, at most ten distinct); a turn that did not deliver
     ended on the set of them. The last turn and the turns before it, on one head and plan, are held when
       two in a row ended on the identical set (the same words again), or
-      three in a row, the last set within the union of the two before it (the words alternate: nothing was said that was
-      not said before, and nothing was cleared).
+      three in a row, the last set within the union of the two before it (the latest refusals were all already said in
+      the two turns before: nothing new was said).
     A new refusal is progress, a delivered turn ends the run, and a turn already held for this is not held again: a
     release gets its turn."""
     last=latest(state,issue,record)
