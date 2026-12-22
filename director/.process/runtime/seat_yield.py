@@ -286,7 +286,7 @@ def no_team_reason(state, issue, now=None, *, asking=False):
     if asking:
         return None
     last = (task.get("seatYields") or [{}])[-1]
-    if last.get("kind") == "files" and last.get("blockers") and any(holds_files(state, number) for number in last["blockers"]):
+    if last.get("kind") == "files" and last.get("blockers") and blockers_hold(state, issue, last["blockers"]):
         return "its dispatch waits for files Task " + ", ".join(f"#{n}" for n in last["blockers"]) + " still edits"
     waited = (state.get("fileWaits") or {}).get(str(issue)) or {}
     if waited.get("files"):
@@ -668,7 +668,7 @@ def resting(state, issue, now):
             if not files_free(state, issue, wait["files"], now):
                 return True
         if last.get("blockers"):
-            return any(holds_files(state, number) for number in last["blockers"])
+            return blockers_hold(state, issue, last["blockers"])
         return mark(state, issue) == last.get("mark")
     if last.get("kind") in ("held", "process", "refused"):
         # The process held the next move: a new lead has nothing to do until the Task's state changes. A stage the
@@ -695,6 +695,28 @@ def comments_since(state, issue, record, last):
     return bool(pr and recorded(state, pr) and int(seen.get("at") or 0) > int(last.get("at") or 0))
 
 
+def blockers_hold(state, issue, blockers):
+    """Whether a Task that gave its seat up for files still waits on the Tasks it named: one of them still edits
+    (holds_files) and, when it records a claim, claims (admission.claimed_files, the reading the dispatch uses) a file
+    this Task needs. A blocker with no recorded claim, or a repair of its pull request out, holds as before."""
+    from .admission import claimed_files
+    task = state.get("tasks", {}).get(str(issue)) or {}
+    files = set(((state.get("fileWaits") or {}).get(str(issue)) or {}).get("files") or (task.get("resources") or {}).get("files") or [])
+    for number in blockers:
+        if not holds_files(state, number):
+            continue
+        row = state.get("tasks", {}).get(str(number)) or {}
+        if files and row.get("launchAdmission") and not repair_out(state, number) and not files & set(claimed_files(row)):
+            continue
+        return True
+    return False
+
+
+def repair_out(state, number):
+    return any(row.get("repairPr") and row.get("status") != "settled" and row.get("issue") == number
+               for row in state.get("actions", {}).values())
+
+
 def holds_files(state, number):
     """Whether this Task still edits: it is neither landed nor released (admission.releases), or a repair of its
     pull request is out."""
@@ -702,8 +724,7 @@ def holds_files(state, number):
     task = state.get("tasks", {}).get(str(number))
     if task and str(number) not in state.get("landedTasks", {}) and not releases(task):
         return True
-    return any(row.get("repairPr") and row.get("status") != "settled" and row.get("issue") == number
-               for row in state.get("actions", {}).values())
+    return repair_out(state, number)
 
 
 def yields(record):
