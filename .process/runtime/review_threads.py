@@ -98,7 +98,7 @@ def authors(rows):
     return ", ".join(f"{name} {sum(1 for row in rows if row['author']==name)}" for name in names)
 
 
-def observe(store,binding,snapshot,enabled,read_at,*,read=read_threads,clock=time.time,out=None,extra=None):
+def observe(store,binding,snapshot,enabled,read_at,*,read=read_threads,clock=time.time,out=None,extra=None,storage=None):
     """Read each owned pull request's unresolved comments, record them against the head, and say once what is new."""
     changed=False
     from .train_fault import say as fault_say
@@ -123,6 +123,18 @@ def observe(store,binding,snapshot,enabled,read_at,*,read=read_threads,clock=tim
         threads=found["threads"] if found["state"]=="OPEN" else []
         if threads or found["state"]=="OPEN":
             threads=threads+[row for row in train_rows.get(pr,[]) if row["thread"] not in {t["thread"] for t in threads}]
+        if extra and found["state"]=="OPEN":
+            # A comment of a draft train that left the open drafts and was closed unmerged is carried to this pull request.
+            from . import dead_train
+            def fence():
+                tip,live=store.read()
+                check_epoch(live,snapshot["epoch"])
+                if not enabled() or live["owner"]!=snapshot["owner"]:
+                    raise Refused("review comment carrying lost its owner")
+            ours={row["thread"] for row in threads}
+            threads=threads+[row for row in dead_train.settle(binding,pr,found["head"],seen.get("threads",[]),
+                                                              {row["thread"] for row in train_rows.get(pr,[])},fence)
+                             if row["thread"] not in ours]
         ids={row["thread"] for row in threads}
         fresh=[row for row in threads if row["thread"] not in seen.get("logged",[])]
         record=dict(issue=int(key),head=found["head"],threads=threads,logged=sorted(ids))
