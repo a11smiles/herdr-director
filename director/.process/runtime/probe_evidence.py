@@ -28,6 +28,16 @@ def omitted_probes(prior,probes=()):
     return text
 
 
+def required_note(prior):
+    """What an assignment says up front about the probes the Task already carries: each one's id, criterion and entry, and the block
+    the revision must keep them in, so the first draft includes them."""
+    if not prior:
+        return ""
+    rows="; ".join(f"{p['id']} (criterion: {p['criterion'][:120]}; entry: {p.get('entry','')[:120]})" for p in prior)
+    return (f"\nThe plan already carries {len(prior)} required probe{'s' if len(prior)!=1 else ''}: {rows}. Keep each one, with the same "
+            f"id and criterion, in {BLOCK}; a draft that drops one is refused.")
+
+
 def probe_contracts(text,criteria,prior=()):
     marker="```process-probes"
     if marker not in text:

@@ -220,6 +220,8 @@ def destination(config,store,stage):
                       "The project's registered independent plan reviewer decides approval.")
             from .operational import DRAFT_NOTE
             brief += DRAFT_NOTE
+            from .probe_evidence import required_note
+            brief += required_note(task.get("probeContracts") or [])
             if task.get("resourceAssessment"):
                 brief += (" The resources field holds the boolean fields sql and heavy, based on the project's "
                           "actual test and implementation requirements. The broker takes file claims from ## Scope.")
