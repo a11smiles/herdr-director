@@ -20,6 +20,8 @@ class FilesTakeNoSeat(BootstrapFixture):
                                               resources=dict(files=["infra/main.tf"], sql=False, heavy=False))
         state["tasks"]["366"]["launchAdmission"] = dict(writeFiles=["infra/main.tf"], hotFiles=[])
         state["tasks"]["433"]["slotWait"] = 100
+        # The holder WRITES the file now (a development turn is out): only a writer holds files against another Task.
+        state["actions"]["dev366"] = dict(id="dev366", issue=366, stage="development", status="acknowledged", epoch=1)
 
     def test_a_task_that_would_wait_for_a_holder_s_files_is_not_queued_nor_assigned_a_lead(self):
         state = self.store.state
@@ -30,6 +32,7 @@ class FilesTakeNoSeat(BootstrapFixture):
     def test_it_takes_its_place_in_the_queue_the_moment_the_holder_lets_go(self):
         state = self.store.state
         state["tasks"]["366"]["slotWait"] = 150            # the holder released its claim
+        state["actions"]["dev366"]["status"] = "settled"   # its turn ended: it writes nothing now
         self.assertIsNone(no_team_reason(state, 433))
 
     def test_a_pass_never_picks_a_task_that_takes_no_seat_and_logs_nothing_about_it(self):

@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from kit.runtime import backlog_structure as bs
 from kit.runtime import merged_close, scope_intake
-from kit.runtime.tracker import Unreadable
+from kit.runtime.tracker import Answered, Unreadable
 from test_files_held_only_while_written import Base, MINE, task
 from test_github_delivery_frees_returned_tasks import answer
 
@@ -49,9 +49,9 @@ class OnePullRequestFailing(unittest.TestCase):
         def query(argv):
             text = " ".join(argv)
             if "pullRequest(number:902)" in text and "pullRequest(number:901)" in text:
-                raise Unreadable("GitHub Project inventory unavailable")
+                raise Answered('[{"type": "NOT_FOUND", "path": ["repository", "p482"]}]')
             if "pullRequest(number:902)" in text:
-                raise Unreadable("GitHub Project inventory unavailable")
+                raise Answered('[{"type": "NOT_FOUND", "path": ["repository", "p482"]}]')
             return answer(**{"i481": dict(state="OPEN"), "p481": dict(merged=True), "i482": dict(state="OPEN"),
                              "i483": dict(state="CLOSED")})
         with patch("kit.runtime.tracker.query", side_effect=query):
