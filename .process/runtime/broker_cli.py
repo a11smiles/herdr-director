@@ -619,6 +619,7 @@ def _parse(argv):
     parser.add_argument("--since-ms",type=int)
     parser.add_argument("--now",action="store_true",help="inventory-due: start this job now, as one manual slot")
     parser.add_argument("--slot",help="inventory-due: read the state of this slot of the job")
+    parser.add_argument("--on-demand",action="store_true",help="inventory-due --now: the slot is the process's own request, not a person's")
     parser.add_argument("--worker",type=Path,help="inventory-due: the worker of a detached check; its answer is written to this file")
     parser.add_argument("--worker-at",help="inventory-due: the instant the detached check was asked at")
     parser.add_argument("--terminal")
@@ -950,7 +951,7 @@ class ServeServices:
             return launch_reviewer(cfg,store,rt.capacity,workers_enabled,slot,row,prepared,cause)
         def publish_hourly(slot,row,action_id):
             return publish(cfg,store,train_enabled,slot,row,action_id)
-        self.scheduled_reviews = ScheduledReview(cfg,store,train_enabled,launch=launch_hourly,publish=publish_hourly)
+        self.scheduled_reviews = ScheduledReview(cfg,store,train_enabled,launch=launch_hourly,publish=publish_hourly,config=config)
         self.adjudicator = ReviewService(cfg,store,rt.trust,rt.dispatch_on)
         self.release = ReleaseWatch()
         self.watch_release(store)

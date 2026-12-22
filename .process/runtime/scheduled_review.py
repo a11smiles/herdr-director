@@ -58,8 +58,9 @@ def record_preparation(store,machine,epoch,slot,inventory,issue,receipt,*,previo
 
 
 class ScheduledReview:
-    def __init__(self,cfg,store,enabled,launch=None,publish=None):
+    def __init__(self,cfg,store,enabled,launch=None,publish=None,config=None):
         self.cfg,self.store,self.enabled = cfg,store,enabled
+        self.config = config
         self.pool = ThreadPoolExecutor(max_workers=1)
         self.future = None
         self.next_at = 0
@@ -136,9 +137,19 @@ class ScheduledReview:
         return self.request_review(state)
 
     def collect(self):
-        """Start the review job by hand, as the panel's Run now does: one manual slot over the whole queue."""
-        from .job_cli import collect_now
-        return collect_now(self.cfg,self.store,datetime.datetime.now(datetime.timezone.utc),"completed-work-review")
+        """Start the review job as the panel's Run now does: one manual slot over the whole queue, taken by the very check
+        the scheduler runs (`inventory-due --now`), in a worker of its own. The broker's threads never hold the time budget
+        of a check, and a slow read of the review queue never holds a pass."""
+        import types
+        from . import job_detach
+        from .launch_argv import argv_for
+        if not self.config:
+            raise Refused("the broker's configuration is not known to the review on demand")
+        from . import kit_root
+        argv = argv_for(kit_root()/"bin/process-broker","inventory-due","--config",str(self.config),"--job","completed-work-review",
+                        "--now","--on-demand")
+        args = types.SimpleNamespace(job="completed-work-review",now=True,slot=None,since_ms=None)
+        return job_detach.answer(types.SimpleNamespace(cfg=self.cfg,store=self.store),args,argv)
 
     def request_review(self,state):
         """Bring the delivery review of Tasks that reached Complete forward from the next :00/:30 slot to this pass: one
