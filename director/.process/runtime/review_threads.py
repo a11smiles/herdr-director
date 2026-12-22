@@ -98,7 +98,7 @@ def authors(rows):
     return ", ".join(f"{name} {sum(1 for row in rows if row['author']==name)}" for name in names)
 
 
-def observe(store,binding,snapshot,enabled,read_at,*,read=read_threads,clock=time.time,out=None,extra=None,settle=None):
+def observe(store,binding,snapshot,enabled,read_at,*,read=read_threads,clock=time.time,out=None,extra=None):
     """Read each owned pull request's unresolved comments, record them against the head, and say once what is new."""
     changed=False
     from .train_fault import say as fault_say
@@ -120,23 +120,9 @@ def observe(store,binding,snapshot,enabled,read_at,*,read=read_threads,clock=tim
             continue
         read_at.pop(("said",pr),None)
         seen=(snapshot.get("reviewThreads") or {}).get(str(pr)) or {}
-        # A comment this Task owed on a draft train that is no longer read: when that train was closed without merging, the
-        # comment is raised on this pull request or resolved with its reason (dead_train), and what cannot be settled stays owed.
-        live={row["train"]["pr"] for row in train_rows.get(pr,[])}
-        gone=[row for row in seen.get("threads",[]) if row.get("train") and row["train"]["pr"] not in live] if found["state"]=="OPEN" else []
-        kept=[]
-        if gone:
-            try:
-                from . import dead_train
-                _,kept,raised=(settle or dead_train.settle)(binding,pr,found["head"],gone)
-                if raised:
-                    found=read(binding,pr)
-            except FAILURES as error:
-                kept=gone
-                print(f"PR #{pr} comments of a closed draft train not settled: {fault(error)}: {str(error)[:200]}",file=out or sys.stderr,flush=True)
         threads=found["threads"] if found["state"]=="OPEN" else []
         if threads or found["state"]=="OPEN":
-            threads=threads+[row for row in [*train_rows.get(pr,[]),*kept] if row["thread"] not in {t["thread"] for t in threads}]
+            threads=threads+[row for row in train_rows.get(pr,[]) if row["thread"] not in {t["thread"] for t in threads}]
         ids={row["thread"] for row in threads}
         fresh=[row for row in threads if row["thread"] not in seen.get("logged",[])]
         record=dict(issue=int(key),head=found["head"],threads=threads,logged=sorted(ids))
