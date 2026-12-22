@@ -193,6 +193,14 @@ evidence and returned for a full recheck.
    instance carries both tasks in sequence. Otherwise a second instance may
    take the fix, provided the file claims don't overlap.
 
+## Before every push
+
+Run the repository's linters and the full affected suites. Check every claim in the PR body, README or comment against the diff. For each input the code accepts, call the shared contract or schema, not a copy of it. Replace hand-rolled parsers with the standard library or an existing parser. Ask what an untrusted dependency, a branch workflow, a client or a re-run could do with each secret or identifier in the diff. Ask whether each guard fails when its condition is wrong.
+
+## Corrections
+
+One correction push answers every open comment. Re-run "Before every push" on the whole diff. When a comment shows a class of defect, find every other instance in the diff and fix them in the same push.
+
 ## Sources
 
 - Build against the criteria, red-green and the matrix: approved decisions
