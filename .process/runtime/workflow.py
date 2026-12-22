@@ -87,11 +87,11 @@ def current(state,issue):
 
 
 def delivered_without_plan(state,issue,task):
-    """Whether this row is at its first plan step although the architect's draft of this epoch was delivered: no row of a
-    Task that took that draft lacks its plan, so the row was made again after the Task was returned."""
+    """Whether this row is at its first plan step although the architect's draft of this epoch was delivered and reviewed:
+    no row of a Task that took that draft lacks its plan, so the row was made again after the Task was returned."""
     turns=state["stages"].get(f"{issue}/refinement",[])
     last=state["actions"][turns[-1]] if turns else {}
-    return bool(last and task["stage"]=="plan" and not task.get("active") and not task.get("candidatePlan")
+    return bool(last and state["stages"].get(f"{issue}/plan") and task["stage"]=="plan" and not task.get("active") and not task.get("candidatePlan")
                 and not task.get("approvedPlan") and not task.get("replanned") and not task.get("scopeDecision")
                 and not task.get("planReturn") and last.get("epoch")==state.get("epoch")
                 and last.get("status")=="settled" and last.get("disposition")=="approved")
