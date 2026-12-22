@@ -194,12 +194,13 @@ class Model:
                 return {"__typename": "ProjectV2ItemFieldSingleSelectValue", "name": it["status"], "updatedAt": it.get("status_at", "2026-01-01T00:00:00Z"),
                         "creator": login(it["status_by"]), "optionId": m["project"]["options"].get(it["status"])}
             if args["name"] == "Iteration":
-                return {"__typename": "ProjectV2ItemFieldIterationValue", "iterationId": it["iteration"], "title": it["iteration"],
-                                                                            "startDate": "2026-01-01", "duration": 14} if it.get("iteration") else None
+                return {"__typename": "ProjectV2ItemFieldIterationValue", "iterationId": it["iteration"],
+                        "title": next((i["title"] for i in m["project"]["iterations"] if i["id"] == it["iteration"]), it["iteration"]),
+                        "startDate": "2026-01-01", "duration": 14} if it.get("iteration") else None
             return None
         return {"__typename": "ProjectV2Item", "id": it["id"], "isArchived": it["archived"], "fieldValueByName": field,
-                "content": lambda a: self.issue(int(number)), "project": {"__typename": "ProjectV2", "number": m["project"]["number"], "id": m["project"]["id"],
-                            "owner": dict(login(m["project"]["owner"]), __typename="Organization", __implements__=["ProjectV2Owner"])}}
+                "content": lambda a: self.issue(int(number)), "project": lambda a: dict(self.project(), owner=dict(login(m["project"]["owner"]), __typename="Organization",
+                                                                     __implements__=["ProjectV2Owner"]))}
 
     # -- mutations ------------------------------------------------------------------------------------------------
     def mutations(self):

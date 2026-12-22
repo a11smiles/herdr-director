@@ -34,6 +34,8 @@ def command(state, argv):
                 i["title"] = argv[argv.index("--title") + 1]
             row["body"] = dict(title=i["title"], body=i.get("body"))
             return "https://github.example/%s/issues/%s\n" % (m["slug"], argv[2]), "", 0, row
+        if argv[:2] == ["pr", "list"]:
+            return pr_list(m, argv, row)
         if argv[:2] == ["pr", "checks"]:
             return pr_checks(m, argv, row)
         if argv[:2] == ["pr", "merge"]:
@@ -140,3 +142,31 @@ def pr_checks(m, argv, row):
         wanted = argv[argv.index("--json") + 1].split(",")
         return json.dumps([{k: o[k] for k in wanted} for o in out]) + "\n", "", code, row
     return "".join("%s\t%s\t0\t%s\n" % (o["name"], o["bucket"], o["link"]) for o in out), "", code, row
+
+
+def pr_list(m, argv, row):
+    """`gh pr list --repo R [--state open|closed|merged|all] [--limit N] [--base B] [--head H] --json fields`, newest first."""
+    state = argv[argv.index("--state") + 1] if "--state" in argv else "open"
+    limit = int(argv[argv.index("--limit") + 1]) if "--limit" in argv else 30
+    base = argv[argv.index("--base") + 1] if "--base" in argv else None
+    head = argv[argv.index("--head") + 1] if "--head" in argv else None
+    wanted = argv[argv.index("--json") + 1].split(",") if "--json" in argv else ["number", "title", "state"]
+    out = []
+    for key in sorted(m["pulls"], key=int, reverse=True):
+        p = m["pulls"][key]
+        shown = "MERGED" if p.get("merged") else p["state"].upper()
+        if state != "all" and shown.lower() != state:
+            continue
+        if (base and p["base"] != base) or (head and p["head"] != head):
+            continue
+        full = pr_answer(m, p)
+        closing = [dict(id="I_%d" % i["number"], number=i["number"], url="https://github.com/%s/issues/%d" % (m["slug"], i["number"]),
+                        repository=dict(id="R_1", name=m["slug"].split("/")[1], owner=dict(id="U_1", login=m["slug"].split("/")[0])))
+                   for i in m["issues"].values() if i["number"] in p.get("closes", [])]
+        views = dict(number=p["number"], title=p["title"], body=p["body"] or "", state=shown, isDraft=p["draft"], headRefName=p["head"],
+                     baseRefName=p["base"], headRefOid=full["head"]["sha"], url=full["html_url"], closingIssuesReferences=closing,
+                     author=dict(id="U_2", is_bot=False, login=p.get("user", "bot"), name=""), mergeable="MERGEABLE",
+                     labels=[dict(id="L_%s" % n, name=n, description="", color="ededed") for n in p["labels"]],
+                     updatedAt="2026-01-01T00:00:00Z", createdAt="2026-01-01T00:00:00Z")
+        out.append({k: views[k] for k in wanted})
+    return json.dumps(out[:limit]) + "\n", "", 0, row

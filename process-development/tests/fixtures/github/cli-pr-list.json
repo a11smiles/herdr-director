@@ -1,0 +1,36 @@
+{
+ "recorded": "2026-12-22",
+ "how": "read-only call through the rate-limited gateway (a public repository); anonymised to key structure; closingIssuesReferences was empty in the recording, its element keys (id, number, repository, url) are from the gh manual",
+ "kind": "cli",
+ "call": "gh pr list --repo O/R --state open --limit N --json ...",
+ "answer": [
+  {
+   "author": {
+    "id": "<node-id>",
+    "is_bot": false,
+    "login": "<text>",
+    "name": "<text>"
+   },
+   "baseRefName": "<text>",
+   "body": "<text>",
+   "closingIssuesReferences": [],
+   "headRefName": "<text>",
+   "headRefOid": "<sha>",
+   "isDraft": false,
+   "labels": [
+    {
+     "id": "<node-id>",
+     "name": "<text>",
+     "description": "<text>",
+     "color": "<text>"
+    }
+   ],
+   "mergeable": "MERGEABLE",
+   "number": 15412,
+   "state": "OPEN",
+   "title": "<text>",
+   "updatedAt": "<time>",
+   "url": "<url>"
+  }
+ ]
+}

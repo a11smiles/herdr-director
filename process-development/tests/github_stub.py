@@ -901,6 +901,11 @@ def main(argv):
         handle.seek(0)
         handle.truncate()
         json.dump(state, handle)
+    trace = os.environ.get("GH_STUB_TRACE")
+    if trace and code:
+        # a debugging aid for the pipeline rehearsal: every call the stub refused, with its answer
+        with open(trace, "a") as handle:
+            handle.write(json.dumps(dict(argv=[a[:200] for a in argv], code=code, err=err[:300], out=out[:300])) + "\n")
     sys.stdout.write(out)
     sys.stderr.write(err)
     sys.exit(code)
