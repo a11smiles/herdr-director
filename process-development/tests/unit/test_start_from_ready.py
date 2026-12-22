@@ -36,7 +36,7 @@ class StartFromReadyTests(unittest.TestCase):
             return 0
         ready = json.dumps(dict(issue=1, ready=True, returned=returned))
         def gate(args, **kwargs):
-            if asked is not None and "--for-start" in args:
+            if asked is not None and "--for-start" in args and "--project" in args:
                 asked.append(args)
             return subprocess.CompletedProcess(args, 0, ready if "task-ready" in args else APPROVED)
         with patch.dict(env, REPOSITORY="example/project", IN_PROGRESS="In Progress", PROJECT_ERROR=None, SKIPPED=None,
