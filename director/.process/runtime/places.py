@@ -244,6 +244,9 @@ def train_wait(binding,state,row,now):
     if not row.get("isDraft") or not config.get("promotions") or not config.get("timeZone"):
         return None,False
     slot=slot_instant(config,row["headRefName"])
+    if slot is not None and slot.strftime("%H:%M") not in config["promotions"] \
+            and promotions(binding,state).get(slot.astimezone(timezone.utc)) is None:
+        slot=None  # a minute on no schedule is a slot only of a promotion run ahead of it, which has its own record
     if slot is None:
         return "its branch names no promotion slot of this project, so no promotion takes it",True
     at=slot.astimezone(timezone.utc)

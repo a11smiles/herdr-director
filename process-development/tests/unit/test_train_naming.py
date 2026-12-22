@@ -139,6 +139,30 @@ class CorrectNamesTests(unittest.TestCase):
         self.assertEqual(run.calls[-1][0][:3], ["gh", "pr", "close"])
 
 
+class NeverFailsABuildTests(unittest.TestCase):
+    SLOT = "o/r/train-build/2026-12-22T01:12:00+00:00"
+
+    def test_a_project_with_assembly_off_or_incomplete_settings_is_checked_in_silence(self):
+        class Exit(Exception):
+            code = 0
+        said = io.StringIO()
+        with patch.object(train_naming, "build_branch", side_effect=Exit(["assembly is off"])), contextlib.redirect_stderr(said):
+            self.assertEqual(train_naming.correct_names(BINDING, {}, self.SLOT, read=host(), run=runner()), [])
+            self.assertEqual(train_naming.correct_names(dict(slug="o/r", project={}), {}, self.SLOT), [])
+        self.assertEqual(said.getvalue(), "")
+
+    def test_any_other_failure_says_one_line_and_the_build_goes_on(self):
+        said = io.StringIO()
+        with patch.object(train_naming, "build_branch", side_effect=RuntimeError("boom")), contextlib.redirect_stderr(said):
+            self.assertEqual(train_naming.correct_names(BINDING, {}, self.SLOT, read=host(), run=runner()), [])
+        self.assertEqual(said.getvalue().count("Train name check pending boom"), 1)
+
+    def test_an_early_run_on_a_project_without_train_settings_keeps_its_slot_and_reads_nothing(self):
+        read = Mock()
+        self.assertEqual(train_naming.bring_forward(dict(slug="o/r", project={}), {}, COMING, RUN, read=read), COMING)
+        read.assert_not_called()
+
+
 class SlotsTests(unittest.TestCase):
     def test_the_name_the_build_gives_is_the_name_the_check_expects_under_the_real_assembler(self):
         fixture = Path(__file__).resolve().parents[1] / "carried/scripts/tests/run_train_assemble.py"

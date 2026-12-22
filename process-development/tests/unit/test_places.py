@@ -94,6 +94,10 @@ class PlaceTests(unittest.TestCase):
         self.assertIn("no promotion has started for it", said(journal(), "2026-12-19T08:00:00")[0])
         # a branch that names no slot of this project is taken by no promotion; a promoted train waits for nothing
         self.assertEqual(said(journal(), "2026-12-19T03:25:00", pull(631, "train/2026-12-19-0200", body=RECORD, isDraft=True))[1], True)
+        # a promotion run ahead of its schedule renames its train for its minute: that minute's record is its place
+        early = journal(jobs={"o/r/train-promotion/2026-12-19T07:00:00+00:00": dict(job="train-promotion", state="reserved", next="run-promotion-matrix")})
+        self.assertIn("its promotion is at run-promotion-matrix",
+                      said(early, "2026-12-19T07:40:00", pull(631, "train/2026-12-19-0200", body=RECORD, isDraft=True))[0])
         self.assertEqual(said(journal(), "2026-12-19T08:00:00", pull(630, "train/2026-12-19-0130", body=RECORD, isDraft=False)),
                          ("Place: PR #630 train: promoted train train/2026-12-19-0130 carrying #587", False))
 
