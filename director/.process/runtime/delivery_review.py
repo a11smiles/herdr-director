@@ -74,6 +74,13 @@ def review_runs(state,issue,cause):
     return [row for row in rows if row["cause"]==base or row["cause"].startswith(base+AGAIN)]
 
 
+def awaiting_review(state,issue):
+    """Whether the Task waits for its delivery review. A registered Task does only at `complete`: a ruling that sent it back to
+    development leaves the completion check it had, and that stale `complete` is not a Task waiting for a review."""
+    own=review_holder(state,issue)
+    return own.get("stage")=="complete" if issue_registered(state,issue) else (own.get("completionCheck") or {}).get("next")=="complete"
+
+
 def rerun_owed(state,issue,last,slot):
     """Why the process runs this settled review again by itself, or None.
 
@@ -86,9 +93,7 @@ def rerun_owed(state,issue,last,slot):
                                        {"interrupted","not-delivered","referred-to-owner","exhausted"}):
         return "it ended without a verdict"
     own=review_holder(state,issue)
-    # A registered Task is awaiting its review only at `complete`: a ruling that sent it back to development leaves the
-    # completion check it had, and that stale `complete` is not a Task waiting for a review.
-    done=own.get("stage")=="complete" if issue_registered(state,issue) else (own.get("completionCheck") or {}).get("next")=="complete"
+    done=awaiting_review(state,issue)
     if (last.get("disposition") in {"revision-required","exhausted"} and own.get("gateRechecked")==last["id"] and done
             and last.get("slot")!=slot):
         return "the gates its Not Ready named were measured again and hold"
@@ -107,7 +112,7 @@ def review_step(state,issue,runs,slot):
     if stopped.get("governor")==STOP and stopped.get("stage")=="delivery-review":
         return "held",None,0
     why=rerun_owed(state,issue,runs[-1],slot)
-    if not why and runs[-1].get("disposition")!="approved" and corrected_since(state,issue,runs[-1]):
+    if not why and awaiting_review(state,issue) and runs[-1].get("disposition")!="approved" and corrected_since(state,issue,runs[-1]):
         why="what it judged was corrected after it"
     if not why:
         return None,None,0
