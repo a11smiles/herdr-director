@@ -47,6 +47,31 @@ class OnePassTests(unittest.TestCase):
                 self.assertEqual((cap, len(held), held <= {451, 452, 453}), (2, 2, True))
                 self.assertIn(451, held)
 
+    def registered(self, world, issues):
+        for offset, issue in enumerate(issues):
+            world.store.state["tasks"][str(issue)] = dict(
+                stage="development", active=None, slotWait=world.now - 3600 + offset, iterationStart="2026-12-01",
+                scope_evidence="e", slotEpoch=world.store.state["epoch"], criteria=["It works."])
+
+    def test_registered_tasks_and_queued_pull_requests_are_seated_together_in_one_pass_up_to_the_free_seats(self):
+        from liveness_world import seated, two_iterations
+        for tasks, pulls, seats, expected in (((777,), (451,), 3, {777, 451}), ((777, 778), (451,), 3, {777, 778, 451}),
+                                              ((777,), (451, 452), 3, {777, 451, 452}), ((777, 778, 779), (451, 452), 4, None)):
+            with self.subTest(tasks=tasks, pulls=pulls, seats=seats), tempfile.TemporaryDirectory() as root:
+                world = two_iterations(root, ready=False)
+                world.seats = seats
+                waiting(world, list(pulls))
+                self.registered(world, tasks)
+                with world.installed():
+                    failed = world.step(60)
+                    cap, held = seated(world)
+                    self.assertEqual((failed, cap), ([], seats))
+                    if expected:
+                        self.assertEqual(held, expected)
+                    else:
+                        # more entries than seats: the cap holds and nothing is left waiting while a seat is free
+                        self.assertEqual(len(held), seats)
+
 
 if __name__ == "__main__":
     unittest.main()
