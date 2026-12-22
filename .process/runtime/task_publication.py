@@ -1435,7 +1435,7 @@ class TaskPublication:
         try:
             # Every pass reads the unresolved review comments of every open pull request the process owns.
             review_threads.observe(self.store,binding,self.store.read()[1],self.enabled,self.threads_at,
-                                   extra=self.draft_threads)
+                                   extra=self.draft_threads,storage=Path(self.cfg["witness"]).with_suffix(".pr-evidence"))
         except Exception as error:
             print("Review comments not read:",fault(error),str(error)[:200],file=sys.stderr,flush=True)
         advance_migrations(self.cfg,self.store,binding,self.store.read()[1],self.enabled)
