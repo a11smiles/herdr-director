@@ -28,18 +28,19 @@ def packet_for(body):
 class MeasuredGatesTests(unittest.TestCase):
     def test_every_gate_the_process_measured_is_in_the_packet_with_its_result_and_evidence(self):
         gates = {gate["name"]:gate for gate in packet_for(REAL)["gates"]}
-        for name in ("checks","head","threads","mergeable","metadata","delivery-check","security"):
+        for name in ("checks","head","threads","mergeable","metadata","security"):
             self.assertIn(name,gates)
             self.assertEqual(gates[name]["result"],"PASS")
             self.assertTrue(gates[name]["evidence"])
+        self.assertNotIn("delivery-check",gates)
         for run in RUNS:
             self.assertIn(run["name"]+": "+run["conclusion"],gates["checks"]["evidence"])
 
     def test_every_stale_row_of_the_real_description_is_answered_by_a_gate_or_named_as_the_reviewers(self):
         measured = packet_for(REAL)
         answered = {row for gate in measured["gates"] for row in gate["rows"]}
-        self.assertEqual(sorted(set(blocked(REAL))-answered),sorted(measured["reviewerRows"]))
-        self.assertEqual(measured["reviewerRows"],["G27"])
+        self.assertEqual(sorted(set(blocked(REAL))-answered),sorted([*measured["reviewerRows"],*measured["unmeasured"]]))
+        self.assertEqual((measured["reviewerRows"],measured["unmeasured"]),(["G27"],["G17"]))
 
     def test_a_qa_that_records_the_packet_leaves_no_row_the_reviewer_guide_calls_a_finding(self):
         measured = packet_for(REAL)
@@ -52,7 +53,7 @@ class MeasuredGatesTests(unittest.TestCase):
                 line = line.replace(result,"REVIEWER" if name in measured["reviewerRows"] else "PASS")
             lines.append(line)
         recorded = "\n".join(lines)
-        self.assertEqual(blocked(recorded),[])
+        self.assertEqual(blocked(recorded),measured["unmeasured"])
 
 
 def line_table(line):

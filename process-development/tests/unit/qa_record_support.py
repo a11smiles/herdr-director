@@ -1,13 +1,26 @@
 """The completion check of one published Task, run on the real shapes its callers pass (task_publication._completion_changes)."""
 from contextlib import nullcontext
+import importlib.util
 import json
 from pathlib import Path
 from unittest.mock import Mock
 
+from kit.runtime import settings
 from kit.runtime.plans import save_bytes
 from kit.runtime.task_completion import complete_task
 
 HEAD = "a" * 40
+CHECKER = Path(settings.__file__).resolve().parents[1]/"scripts/qa-gate-check.py"
+
+
+def gate_check(body):
+    """What the process's own QA gate check measures of a description: it runs with --no-delivery-check (pull_review.review_qa_gate),
+    so the answer is whether the tables hold (Head, Result words, no row that holds Complete) and nothing about the delivery check."""
+    spec = importlib.util.spec_from_file_location("qa_gate_check",CHECKER)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return dict(required=True,passed=not module.check_tables(body.splitlines(),HEAD,[]))
+
 STALE = """## QA matrix
 
 | Row | Command | Head | Exit | Summary | Result |
@@ -26,8 +39,9 @@ STALE = """## QA matrix
 CLEAN = STALE.replace("BLOCKED: hosted CI pending publication","PASS").replace("| BLOCKED | PR head comparison pending publication.","| PASS | Verified.")
 
 
-def completion(body,tmp,*,status="In Progress",task=None,unresolved=(),pull_extra=None,qa_gate_passed=True,**extra):
-    """complete_task on `body` for Task 7; returns its answer and the Complete writer."""
+def completion(body,tmp,*,status="In Progress",task=None,unresolved=(),pull_extra=None,**extra):
+    """complete_task on `body` for Task 7; returns its answer and the Complete writer. The QA gate check's answer is the real
+    script's on `body`, never one a caller sets."""
     storage = Path(tmp)/"qa"
     qa = dict(issue=7,head=HEAD,report=body,plan="p",criteria=[dict(criterion="Met",evidence="2 tests passed")])
     digest = save_bytes(storage,json.dumps(qa).encode())
@@ -38,7 +52,7 @@ def completion(body,tmp,*,status="In Progress",task=None,unresolved=(),pull_extr
     pull = dict(base="main",baseOid="b"*40,state="OPEN",body=body,head=HEAD,unresolved=list(unresolved),pendingChecks=[],
                 reviewedHead=True,mergeable="MERGEABLE",checkRollup="SUCCESS",**(pull_extra or {}))
     source = dict(criteria=[dict(number=1,text="Met")],criterionProblems=[],qaRecords={})
-    packet = dict(pull=pull,task=source,metadata=dict(current=True,valid=True),qaGate=dict(required=True,passed=qa_gate_passed),
+    packet = dict(pull=pull,task=source,metadata=dict(current=True,valid=True),qaGate=gate_check(body),
                   exemptions=dict(required=False),trunk=dict(required=False),provenance=dict(exit=0))
     current = Mock(return_value=status)
     write = Mock(side_effect=lambda *_:setattr(current,"return_value","Complete"))
@@ -62,3 +76,37 @@ def record_turn(stage,tmp,body=STALE,**extra):
     fixture.state["actions"]["qa1"] = dict(assessment="d")
     fixture.send(read_plan=Mock(return_value=canonical(json.loads(finding))))
     return fixture.brief
+
+
+def finding_of(body,tmp,**extra):
+    """The stale-record finding the real completion check wrote for `body`, and the folder it was saved in."""
+    from kit.runtime.plans import read_plan
+    result,_,storage = completion(body,tmp,**extra)
+    return result,json.loads(read_plan(storage,result["digest"])),storage
+
+
+def honest_refresh(report,measured):
+    """The record an analyst writes who follows the packet: each unsettled row takes the result of the gate the packet says
+    answers it (PASS or FAIL), REVIEWER when the packet names it the reviewer's, and is left as it was when the packet has
+    no measurement for it. Returns the new record and the rows it left."""
+    from kit.runtime.qa_record import cells_of,plain,result_word,SETTLED
+    gates = {row:gate for gate in measured["gates"] for row in gate["rows"]}
+    out,column,left = [],None,[]
+    for line in report.splitlines():
+        cells = cells_of(line)
+        if cells and not set(line)<=set("|-: "):
+            names = [plain(cell).casefold() for cell in cells]
+            if "result" in names or "status" in names:
+                column = names.index("result" if "result" in names else "status")
+            elif column is not None and len(cells)>column and result_word(cells[column]) not in SETTLED:
+                row = cells[0].strip("`* ")
+                new = "REVIEWER" if row in measured["reviewerRows"] else gates[row]["result"] if row in gates else None
+                if new is None:
+                    left.append(row)
+                else:
+                    cells[column] = new
+                    line = "| "+" | ".join(cells)+" |"
+        elif not cells:
+            column = None
+        out.append(line)
+    return "\n".join(out)+"\n",left
