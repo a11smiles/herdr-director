@@ -74,6 +74,18 @@ class CallerTests(unittest.TestCase):
         task = self.run_pass(complete,verdict,extra=dict(gateRechecked="rv"))
         self.assertEqual(task["qaRecordRaised"],HEAD)
 
+    def test_a_returned_task_whose_first_measurement_needed_no_record_is_not_measured_a_second_time_for_it(self):
+        verdict = dict(action="rv",status="Not Ready",pr=77,head=HEAD)
+        for answer,spent in ((dict(next="complete",pr=77,head=HEAD,status="Complete"),True),
+                             (dict(next="resolve-task-gates",head=HEAD,failed=["qa"]),True),
+                             (dict(next="resolve-task-gates",head=HEAD,failed=["checks"]),False),
+                             (dict(next="await-task-checks",head=HEAD,checks=["ci"]),False)):
+            with self.subTest(answer["next"],failed=answer.get("failed")):
+                complete = Mock(return_value=answer)
+                task = self.run_pass(complete,verdict)
+                self.assertEqual(complete.call_count,1)
+                self.assertEqual(task.get("qaRecordRaised"),HEAD if spent else None)
+
     def test_a_ready_task_a_task_with_no_verdict_and_a_head_already_raised_are_never_pulled_back(self):
         complete = Mock(return_value=dict(next="complete",pr=77,head=HEAD,status="Complete"))
         for name,verdict,extra in (("ready",dict(action="rv",status="Ready",pr=77,head=HEAD),dict(gateRechecked="rv")),
