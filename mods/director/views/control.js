@@ -93,7 +93,8 @@ export const control = {
     const cols = Math.max(1, Math.floor((inner + GAP) / (STAT_W + GAP)));
     const box = (g) => {
       const items = ss.filter((s) => s.group === g), waits = ws.filter((w) => w.group === g), n = Math.max(1, Math.min(items.length, cols));
-      return v_flex().id(`cp-grp-${g}`).flex_none().w(n * STAT_W + (n - 1) * GAP + GROUP_PAD * 2 + 2).gap(10).p(GROUP_PAD).rounded(14).border(1).border_color(t.border)
+      // Never wider than the pane, whatever width was last measured: the stats inside wrap to what is there.
+      return v_flex().id(`cp-grp-${g}`).flex_none().w(n * STAT_W + (n - 1) * GAP + GROUP_PAD * 2 + 2).max_w_full().gap(10).p(GROUP_PAD).rounded(14).border(1).border_color(t.border)
         .child(h_flex().gap(6).items_center()
           .child(div().font_family("JetBrains Mono").text_size(12).font_semibold().text_color(t.foreground).child(g))
           .child(glyph(rollUp(items.map((s) => s.status)), 8))
@@ -112,7 +113,7 @@ export const control = {
           .children([["Under 45%", CTX.green], ["45–60%", CTX.yellow], ["60%+", CTX.red]].map(([l, c]) =>
             h_flex().gap(5).items_center().child(div().w(8).h(10).rounded(2).bg(`${c}55`).border_t(2).border_color(c)).child(l)))))
       .child(ss.length || ws.length
-        ? h_flex().flex_wrap().gap(16).items_start().children(groups.map(box))
+        ? h_flex().w_full().min_w_0().flex_wrap().gap(16).items_start().children(groups.map(box))
         : div().text_size(12.5).text_color(t.muted).child("No sessions. Start one from New session."));
   },
 };
