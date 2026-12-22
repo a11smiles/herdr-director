@@ -231,7 +231,7 @@ class SettlementShape:
         if self.plan_approval and "assessment" in request:
             self.fields.add("assessment")
         self.reviewing = (operation == "settle" and target == "revision-required"
-                          and stage in {"plan","conformance","qa"})
+                          and stage in {"plan","conformance","qa","completion"})
         if self.reviewing and "finding" in request:
             self.fields.add("finding")
         if operation in {"ack","settle"} and "coaching" in request and verify_coaching:
@@ -413,6 +413,10 @@ class Broker:
             raise Refused("invalid event shape or project")
         if type(request["expires"]) is not int or self.clock() >= request["expires"]:
             raise Refused("expired request")
+        if shape.reviewing and request.get("stage")=="completion" and "finding" not in request:
+            raise Refused("a completion that is not approved needs its finding: settle revision-required with the written "
+                          "finding (what on which files must change, under a written criterion), or settle approved, or "
+                          "settle referred-to-owner")
         if not tip or not state or state.get("project") != self.project:
             raise Refused("no verified project state")
         if self.machine is not None and (state.get("owner") or {}).get("machine") != self.machine:
@@ -776,7 +780,7 @@ class Broker:
             measured = measurement.get("digest") == receipt
             review_id = measurement["receipt"] if measured else receipt
             review = state["actions"].get(review_id,{})
-            if (review.get("stage") not in {"conformance","qa"} or review.get("issue") != issue
+            if (review.get("stage") not in {"conformance","qa","completion"} or review.get("issue") != issue
                     or review.get("disposition") != "revision-required" or not review.get("finding")
                     or review["stage"] != task.get("stage") or not task.get("artifact")
                     or state["stages"][str(issue)+"/"+review["stage"]][-1] != review_id):

@@ -5,6 +5,21 @@ from .directions import applicable
 from .reviews import current_assignment
 
 
+def completion_correction(state, issue, task):
+    """The development correction a completion turn's finding owes: the architect settled revision-required with a written
+    finding on the head still delivered. A bare row from before findings were required names nothing and owes nothing."""
+    history = state.get("stages", {}).get(f"{issue}/completion", [])
+    last = state.get("actions", {}).get(history[-1], {}) if history else {}
+    head = (state.get("actions", {}).get(task.get("artifact")) or {}).get("head")
+    if (task.get("active") or last.get("disposition") != "revision-required" or not last.get("finding")
+            or not head or last.get("inputHead") != head):
+        return None
+    return dict(issue=issue, stage="completion", next="dispatch-verified-correction", receipt=last["id"],
+                finding=last["finding"], candidate=head,
+                reason="The architect's completion turn found work to change. Dispatch development to correct it: "
+                       "the developer receives this finding; conformance, QA and completion judge the corrected head.")
+
+
 def stop_guidance(state, issue):
     """A compact, executable handoff for this issue. It contains IDs, never review prose."""
     task = state.get("tasks", {}).get(str(issue), {})
@@ -25,6 +40,8 @@ def stop_guidance(state, issue):
                         "read-plan-limit-decision",comment=info.get("comment"))
         return {"issue": issue, "stage": stage, "next": "route-owner-decision"}
     stop = task.get("reviewStop")
+    if (not stop or stop["stage"] != stage) and stage == "completion":
+        return completion_correction(state, issue, task)
     if not stop or stop["stage"] != stage:
         return None
     action = state["actions"][stop["receipt"]]
