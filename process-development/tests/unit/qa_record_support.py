@@ -26,7 +26,7 @@ STALE = """## QA matrix
 CLEAN = STALE.replace("BLOCKED: hosted CI pending publication","PASS").replace("| BLOCKED | PR head comparison pending publication.","| PASS | Verified.")
 
 
-def completion(body,tmp,*,status="In Progress",task=None,unresolved=(),**extra):
+def completion(body,tmp,*,status="In Progress",task=None,unresolved=(),pull_extra=None,**extra):
     """complete_task on `body` for Task 7; returns its answer and the Complete writer."""
     storage = Path(tmp)/"qa"
     qa = dict(issue=7,head=HEAD,report=body,plan="p",criteria=[dict(criterion="Met",evidence="2 tests passed")])
@@ -36,7 +36,7 @@ def completion(body,tmp,*,status="In Progress",task=None,unresolved=(),**extra):
     binding = dict(branch="main",slug="o/r",project=dict(tracker=dict(completion=dict(status="Complete",finished=["Complete","Ready"]),
                                                                       openStatuses=["In Progress","Not Ready"])))
     pull = dict(base="main",baseOid="b"*40,state="OPEN",body=body,head=HEAD,unresolved=list(unresolved),pendingChecks=[],
-                reviewedHead=True,mergeable="MERGEABLE",checkRollup="SUCCESS")
+                reviewedHead=True,mergeable="MERGEABLE",checkRollup="SUCCESS",**(pull_extra or {}))
     source = dict(criteria=[dict(number=1,text="Met")],criterionProblems=[],qaRecords={})
     packet = dict(pull=pull,task=source,metadata=dict(current=True,valid=True),qaGate=dict(required=True,passed=True),
                   exemptions=dict(required=False),trunk=dict(required=False),provenance=dict(exit=0))
