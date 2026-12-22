@@ -54,6 +54,22 @@ class BoundTests(unittest.TestCase):
                     self.assertTrue(meta["totals"][key] is None or 0 <= meta["totals"][key] <= 3 * YEAR)
                 self.assertIn("#11", err)
 
+    def test_an_agent_id_that_is_not_text_is_the_members_refusal_and_never_an_exception_of_the_validator(self):
+        from kit.runtime import metadata_owners
+        for ident in (["a"], {"a": 1}, [["a"]], 5, None):
+            for copies in (1, 2):
+                with self.subTest(ident=ident, copies=copies):
+                    member = self.member(11, *[dict(self.forged_entry(), id=ident) for _ in range(copies)])
+                    code, out, _, _ = self.invoke({11: member}, "11", "--notes-only", "--validate")
+                    said = [row[2:] for row in out.splitlines() if row.startswith("- ") and "id" in row and "text" in row]
+                    self.assertEqual(code, 1)
+                    self.assertTrue(said, out)
+                    self.assertEqual({metadata_owners.kind(row)[1] for row in said}, {"drop"})
+
+    def forged_entry(self):
+        return {"role": "developer", "harness": "codex", "model": "m1", "sessions": [], "commits": 0, "wallSeconds": None,
+                "activeSeconds": None, "tokens": None, "lines": {"added": 0, "removed": 0}}
+
 
 if __name__ == "__main__":
     unittest.main()
