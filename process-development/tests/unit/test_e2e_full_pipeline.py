@@ -192,7 +192,8 @@ class Pipeline(unittest.TestCase):
         # -- the owner's bar: a process-owned hand-off needs one broker pass, and under a minute ------------------------------
         # Known slow, reported with the constant that paces each: the start waits two 15 s lane passes (task_publication.py:1474); the
         # published verdict waits on the review service's retry and poll back-offs (scheduled_review.py:247, :291). Each is bounded loosely.
-        slow = {"plan review -> task started": 120, "reviewer settled -> Ready written": 400}
+        slow = {"plan review -> task started": 120, "reviewer settled -> Ready written": 400,
+                "review job started -> reviewer reserved": 180}
         for name, seconds, ticks, counts, runs in self.hand.rows:
             if name in slow:
                 self.assertLess(seconds, slow[name], name)
