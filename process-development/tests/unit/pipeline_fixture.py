@@ -10,6 +10,10 @@ from rehearsal_fixture import Rehearsal, SLUG, backlog
 from tests import github_stub
 
 
+# The Status options of a real project board, in its order (recorded through the read-only gateway; the board's names carry nothing else)
+STATUSES = ["Todo", "Planned", "In Progress", "Complete", "Ready", "Not Ready", "Needs Review", "Merged", "Done", "Asked", "Answered", "Resolved"]
+
+
 class PipelineRehearsal(Rehearsal):
     def install(self, **options):
         super().install(**options)
@@ -17,9 +21,7 @@ class PipelineRehearsal(Rehearsal):
         self.gh = github_stub.GitHub(self.root / "stub", slug=SLUG)
         self.gh.mutate(lambda m: m["project"].update(owner="example",
             iterations=[dict(id=board["iteration"]["id"], title=board["iteration"]["title"], startDate=board["iteration"]["startDate"],
-                             duration=board["iteration"]["duration"])], options={"Todo": "o1", "Planned": "o2", "Ready": "o3",
-                                                                                  "In Progress": "o4", "Done": "o5", "Merged": "o6",
-                                                                                  "Not Ready": "o7"}))
+                             duration=board["iteration"]["duration"])], options={n: "o%d" % i for i, n in enumerate(STATUSES, 1)}))
         self.gh.issue(1, title="Widgets", body="Feature", kind="Feature")        # the Requirements' parent, as on a real board
         for row in board["issues"]:
             if row["type"] == "Requirement":

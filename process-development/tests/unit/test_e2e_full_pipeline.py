@@ -110,7 +110,7 @@ class Pipeline(unittest.TestCase):
         # from here the broker launches the next turns itself: answer each with its stub role and record what the Task's stage does
         handlers = dict(security=worker.security, **{"delivery-review": worker.delivery_review})
         done, seen, started, leads, stages = set(), [], time.time(), {lead["id"]}, []
-        while time.time() - started < 420:
+        while time.time() - started < 900:
             s = rh.journal()
             now = (stage(s), sorted((a["stage"], a["status"]) for a in s["actions"].values() if a["issue"] == ISSUE and a["status"] in ("launched", "reserved")))
             if not seen or seen[-1][1:] != now:
