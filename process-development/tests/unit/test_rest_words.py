@@ -20,10 +20,25 @@ class RestWordsTests(unittest.TestCase):
             director.require_slot(state, director.occupied_issues(state, set()), 3, 5)
         return str(caught.exception)
 
-    def test_a_resting_task_is_refused_with_the_rest_and_the_free_seats_named_not_a_full_project(self):
+    def test_a_resting_task_is_refused_with_the_time_the_rest_ends_not_a_full_project(self):
         said = self.refusal(resting_state(100))
         self.assertNotIn("cap reached", said)
-        self.assertRegex(said, r"Task #5 is resting (?:199|200) more seconds after giving up an idle seat; seats free 3 of 3")
+        self.assertRegex(said, r"^Task #5 is resting until \d\d:\d\d:\d\dZ after giving up an idle seat; the queue and selection have the seat first$")
+        self.assertNotIn("seats free", said)
+
+    def test_two_refusals_a_minute_apart_say_the_identical_words_and_the_second_is_no_new_hold(self):
+        from unittest.mock import patch
+        from kit.runtime import dispatch_wait
+        state = resting_state(100)
+        first_at = time.time()
+        with patch("time.time", lambda: first_at):
+            first = self.refusal(state)
+        with patch("time.time", lambda: first_at + 60):
+            second = self.refusal(state)
+        self.assertEqual(first, second)
+        self.assertTrue(dispatch_wait.note(state, 5, "refused", first, first_at))
+        self.assertFalse(dispatch_wait.note(state, 5, "refused", second, first_at + 60))
+        self.assertEqual(state["tasks"]["5"]["dispatchWait"]["since"], first_at)
 
 
 class StaleBlockerTests(unittest.TestCase):
