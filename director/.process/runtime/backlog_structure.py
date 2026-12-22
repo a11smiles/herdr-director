@@ -21,7 +21,7 @@ import time
 from .dispatch import Refused
 
 QUERY = ("query($owner:String!,$name:String!,$cursor:String){repository(owner:$owner,name:$name){issues(states:OPEN,first:100,"
-         "after:$cursor){pageInfo{hasNextPage endCursor}nodes{number issueType{name}parent{number}"
+         "after:$cursor){pageInfo{hasNextPage endCursor}nodes{number issueType{name}parent{number}labels(first:30){nodes{name}}"
          "blockedBy(first:50){nodes{number state}}}}}}")
 WORK = ("development", "conformance", "qa", "completion", "publish-task-pr", "verify-task-completion")
 LIVE = ("reserved", "launched", "acknowledged")
@@ -53,6 +53,7 @@ def read_graph(binding, *, read=None):
         for node in page.get("nodes") or []:
             nodes[node["number"]] = dict(kind=(node.get("issueType") or {}).get("name"),
                                          parent=(node.get("parent") or {}).get("number"),
+                                         labels=sorted(l["name"] for l in (node.get("labels") or {}).get("nodes") or []),
                                          blockers=sorted(b["number"] for b in (node.get("blockedBy") or {}).get("nodes") or []
                                                          if b.get("state") == "OPEN"))
         if not page["pageInfo"]["hasNextPage"]:
@@ -61,16 +62,29 @@ def read_graph(binding, *, read=None):
     raise Refused("the open issues are more than the backlog read allows")
 
 
-def held_by(nodes, number, features=True):
+def feature_holds(nodes, feature, mode, debt="debt"):
+    """Whether an open Feature blocker holds the Tasks of the Feature it blocks, under the project's featureBlockers mode:
+    "order" never; "all" always; "planned" while it has an open Requirement or Bug that is not debt."""
+    if mode == "all":
+        return True
+    if mode != "planned":
+        return False
+    return any(node["parent"] == feature and node["kind"] in ("Requirement", "Bug") and debt not in node.get("labels", [])
+               for node in nodes.values())
+
+
+def held_by(nodes, number, features="all", debt="debt"):
     """{blocker: the issue whose edge it is}: the open blockers of this issue, of its parent and of that parent's
     parent. An edge of the parent holds for every child; an open blocker is undelivered whatever it waits on itself.
-    A Feature's edge holds only when `features` (the project's featureBlockers mode is not "order": selection holds a Task
-    on a Feature's block under the same mode, and the two never disagree)."""
+    A Feature's edge holds a blocker under the project's featureBlockers mode (`features`; True is "all", False "order"):
+    selection holds a Task on a Feature's block under the same mode, and the two never disagree."""
+    mode = {True: "all", False: "order"}.get(features, features)
     found, here, seen = {}, number, set()
     while here is not None and here in nodes and here not in seen:
         seen.add(here)
-        for blocker in nodes[here]["blockers"] if features or nodes[here]["kind"] != "Feature" else ():
-            found.setdefault(blocker, here)
+        for blocker in nodes[here]["blockers"]:
+            if nodes[here]["kind"] != "Feature" or feature_holds(nodes, blocker, mode, debt):
+                found.setdefault(blocker, here)
         here = nodes[here]["parent"]
     return found
 
@@ -157,11 +171,9 @@ def correct(binding, nodes, *, features=True, link=None, unlink=None, out=None):
 
 
 def work_to_keep(state, key, task):
-    """Whether this registered Task has a pull request, a delivered head or a turn of development onward: work that is not
-    only a plan, which the Task keeps until it is delivered."""
-    return bool(task.get("publication") or task.get("prReceipt") or task.get("started") or task.get("artifact")
-                or task.get("stage") not in ("plan", "owner-decision", "refinement")
-                or any(state.get("stages", {}).get(f"{key}/{stage}") for stage in WORK))
+    """Whether this registered Task has a published pull request, a delivered head or a correction of its delivery gate: work
+    of its own that is kept until it is delivered. A plan, a start and a development that delivered nothing are not."""
+    return bool(task.get("publication") or task.get("prReceipt") or task.get("artifact") or task.get("gateCorrection"))
 
 
 def live_lead(state, key):
@@ -170,28 +182,28 @@ def live_lead(state, key):
     return lead if lead.get("epoch") == state.get("epoch") and lead.get("status") in LIVE else None
 
 
-def under_way(state, nodes, number):
-    """Whether work is going on for the blocker: it is a registered Task that has not landed, or a Requirement or Feature
-    that a registered Task that has not landed belongs to."""
-    for key in state.get("tasks", {}):
-        if not key.isdigit() or key in state.get("landedTasks", {}):
-            continue
-        here, seen = int(key), set()
-        while here is not None and here not in seen:
-            if here == number:
-                return True
-            seen.add(here)
-            here = (nodes.get(here) or {}).get("parent")
-    return False
+def returned_wait(state, issue):
+    """The Tasks a Task returned to the backlog still waits for (a blocker or the claimant of its files that is registered and
+    not delivered): selection does not start it again while any is. Said before any read of the tracker."""
+    row = (state.get("backlogReturns") or {}).get(str(issue)) or {}
+    return [n for n in row.get("waitsOn", []) if str(n) in (state.get("tasks") or {}) and str(n) not in (state.get("landedTasks") or {})]
 
 
-def blocked_tasks(state, nodes, features=True):
-    """{Task: {blocker: via}} for each registered, undelivered Task that an open blocker holds."""
+def blocked_tasks(state, nodes, features=True, debt="debt"):
+    """{Task: {blocker: via}} for each registered, undelivered Task that an open blocker holds: a blocker the tracker records
+    (its own, its Requirement's, its Feature's), a Task it waits for in the journal, or the claimant of its files."""
+    from .seat_chain import waiting
+    try:
+        waits = waiting(state)
+    except (KeyError, TypeError, ValueError, AttributeError):
+        waits = {}
     found = {}
     for key, task in sorted((state.get("tasks") or {}).items()):
         if not key.isdigit() or key in (state.get("landedTasks") or {}) or int(key) not in nodes:
             continue
-        held = held_by(nodes, int(key), features)
+        held = held_by(nodes, int(key), features, debt)
+        for number in waits.get(int(key), ()):
+            held.setdefault(number, int(key))
         if held:
             found[key] = held
     return found
@@ -209,18 +221,20 @@ def withdraw(state, key):
     return task
 
 
-def sweep_state(state, nodes, now, features=True):
+def sweep_state(state, nodes, now, features=True, debt="debt"):
     """(changed, lines): stand a live lead of a blocked planning Task down, and withdraw each blocked Task that has no work
     to keep and a blocker nobody is working on."""
     from .admission import turn_out
     from .question_hold import waiting
     asked = waiting(state)
     lines, changed = [], False
-    for key, held in blocked_tasks(state, nodes, features).items():
+    for key in [k for k in (state.get("backlogReturns") or {}) if not returned_wait(state, k)]:
+        state["backlogReturns"].pop(key)
+        changed = True
+    for key, held in blocked_tasks(state, nodes, features, debt).items():
         task = state["tasks"][key]
-        idle = [b for b in held if not under_way(state, nodes, b)]
-        if (work_to_keep(state, key, task) or task.get("active") or turn_out(state, key) or not idle
-                or int(key) in asked):
+        if (work_to_keep(state, key, task) or task.get("active") or turn_out(state, key) or int(key) in asked
+                or (task.get("ownerDecision") or {}).get("waitsOn")):
             continue
         lead = live_lead(state, key)
         if lead:
@@ -228,14 +242,15 @@ def sweep_state(state, nodes, now, features=True):
             changed = True
             continue
         withdraw(state, key)
-        blocker = idle[0]
+        blocker = sorted(held)[0]
+        state.setdefault("backlogReturns", {})[key] = dict(waitsOn=sorted(held), at=now)
         lines.append(f"Task #{key} returned to the backlog: blocked by #{blocker}, which is not delivered; it is selected "
                      f"again by itself when #{blocker} is delivered")
         changed = True
     return changed, lines
 
 
-def return_blocked(store, snapshot, enabled, nodes, *, features=True, status=None, write=None, binding=None, clock=time.time, out=None):
+def return_blocked(store, snapshot, enabled, nodes, *, features=True, debt="debt", status=None, write=None, binding=None, clock=time.time, out=None):
     """One journal write for the Tasks that go back to the backlog; the board returns to Todo for each that the process had
     moved to In Progress (the one board write made here), and each is said once. Returns the Tasks returned."""
     from .dispatch import check_epoch
@@ -246,7 +261,7 @@ def return_blocked(store, snapshot, enabled, nodes, *, features=True, status=Non
         if not enabled() or state["owner"] != snapshot["owner"]:
             return []
         before = set(state["tasks"])
-        changed, lines = sweep_state(state, nodes, int(clock()), features)
+        changed, lines = sweep_state(state, nodes, int(clock()), features, debt)
         if not changed:
             return []
         try:
@@ -320,7 +335,7 @@ class Structure:
         from .iteration_limits import feature_mode
         nodes = read_graph(binding, read=self.read)
         # The block holds until it is repaired: the Tasks it holds are taken back first, then the edge is moved.
-        features = feature_mode(binding) != "order"
-        return_blocked(self.store, state, self.enabled, nodes, features=features, status=self.status,
+        features = feature_mode(binding)
+        return_blocked(self.store, state, self.enabled, nodes, features=features, debt=binding["project"].get("labels", {}).get("debt", "debt"), status=self.status,
                        write=self.write, binding=binding)
-        correct(binding, nodes, features=features, link=self.link, unlink=self.unlink)
+        correct(binding, nodes, features=features != "order", link=self.link, unlink=self.unlink)

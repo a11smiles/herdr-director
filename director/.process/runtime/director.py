@@ -391,17 +391,12 @@ NEARNESS=(("verify-task-completion","publish-task-pr","completion","delivery-rev
 
 
 def seat_order(state,row,held=None):
-    """The one order in which Tasks take free seats: the train corrections first (queue_rank); then, inside an iteration
-    (the earliest first), the Tasks that hold up the most others (seat_chain.held_up: parked on it, waiting for its
-    files, blocked by it, transitively); then the started Tasks nearest to merge (verify, publish, completion, then qa, conformance,
-    development, and a Task still at its plan last); then who has waited longest (wait_order). The slot queue, the
-    seats left for others and the lead service all take their order from here."""
+    """The one order in which Tasks take free seats: the Task that owes the review comments of a draft train first
+    (queue_rank), then the earliest open iteration (finished before a later one is served), and inside it strictly first in,
+    first out by the time each entered its wait. The slot queue, the seats left for others and the lead service all take
+    their order from here."""
     order,issue=row
-    record=state.get("tasks",{}).get(str(issue))
-    stage=(record or {}).get("stage")
-    near=next((place for place,names in enumerate(NEARNESS) if stage in names),len(NEARNESS) if record else len(NEARNESS)-1)
-    from .seat_chain import count,progress
-    return (queue_rank(state,issue),order[0],-count(state,issue,held),order[1],near,progress(record) if record else 0)+tuple(order[2:])
+    return (queue_rank(state,issue),order[0],order[2],issue)
 
 
 def queue_rank(state,issue):
