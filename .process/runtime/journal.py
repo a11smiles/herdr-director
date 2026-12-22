@@ -379,6 +379,12 @@ def _thaw(value):
     return value
 
 
+def look(store):
+    """`(tip, state)` for a caller that only looks: the store's frozen view when it can show one (nothing is copied, and a use that
+    changes the state raises TypeError), else its read."""
+    return store.view() if getattr(type(store), "view", None) else store.read()
+
+
 class Held:
     """The parsed state of one verified head, kept as immutable history: `private()` is a copy its caller may change (a third of the time a deep
     copy takes, from the packed form), `shown()` is the one frozen tree every looker shares."""

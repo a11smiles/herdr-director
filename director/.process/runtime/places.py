@@ -9,6 +9,7 @@ import sys
 import time
 
 from .dispatch import Refused
+from .journal import look
 from .owner_stop import OwnerStops
 from .seat_yield import fault
 
@@ -401,7 +402,7 @@ def keep_lanes(root,targets,done,*,assign=None,log=None):
 def report(cfg,store,capacity=None,*,read=None):
     """The audit as data, for the broker's read-only `places` command."""
     from .config import project_binding
-    _,state=store.read()
+    _,state=look(store)
     binding=project_binding(cfg["worktree"])
     if not state or binding["slug"]!=state.get("project"):
         raise Refused("the place audit belongs to another registered checkout")
@@ -472,7 +473,7 @@ class PlaceAudit(OwnerStops):
             # With the project's setting on, the process opens the pull request that brings the kit's copy there.
             from . import validator_update
             def fence():
-                _,live=self.store.read()
+                _,live=look(self.store)
                 if not self.enabled() or (live.get("owner") or {}).get("machine")!=self.cfg["machine"] or live["epoch"]!=state["epoch"]:
                     raise Refused("the validator update belongs to the owning, enabled Director")
             updated=(update or validator_update.advance)(self.cfg,binding,self.hostedSeen,fence=fence)
