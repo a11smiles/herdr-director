@@ -73,20 +73,33 @@ def rename_train(binding, node, name, *, run=subprocess.run):
 def adopt(binding, state, now, *, read=query, run=subprocess.run):
     """The slot of a draft train a promotion run ahead of its slot already renamed for its own minute, as (slot, number),
     or None. It is the train of a run that stopped after the rename (a read that did not show it, a title that could not
-    be written) or of a second request in that minute: a draft named for a minute on no schedule, not later than now
-    and within ADOPT_WINDOW of it, that no promotion on record has taken. A half-written description is completed."""
+    be written), of a second request in that minute, or one named for a time the schedule dropped: a draft named for a
+    minute on no schedule, not later than now and within ADOPT_WINDOW of it, that no promotion on record has taken. It
+    is named for the minute it is promoted (a half-written description is completed under that name)."""
     config, prefix = (binding.get("project") or {}).get("train") or {}, binding["slug"] + "/train-promotion/"
     if "branchPrefix" not in config or "timeZone" not in config or "promotions" not in config:
         return None
     at = now.astimezone(timezone.utc).replace(second=0, microsecond=0)
     held = promotions(binding, state)
-    for node in sorted(open_trains(binding, read=read), key=lambda row: row["number"]):
+    rows = open_trains(binding, read=read)
+    for node in sorted(rows, key=lambda row: row["number"]):
         instant = node["instant"]
         if (not node["isDraft"] or instant.strftime("%H:%M") in config["promotions"] or instant in held
                 or not at - ADOPT_WINDOW <= instant.astimezone(timezone.utc) <= at):
             continue
-        rename_train(binding, node, node["headRefName"], run=run)
-        return prefix + instant.astimezone(timezone.utc).isoformat(), node["number"]
+        slot = prefix + at.isoformat()
+        if instant.astimezone(timezone.utc) != at:
+            # A name that is neither a schedule time nor this minute (a time the schedule dropped, or a run that stopped
+            # before): the train that merges now says the minute it merges.
+            name = minute_branch(config, at)
+            if at in held:
+                raise Refused(f"the {at.strftime('%H:%M')} UTC promotion is already {held[at].get('state')}")
+            if any(row["headRefName"] == name for row in rows):
+                raise Refused(f"a train named {name} is already open")
+            rename_train(binding, node, name, run=run)
+        else:
+            rename_train(binding, node, node["headRefName"], run=run)
+        return slot, node["number"]
     return None
 
 
