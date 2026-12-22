@@ -907,12 +907,32 @@ def run_process_now(a):
     with Lock():
         follow_slots(a)
     started = now_ms()
-    rows = process_now(a)
+    # The click shows at once: a run that is live from now, replaced by the process's own record when it answers.
+    asked = f"asked-{started}"
+    with Lock():
+        runs = load_runs(a["id"])
+        runs.insert(0, dict(id=asked, state="live", started=started, kind="script", repo=a["repo"], manual=True,
+                            screen="Run now: asked the process to start this job; waiting for its answer"))
+        save_runs(a["id"], prune(runs))
+
+    def drop_asked():
+        with Lock():
+            save_runs(a["id"], prune([r for r in load_runs(a["id"]) if r.get("id") != asked]))
+    try:
+        rows = process_now(a)
+    except BaseException as error:
+        with Lock():
+            runs = [r for r in load_runs(a["id"]) if r.get("id") != asked]
+            runs.insert(0, dict(id=f"failed-{started}", state="failed", started=started, ended=now_ms(), exit=1, kind="script",
+                                repo=a["repo"], manual=True, screen="Run now failed: " + str(error)))
+            save_runs(a["id"], prune(runs))
+        raise
     if not rows:
+        drop_asked()
         raise RuntimeError("the process answered nothing")
     row = rows[0]
     with Lock():
-        runs = load_runs(a["id"])
+        runs = [r for r in load_runs(a["id"]) if r.get("id") != asked]
         if row.get("started") is False:
             run = record_refusal(runs, a, row)
         else:
