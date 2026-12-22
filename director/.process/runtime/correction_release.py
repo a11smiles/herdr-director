@@ -32,8 +32,9 @@ def holds_nothing(state,requirement,verdict):
     """The (issue, reason) pairs of this verdict that hold no Task: the conflicts it could not support and every gap of an issue
     whose correction was released, unless a contradiction (the owner's Question) or a missing Task."""
     gone=released(state,requirement)
+    from .requirement_correction import typed_edge
     return {(gap["issue"],gap.get("reason")) for gap in verdict.get("gaps",[])
-            if gap.get("conflict") in KINDS or (gap.get("issue") in gone and gap.get("conflict")!="contradiction")}
+            if gap.get("conflict") in KINDS or typed_edge(gap) or (gap.get("issue") in gone and gap.get("conflict")!="contradiction")}
 
 
 def finding(requirement,problem,gaps):
@@ -65,3 +66,35 @@ def release(cfg,store,binding,enabled,requirement,anchor,items,gaps,problem):
         except Conflict:
             continue
     return False
+
+
+def file_edges(cfg,store,binding,enabled,requirement,gaps):
+    """File each unsupported dependency edge once for the architect, keyed on the edge (its Task and its blocker), never on how the
+    review worded it. The edge holds no Task and releases nothing else: the native link already orders the two Tasks. Returns the
+    edges newly filed."""
+    from .requirement_correction import typed_edge
+    filed=[]
+    for gap in gaps:
+        edge=typed_edge(gap)
+        if edge is None:
+            continue
+        observation=dict(title=f"Requirement #{requirement}: unsupported dependency #{edge[0]} -> #{edge[1]}",
+                         observed=(f"The review of Requirement #{requirement} finds that the native dependency of #{edge[0]} on #{edge[1]} is "
+                                   f"unsupported: nothing #{edge[1]} delivers is used by the written criteria of #{edge[0]}. "
+                                   "The native link already orders the two Tasks, so it holds no Task.")[:8000],
+                         outcome=f"End the dependency of #{edge[0]} on #{edge[1]}, or state in the criteria of #{edge[0]} what it needs of #{edge[1]}.")
+        digest=save_bytes(Path(cfg["witness"]).with_suffix(".incidental-evidence"),canonical(observation))
+        identity=hashlib.sha256(canonical([requirement,edge[0],edge[1],digest])).hexdigest()
+        for _ in range(8):
+            tip,state=owned_state(cfg,store,binding,enabled)
+            if identity in state.get("incidentalFindings",{}):
+                break
+            state.setdefault("incidentalFindings",{})[identity]=dict(issue=edge[0],source=SOURCE+str(requirement),
+                                                                    status="awaiting-architect",digest=digest)
+            try:
+                store.append(tip,state)
+                filed.append(edge)
+                break
+            except Conflict:
+                continue
+    return filed
