@@ -18,7 +18,7 @@ from test_governor_outage_bound import OutageFixture
 
 
 class ReopenedCaseFixture(OutageFixture):
-    def drive(self, back_at, passes, bump_at=None, kind="timeout", step=60, spend=0, watch=None):
+    def drive(self, back_at, passes, bump_at=None, kind="timeout", step=60, spend=0, watch=None, choice=cr.ANSWER, complete=False):
         """Passes `step` seconds apart; the provider fails its first `back_at - 1` tries, then answers with a ruling that is applied."""
         self.start()
         target, tries, errors = adj.governor_target(self.cfg), [0], []
@@ -30,7 +30,9 @@ class ReopenedCaseFixture(OutageFixture):
             if tries[0] < back_at:
                 raise subprocess.TimeoutExpired(["g"], 120) if kind == "timeout" else subprocess.CalledProcessError(1, ["g"])
             ruling = dict(packet, actor=target["harness"] + "-governor", model=target["model"], indeterminate=False,
-                          choice=cr.ANSWER, criterion="AC1", nextActor="developer", closure="RULING ok")
+                          choice=choice, criterion="AC1", nextActor="developer", closure="RULING ok")
+            if complete:  # a ruling that names its impact and quotes the evidence for it is applied, not referred to the owner
+                ruling.update(impact="low", impactEvidence=packet["evidence"])
             return dict(ruling=ruling, signature="sig")
 
         with patch("kit.runtime.stop_rulings.close_comment", Mock(return_value=True)), redirect_stderr(io.StringIO()):
@@ -65,6 +67,32 @@ class EpochBumpedDuringOutageTests(ReopenedCaseFixture):
 
     def test_an_epoch_bumped_after_the_fourth_failed_try_still_applies_the_ruling_of_the_fifth(self):
         self.assert_applied(*self.drive(5, 600, bump_at=4))
+
+
+class RulingAppliedAfterAnEpochBumpTests(ReopenedCaseFixture):
+    """The ruling of the retried case is complete, so it is applied: its action settles `approved` and the Task moves to the
+    stage the ruling names, not to the owner."""
+
+    def assert_applied(self, drove, stage):
+        tries, actions, errors = drove
+        self.assertEqual(errors, [])
+        ruled = [row for row in actions if row.get("evidence")]
+        self.assertEqual([(row["status"], row["disposition"]) for row in ruled], [("settled", "approved")])
+        self.assertEqual(ruled[0]["epoch"], self.state["epoch"])
+        self.assertEqual(self.task["stage"], stage)
+        self.assertFalse([row for row in self.state["actions"].values() if row["status"] in ("reserved", "launched")])
+
+    def test_an_answer_with_a_reason_after_a_bump_after_the_sixth_failed_try_closes_the_comment_and_goes_to_completion_check(self):
+        self.assert_applied(self.drive(9, 600, bump_at=6, complete=True), "verify-task-completion")
+
+    def test_an_answer_with_a_reason_after_a_bump_after_the_fourth_failed_try_closes_the_comment_and_goes_to_completion_check(self):
+        self.assert_applied(self.drive(5, 600, bump_at=4, complete=True), "verify-task-completion")
+
+    def test_a_correction_after_a_bump_after_the_sixth_failed_try_goes_to_development(self):
+        self.assert_applied(self.drive(9, 600, bump_at=6, choice=cr.CORRECT, complete=True), "development")
+
+    def test_a_correction_after_a_bump_after_the_fourth_failed_try_goes_to_development(self):
+        self.assert_applied(self.drive(5, 600, bump_at=4, choice=cr.CORRECT, complete=True), "development")
 
 
 class ReopenedActionIsAFreshOneTests(ReopenedCaseFixture):
