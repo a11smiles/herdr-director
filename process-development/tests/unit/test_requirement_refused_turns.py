@@ -17,7 +17,7 @@ REFUSAL = "criteria correction differs from its measured Requirement or assignme
 def verdict():
     """The review's verdict with the Requirement's criteria already numbered (the process numbers them once, in the first turn)."""
     found = reviewed()
-    return dict(found, gaps=[g for g in found["gaps"] if g["reason"] != rc.UNWRITTEN])
+    return dict(found, gaps=[g for g in found["gaps"] if g["reason"] != rc.UNWRITTEN], questionRoutes=[])
 
 
 class RefusedCase(StoppedCase):
@@ -76,6 +76,33 @@ class RefusedTurnTests(RefusedCase):
         self.refuse("a corrected description of #601 dropped a section it had")
         self.assertEqual(self.again(), rc.CORRECTING)
         self.assertEqual(len(self.sent), 3)
+        self.assertNotIn("faultIssues", self.row())
+
+
+class OwedAnswerTests(RefusedCase):
+    def test_an_owner_answer_with_tries_left_is_dispatched_again_after_two_identical_refusals(self):
+        owed = reviewed()
+        owed = dict(owed, gaps=[g for g in owed["gaps"] if g["reason"] != rc.UNWRITTEN])
+        self.assertEqual(self.step(owed), rc.CORRECTING)
+        self.refuse()
+        self.step()
+        self.bodies[601] = self.bodies[601] + "\nNote.\n"
+        self.assertEqual(self.step(owed), rc.CORRECTING)
+        self.refuse()
+        self.step()
+        self.bodies[601] = self.bodies[601] + "\nNote 2.\n"
+        self.assertEqual(self.step(owed), rc.CORRECTING, "the owner's answer has tries left: it is never released")
+        self.assertEqual(len(self.sent), 3)
+        self.assertNotIn("faultIssues", self.row())
+
+
+class SameTextRefusedTests(RefusedCase):
+    def test_a_single_refusal_of_a_turn_that_ended_idle_does_not_resolve_the_correction_for_unchanged_text(self):
+        self.assertEqual(self.step(verdict()), rc.CORRECTING)
+        self.refuse()
+        self.step()
+        self.assertEqual(self.step(verdict()), rc.CORRECTING, "one refusal never releases the gaps")
+        self.assertEqual(len(self.sent), 2)
         self.assertNotIn("faultIssues", self.row())
 
 
