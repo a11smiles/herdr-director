@@ -93,7 +93,7 @@ class UnrowedTests(unittest.TestCase):
                 mock.patch("kit.runtime.requirement_correction.unstarted_tasks", lambda st, ctx: [7]), \
                 mock.patch("kit.runtime.requirement_correction.unheld", lambda *a: False):
             self.assertEqual(drive.unrowed({}, state, memory), [(140, 7)])
-            self.assertEqual(drive.unrowed({}, state, memory), [], "a receipt already read is not read again")
+            self.assertEqual(drive.unrowed({}, state, memory), [(140, 7)], "a row not yet started is offered again, not marked read")
             state["requirementCorrections"]["140"] = dict(status="closed")
             memory.clear()
             self.assertEqual(drive.unrowed({}, state, memory), [], "a closed correction is the end of one")

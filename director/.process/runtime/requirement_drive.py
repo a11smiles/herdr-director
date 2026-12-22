@@ -37,24 +37,42 @@ def unrowed(cfg,state,memory):
     from .authority import canonical
     rows=[]
     carried=state.get("requirementCorrections") or {}
+    actions=state.get("actions") or {}
     for key,history in sorted((state.get("stages") or {}).items()):
         number,_,stage=key.partition("/")
         if stage!=STAGE or not number.isdigit() or not history:
+            continue
+        # Task, Feature and description turns share this stage name, and a correction turn is keyed under its anchor Task, never
+        # the Requirement: only a key with a Requirement's own review (no planning subject) is a Requirement's.
+        if not any(not (actions.get(r) or {}).get("planningSubject") for r in history):
             continue
         row=carried.get(number)
         if isinstance(row,dict) and row.get("status") in (*DRIVEN,"closed"):
             continue
         if memory.get(("unrowed",number))==history[-1]:
             continue
-        memory[("unrowed",number)]=history[-1]
-        found=standing(cfg,state,int(number))
-        if not found or found[1].get("ready") or found[1].get("next")!="correct-requirement":
+        try:
+            found=standing(cfg,state,int(number))
+            if not found or found[1].get("ready") or found[1].get("next")!="correct-requirement":
+                memory[("unrowed",number)]=history[-1]
+                continue
+            context,_=found
+            held=[n for n in unstarted_tasks(state,context)
+                  if not unheld(cfg,state,int(number),n,hashlib.sha256(canonical(next(r["criteria"] for r in context["tasks"] if r["number"]==n))).hexdigest())]
+        except (*FAILURES,StopIteration) as error:
+            said=' '.join(str(error).split())[:200]
+            if not isinstance(error,OSError):
+                memory[("unrowed",number)]=history[-1]   # an unreadable packet is named once and not read again until its turn changes
+            from .seat_yield import fault
+            line=f"Requirement #{number} review not read for its correction ({fault(error)}: {said}); the others are read"
+            if memory.get(("unrowed","skipped",number))!=line:
+                memory[("unrowed","skipped",number)]=line
+                print(line,file=sys.stderr,flush=True)
             continue
-        context,_=found
-        held=[n for n in unstarted_tasks(state,context)
-              if not unheld(cfg,state,int(number),n,hashlib.sha256(canonical(next(r["criteria"] for r in context["tasks"] if r["number"]==n))).hexdigest())]
         if held:
             rows.append((int(number),held[0]))
+        else:
+            memory[("unrowed",number)]=history[-1]
     return rows
 
 
