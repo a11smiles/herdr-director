@@ -2,7 +2,7 @@ import unittest
 
 from kit.runtime.backlog_structure import withdraw
 from kit.runtime.dispatch import Refused, new_state
-from kit.runtime.workflow import authorize_draft, authorize_stage, begin_task, current, owed_draft_cause
+from kit.runtime.workflow import authorize_draft, authorize_stage, begin_task, current, finish_stage, owed_draft_cause
 
 CRITERIA = ["AC-1"]
 FILES = ["a.tf"]
@@ -110,6 +110,24 @@ class ReregisteredTaskTests(unittest.TestCase):
         self.assertNotIn("returnedPlan", self.state["tasks"]["31"])
         with self.assertRaisesRegex(Refused, "already supplied"):
             self.draft(2)
+
+    def test_a_reregistered_task_that_takes_a_scope_decision_after_its_new_plan_is_owed_the_successor_draft(self):
+        self.planned_then_returned()
+        self.register(files=["b.tf"])
+        task = current(self.state, 31)
+        self.assertEqual(self.cause(), "reregistered/1")
+        draft = self.draft()
+        draft.update(status="settled", disposition="approved", plan="p2")
+        task.update(active=None, candidatePlan="p2", resourceAssessment="p2")
+        review = self.review()
+        review.update(status="acknowledged", plan="p2")
+        finish_stage(self.state, 31, review["id"], 1, "approved")
+        task.update(approvedPlan="p2", stage="development")
+        # What the broker records for a plan scope decision (broker.py: candidatePlan cleared, approvedPlan deleted).
+        task.update(scopeDecision="d1", stage="plan", candidatePlan=None, active=None)
+        del task["approvedPlan"]
+        self.assertEqual(self.cause(), "successor/d1")
+        self.assertEqual(self.draft()["cause"], "successor/d1")
 
 
 if __name__ == "__main__":
