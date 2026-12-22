@@ -31,7 +31,12 @@ class Model:
         if op == "mutation":
             return self.mutations()
         return {"repository": self.repository, "node": self.node, "viewer": lambda a: login("bot"),
-                "repositoryOwner": self.owner}
+                "repositoryOwner": self.owner, "rateLimit": self.rate_limit()}
+
+    def rate_limit(self):
+        """rateLimit as recorded (fixtures/github/gq-rate-limit.json): a full hourly budget, one point per request."""
+        return {"__typename": "RateLimit", "limit": 10000, "cost": 1, "remaining": 9607, "used": 393, "nodeCount": 0,
+                "resetAt": "2026-12-22T08:06:27Z"}
 
     def owner(self, args):
         m = self.m
