@@ -36,6 +36,10 @@ def command(state, argv):
             return "https://github.example/%s/issues/%s\n" % (m["slug"], argv[2]), "", 0, row
         if argv[:2] == ["project", "item-edit"]:
             return item_edit(m, argv, row)
+        if argv[:2] == ["pr", "status"]:
+            return pr_status(m, argv, row)
+        if argv[:2] == ["stack", "view"]:
+            return "", '\u2717 current branch "%s" is not part of a stack\n' % current_branch(), 1, row
         if argv[:2] == ["issue", "view"]:
             return issue_view(m, argv, row)
         if argv[:2] == ["pr", "list"]:
@@ -74,6 +78,29 @@ def command(state, argv):
     except Failure as failure:
         return "", "gh: %s\n" % failure.body.get("message"), 1, row
     return "", "gh stub: unsupported command %s\n" % " ".join(argv[:3]), 1, row
+
+
+def current_branch():
+    import subprocess
+    done = subprocess.run(["git", "symbolic-ref", "--quiet", "--short", "HEAD"], capture_output=True, text=True)
+    return done.stdout.strip()
+
+
+def pr_status(m, argv, row):
+    """`gh pr status --json fields` (fixtures/github/cli-pr-status.json): the pull requests the login created and, only when the
+    checkout's current branch has an open one, `currentBranch`; gh leaves that key out for a branch without a pull request."""
+    wanted = argv[argv.index("--json") + 1].split(",") if "--json" in argv else ["number", "url", "state"]
+    def view(p):
+        full = pr_answer(m, p)
+        views = dict(number=p["number"], url=full["html_url"], state="MERGED" if p.get("merged") else p["state"].upper(), title=p["title"])
+        return {k: views[k] for k in wanted if k in views}
+    mine = [p for p in m["pulls"].values() if p["state"] == "open" and p.get("user", "bot") == "bot"]
+    out = dict(createdBy=[view(p) for p in sorted(mine, key=lambda p: -p["number"])], needsReview=[])
+    branch = current_branch()
+    here = next((p for p in m["pulls"].values() if p["head"] == branch and p["state"] == "open"), None)
+    if here is not None:
+        out["currentBranch"] = view(here)
+    return json.dumps(out) + "\n", "", 0, row
 
 
 def item_edit(m, argv, row):

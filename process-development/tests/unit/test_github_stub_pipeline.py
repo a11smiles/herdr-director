@@ -83,7 +83,7 @@ class PipelineStubTests(unittest.TestCase):
     def test_pr_status_names_the_current_branch_pull_request_only_when_it_has_one_and_stack_view_says_no_stack(self):
         import os, subprocess as sp, tempfile
         with tempfile.TemporaryDirectory() as tmp:
-            sp.run(["git", "init", "-q", "-b", "work", tmp], check=True)
+            sp.run(["git", "init", "-q", "-b", "elsewhere", tmp], check=True)
             def status():
                 done = sp.run(["gh", "pr", "status", "--json", "number,url,state"], capture_output=True, text=True, cwd=tmp)
                 return done.returncode, json.loads(done.stdout)
