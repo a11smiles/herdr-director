@@ -24,16 +24,8 @@ class NeverDevelopmentTests(base.GateFixture):
                     adj.adjudicate_gate(self.cfg,self.store,state,1,Mock(),Mock(),repair=Mock(),clock=lambda:1000)
                 task = self.store.state["tasks"]["1"]
                 self.assertFalse(decide.called)
-                self.assertEqual((task["stage"],task.get("gateCorrection"),task.get("qaRecordRaised")),
-                                 ("verify-task-completion",None,HEAD))
-
-    def test_forwarding_a_qa_record_gate_marks_the_head_answered_and_corrects_nothing(self):
-        task = dict(stage="adjudicate-delivery-gate",active=None,resolved=[],gateFindings=[],ownerTurns={})
-        decision = dict(gate="qa-record",head=HEAD,digest="c"*64,exhausted=["qa"],reason="stage limit")
-        said = adj.forward_gate(task,decision,9)
-        self.assertTrue(said)
-        self.assertEqual((task["stage"],"gateCorrection" in task,task["qaRecordRaised"],task["gateFindings"]),
-                         ("verify-task-completion",False,HEAD,[]))
+                self.assertEqual((task["stage"],task.get("gateCorrection"),task.get("qaRecordRaised"),task.get("gateFindings",[]),
+                                  task["gateForward"]["step"]),("verify-task-completion",None,HEAD,[],"answered"))
 
 
 class HandoffTests(unittest.TestCase):
