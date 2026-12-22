@@ -79,7 +79,7 @@ class Rounds(unittest.TestCase):
     def test_a_spent_round_says_why_waits_and_the_next_round_gets_more_turns(self):
         for number in range(1, 5):
             self.settle(number, "reserved")
-        self.job()["undelivered"] = ["interrupted", "interrupted", "exhausted", "interrupted"]
+        self.store.state["jobs"][SLOT]["undelivered"] = ["interrupted", "interrupted", "exhausted", "interrupted"]
         self.settle(5, "exhausted")
         self.check()
         said = self.check()
@@ -91,3 +91,46 @@ class Rounds(unittest.TestCase):
         self.now[0] = 1061
         self.check()
         self.assertEqual(self.launched, [10])
+
+
+class RealLaunch(unittest.TestCase):
+    """launch_metadata's own admission (not a copy of it) across two rounds, for both kinds of project job."""
+
+    @contextlib.contextmanager
+    def reserve(self, kind, limit):
+        store = MemoryStore()
+        state = store.state
+        state["owner"] = dict(machine="local", terminal="director")
+        state["epoch"] = 1
+        slot = "o/r/" + kind
+        job = dict(job=kind, state="checking-publication", published=dict(pr=12, head=HEAD))
+        state.setdefault("jobs", {})[slot] = job
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = dict(machine="local", project=state["project"], worktree=tmp, targets=dict(completion=dict(
+                role="architect", harness="codex", model="docs")))
+            director = SimpleNamespace(cfg=cfg, store=store, broker=SimpleNamespace(capacity=None))
+            pull = dict(pr=12, head=HEAD, body="Lane: Standard\n")
+            wanted = {"coaching": "coaching-metadata", "validator-update": "validator-metadata"}[kind]
+
+            def deliver(cfg, store, capacity, enabled, binding, args, admit, *rest, **kwargs):
+                return admit(state, None, wanted, slot, 1)
+            def launch():
+                with patch("kit.runtime.reviewer_launch.deliver_train_review", deliver):
+                    return coaching_metadata.launch_metadata(
+                        director, {}, slot, state, pull, dict(evidence={}), Path(tmp), "diff", lambda: None, lambda: True,
+                        kind=kind, limit=limit(job))
+            yield state, job, launch, slot
+
+    def test_the_admission_limit_follows_the_rounds_of_the_job_for_both_kinds(self):
+        for kind, tries in (("coaching", 5), ("validator-update", 2)):
+            with self.subTest(kind=kind):
+                limit = lambda job, tries=tries: coaching_metadata.turn_limit(job, tries)
+                with self.reserve(kind, limit) as (state, job, launch, slot):
+                    for _ in range(tries):
+                        launch()
+                        job["metadataAction"] = None
+                    with self.assertRaises(coaching_metadata.Refused):
+                        launch()
+                    job["metadataRounds"] = 1
+                    launch()
+                    self.assertEqual(len(state["stages"][slot + "/metadata"]), tries + 1)

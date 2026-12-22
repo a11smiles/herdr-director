@@ -1,6 +1,8 @@
 """Collect the registered architect's assessment for a published coaching PR."""
 import hashlib
 import json
+import sys
+import time
 from pathlib import Path
 
 from .authority import canonical
@@ -202,8 +204,10 @@ def check_publication(director,slot,enabled):
     tip,state = store.read()
     job = state["jobs"][slot]
     owner = state["owner"]
-    if owner["machine"]!=cfg["machine"] or state["project"]!=cfg["project"] or job["state"]!="checking-publication" or not enabled():
+    if (owner["machine"]!=cfg["machine"] or state["project"]!=cfg["project"] or job["state"]!="checking-publication"
+            or not enabled() or job.get("retryAt",0)>time.time()):
         return
+    say = lambda text: print(text,file=sys.stderr,flush=True)
     published = job["published"]
     pr,head = published["pr"],published["head"]
     def fence():
@@ -217,7 +221,8 @@ def check_publication(director,slot,enabled):
         try:
             store.append(tip,state)
         except Conflict:
-            return
+            return False
+        return True
     binding = project_binding(cfg["worktree"])
     if binding["slug"]!=cfg["project"]:
         raise Refused("published coaching checks require the registered repository")
@@ -278,17 +283,23 @@ def check_publication(director,slot,enabled):
             pull = read_pull()
         receipt = job.get("metadataAction")
         if not receipt:
+            if round_spent(state,slot,job,5,time.time,record,say,f"coaching PR #{pr}"):
+                return
             report = json.loads(read_plan(archive,job["assessment"]))
-            launch_metadata(director,binding,slot,state,pull,observed,archive,report["delivery"]["patch"],fence,enabled)
+            launch_metadata(director,binding,slot,state,pull,observed,archive,report["delivery"]["patch"],fence,enabled,
+                            limit=turn_limit(job,5))
             return
         action = state["actions"][receipt]
         if action["status"]!="settled":
             return
         delivered = delivered_assessment(archive,action)
         if delivered is None:
-            record(metadataAction=None)
+            clear_undelivered(record,job,action)
             return
         packet,report = delivered
+        if job.get("metadataFault"):
+            record(metadataFault=None,undelivered=[])
+            return
         proposed = verify_metadata(packet,action,report,action["disposition"])
         if not job.get("appliedMetadata"):
             current = read_pull()
