@@ -58,6 +58,19 @@ class GapLineTests(unittest.TestCase):
         self.assertIn("the lead yielded its seat at 00:21:40Z: the next move was the process's own", line)
         self.assertIn("the process publishes this Task's pull request", line)
 
+    def test_a_wait_after_a_completion_turn_names_the_process_steps_that_held_it_not_a_seated_lead(self):
+        # #345's shape: the architect's completion turn settled, the lead gave its seat up, and the process published the pull
+        # request and measured its completion (no yield row stands in the record by the time the next turn is reserved).
+        prior = turn("done", "application-architect", "completion", reservedAt=100, acknowledgedAt=130, settledAt=1000)
+        later = turn("sec", "codex-reviewer", "security", reservedAt=4440, sendClaimedAt=4446, acknowledgedAt=4580)
+        state = dict(actions=dict(done=prior, sec=later), tasks={"7": dict(stage="verify-task-completion")})
+        line = handoff_gap.gap_line(state, later)
+        self.assertNotIn("its lead was seated", line)
+        self.assertIn("the process owned the steps between the two turns", line)
+        for step in ("publish-task-pr", "verify-task-completion"):
+            self.assertIn(step, line)
+        self.assertIn("waited for its turn in the process lane", line)
+
     def test_a_quick_hand_off_and_a_turn_with_nothing_before_it_say_nothing_and_a_seated_lead_is_named(self):
         state, later = self.state()
         self.assertIsNone(handoff_gap.gap_line(state, dict(later, reservedAt=1300, sendClaimedAt=1310, acknowledgedAt=1400)))
