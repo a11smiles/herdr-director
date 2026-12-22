@@ -190,9 +190,12 @@ def stalled(cfg,state,now):
               f"correction under way, turn {len(delivered)} of {ROUNDS}"
               +(f"; {len(turns)-len(delivered)} turn(s) ended with no worker delivering and are sent again after a wait"
                 if len(turns)>len(delivered) else "")+"; a Task no open gap names starts without it")
+        from .requirement_correction import next_steps
+        holders=next_steps(verdict,state)
         lines.append(((number,len(turns),tuple(held)),
                       f"Requirement fault: Requirement #{number} has had its review or correction out for {int((now-since)//60)} min with "
-                      f"{len(held)} Task(s) waiting ({', '.join(f'#{n}' for n in held)}): {gap}. Step: {step}"))
+                      f"{len(held)} Task(s) waiting ({', '.join(f'#{n}' for n in held)}): {gap}. Step: {step}"
+                      +(f". Next step: {holders}" if holders else "")))
     return lines
 
 
@@ -222,6 +225,17 @@ def carry(cfg,store,binding,requirement,anchor,enabled,capacity,*,assess=None,ad
     if update is None:
         from .requirement_correction import update
     owed_architect=architect_gaps(store.read()[1] or {},verdict)
+    from .requirement_correction import typed_edge
+    edges=[gap for gap in owed_architect if typed_edge(gap)]
+    owed_architect=[gap for gap in owed_architect if gap not in edges]
+    if edges:
+        from .analyst import _file_edges
+        _file_edges(cfg,store,binding,enabled,requirement,edges)
+    from .requirement_correction import text_gaps
+    texts=text_gaps(store.read()[1] or {},verdict)
+    if texts:
+        from .analyst import _file_texts
+        _file_texts(cfg,store,binding,enabled,requirement,texts)
     if owed_architect:
         release(cfg,store,binding,enabled,requirement,anchor,[],owed_architect,"a conflict between Tasks it could not support")
     owed=conflicts(verdict)

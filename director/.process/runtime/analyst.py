@@ -24,6 +24,45 @@ from .seat_yield import fault
 from .journal import look
 
 
+def _file_edges(cfg,store,binding,enabled,requirement,edges):
+    """File each unsupported dependency edge that is still recorded, once, for the architect. An edge already filed is never read
+    again (no tracker read on an idle pass); an edge whose Tasks cannot be read now is not filed on this pass and is tried the next
+    (a read failure is transient); an edge no longer recorded is dropped (the correction step notes it)."""
+    from .blockers import blocker_report
+    from .correction_release import edge_key,file_edges,filed
+    from .requirement_correction import FAILURES,note_filing,typed_edge
+    state=owned_state(cfg,store,binding,enabled)[1]
+    recorded={}
+    live=[]
+    for gap in edges:
+        task,blocker=typed_edge(gap)
+        if filed(state,requirement,*edge_key((task,blocker))):
+            continue
+        try:
+            if task not in recorded:
+                recorded[task]={row["number"] for row in blocker_report(binding,task)["relationships"] if row["state"]=="open"}
+        except FAILURES:
+            continue
+        if blocker in recorded[task]:
+            live.append(gap)
+    try:
+        file_edges(cfg,store,binding,enabled,requirement,live)
+        note_filing(cfg,store,binding,enabled,requirement,None)
+    except (Conflict,OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError) as error:
+        note_filing(cfg,store,binding,enabled,requirement,error)
+
+
+def _file_texts(cfg,store,binding,enabled,requirement,texts):
+    """File each gap about the text of a complete Task once for the architect; it holds no Task. Nothing here can stop the review."""
+    from .correction_release import file_texts
+    from .requirement_correction import note_filing
+    try:
+        file_texts(cfg,store,binding,enabled,requirement,texts)
+        note_filing(cfg,store,binding,enabled,requirement,None)
+    except (Conflict,OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError) as error:
+        note_filing(cfg,store,binding,enabled,requirement,error)
+
+
 def task_review(cfg,store,binding,issue,enabled,capacity,*,ready=task_readiness,review=None,correct=None,file=None,conflict=None,observe=None,clock=time.time):
     from .scope_reconciliation import pending_scope
     def amendment(state):
@@ -123,6 +162,15 @@ def task_review(cfg,store,binding,issue,enabled,capacity,*,ready=task_readiness,
         from .correction_release import holds_nothing,release
         from .requirement_correction import architect_gaps
         owed_architect=architect_gaps(look(store)[1],verdict)
+        from .requirement_correction import typed_edge
+        edges=[gap for gap in owed_architect if typed_edge(gap)]
+        owed_architect=[gap for gap in owed_architect if gap not in edges]
+        if edges:
+            _file_edges(cfg,store,binding,enabled,parent["requirement"],edges)
+        from .requirement_correction import text_gaps
+        texts=text_gaps(look(store)[1],verdict)
+        if texts:
+            _file_texts(cfg,store,binding,enabled,parent["requirement"],texts)
         if owed_architect:
             # A dependency or duplicate-owner conflict no description settles: filed once for the architect, holding no Task.
             try:

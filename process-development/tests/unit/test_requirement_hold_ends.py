@@ -129,7 +129,7 @@ class BoundedCorrectionTests(base.CorrectionCase):
             gap = dict(issue=32, reason=f"Criterion {n} has no owning Task; none is proposed because the Requirement already has ten Tasks.")
             return dict(base.verdict(), questionRoutes=[], findings=[gap], gaps=[gap])
         # three turns stand for the bound of five: the fixture's own launch budget is four
-        with patch.object(planning_filing, "TASK_LIMIT", 3), patch.object(rc, "ROUNDS", 3):
+        with patch.object(planning_filing, "TASK_LIMIT", 3), patch.object(rc, "ROUNDS", 3), patch.object(rc, "CEILING", 1):
             for n in range(1, rc.ROUNDS + 1):
                 self.bodies[601] = base.TASK + f"\nNote {n}.\n"
                 self.assertEqual(self.step(finding(n)), rc.CORRECTING)
