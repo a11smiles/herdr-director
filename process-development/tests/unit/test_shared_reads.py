@@ -3,7 +3,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from kit.runtime import journal
-from kit.runtime.journal import Conflict, SignedJournal
+from kit.runtime.journal import Conflict, Held, SignedJournal
 
 
 def store(share):
@@ -47,7 +47,7 @@ class SharedReadTests(unittest.TestCase):
     def test_a_write_replaces_the_shared_read_and_a_refused_write_drops_it(self):
         signed = store(2)
         signed.read()
-        signed._append_verified = Mock(return_value="h9")
+        signed._append_verified = Mock(return_value=("h9", Held(dict(project="r", n=9))))
         self.assertEqual(signed.append("h1", dict(project="r", n=9)), "h9")
         self.assertEqual(signed.read(), ("h9", dict(project="r", n=9)))
         self.assertEqual(signed._read_verified.call_count, 1)

@@ -14,7 +14,7 @@ import uuid
 from .authority import canonical
 from .admission import check_files,declared_files,LaunchHeld
 from .dispatch import Refused,check_epoch
-from .journal import Conflict
+from .journal import Conflict, look
 from .manual_merge import import_landed_task
 from .migration_completion import eligible
 from .migration import history_baseline,inspect_existing_task
@@ -203,7 +203,7 @@ def import_finished_merge(ctx):
         if inventory["next"] != "verify-landed-task":
             continue
         merged = next(p for p in inventory["pulls"] if p["state"] == "MERGED")
-        _, state = ctx.store.read()
+        _, state = look(ctx.store)
         check_epoch(state,ctx.epoch)
         if not ctx.enabled() or state["owner"]["machine"] != ctx.cfg["machine"]:
             raise Refused("merge import lost its current project owner")
@@ -484,7 +484,7 @@ def measure_sibling(ctx,row,task,criteria,sibling):
 def start_group(ctx,row,task,criteria):
     """The Tasks to register together: the selected one, plus same-parent siblings while capacity allows."""
     issues=ctx.queue["issues"]
-    slots=free_slots(ctx.store.read()[1],ctx.capacity,row["issue"])
+    slots=free_slots(look(ctx.store)[1],ctx.capacity,row["issue"])
     position=issues.index(row)
     previously_waiting={review["issue"] for review in ctx.pending if review.get("next")=="await-requirement-review"}
     earlier=[]
