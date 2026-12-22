@@ -17,6 +17,10 @@ def ask(project, issue, step, wait, **kwargs):
     return coverage_wait.bounded(project, issue, step, wait, **kwargs)
 
 
+def passing(work):
+    return pass_reads.during(work)()
+
+
 class EdgeFuture(concurrent.futures.Future):
     """A future whose wait expires, as the step finishes, with the answer there at the moment it is looked at again."""
     def __init__(self, error, *, done_after, answer=None):
@@ -133,7 +137,7 @@ class PassEndTests(unittest.TestCase):
                         pass_reads.MEMO.pop(key, None)
         thread = threading.Thread(target=insert, daemon=True)
         thread.start()
-        results = [pass_reads.during(lambda: "result")() for _ in range(10)]
+        results = [passing(lambda: "result") for _ in range(10)]
         stop.set()
         thread.join()
         self.assertEqual(results, ["result"] * 10)
@@ -144,7 +148,7 @@ class PassEndTests(unittest.TestCase):
         self.addCleanup(coverage_wait.RUNNING.clear)
         def step(issue):
             return pass_reads.once("x", dict(slug="p"), issue, tracker.query, lambda: (gate.wait(5), "big")[1])
-        answer = pass_reads.during(lambda: ask("p", 9, step, 0.1))()
+        answer = passing(lambda: ask("p", 9, step, 0.1))
         self.assertEqual(answer["next"], "await-requirement-review")
         gate.set()
         deadline = time.monotonic() + 5

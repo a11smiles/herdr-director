@@ -63,7 +63,7 @@ def during(function):
                 with GUARD:
                     LIVE.discard(mine)
                     for table in (MEMO,LOCKS):
-                        for key in [key for key in table if key[0]==mine]:
+                        for key in [key for key in list(table) if key[0]==mine]:
                             table.pop(key,None)
     run.__wrapped__=function
     return run
@@ -73,7 +73,9 @@ def remember(what,binding,issue,answer):
     """Put `answer` in the pass's memo for what was just measured again."""
     mine=active()
     if mine:
-        MEMO[(mine,what,binding.get("slug"),issue)]=(time.time(),copy.deepcopy(answer))
+        with GUARD:
+            if mine in LIVE:
+                MEMO[(mine,what,binding.get("slug"),issue)]=(time.time(),copy.deepcopy(answer))
 
 
 def once(what,binding,issue,read,measure,*,clock=time.time,keep=None):
@@ -85,11 +87,16 @@ def once(what,binding,issue,read,measure,*,clock=time.time,keep=None):
     if read is not query or not mine:
         return measure()
     key=(mine,what,binding.get("slug"),issue)
-    with LOCKS.setdefault(key,threading.Lock()):
+    with GUARD:
+        turn=LOCKS.setdefault(key,threading.Lock())
+    with turn:
         found=MEMO.get(key)
         if found and clock()-found[0]<FRESH:
             return copy.deepcopy(found[1])
         answer=measure()
-        if keep is None or keep(answer):
-            MEMO[key]=(clock(),copy.deepcopy(answer))
+        with GUARD:
+            if mine not in LIVE:
+                LOCKS.pop(key,None)     # the pass ended while this step measured: nothing is written under its id
+            elif keep is None or keep(answer):
+                MEMO[key]=(clock(),copy.deepcopy(answer))
         return answer

@@ -48,7 +48,7 @@ def _prune(clock):
 
 def bounded(project,issue,step,wait,*,group=None,clock=time.monotonic):
     """`step(issue)`, waited for at most `wait` seconds (for ever when `wait` is None). A step still running then answers that
-    the candidate awaits its review; it is not started again while it runs. A step that ended is answered whenever the next pass
+    the candidate awaits its review (preparing); an interrupt of the waiting thread passes through; it is not started again while it runs. A step that ended is answered whenever the next pass
     asks, and is dropped by that answer; one that raised raises its own error to that pass (a TimeoutError of its own included)."""
     key=(project,issue)
     with LOCK:
@@ -68,20 +68,25 @@ def bounded(project,issue,step,wait,*,group=None,clock=time.monotonic):
             found[0].add_done_callback(lambda _,row=found:row.__setitem__(2,clock()))
     future=found[0]
     try:
-        answer=future.result(timeout=wait)
-    except BaseException:
-        if not future.done():
-            return dict(issue=issue,ready=False,next="await-requirement-review",
-                        waits=f"the review of Task #{issue}'s Requirement is being prepared beside this pass; the Task is taken the pass after it ends",
-                        gaps=[])
-        with LOCK:
-            if RUNNING.get(key) is found:
-                RUNNING.pop(key,None)
+        try:
+            answer=future.result(timeout=wait)
+        except TimeoutError:
+            if not future.done():
+                return dict(issue=issue,ready=False,next="await-requirement-review",preparing=True,
+                            waits=f"the review of Task #{issue}'s Requirement is being prepared beside this pass; the Task is taken the pass after it ends",
+                            gaps=[])
+            answer=future.result()      # the wait expired as the step ended: its answer, or its own error
+    except Exception:
+        _drop(key,found)
         raise
+    _drop(key,found)
+    return answer
+
+
+def _drop(key,found):
     with LOCK:
         if RUNNING.get(key) is found:
             RUNNING.pop(key,None)
-    return answer
 
 
 def close():
