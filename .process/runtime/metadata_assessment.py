@@ -748,8 +748,9 @@ def repair_pull(cfg,state,binding,pr,head,issue,*,measure,write=write_block,log=
         fence()
         write(binding,pr,head,assess)
     except Refused:
+        # The writer exited non-zero: nothing was written, so this is not the block's refusal to be repaired.
         log("PR #%d metadata invalid: %s"%(pr,before))
-        return "invalid"
+        return "not written"
     after=measure(binding,pr,head)
     if after.get("valid"):
         log("PR #%d metadata repaired: %s"%(pr,before))

@@ -64,6 +64,10 @@ STAGES = {"confidence-unknown": "qa", "band-unknown": "development", "attributio
 ROLES = {"security-review-owed": "security"}
 # Process-owned kinds the process rewrites once: a block still refused for one after that rewrite is its author's.
 ONCE = ("unearned", "notes-do-not-credit")
+# What a rewrite reports when the writer ran to the end (the block is now what it wrote, or it had nothing to change): only
+# then is a refusal that stays the author's. A write that failed, a block found valid, a field the process cannot compute
+# and a wait wrote nothing, and are tried again on the next pass, to BOUND.
+WROTE = ("repaired", "invalid")
 BOUND = 3
 SAID = {}
 
@@ -191,7 +195,7 @@ def settle(cfg, state, binding, preparation, previous, *, fence=lambda: None, re
             except (Refused, OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
                 outcome = "not rewritten (%s)" % (str(error)[:200] or fault(error))
             else:
-                if outcome not in ("pending", "ungrounded"):
+                if outcome in WROTE:
                     rewritten |= made
             if passes >= BOUND:
                 stages = sorted({STAGES.get((kind(line) or ("",))[0]) for line in lines})
