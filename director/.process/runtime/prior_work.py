@@ -8,6 +8,7 @@ from .dispatch import Refused,unstarted
 from .delivery import SHA
 from .requirement_review import description,indexed,verify_source
 from .train_source import git
+from .undelivered import due,lost,run
 
 
 BRIEF="""Acknowledge the assignment with /run/process-grant/process-worker ack. Read packet.json in that grant.
@@ -38,18 +39,8 @@ def review_task(cfg,store,binding,packet,enabled,capacity,*,checkout=None,send=N
                            archive_name="prior-work-evidence",brief=BRIEF,report_fields=("criteria",),checkout=checkout,send=send)
 
 
-UNDELIVERED_WAIT=60
-
-
 def clock():
     return time.time()
-
-
-def never_delivered(row):
-    """Whether this settled turn ended without its worker ever delivering a verdict or a correction: a launch that was not
-    delivered, or a turn the process ended because its session stopped or its receipt was refused without end."""
-    return bool(row and (row.get("disposition")=="not-delivered"
-                         or (row.get("disposition") in ("interrupted","exhausted") and (row.get("idleClosed") or row.get("endedBy")))))
 
 
 def planning_review(cfg,store,binding,packet,enabled,capacity,*,subject,stage,archive_name,brief,report_fields,checkout=None,send=None):
@@ -101,14 +92,16 @@ def planning_review(cfg,store,binding,packet,enabled,capacity,*,subject,stage,ar
         report=json.loads(read_plan(archive,last["assessment"]))
         return result("reviewed",last,digest=packet["digest"],**{k:report[k] for k in report_fields if k in report})
     again=False
-    if last and ((last["ordinal"]>=5 and not unstarted(last)) or (last["contextDigest"]==packet["digest"] and not never_delivered(last))):
-        if not (never_delivered(last) and last["contextDigest"]==packet["digest"]):
-            return result("resolve-"+kind+"-review",last)
-        # Five turns of this text ended without any worker delivering: nothing was said about it, so nothing is released.
-        # It stays held as a named fault and a fresh attempt follows the wait.
-        if clock()-int(last.get("settledAt") or 0)<UNDELIVERED_WAIT:
-            return result("await-"+kind+"-review",last,undelivered=True)
+    if subject=="correction" and lost(last):
+        # No worker delivered the last correction turn: nothing was said, so nothing is released. A fresh turn follows the wait
+        # for the turns in a row of this text that were not delivered (the first at once); a changed text is sent at once.
+        if last["contextDigest"]==packet["digest"]:
+            found=run(state,history,packet["digest"])
+            if clock()<due(found):
+                return result("await-"+kind+"-review",last,undelivered=len(found),next_at=due(found))
         again=True
+    elif last and ((last["ordinal"]>=5 and not unstarted(last)) or (last["contextDigest"]==packet["digest"] and last["disposition"]!="not-delivered")):
+        return result("resolve-"+kind+"-review",last)
     require_capacity(state,capacity,issue)
     proof=save_bytes(archive,canonical(packet))
     cause=kind+"/"+packet["digest"]+("/after/"+last["id"] if last else "")

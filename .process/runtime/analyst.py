@@ -531,24 +531,18 @@ def assess(cfg,store,binding,number,enabled,capacity,*,observe=requirement_conte
     # Five turns bound the review of one written state. A state written since the last review is reviewed: a Task
     # filed under the Requirement, a corrected criterion and a delivered Task each write one, and none of them is a
     # failed attempt. A review of the present state that ended without a verdict is sent again within those five.
-    tried=[key for key in history if state["actions"][key].get("contextDigest")==context["digest"]
-           and not unstarted(state["actions"][key])]
-    again=False
+    # Only turns a worker delivered count toward the five: a turn that ended with no receipt at all (undelivered) is sent again
+    # after a growing wait, holds every Task meanwhile and is a named fault from the third in a row.
+    from .prior_work import clock
+    from .undelivered import delivered,due,lost,run
+    tried=delivered(state,history,context["digest"])
     if last and len(tried)>=5:
-        from .prior_work import UNDELIVERED_WAIT,clock,never_delivered
-        if not never_delivered(last):
-            return spent(last)
-        # Five turns of this text ended without any worker delivering a verdict: nothing was said about it, so its Tasks
-        # do not start unreviewed. It is a named fault and a fresh review follows the wait.
-        if clock()-int(last.get("settledAt") or 0)<UNDELIVERED_WAIT:
-            import sys
-            if last["id"] not in UNDELIVERED_SAID:
-                UNDELIVERED_SAID.add(last["id"])
-                print(f"Requirement review fault: Requirement #{number}: five reviews of its present text ended without any worker "
-                      f"delivering a verdict; its Tasks stay held, nobody is asked, and a fresh review is sent in {UNDELIVERED_WAIT} seconds",
-                      file=sys.stderr,flush=True)
+        return spent(last)
+    again=any(lost(state["actions"][key]) and state["actions"][key].get("contextDigest")==context["digest"] for key in history)
+    if last and lost(last) and last.get("contextDigest")==context["digest"]:
+        found=run(state,history,context["digest"])
+        if clock()<due(found):
             return pending(last,"await-requirement-review")
-        again=True
     # A Requirement's review is the analyst's work beside the teams (director.BESIDE_TEAMS): it takes no team seat, and
     # so it never takes the slot kept for the Task a held Task waits on.
     with checkout(binding) as source:
@@ -583,8 +577,6 @@ def assess(cfg,store,binding,number,enabled,capacity,*,observe=requirement_conte
               f"{row['id'][:12]}",file=sys.stderr,flush=True)
     return pending(row,"await-requirement-review")
 
-
-UNDELIVERED_SAID=set()
 
 
 def record_transfers(cfg,store,binding,enabled,parent,review,transfers):

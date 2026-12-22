@@ -75,6 +75,18 @@ class OtherKindsTests(unittest.TestCase):
                 row["ordinal"] = 5
                 self.assertEqual(self.end_disposition(row), "exhausted")
 
+    def test_a_text_correction_turn_superseded_by_another_route_is_not_asked_again(self):
+        self.assertEqual(self.review("text", "requirement-review")["next"], "await-task-text-review")
+        row = self.store.state["actions"][self.sent[-1]]
+        row.update(status="acknowledged", terminal="t2")
+        self.store.state["tasks"] = {"7": dict(textCorrection=dict(action=row["id"], status="settled"))}
+        ended = lingering_sessions.settle_ended(self.cfg, self.store, row["id"], lingering_sessions.superseded, lambda: self.now)
+        self.assertEqual(ended[0], "its correction was settled by another route")
+        self.assertEqual(self.store.state["actions"][row["id"]]["disposition"], "interrupted")
+        self.now += 1000
+        self.assertEqual(self.review("text", "requirement-review")["next"], "resolve-task-text-review")
+        self.assertEqual(len(self.sent), 1)
+
     def end_disposition(self, row):
         row.update(status="acknowledged", terminal="t2", disposition=None)
         lingering_sessions.end_turn(self.store.state, row, self.now, "its receipt was refused 3 times")

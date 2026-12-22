@@ -19,6 +19,9 @@ from .journal import Conflict
 
 DRIVEN=("written","dispatched","failed","stale","question")
 EVERY=120
+# A review or correction turn no worker delivered is sent again when its own wait (undelivered.wait) is up: its Requirement is
+# looked at on every bound of the backlog service's loop (fifteen seconds, DebtService.poll), so no wait here adds to it.
+UNDELIVERED=15
 FAILURES=(Conflict,Refused,OSError,ValueError,KeyError,TypeError,RuntimeError,subprocess.SubprocessError)
 
 
@@ -106,7 +109,9 @@ def stalled(cfg,state,now):
         review_out=bool(last and last.get("status")!="settled")
         if not isinstance(row,dict) or not (row.get("status") in DRIVEN or review_out):
             continue
+        from .undelivered import counted
         turns=[at for at in row.get("dispatches",[]) if now-at<DAY]
+        delivered=counted(row,now,DAY)
         since=min([*turns,row.get("at") or now,*([last.get("reservedAt") or now] if review_out else [])])
         found=standing(cfg,state,number)
         if now-since<STALL or not found:
@@ -117,10 +122,12 @@ def stalled(cfg,state,now):
         if not held:
             continue
         gap=" ".join(str(row.get("items") or next((g["reason"] for g in verdict.get("gaps",[])),"its review")).split())[:200]
-        step=(f"correction stopped after {len(turns)} turns in a day; its gaps are filed for the architect and hold no Task"
-              if len(turns)>=ROUNDS else
+        step=(f"correction stopped after {len(delivered)} turns in a day; its gaps are filed for the architect and hold no Task"
+              if len(delivered)>=ROUNDS else
               "waiting for the owner's answer to the Question the correction raised" if row.get("status")=="question" else
-              f"correction under way, turn {len(turns)} of {ROUNDS}; a Task no open gap names starts without it")
+              f"correction under way, turn {len(delivered)} of {ROUNDS}"
+              +(f"; {len(turns)-len(delivered)} turn(s) ended with no worker delivering and are sent again after a wait"
+                if len(turns)>len(delivered) else "")+"; a Task no open gap names starts without it")
         lines.append(((number,len(turns),tuple(held)),
                       f"Requirement fault: Requirement #{number} has had its review or correction out for {int((now-since)//60)} min with "
                       f"{len(held)} Task(s) waiting ({', '.join(f'#{n}' for n in held)}): {gap}. Step: {step}"))
@@ -185,6 +192,23 @@ def drive(cfg,store,binding,enabled,capacity,*,memory,review=None,clock=time.tim
         if memory.get(("unrowed","error"))!=said:
             memory[("unrowed","error")]=said
             print(f"Requirements with a correction nobody started not read: {said}",file=out,flush=True)
+    owed={}
+    try:
+        from .undelivered import pending
+        owed=pending(state or {})
+        for number in sorted(set(owed)-{n for n,_ in rows}):
+            try:
+                anchor=anchor_of(cfg,state or {},number)
+            except (*FAILURES,StopIteration) as error:
+                said=' '.join(str(error).split())[:200]
+                if memory.get(("undelivered",number))!=said:
+                    memory[("undelivered",number)]=said
+                    print(f"Requirement #{number} turn no worker delivered not carried: {said}",file=out,flush=True)
+                continue
+            if anchor:
+                rows.append((number,anchor))
+    except (OSError,ValueError,KeyError,TypeError) as error:
+        print(f"Requirement turns no worker delivered not read: {' '.join(str(error).split())[:200]}",file=out,flush=True)
     try:
         rows+=[row for row in faulted(cfg,state or {},clock) if row[0] not in {n for n,_ in rows}]
     except (OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError) as error:
@@ -206,9 +230,12 @@ def drive(cfg,store,binding,enabled,capacity,*,memory,review=None,clock=time.tim
             memory[("stall","error")]=said
             print(f"Requirement stalls not read: {said}",file=out,flush=True)
     for requirement,anchor in rows:
-        if clock()<memory.get(requirement,0):
+        # A Requirement owed a fresh turn is looked at when its wait is up, and at the latest every minute (its text may have
+        # changed meanwhile and is then sent at once); every other one by its bound.
+        gate=("owed",requirement) if requirement in owed else requirement
+        if clock()<memory.get(gate,0):
             continue
-        memory[requirement]=clock()+EVERY
+        memory[gate]=clock()+(min(max(owed[requirement]-clock(),UNDELIVERED),60) if requirement in owed else EVERY)
         try:
             result=review(cfg,store,binding,anchor,enabled,capacity)
             if isinstance(result,dict):

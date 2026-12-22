@@ -88,9 +88,10 @@ def end_turn(state,action,now,outage):
     action["idleClosed"]=record
     if action["stage"] not in ENDED:
         return
-    # A Requirement's review or correction turn is never the stage's last in this sense: its exhausted count is read from the
-    # turns, and no Task of the stage is parked for it.
-    spent=last_turn(state,action) and not outage and action["stage"]!="requirement-review"
+    # A Requirement's own review or correction turn that no receipt reached is never the stage's last in this sense: it is
+    # sent again after a wait (undelivered), and no Task of the stage is parked for it.
+    from .undelivered import parks
+    spent=last_turn(state,action) and not outage and parks(action)
     action.update(status="settled",disposition="exhausted" if spent else "interrupted",settledAt=now)
     task=state.get("tasks",{}).get(str(action["issue"]))
     from .workflow import restore_recheck

@@ -69,7 +69,7 @@ class BackoffTests(StoppedCase):
 
     def test_three_hours_of_a_worker_that_stops_at_once_follow_the_backoff_hold_the_tasks_and_say_the_fault_every_pass(self):
         self.prime()
-        start, stops, launches, held = self.now, 0, [self.now], []
+        start, stops, launches, held = self.now, 0, [0], []
         said = []
         while self.now - start < HOURS * 3600:
             sent = len(self.sent)

@@ -551,7 +551,7 @@ def advance(cfg,store,binding,requirement,enabled,result=None,*,read=query,revie
                     return CORRECTING
         withdraw(cfg,store,binding,enabled,set(written)-{requirement},out=out)
         update(cfg,store,binding,enabled,requirement,lambda r:r.update(
-            status="written" if written else "question" if "question" in report else "closed",written=written))
+            status="written" if written else "question" if "question" in report else "closed",written=written,undelivered=0))
         if written:
             print(f"Requirement #{requirement} corrected: "+", ".join(f"#{n}" for n in written)+
                   " rewritten by the business analyst; the Requirement is reviewed again",file=out,flush=True)
@@ -571,13 +571,22 @@ def advance(cfg,store,binding,requirement,enabled,result=None,*,read=query,revie
             return CORRECTING
         if action.get("disposition")=="approved" and action.get("assessment"):
             return apply(packet,json.loads(read_plan(archive,action["assessment"])),action["id"])
-        from .prior_work import never_delivered
+        from .undelivered import lost,run
+        count=len(run(state,state["stages"].get(f"{action['issue']}/{STAGE}",[]),action.get("contextDigest")))
         def failed(r):
             r.update(status="failed")
-            if never_delivered(action) and r.get("action")==action["id"]:
-                # A turn no worker delivered is no try at the items: the stage's own turn bound counts it, and neither the
-                # try count nor the hourly and daily bounds that release the gaps are spent on it.
-                r.update(turns=max(r.get("turns",0)-1,0),dispatches=r.get("dispatches",[])[:-1],undelivered=r.get("undelivered",0)+1)
+            if lost(action) and r.get("action")==action["id"]:
+                # A turn no worker delivered is no try at the items and no answer given to the analyst: the try count, the
+                # hourly and daily bounds and the tries at an owner's answer do not count it. Its dispatch stays recorded (the
+                # stall reader measures from the first of the standing review) and is marked, so the bounds can leave it out.
+                tries=dict(r.get("rulingTries") or {})
+                for question in r.get("rulingTried",[]):
+                    tries[question]=max(tries.get(question,0)-1,0)
+                delivered_at=[at for at in r.get("dispatches",[])[:-1] if at not in r.get("lost",[])]
+                r.update(turns=max(r.get("turns",0)-1,0),undelivered=count,rulingTries=tries,rulingTried=[],
+                         lost=[*r.get("lost",[]),*r.get("dispatches",[])[-1:]],at=max(delivered_at,default=0))
+            else:
+                r.update(undelivered=0)
         update(cfg,store,binding,enabled,requirement,failed)
         return CORRECTING
     if not result or result.get("next")!="correct-requirement" or not result.get("receipt"):
@@ -641,14 +650,15 @@ def advance(cfg,store,binding,requirement,enabled,result=None,*,read=query,revie
                   "owner already answered" % (requirement,"s" if len(said)>1 else "",", ".join(f"#{n}" for n in said),RULING_TRIES),
                   file=out,flush=True)
             update(cfg,store,binding,enabled,requirement,lambda r:r.update(rulingDefect=said))
-    daily=[at for at in row.get("dispatches",[]) if clock()-at<DAY]
+    from .undelivered import counted
+    daily=counted(row,clock(),DAY)
     if len(daily)>=ROUNDS and not owed:
         # Turns of one Requirement are bounded whatever the reviewer words next: the items of a reviewer that finds something
         # new each time are a new set each time, and no set would ever be spent. The gaps are released and filed once.
         fault(f"had {len(daily)} correction turns in the last day and its review still finds it wrong",
               "no further turn is sent for a day")
         return OWNER
-    recent=[at for at in row.get("dispatches",[]) if clock()-at<HOUR]
+    recent=counted(row,clock(),HOUR)
     if len(recent)>=HOURLY and not owed:
         # A reviewer whose findings keep changing never spins the analyst: the next try waits for the hour.
         if row.get("churn")!=recent[0]:
@@ -675,9 +685,10 @@ def advance(cfg,store,binding,requirement,enabled,result=None,*,read=query,revie
         return apply(packet,{k:reviewed[k] for k in ("bodies","question") if k in reviewed},receipt)
     if reviewed.get("undelivered") and receipt:
         # No worker delivered a correction in the turns sent: nothing was said, so no gap is released. The Tasks stay held
-        # and the next turn goes to a fresh worker after the wait.
-        return idle(requirement,"fault: no worker delivered a correction in the turns sent (their sessions stopped or their "
-                    "receipts were refused); its gaps stay held, nobody is asked, and a fresh turn is sent after a wait",receipt,out) or CORRECTING
+        # and the next turn goes to a fresh worker when its wait is up; the fault is raised from the third turn in a row.
+        return idle(requirement,"no worker delivered a correction in the last %d turns in a row (their sessions stopped or their "
+                    "receipts never came); its gaps stay held, nobody is asked, and the next turn is sent at %s UTC"%(
+                        reviewed["undelivered"],time.strftime("%H:%M:%S",time.gmtime(reviewed["next_at"]))),receipt,out) or CORRECTING
     if not reviewed["next"].startswith("await-") or not receipt:
         fault("could not be sent to the business analyst")
         return OWNER
@@ -688,7 +699,8 @@ def advance(cfg,store,binding,requirement,enabled,result=None,*,read=query,revie
                 tries[str(a["question"])]=tries.get(str(a["question"]),0)+1
             r.update(status="dispatched",action=receipt,review=result["receipt"],anchor=anchor,items=problem,
                      turns=(0 if r.get("turnsFor")!=key else r.get("turns",0))+1,turnsFor=key,at=int(clock()),rulingTries=tries,
-                     dispatches=[*(at for at in r.get("dispatches",[]) if clock()-at<DAY),int(clock())])
+                     dispatches=[*(at for at in r.get("dispatches",[]) if clock()-at<DAY),int(clock())],
+                     lost=[at for at in r.get("lost",[]) if clock()-at<DAY],rulingTried=[str(a["question"]) for a in answers])
         update(cfg,store,binding,enabled,requirement,dispatched)
         print(f"Requirement #{requirement} correction dispatched: {problem}",file=out,flush=True)
     return CORRECTING
