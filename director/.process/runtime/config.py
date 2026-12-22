@@ -64,6 +64,8 @@ def project_binding(cwd):
         data = json.loads(resolved.read_text())
         slug = data["repository"]["slug"]
         effective = project_settings(data)
+        from .schedule_overrides import apply
+        effective = apply(effective, slug)
         branch = effective["repository"]["defaultBranch"]
     except (OSError, KeyError, ValueError, TypeError) as error:
         raise Refused(f"invalid project configuration in {file}: {error}") from error
