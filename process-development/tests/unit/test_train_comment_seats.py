@@ -78,10 +78,8 @@ class ClaimTests(unittest.TestCase):
                                      gateCorrection=dict(head=PUBLISHED, digest="d"))
         return state
 
-    def test_a_task_answering_comments_on_its_own_published_pr_waits_for_no_earlier_claimant_that_is_not_writing(self):
+    def test_a_task_answering_comments_waits_for_an_earlier_claimant_only_while_that_claimant_is_writing_the_file(self):
         self.assertNotIn(481, seat_chain.claim_edges(self.live(True, writing=False)))
-
-    def test_a_task_answering_comments_waits_for_an_earlier_claimant_that_is_writing_the_file(self):
         # was: assertNotIn(481, ...) with 361's turn out; two developers never write one file at once
         self.assertEqual(seat_chain.claim_edges(self.live(True)).get(481), {361})
 

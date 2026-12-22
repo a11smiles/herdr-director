@@ -121,21 +121,20 @@ class BlockerRemovedOnGithub(Base):
 
 
 class LegacyRow(Base):
+    def select_with(self, ready):
+        board = dict(iteration="week", issues=[dict(issue=484, parent=9, status="Planned")])
+        options = dict(observe=lambda binding, row: (dict(createdAt="2026-12-02T00:00:00Z", closedByPullRequestsReferences=dict(totalCount=0),
+                                                          body=""), ["One result"]),
+                       ready=ready, ancestor=lambda root, issue: "", coverage=None)
+        with patch("kit.runtime.tracker.unready_words", lambda root, issue: "Condition 5 failed: blocked by #481"):
+            return scope_intake.register_selected(dict(machine="m", witness=self.root + "/head"), self.store, self.binding, board,
+                                                  frozenset(), 1, lambda: True, **options)
+
     def test_a_row_without_blockers_with_an_open_github_blocker_is_passed_over_by_the_readiness_test_and_nothing_is_launched(self):
         self.tasks(**{"481": task("qa", pr=847)})
         self.state["backlogReturns"] = {"484": dict(at=1, waitsOn=[481])}
         asked = []
-        board = dict(iteration="week", issues=[dict(issue=484, parent=9, status="Planned")])
-        def ready(root, number, *more, **keywords):
-            asked.append(number)
-            return False
-        options = dict(observe=lambda binding, row: (dict(createdAt="2026-12-02T00:00:00Z", closedByPullRequestsReferences=dict(totalCount=0), body=""),
-                                                      ["One result"]),
-                       ready=ready, ancestor=lambda root, issue: "", coverage=None)
-        with patch.object(scope_intake, "unready_words", lambda root, issue: "Condition 5 failed: blocked by #481", create=True), \
-                patch("kit.runtime.tracker.unready_words", lambda root, issue: "Condition 5 failed: blocked by #481"):
-            result = scope_intake.register_selected(dict(machine="m", witness=self.root + "/head"), self.store, self.binding, board,
-                                                    frozenset(), 1, lambda: True, **options)
+        result = self.select_with(lambda root, number, *more, **keywords: asked.append(number) or False)
         self.assertNotEqual(result["next"], "dispatch")
         self.assertEqual(asked, [484])
         self.assertIn("Condition 5", self.why())
