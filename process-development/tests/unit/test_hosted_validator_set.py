@@ -114,7 +114,8 @@ class UpdateTests(unittest.TestCase):
             workflow.parent.mkdir(parents=True)
             workflow.write_bytes((Path(__file__).resolve().parents[1] / "fixtures/ordinary-pr-metadata-three-file-set.yml").read_bytes())
             self.assertTrue(previous_validator(root, workflow))
-            self.assertEqual(project_validator_files(root)[workflow], (KIT / "templates/ordinary-pr-metadata.yml").read_bytes())
+            self.assertEqual(validator_update.changed(root)[0][".github/workflows/pr-metadata.yml"],
+                             (KIT / "templates/ordinary-pr-metadata.yml").read_bytes())
 
 
 class TrustedSourceTests(unittest.TestCase):
@@ -269,7 +270,7 @@ class KeptWorkflowTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root, _ = self.project(tmp, self.edited_old())
             with self.assertRaises(Refused) as caught:
-                project_validator_files(root, strict=False)
+                validator_update.changed(root)
             said = str(caught.exception)
             for word in ("pr-metadata.yml", "narrow_check.py", "ModuleNotFoundError", "ordinary-pr-metadata.yml"):
                 self.assertIn(word, said)
@@ -286,10 +287,11 @@ class KeptWorkflowTests(unittest.TestCase):
             named = hosted_validator.older(dict(), read=read)
             self.assertEqual(len(named), 1)
             self.assertIn("narrow_check.py", named[0])
+            self.assertIn("restore it from templates/ordinary-pr-metadata.yml", named[0])
 
     def test_an_edited_workflow_that_copies_the_whole_set_or_never_uses_the_validator_is_kept_without_refusal(self):
         with tempfile.TemporaryDirectory() as tmp:
             root, workflow = self.project(tmp, (KIT / "templates/ordinary-pr-metadata.yml").read_text() + "# our note\n")
-            self.assertNotIn(workflow, project_validator_files(root, strict=False))
+            self.assertNotIn(".github/workflows/pr-metadata.yml", validator_update.changed(root)[0])
             workflow.write_text("name: custom\n")
-            self.assertNotIn(workflow, project_validator_files(root, strict=False))
+            self.assertNotIn(".github/workflows/pr-metadata.yml", validator_update.changed(root)[0])

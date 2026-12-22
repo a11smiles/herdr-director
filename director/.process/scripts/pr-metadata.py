@@ -130,7 +130,7 @@ Prints the new description, or with --json only the block's JSON. --write replac
 `gh pr edit --body-file` and prints one line; it refuses when the description changed since it was read (sha256).
 Exit codes: 0 done; 1 with --notes-only, a block that is missing or stale, or with --validate, an invalid block;
 2 bad arguments, project.json, findings file, or a description with a malformed or repeated block or no train PRs;
-3 a gh or git call failed, or the description changed since it was read; 4 with --security-findings, a PR to drop
+3 a gh or git call failed, or the description changed since it was read; 5 the signed journal could not be read (run the check again); 4 with --security-findings, a PR to drop
 (after the block is printed or written).
 """
 import fnmatch
@@ -240,6 +240,14 @@ class BadInput(Exception):
 
 class Failure(Exception):
     pass
+
+
+# The signed journal GitHub did not serve: its own exit code, which the hosted workflow reads from here to measure again.
+EXIT_JOURNAL_UNREADABLE = 5
+
+
+class JournalUnreadable(Failure):
+    """The signed journal could not be read, so a record in it can neither be proved nor refuted."""
 
 
 class Stale(Exception):
@@ -1221,7 +1229,7 @@ def signed_narrow(slug, default_branch, number, head, base, digest=None, *, read
                 return True
     except BadInput as error:
         if isinstance(error.__cause__, Failure):
-            raise Failure("the signed journal could not be read to prove the narrow correction: %s" % error) from error
+            raise JournalUnreadable("the signed journal could not be read to prove the narrow correction: %s" % error) from error
         return False
     except (AttributeError, TypeError, KeyError):
         return False
@@ -2443,6 +2451,9 @@ def main(argv):
     except BadInput as error:
         print("pr-metadata: %s" % error, file=sys.stderr)
         return 2
+    except JournalUnreadable as error:
+        print("pr-metadata: %s; this is not a fault of the description, and the check passes when it is run again" % error, file=sys.stderr)
+        return EXIT_JOURNAL_UNREADABLE
     except Failure as error:
         print("pr-metadata: %s" % error, file=sys.stderr)
         return 3

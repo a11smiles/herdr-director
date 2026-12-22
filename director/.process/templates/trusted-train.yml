@@ -36,6 +36,10 @@ jobs:
           try:
               event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes())
               pull = event["pull_request"]
+              # Nothing copied from the checkout runs before it is known to be the default branch's own commit.
+              if (os.environ["GITHUB_REF"] != "refs/heads/" + event["repository"]["default_branch"]
+                      or subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip() != os.environ["GITHUB_SHA"]):
+                  raise SystemExit("trusted checkout differs from the default branch")
               tool = runpy.run_path(".github/process-validator/pr-metadata.py")
               slug, default, settings = tool["project"]()
               base = os.environ["GITHUB_SHA"]
