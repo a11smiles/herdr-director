@@ -188,6 +188,7 @@ class _Intake:
 
     def __init__(self,**fields):
         self.unreadable={}
+        self.preparing=set()
         self.reused=0
         self.unready=[]
         self.passed=[]
@@ -1010,8 +1011,9 @@ def _select_next(cfg,store,binding,queue,claimed,epoch,enabled,*,swept=None,obse
         carried=ctx.coverage
         parents={row["issue"]:row.get("parent") for field in ("issues","others","existing") for row in queue.get(field,[])}
         # A review still being prepared holds nothing: not even for a Task a held Task waits on (blocker), whose seat stays kept for it.
+        spent=[COVERAGE_WAIT]    # the wait for reviews is paid once in a pass, by the first asks, not by each candidate
         ctx.coverage=lambda issue:coverage_wait.bounded(binding.get("slug"),issue,carried,COVERAGE_WAIT,
-                                                        group=parents.get(issue))
+                                                        group=parents.get(issue),budget=spent)
     for name in ("observe","ready","coverage","blockers"):
         if getattr(ctx,name,None):
             setattr(ctx,name,timed(name,getattr(ctx,name)))
@@ -1089,8 +1091,13 @@ def _select_next(cfg,store,binding,queue,claimed,epoch,enabled,*,swept=None,obse
         # empty, and it is considered first again on every later pass.
         review=ctx.pending[asked] if len(ctx.pending)>asked else {}
         if review.get("preparing"):
-            # Its Requirement review is being prepared beside the pass: nothing is waited for and its seat is not lent; it
-            # keeps the seat, and the pass goes on to the next candidate. The first pass after the review ends takes it.
+            # Its Requirement review is being prepared beside the pass: nothing is waited for and its seat is kept for it, and
+            # the pass goes on to the next candidate; the first pass after the review ends takes it. A review prepared for
+            # LEND_AFTER seconds lends the seat to the next Task: no seat sits empty for a step that does not end.
+            ctx.preparing.add(number)
+            running=coverage_wait.age(binding.get("slug"),number)
+            if running is not None and running>=coverage_wait.LEND_AFTER:
+                lend_slot(ctx,number,f"the review of its Requirement has been prepared for {int(running)} s")
             return None
         reason=next((why for issue,why in ctx.passed[passed:] if issue==number),None) or review.get("next") or "not ready"
         lend_slot(ctx,number,reason)
@@ -1109,7 +1116,8 @@ def _select_next(cfg,store,binding,queue,claimed,epoch,enabled,*,swept=None,obse
             result=blocker(number)
             if result:
                 return selection_log(ctx,result)
-            swept.add(number)
+            if number not in ctx.preparing:
+                swept.add(number)
         elif (number not in listed and number not in claimed and blockers is not None and not queue.get("filtered")
               and refresh_pr is None and repair_issue is None):
             # A blocker the project's own queue does not list cannot be selected at all: it keeps no slot empty.
@@ -1145,14 +1153,16 @@ def _select_next(cfg,store,binding,queue,claimed,epoch,enabled,*,swept=None,obse
                     and entry.get("next")=="resume-existing-pr" and not parked(entry)):
                 return dict(issue=number,**{k:v for k,v in entry.items() if k!="row"})
     def rows(after):
-        order=[row for row in sorted(queue["issues"],key=lambda found:found["issue"] in swept)
+        done=(lambda found:coverage_wait.collected(binding.get("slug"),found["issue"])) if ctx.coverage else (lambda found:False)
+        # What was measured in an earlier pass goes last, and a candidate whose review has ended goes before those still being prepared.
+        order=[row for row in sorted(queue["issues"],key=lambda found:(found["issue"] in swept,not done(found)))
                if not (row["issue"] in claimed or row["issue"] in seen or later((queue.get("starts") or {}).get(row.get("iteration")))!=after)]
         ahead=reading_ahead(ctx,[row for row in order if not any(kept_verdict(ctx,row,kind) for kind in ("ready","coverage"))],
                             observe,ready) if own else None
         for row in order:
             if row["issue"] in claimed or row["issue"] in seen:
                 continue
-            if after is False and late():
+            if late():
                 return None
             seen.add(row["issue"])
             if ahead:
@@ -1160,7 +1170,8 @@ def _select_next(cfg,store,binding,queue,claimed,epoch,enabled,*,swept=None,obse
             result=measured(ctx,row["issue"],lambda:consider_row(ctx,row) or work_blockers(ctx,row,seen))
             if result and not waiting(result):
                 return result
-            swept.add(row["issue"])
+            if not any(review.get("preparing") and review.get("issue")==row["issue"] for review in ctx.pending):
+                swept.add(row["issue"])
     if own and stamp_iterations(store,epoch,enabled,queue):
         _,initial=store.read()
         ctx.initial,ctx.receipts=initial,initial.get("migrationInventory",{})
@@ -1172,6 +1183,8 @@ def _select_next(cfg,store,binding,queue,claimed,epoch,enabled,*,swept=None,obse
         return selection_log(ctx,result)
     for row in queue.get("existing",[]):
         issue=row["issue"]
+        if late():
+            break
         if issue not in claimed and ctx.receipts.get(str(issue),{}).get("row")!=row:
             result=measured(ctx,issue,lambda:reconcile_scope(ctx,row,*observe(binding,row)))
             if result is not None and not waiting(result):
@@ -1198,11 +1211,15 @@ def _select_next(cfg,store,binding,queue,claimed,epoch,enabled,*,swept=None,obse
     from . import director
     director.OFFERED[binding.get("slug")]=time.time()
     for number in put_off:
+        if late():
+            break
         if number not in seen:
             result=blocker(number)
             if result:
                 return selection_log(ctx,result)
     for row in ctx.put_off:
+        if late():
+            break
         if row["issue"] not in seen and row["issue"] not in claimed:
             seen.add(row["issue"])
             result=measured(ctx,row["issue"],lambda:consider_row(ctx,row) or work_blockers(ctx,row,seen))
@@ -1211,7 +1228,9 @@ def _select_next(cfg,store,binding,queue,claimed,epoch,enabled,*,swept=None,obse
     result=queued(True) or rows(True)
     if result:
         return selection_log(ctx,result)
-    if own:
+    if own and timed[0]:
+        SWEPT[binding.get("slug")]=swept   # the budget of the pass ended it: the next pass goes on with the candidates not measured
+    elif own:
         SWEPT.pop(binding.get("slug"),None)   # every candidate was measured: the next pass starts over in the queue's own order
     result=settle_scan(ctx)
     return selection_log(ctx,dict(next="no-eligible-task",iteration=queue["iteration"]) if waiting(result) else result)
