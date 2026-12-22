@@ -104,7 +104,9 @@ def legacy_ready(pr,updated):
 def open_comments(binding,pr,*,read=query):
     """How many review comments on this pull request nobody resolved."""
     from .review_threads import read_threads
-    return len(read_threads(binding,pr,read=read)["threads"])
+    found=read_threads(binding,pr,read=read)
+    # A comment of a closed draft train carried to the pull request as a general comment is a finding of it until answered.
+    return len(found["threads"])+found.get("carried",0)
 
 
 OWED_SAID = {}

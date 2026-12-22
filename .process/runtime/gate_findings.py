@@ -331,6 +331,10 @@ def thread_comments(binding,unresolved,*,read=None):
         entry=dict(thread=row["thread"],path=row.get("path"),line=row.get("line"),author=None,body="")
         if row.get("train"):
             entry["train"]=row["train"]
+        if row.get("general"):
+            # A comment carried to the pull request as a general comment has no thread to read: its text is its own.
+            rows.append(dict(entry,general=True,url=row.get("url"),author=row.get("author"),body=(row.get("body") or "")[:2000]))
+            continue
         try:
             node=(read(["api","graphql","-f","query="+THREADS,"-f","id="+row["thread"]]).get("data") or {}).get("node") or {}
             if node.get("isResolved") is True:

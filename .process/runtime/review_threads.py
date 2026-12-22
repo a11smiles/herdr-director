@@ -30,7 +30,11 @@ FINDING=re.compile(r"\[R[1-3]\]")
 WAITING=("conformance","qa","completion","complete")
 THREADS="""query($owner:String!,$repo:String!,$number:Int!,$after:String){repository(owner:$owner,name:$repo){
   pullRequest(number:$number){headRefOid state reviewThreads(first:100,after:$after){pageInfo{hasNextPage endCursor}
-  nodes{id isResolved path line originalLine comments(first:1){nodes{author{login} body}}}}}}}"""
+  nodes{id isResolved path line originalLine comments(first:1){nodes{author{login} body}}}}
+  comments(last:100){nodes{body}}}}}"""
+# The marks of a comment of a closed draft train carried to a pull request as a general comment (dead_train).
+CARRIED="<!-- carried-from:"
+SETTLED="<!-- carried-settled -->"
 CORRECTED=re.compile(r"^(?:corrected|fixed)\b",re.I)
 REASONED=re.compile(r"^(?:not an issue|not applicable|false positive|handled elsewhere|already addressed)\b",re.I)
 ANSWER_FORMS=("In the commit message write one line for every comment, in the form 'Thread <number>: corrected - "
@@ -69,11 +73,21 @@ def read_threads(binding,pr,*,read=None):
                              finding=bool(FINDING.search(first.get("body") or ""))))
         info=page["pageInfo"]
         if info["hasNextPage"] is not True:
-            return dict(head=pull["headRefOid"],state=pull["state"],threads=rows)
+            said=((pull.get("comments") or {}).get("nodes") or [])
+            return dict(head=pull["headRefOid"],state=pull["state"],threads=rows,
+                        carried=sum(1 for row in said if CARRIED in (row.get("body") or "") and SETTLED not in (row.get("body") or "")))
         cursor=info["endCursor"]
         if not isinstance(cursor,str) or not cursor or cursor in cursors:
             raise Refused("incomplete review thread pagination")
         cursors.add(cursor)
+
+
+def owed_general(state,pr):
+    """The general comments carried to this pull request (dead_train) that its developer has not answered: they are findings
+    of the pull request that no review thread of it shows."""
+    task=next((row for key,row in state.get("tasks",{}).items() if (row.get("publication") or {}).get("pr")==pr),{})
+    answered=set(task.get("generalSettled") or [])
+    return [row for row in recorded(state,pr) if row.get("general") and row["thread"] not in answered]
 
 
 def owned(state):
@@ -343,6 +357,9 @@ def close_registered(binding,state,issue,task,storage,fence,live_head,*,answers=
     if done==list(task.get("threadsResolved",[])) and tried==dict(task.get("threadsTried") or {}):
         return None
     result=dict(threadsResolved=done,closedThreads=closed)
+    general={row["thread"] for _,packet,_ in answering_actions(state,issue,task,storage) for row in packet["threads"] if row.get("general")}
+    if general&set(closed):
+        result["generalSettled"]=sorted(set(task.get("generalSettled") or [])|(general&set(closed)))
     if tried or task.get("threadsTried"):
         result["threadsTried"]=tried or None
     return result

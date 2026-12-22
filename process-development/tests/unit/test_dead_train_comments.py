@@ -144,7 +144,7 @@ class Carried(World):
         self.assertRegex(body, r"line 5\b")
         self.assertEqual(self.general(789), [])
         old, = self.threads(self.train)
-        self.assertEqual((old["isResolved"], len(old["comments"])), (True, 2))
+        self.assertEqual((old["isResolved"], len(old["comments"])), (False, 2), "the dead thread is resolved once the finding is answered")
         rows = self.owed(456)
         self.assertEqual([(row["path"], row["line"]) for row in rows], [("docs/train-only.md", 5)])
 
@@ -301,8 +301,9 @@ class Refusals(World):
         self.assertIn("Handle the empty token.", body)
         self.assertIn("src/a.ts", body)
         self.assertRegex(body, r"line 14\b")
-        self.assertEqual([(row["thread"], row["path"]) for row in self.owed(456)], [(dead, "src/a.ts")])
-        self.assertEqual(self.threads(self.train)[0]["isResolved"], True)
+        row, = self.owed(456)
+        self.assertEqual((row["path"], row["general"], row["thread"] != dead), ("src/a.ts", True, True))
+        self.assertEqual(self.threads(self.train)[0]["isResolved"], False)
 
 
 class Waits(World):
@@ -361,14 +362,14 @@ class Answered(World):
         self.observe()
         row, = self.owed(456)
         self.assertTrue(row["general"])
-        self.assertEqual(self.close(row, "corrected - the note was removed", confirmed=False)["closedThreads"], [dead])
+        self.assertEqual(self.close(row, "corrected - the note was removed", confirmed=False)["closedThreads"], [row["thread"]])
         self.assertEqual(self.general(456)[1:], [], "a correction is its own answer: nothing is posted for it")
         # a reason is posted once as a comment on the pull request, once a review has confirmed the head
         self.assertEqual(self.close(row, "not an issue - generated file", confirmed=False)["closedThreads"], [])
-        self.assertEqual(self.close(row, "not an issue - generated file", confirmed=True)["closedThreads"], [dead])
+        self.assertEqual(self.close(row, "not an issue - generated file", confirmed=True)["closedThreads"], [row["thread"]])
         self.assertIn("not an issue - generated file", self.general(456)[-1])
         self.assertEqual(self.close(row, "", confirmed=True)["closedThreads"], [])
-        review_threads.forget(self.store.state, 456, [dead])
+        self.store.state["tasks"]["123"]["generalSettled"] = [row["thread"]]
         self.observe(step=1000)
         self.assertEqual(self.owed(456), [], "an answered general comment is not owed again")
 

@@ -349,6 +349,9 @@ def complete_task(binding,state,issue,storage,qa_storage,fence,*,inspect=inspect
         except ReviewChecksPending as pending:
             return dict(next="await-task-checks",checks=pending.names,head=head)
         pull = packet["pull"]
+        from .review_threads import owed_general
+        # A general comment carried to this pull request is a finding no review thread of it shows.
+        pull["unresolved"] = list(pull["unresolved"])+owed_general(state,pr)
         failed = failed_completion_gates(packet)
         if self_checked and pull.get("checkRollup") not in {"SUCCESS","FAILURE"} and "checks" not in failed:
             failed.append("checks")
