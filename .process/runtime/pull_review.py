@@ -31,7 +31,7 @@ def pull_facts(pull):
 
 def review_inputs(packet):
     """Identify the facts reviewed independently of polling times and journal history."""
-    facts = {key:value for key,value in packet.items() if key not in {"reviewHistory","ownerReviewDependencies"}}
+    facts = {key:value for key,value in packet.items() if key not in {"reviewHistory","ownerReviewDependencies","Measured by the process at this head"}}
     if "pull" in facts:
         facts["pull"] = pull_facts(facts["pull"])
     return hashlib.sha256(canonical(facts)).hexdigest()

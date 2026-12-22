@@ -64,3 +64,15 @@ def section(holder,head):
         rows.append(dict(name=name,result=row["result"],when=datetime.fromtimestamp(row["at"],timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
                          evidence=row["evidence"]) if row else dict(name=name,result=NOT_MEASURED))
     return dict(head=head,gates=rows)
+
+
+RULE = ("A row that says it could only be measured after publication is judged against the section 'Measured by the process at "
+        "this head' of your packet: when that section shows the gate it waits for passed at this head, the row is not a finding; "
+        "when it shows the gate failed, or does not cover it, it is a finding as before.")
+
+
+def note(found):
+    """The section as the reviewer's brief states it, one line per gate, under the rule that reads it."""
+    lines = [f'{row["name"]}: {row["result"]} at {row["when"]}: {row["evidence"]}' if "when" in row else
+             f'{row["name"]}: {row["result"]}' for row in found["gates"]]
+    return f'\n\n{SECTION} ({found["head"]}):\n'+"\n".join(lines)+"\n"+RULE
