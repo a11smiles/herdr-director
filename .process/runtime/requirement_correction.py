@@ -158,6 +158,11 @@ def correction_items(state,context,result):
             targets=[i for i in gap.get("affected",[]) if i!=number and i in open_tasks]
             order=(f"{reason} The Requirement's written criteria win: correct this Task's criterion to match the Requirement's. "
                    "Nobody is asked.")
+        elif gap.get("requirementMatches") and any(i!=number for i in gap.get("affected",[])):
+            # The Requirement already carries the owner's answer: what contradicts it is the Task's text.
+            targets=[i for i in gap.get("affected",[]) if i!=number and i in open_tasks]
+            order=(f"{reason} The Requirement already carries the owner's answer (owner comment {gap.get('answerComment')}): correct this "
+                   "Task's criterion to match it. Nobody is asked.")
         else:
             latest=dict(id=gap.get("answerComment"))
             targets=[number]
@@ -724,7 +729,10 @@ def conflicts(result):
     for gap in result.get("gaps",[]):
         # A contradiction the written record decides (gap["resolution"]) is the analyst's to write, never a Question.
         if gap.get("conflict")=="contradiction" and gap.get("issue") not in routed and not gap.get("resolution"):
-            found.setdefault(" ".join(str(gap.get("reason","")).split()),gap)
+            reason=" ".join(str(gap.get("reason","")).split())
+            # One Question for the contradiction, naming the criterion no recorded answer decides.
+            if reason not in found or (gap.get("undecided") and not found[reason].get("undecided")):
+                found[reason]=gap
     return list(found.values())
 
 
@@ -745,7 +753,9 @@ def architect_gaps(state,verdict):
     Tasks, the Requirement criterion that wins and the text change owed; the started Task's own lead applies it inside that Task."""
     from .correction_release import unsupported
     number=verdict.get("requirement")
-    owed=[gap for gap in verdict.get("gaps",[]) if gap.get("conflict")=="contradiction" and gap.get("resolution")=="task-text"
+    owed=[gap for gap in verdict.get("gaps",[]) if gap.get("conflict")=="contradiction"
+          and (gap.get("resolution")=="task-text" or (gap.get("resolution")=="owner-answer" and gap.get("requirementMatches")))
+          and any(i!=number for i in gap.get("affected",[]))
           and not any(i!=number and not started(state,i) for i in gap.get("affected",[]))]
     return unsupported(verdict)+[dict(gap,origin=gap["reason"],reason=f"{gap['reason']} The Requirement's written criteria win: the started Task(s) "
                                       +", ".join(f"#{i}" for i in gap.get("affected",[]) if i!=number)

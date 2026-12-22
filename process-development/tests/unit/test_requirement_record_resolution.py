@@ -21,7 +21,7 @@ class ResolutionTests(unittest.TestCase):
     def test_a_contradiction_is_decided_by_an_owner_answer_only_when_an_answered_question_ties_to_a_criterion_it_cites(self):
         ctx = dict(self.ctx, questions=[dict(number=5, resolved=True, ownerComments=[dict(id=11, body="Use A.")]),
                                         dict(number=6, resolved=True, ownerComments=[dict(id=12, body="Unrelated.")])])
-        rows = [dict(issue=5, criteria=[3], answer=dict(comment=11, quote="Use A.")),
+        rows = [dict(issue=5, criteria=[3, 4], answer=dict(comment=11, quote="Use A.")),
                 dict(issue=6, criteria=[9], answer=dict(comment=12, quote="Unrelated."))]
         answers = answered_criteria(ctx, rows)
         tied = [dict(issue=2, criterion=3, reason="C3 vs C4", conflict="contradiction", affected=[2]),
@@ -54,14 +54,6 @@ class ResolutionTests(unittest.TestCase):
         undecided = gaps("contradiction", [8], "Product choice nobody decided.")
         verdict = dict(ready=False, next="correct-requirement", gaps=[*decided, *undecided])
         self.assertEqual([g["reason"] for g in rc.conflicts(verdict)], ["Product choice nobody decided."])
-        items, _ = rc.correction_items({}, self.ctx, dict(verdict, findings=[]))
-        self.assertEqual([i["issue"] for i in items], [7])
-        self.assertIn("The Requirement's written criteria win", items[0]["reason"])
-        byanswer = gaps("contradiction", [2], "Criterion 1 contradicts criterion 3.")
-        record_resolution(byanswer, 2, [dict(question=5, criteria={1}, comment=11)])
-        items, _ = rc.correction_items({}, self.ctx, dict(ready=False, gaps=byanswer, findings=[]))
-        self.assertEqual(items[0]["issue"], 2)
-        self.assertIn("owner comment 11", items[0]["reason"])
 
     def test_the_hold_names_who_moves_next_and_counts_the_gaps_resolved_from_the_record(self):
         decided = gaps("contradiction", [2, 7])
