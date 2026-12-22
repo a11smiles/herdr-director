@@ -26,6 +26,13 @@ def command(state, argv):
             return "https://github.example/%s/pull/%s\n" % (m["slug"], argv[2]), "", 0, row
         if argv[:2] == ["pr", "merge"]:
             return merge(state, m, argv, row)
+        if argv[:2] == ["repo", "clone"]:
+            import subprocess
+            if argv[2] != m["slug"] or not m.get("git"):
+                return "", "GraphQL: Could not resolve to a Repository with the name '%s'. (repository)\n" % argv[2], 1, row
+            extra = argv[argv.index("--") + 1:] if "--" in argv else []
+            done = subprocess.run(["git", "clone", "-q", m["git"], argv[3], *extra], capture_output=True, text=True)
+            return "", done.stderr, done.returncode, row
         if argv[:2] == ["project", "view"]:
             p = m["project"]
             out = expand(fixture("cli-project-view"), dict(id=p["id"], number=p["number"], owner=dict(login=p["owner"])))

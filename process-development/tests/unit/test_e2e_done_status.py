@@ -11,59 +11,11 @@ from pathlib import Path
 import unittest
 
 from kit.runtime import train_tracker, settings
-from tests.e2e_project import E2E, git, real_train_body
-
-SCRIPTS = Path(settings.__file__).resolve().parents[1] / "scripts"
-AUTOMATION = "github-project-automation"
-TRAIN = "train/2026-12-22-0130"
+from tests.e2e_project import AUTOMATION, SCRIPTS, TrainBoard
 
 
-class Promote(E2E):
-    def setUp(self):
-        super().setUp()
-        import os
-        self.addCleanup(os.chdir, os.getcwd())
-        self.addCleanup(lambda: os.environ.pop("PROCESS_PROJECT_ROOT", None))
-        os.environ["PROCESS_PROJECT_ROOT"] = str(self.root)
-        self.root = self.root
-        # the clone's origin is the bare repository the stub is backed by
-        from tests.e2e_project import make_project
-        import shutil
-        shutil.rmtree(self.root)
-        self.root = make_project(self.tmp, train=self.train, origin=True)
-        os.environ["PROCESS_PROJECT_ROOT"] = str(self.root)
-        self.real_origin()
-        os.chdir(self.root)
-        self.gh.mutate(lambda m: m["project"].update(options={"Todo": "o0", "Ready": "o1", "Merged": "o2", "Done": "o3", "In Progress": "o4"}))
 
-    def board(self):
-        """Feature 1 > Requirement 2 > Tasks 3, 4, 5 (Ready) each closed by its own member pull request."""
-        self.gh.issue(1, kind="Feature", status="In Progress", creator=AUTOMATION)
-        self.gh.issue(2, kind="Requirement", parent=1, status="Ready", creator=AUTOMATION)
-        members = []
-        for number in (3, 4, 5):
-            self.gh.issue(number, kind="Task", parent=2, status="Ready", creator=AUTOMATION)
-            head = self.member_branch("issue-%d" % number, "f%d.txt" % number)
-            pr = self.gh.pull("issue-%d" % number, title="member %d" % number, closes=[number])
-            members.append((pr, head, number))
-        self.gh.issue(6, kind="Task", parent=2, status="Todo", blocked_by=[3], creator=AUTOMATION)
-        base, head = self.train_of(TRAIN, ["issue-%d" % n for n in (3, 4, 5)])
-        train = self.gh.pull(TRAIN, title="[train] 2026-12-22-0130: 3 PRs", draft=True,
-                             body=real_train_body(TRAIN, base, head, members))
-        return train, members
-
-    def promote(self, train, *args):
-        tool = runpy.run_path(str(SCRIPTS / "train-promote.py"))
-        tool["main"].__globals__["member_metadata"] = lambda number, head: (0, "")
-        out, err = io.StringIO(), io.StringIO()
-        with redirect_stdout(out), redirect_stderr(err):
-            code = tool["main"]([str(train), *args])
-        return code, out.getvalue()
-
-    def status(self, issue):
-        item = self.gh.model()["project"]["items"][str(issue)]
-        return item["status"], item["status_by"]
-
+class Promote(TrainBoard):
     def status_writes(self):
         return [w for w in self.writes() if w[0] == "MUTATION" and "updateProjectV2ItemFieldValue" in w[1]]
 

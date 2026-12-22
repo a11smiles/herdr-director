@@ -40,6 +40,10 @@ def make_project(directory, slug="o/r", train=TRAIN, tracker=True, origin=False)
 
 import copy
 import io
+import os
+import runpy
+import shutil
+from contextlib import redirect_stdout
 import tempfile
 import unittest
 from contextlib import redirect_stderr
@@ -144,3 +148,56 @@ def train_body(name, members=((7, "a"),)):
     meta = dict(schemaVersion=1, train=name, prs=[dict(pr=pr, head=h * 40) for pr, h in members])
     return ("Preamble kept.\n\n<!-- train-record v1\n" + json.dumps(record, indent=2) + "\n-->\n\n<!-- train-metadata:\n"
             + json.dumps(meta, indent=2) + "\n-->\n")
+
+
+SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
+if not (SCRIPTS / "train-promote.py").exists():
+    SCRIPTS = Path(__import__("kit.runtime.settings", fromlist=["x"]).__file__).resolve().parents[1] / "scripts"
+AUTOMATION = "github-project-automation"
+TRAIN_BRANCH = "train/2026-12-22-0130"
+
+
+class TrainBoard(E2E):
+    """Feature 1 > Requirement 2 > Tasks 3, 4, 5 on a real git origin, each Task closed by a member pull request in one train."""
+
+    def setUp(self):
+        super().setUp()
+        self.addCleanup(os.chdir, os.getcwd())
+        self.addCleanup(lambda: os.environ.pop("PROCESS_PROJECT_ROOT", None))
+        os.environ["PROCESS_PROJECT_ROOT"] = str(self.root)
+        # the clone's origin is the bare repository the stub is backed by
+        shutil.rmtree(self.root)
+        self.root = make_project(self.tmp, train=self.train, origin=True)
+        os.environ["PROCESS_PROJECT_ROOT"] = str(self.root)
+        self.real_origin()
+        os.chdir(self.root)
+        self.gh.mutate(lambda m: m["project"].update(options={"Todo": "o0", "Ready": "o1", "Merged": "o2", "Done": "o3", "In Progress": "o4"}))
+
+    def board(self):
+        """Feature 1 > Requirement 2 > Tasks 3, 4, 5 (Ready) each closed by its own member pull request."""
+        self.gh.issue(1, kind="Feature", status="In Progress", creator=AUTOMATION)
+        self.gh.issue(2, kind="Requirement", parent=1, status="Ready", creator=AUTOMATION)
+        members = []
+        for number in (3, 4, 5):
+            self.gh.issue(number, kind="Task", parent=2, status="Ready", creator=AUTOMATION)
+            head = self.member_branch("issue-%d" % number, "f%d.txt" % number)
+            pr = self.gh.pull("issue-%d" % number, title="member %d" % number, closes=[number])
+            members.append((pr, head, number))
+        self.gh.issue(6, kind="Task", parent=2, status="Todo", blocked_by=[3], creator=AUTOMATION)
+        base, head = self.train_of(TRAIN_BRANCH, ["issue-%d" % n for n in (3, 4, 5)])
+        train = self.gh.pull(TRAIN_BRANCH, title="[train] 2026-12-22-0130: 3 PRs", draft=True,
+                             body=real_train_body(TRAIN_BRANCH, base, head, members))
+        return train, members
+
+    def promote(self, train, *args):
+        tool = runpy.run_path(str(SCRIPTS / "train-promote.py"))
+        tool["main"].__globals__["member_metadata"] = lambda number, head: (0, "")
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = tool["main"]([str(train), *args])
+        return code, out.getvalue()
+
+    def status(self, issue):
+        item = self.gh.model()["project"]["items"][str(issue)]
+        return item["status"], item["status_by"]
+
