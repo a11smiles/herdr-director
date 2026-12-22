@@ -98,6 +98,7 @@ TAIL="""query($id:ID!){node(id:$id){... on PullRequestReviewThread{id isResolved
   pullRequest{number headRefOid state} first:comments(first:1){nodes{fullDatabaseId}}
   last:comments(last:1){nodes{body author{login}}}}}}"""
 ANSWER=re.compile(r"^[ \t]*(?:[-*][ \t]+)?Thread[ \t]+#?([0-9]+)[ \t]*:[ \t]*(\S.*?)[ \t]*$",re.I|re.M)
+ANSWER_MARK="<!-- answer-of:%s -->"
 ANSWERED="The developer's answer at %s, which an independent review of that head confirmed: %s"
 
 
@@ -133,8 +134,12 @@ def resolve_answered(binding,pr,head,threads,answers,fence,*,read=query,confirme
             # closes it, and a reason is posted once as a comment of the pull request.
             if case=="reasoned":
                 fence()
-                read(["api","--method","POST",f'repos/{binding["slug"]}/issues/{pr}/comments',
-                      "-f","body="+ANSWERED%(head,answers[number])])
+                mark=ANSWER_MARK%row["thread"]
+                said=read(["api","--paginate","--slurp",f'repos/{binding["slug"]}/issues/{pr}/comments?per_page=100'])
+                if not any(mark in (comment.get("body") or "") for page in said for comment in page):
+                    # Posted once: an earlier closing whose record was lost has posted it already, and is found by its mark.
+                    read(["api","--method","POST",f'repos/{binding["slug"]}/issues/{pr}/comments',
+                          "-f","body="+ANSWERED%(head,answers[number])+"\n\n"+mark])
             closed.append(row["thread"])
             continue
         # A comment on a draft train is answered and resolved on the train's own pull request, whatever its head.
