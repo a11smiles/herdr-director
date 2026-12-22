@@ -72,6 +72,10 @@ class BaseMergeSeatTests(unittest.TestCase):
         self.assertFalse(queued)
         self.assertIn("task #103", held)
 
+    def test_a_turn_out_on_a_claimed_file_the_merge_does_not_touch_is_no_second_writer(self):
+        other = writing(launchAdmission=dict(hotFiles=[], policy="launch-rules", writeFiles=["src/b.txt"]))
+        self.assertEqual(answer(world(_102=wanting(100), _103=other)), (True, None))
+
     def test_a_merge_that_touches_a_file_it_does_not_claim_waits_as_before(self):
         mine = repairing(files=("src/a.txt", "src/z.txt"))
         state = world(mine, _102=wanting(100), _103=wanting(200))
