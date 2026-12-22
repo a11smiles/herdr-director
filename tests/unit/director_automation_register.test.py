@@ -145,5 +145,79 @@ class RegistrationTests(Base):
         self.assertTrue(progress["schedule"]["cron"].startswith("7 "))
 
 
+class OwnerScheduleTests(Base):
+    """The automation window is the control of a managed job's schedule: an edit of a row is taken by the next tick."""
+
+    def setUp(self):
+        super().setUp()
+        patcher = patch.dict(os.environ, {"PROCESS_SCHEDULE_DIR": str(self.root / "schedules")})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.m.register_process(SLUG)
+        self.file = str(self.app / "director/automations.json")
+
+    def row(self, job):
+        return next(r for r in self.registry() if r["processJob"] == job)
+
+    def owner_edits(self, job, cron):
+        rows = self.registry()
+        next(r for r in rows if r["processJob"] == job)["schedule"] = {"cron": cron}
+        self.m.write_json(self.file, {"items": rows})
+
+    def test_a_new_project_gets_the_default_schedules_and_a_script_that_is_the_real_command(self):
+        rows = {r["processJob"]: r for r in self.registry()}
+        self.assertEqual(rows["train-promotion"]["schedule"], {"cron": "30 1,13 * * *", "times": ["01:30", "13:30"]})
+        self.assertEqual(rows["train-build"]["schedule"], {"cron": "17 * * * *"})
+        for job, row in rows.items():
+            self.assertEqual(row["scheduleWritten"], row["schedule"])
+            self.assertNotIn("exit 3", row["script"])
+            lines = row["script"].splitlines()
+            self.assertEqual(lines[0], "#!/bin/bash")
+            self.assertIn("broker runs this job for the project on this row's schedule", lines[1])
+            self.assertTrue(lines[-1].endswith(f"job-tick --project {self.clone} --job {job} --now"), lines[-1])
+
+    def test_an_edit_in_the_window_is_taken_by_the_next_tick_and_survives_registering_again(self):
+        self.owner_edits("train-promotion", "0 3,15 * * *")
+        self.owner_edits("question-sweep", "10 8-20 * * *")
+        with patch("sys.stderr") as said:
+            self.m.sync_schedules()
+        self.assertEqual(self.row("train-promotion")["schedule"], {"cron": "0 3,15 * * *", "times": ["03:00", "15:00"]})
+        self.assertEqual(self.row("question-sweep")["schedule"], {"cron": "10 8-20 * * *"})
+        self.assertNotIn("scheduleError", self.row("train-promotion"))
+        self.assertIn("kept once more", self.row("train-promotion")["scheduleNote"])
+        written = "".join(call.args[0] for call in said.write.call_args_list)
+        self.assertIn("Schedule of question-sweep changed by the owner in the automation window: 53 * → 10 8-20", written)
+        self.assertIn("Schedule of train-promotion changed by the owner in the automation window: 01:30, 13:30 → 03:00, 15:00", written)
+        self.m.register_process(SLUG)
+        self.assertEqual(self.row("train-promotion")["schedule"]["times"], ["03:00", "15:00"])
+        self.assertEqual(self.row("question-sweep")["schedule"], {"cron": "10 8-20 * * *"})
+        self.assertEqual(json.loads(self.binding.read_text()).get("schedules"), None)
+
+    def test_an_invalid_edit_is_not_applied_and_the_row_says_why_and_shows_the_real_schedule_again(self):
+        self.owner_edits("train-promotion", "30 * * * *")
+        self.m.sync_schedules()
+        row = self.row("train-promotion")
+        self.assertEqual(row["schedule"], {"cron": "30 1,13 * * *", "times": ["01:30", "13:30"]})
+        self.assertIn("a promotion needs explicit times", row["scheduleError"])
+        self.m.sync_schedules()
+        self.assertEqual(self.row("train-promotion"), row)
+        self.owner_edits("train-promotion", "30 2 * * *")
+        self.m.sync_schedules()
+        self.assertNotIn("scheduleError", self.row("train-promotion"))
+
+    def test_a_managed_row_is_never_started_by_the_windows_own_cron(self):
+        m = self.m
+        row = self.row("progress")
+        row["schedule"] = {"cron": "* * * * *"}
+        started = []
+        calls = []
+        with patch.dict(m.tick.__globals__, automations=lambda: [row], director_window=lambda repo: {"sinceMs": 0, "terminal": "t1"},
+                        name_issue_tabs=lambda windows: None, archive_all=lambda windows=None: None,
+                        start=lambda *a, **k: started.append(a), sync_schedules=lambda: None,
+                        process_tick=lambda a, since: calls.append(a["processJob"]) or []):
+            m.tick()
+        self.assertEqual((started, calls), ([], ["progress"]))
+
+
 if __name__ == "__main__":
     unittest.main()

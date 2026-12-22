@@ -22,9 +22,9 @@ screen, exit code and agent session are kept, the terminal is removed (so the se
 and the worktree is removed unless the run changed something. Its branch stays, so the run can be
 resumed in the same folder later. The newest 20 runs are kept.
 """
-import functools, json, os, re, shutil, subprocess, sys, time, uuid
+import functools, json, os, re, shlex, shutil, subprocess, sys, time, uuid
 import hashlib
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 HOME = os.environ.get("HERDR_APP_HOME") or os.path.expanduser("~/.config/herdr-app")
 DIR = os.path.join(HOME, "director")
@@ -337,7 +337,6 @@ def register_process(repo, selected=None):
                 baseline["qaMatrix"] = "@process"
             # An empty object enables baseline comparison with the shared defaults.
             config["baselineCompare"] = overrides(defaults["baselineCompare"], baseline)
-        slots = schedule_settings(config)["jobs"]
         path = os.path.join(DIR,"automations.json")
         registry = read_json(path, None) if os.path.exists(path) else {"items":[]}
         if not isinstance(registry,dict) or not isinstance(registry.get("items"),list):
@@ -346,32 +345,99 @@ def register_process(repo, selected=None):
             aid = process_job_id(repo,job)
             same = [a for a in registry["items"] if a.get("id") == aid or
                     (a.get("repo") == repo and a.get("processJob") == job)]
-            slot = slots[job]
-            times = slot.get("times")
-            minutes = ",".join(map(str,sorted({int(t[3:]) for t in times}) if times else slot["minutes"]))
-            hours = (",".join(map(str,sorted({int(t[:2]) for t in times}))) if times else
-                     ",".join(map(str,slot["hours"])) if "hours" in slot else "*")
-            schedule = {"cron":f"{minutes} {hours} * * *"}
-            if times:
-                schedule["times"] = times
             if same:
                 if len(same) != 1 or same[0].get("id") != aid or same[0].get("repo") != repo or same[0].get("processJob") != job:
                     raise ValueError("ambiguous managed automation")
                 row = same[0]
-                row["schedule"] = schedule
             else:
                 now = now_ms()
                 row = dict(id=aid,repo=repo,name=job,processJob=job,active=True,activeSince=now,
-                           created=now,kind="script",script="exit 3",schedule=schedule)
+                           created=now,kind="script",script="",schedule={})
                 registry["items"].append(row)
             if selected:
                 row["checkout"] = clone
+        sync_managed(registry["items"],repo,clone,config)
         if initial != json.dumps(config,sort_keys=True):
             write_json(config_path,config)
         install_start_hook(clone)
         write_json(path,registry)
         if legacy:
             os.unlink(schedule_path)
+
+
+def process_script(a, clone):
+    """What a managed row shows as its script: the command Run now runs for this job and project."""
+    argv = [expand("~/.process/bin/process"), "job-tick", "--project", clone, "--job", a["processJob"], "--now"]
+    return ("#!/bin/bash\n# The process broker runs this job for the project on this row's schedule: change the schedule here.\n"
+            "# Run now starts it once, with this command.\n" + shlex.join(argv) + "\n")
+
+
+def sync_managed(items, repo, clone, config):
+    """Bring the managed rows of one project to what the process holds: take the owner's edit of a row's schedule (the
+    process keeps it, and says so or says why not), then write each row's schedule, script and note from the process's
+    settings. Returns True when a row changed. Call under the lock; `config` is the project's settings file."""
+    sys.path.insert(0, os.path.expanduser("~/.process"))
+    from runtime.schedule_overrides import apply, kept_times, load, reconcile, retiring_note, row_schedule
+    from runtime.settings import project_settings, schedule_settings
+    rows = [a for a in items if a.get("repo") == repo and a.get("processJob") in PROCESS_JOBS
+            and a.get("id") == process_job_id(repo,a["processJob"])]
+    edits = {}
+    for a in rows:
+        written = a.get("scheduleWritten")
+        cron = (a.get("schedule") or {}).get("cron")
+        if isinstance(written,dict) and cron != written.get("cron"):
+            edits[a["processJob"]] = cron
+    answers = reconcile(repo, apply(project_settings(config),repo), edits) if edits else {}
+    schedules = schedule_settings(config,repo)
+    slots = schedules["jobs"]
+    note = retiring_note(repo)
+    kept = kept_times(load(repo), datetime.now(timezone.utc))
+    changed = False
+    for a in rows:
+        job = a["processJob"]
+        slot = slots[job]
+        if slot.get("times"):
+            slot = dict(slot, times=[t for t in slot["times"] if t not in kept])
+        schedule = row_schedule(slot)
+        fields = dict(schedule=schedule, scheduleWritten=schedule, scheduleZone=schedules["timezone"], script=process_script(a,clone))
+        why = answers[job] if job in edits else a.get("scheduleError")
+        if why:
+            fields["scheduleError"] = why
+        if job == "train-promotion" and note:
+            fields["scheduleNote"] = note
+        for key in ("scheduleError","scheduleNote"):
+            if key not in fields and key in a:
+                del a[key]
+                changed = True
+        for key,value in fields.items():
+            if a.get(key) != value:
+                a[key] = value
+                changed = True
+    return changed
+
+
+def sync_schedules():
+    """Every tick: take the owner's edit of a managed row's schedule. Only a row that differs from what was written (or
+    that was never written) costs more than a comparison. A fault in one project is said once per tick and leaves the
+    others and the tick itself alone."""
+    items = automations()
+    stale = [a for a in items if a.get("processJob") in PROCESS_JOBS and (
+        not isinstance(a.get("scheduleWritten"),dict)
+        or (a.get("schedule") or {}).get("cron") != a["scheduleWritten"].get("cron")
+        or "scheduleNote" in a or not a.get("script","").startswith("#!"))]
+    for repo in sorted({a["repo"] for a in stale if a.get("repo")}):
+        try:
+            row = next(a for a in stale if a["repo"] == repo)
+            clone = process_clone(repo, row.get("checkout"))
+            with open(os.path.join(clone,".process","project.json"),encoding="utf-8") as data:
+                config = json.load(data)
+            with Lock():
+                path = os.path.join(DIR,"automations.json")
+                registry = read_json(path, None)
+                if isinstance(registry,dict) and isinstance(registry.get("items"),list) and sync_managed(registry["items"],repo,clone,config):
+                    write_json(path,registry)
+        except Exception as error:
+            print(repo, "schedule sync pending:", str(error), file=sys.stderr)
 
 
 def director_window(repo):
@@ -388,12 +454,14 @@ def director_window(repo):
     return window
 
 
-def process_tick(a, since):
+def process_call(a, *flags):
+    """One call of the process's `job-tick` for this managed job: its receipt rows, checked to be this job's and this
+    project's. A row that started nothing says why (`reason`); every other row names its slot."""
     job, repo = a.get("processJob"), a["repo"]
     if job not in PROCESS_JOBS or a["id"] != process_job_id(repo,job):
         raise ValueError("invalid managed automation identity")
     argv = argv_for(expand("~/.process/bin/process"), "job-tick", "--project", process_clone(repo,a.get("checkout")), "--job", job,
-                    "--since-ms", str(since))
+                    *flags)
     code, out, error = sh(argv,timeout=370)
     if code:
         raise RuntimeError(error.strip() or "scheduled broker call failed")
@@ -402,12 +470,31 @@ def process_tick(a, since):
         raise ValueError("unexpected scheduled broker receipt")
     prefix = f"{repo}/{job}/"
     for row in rows:
+        refused = isinstance(row, dict) and row.get("started") is False
         if (not isinstance(row, dict) or row.get("job") != job
-                or not isinstance(row.get("slot"), str) or not row["slot"].startswith(prefix)
-                or not row["slot"][len(prefix):] or not isinstance(row.get("state"), str)
-                or (job == "progress" and not isinstance(row.get("report"), dict))):
+                or (refused and not (isinstance(row.get("reason"), str) and row["reason"]))
+                or (not refused and (not isinstance(row.get("slot"), str) or not row["slot"].startswith(prefix)
+                                     or not row["slot"][len(prefix):] or not isinstance(row.get("state"), str)))
+                or (refused and row.get("slot") is not None and not (isinstance(row["slot"], str) and row["slot"].startswith(prefix)))
+                or (job == "progress" and row.get("started") is True and row.get("state") == "complete"
+                    and not isinstance(row.get("report"), dict))
+                or (job == "progress" and "manual" not in row and not refused and not isinstance(row.get("report"), dict))):
             raise ValueError("unexpected scheduled broker receipt")
     return rows
+
+
+def process_tick(a, since):
+    return process_call(a, "--since-ms", str(since))
+
+
+def process_now(a):
+    """Start this job now, as one manual slot of the process's own scheduler path."""
+    return process_call(a, "--now")
+
+
+def process_slot(a, slot):
+    """Where one slot of this job stands in the process's journal: [] when it holds no such slot."""
+    return process_call(a, "--slot", slot)
 
 
 def slug(s):
@@ -666,10 +753,82 @@ def name_issue_tabs(windows):
                 sh([app,"do","tab.rename","--id",tab["id"],"--name",agent[1]],timeout=5)
 
 
+def receipt_screen(row, manual):
+    """What a run of a managed job shows: what the process did, in words, then its slot (and its report)."""
+    if manual:
+        text = "Run now: " + str(row.get("summary") or row.get("reason") or row.get("state"))
+        if row.get("slot"):
+            text += "\n" + row["slot"]
+    else:
+        text = "Broker schedule receipt: " + row["state"] + " " + row["slot"]
+    if row.get("job") == "progress" and isinstance(row.get("report"), dict):
+        text += "\n" + json.dumps(row["report"], ensure_ascii=False, indent=2)
+    return text
+
+
+def record_receipt(runs, a, row, started, manual=False):
+    """Put a slot's receipt in the run list: a new run, or the run that already follows that slot (a later receipt of
+    the same slot updates it: running until the slot is complete, then done). Returns True when the list changed."""
+    slot, finished = row["slot"], row.get("state") == "complete"
+    screen = receipt_screen(row, manual)
+    prior = next((r for r in runs if r["id"] == slot), None)
+    if prior is not None:
+        if prior.get("state") != "live" or not finished:
+            return False
+        prior.update(state="done", ended=now_ms(), exit=0, screen=screen)
+        return True
+    run = dict(id=slot, state="done" if finished else "live", started=started, kind="script", repo=a["repo"],
+               processReceipt=slot, processSlot=slot, screen=screen)
+    if finished:
+        run.update(ended=now_ms(), exit=0)
+    if manual:
+        run["manual"] = True
+    runs.insert(0, run)
+    return True
+
+
+def record_refusal(runs, a, row):
+    """A manual request that started nothing is a run of its own kind, with the reason in words (the same reason, asked
+    again at once, is the same entry)."""
+    reason = row["reason"]
+    if runs and runs[0].get("state") == "refused" and runs[0].get("reason") == reason:
+        runs[0].update(at=now_ms(), started=now_ms(), ended=now_ms(), count=runs[0].get("count", 1) + 1)
+        return runs[0]
+    run = dict(id=f"refused-{now_ms()}", state="refused", started=now_ms(), ended=now_ms(), at=now_ms(), count=1,
+               exit=None, kind="script", repo=a["repo"], manual=True, reason=reason, screen="Run now: " + reason,
+               processSlot=row.get("slot"))
+    runs.insert(0, run)
+    return run
+
+
+def follow_slots(a):
+    """Bring the runs of this managed job that still follow an unfinished slot up to what the journal now holds. Call
+    under the lock. A slot the journal no longer holds ends its run as done, saying so."""
+    runs = load_runs(a["id"])
+    changed = False
+    for r in runs:
+        if r.get("state") != "live" or not r.get("processSlot"):
+            continue
+        try:
+            rows = process_slot(a, r["processSlot"])
+        except (ValueError, RuntimeError, OSError, KeyError):
+            continue
+        row = rows[0] if rows else dict(job=a["processJob"], slot=r["processSlot"], state="complete",
+                                        summary="the process no longer holds this slot")
+        if row.get("state") == "complete":
+            r.update(state="done", ended=now_ms(), exit=0,
+                     screen=receipt_screen(row, bool(r.get("manual"))))
+            changed = True
+    if changed:
+        save_runs(a["id"], prune(runs))
+    return changed
+
+
 def tick():
     managed = []
     failed = False
     windows = {}
+    sync_schedules()
     for a in automations():
         if a.get("repo") and a["repo"] not in windows:
             try:
@@ -729,22 +888,59 @@ def tick():
                 if prior.get("schedulerError") and not prior.get("schedulerRecovered") and prior["started"] <= end:
                     prior["schedulerRecovered"] = end
                     recovered = True
-            if rows:
-                known = {r["id"] for r in runs}
-                for row in rows:
-                    if row["slot"] not in known:
-                        screen = ("Broker schedule receipt: "+row["state"]+" "+row["slot"])
-                        if row["job"] == "progress":
-                            screen += "\n"+json.dumps(row["report"],ensure_ascii=False,indent=2)
-                        runs.insert(0,dict(id=row["slot"],state="done",started=end,ended=now_ms(),
-                                           exit=0,kind="script",repo=a["repo"],processReceipt=row["slot"],
-                                           screen=screen))
-            if rows or recovered:
+            changed = False
+            for row in rows:
+                changed = record_receipt(runs,a,row,end) or changed
+            if changed or recovered:
                 save_runs(a["id"],prune(runs))
             # A failed history write must leave the slot eligible for receipt recovery.
             checked[a["id"]] = max(checked.get(a["id"],0),end)
             write_json(path,state)
+            follow_slots(a)
     return int(failed)
+
+
+def run_process_now(a):
+    """Run now of a managed job: the process starts one manual slot (the same path as its schedule, with every gate),
+    and the answer is recorded as a run the panel lists: running until the slot is complete, or the refusal in words.
+    Never executes the row's placeholder script."""
+    with Lock():
+        follow_slots(a)
+    started = now_ms()
+    # The click shows at once: a run that is live from now, replaced by the process's own record when it answers.
+    asked = f"asked-{started}"
+    with Lock():
+        runs = load_runs(a["id"])
+        runs.insert(0, dict(id=asked, state="live", started=started, kind="script", repo=a["repo"], manual=True,
+                            screen="Run now: asked the process to start this job; waiting for its answer"))
+        save_runs(a["id"], prune(runs))
+
+    def drop_asked():
+        with Lock():
+            save_runs(a["id"], prune([r for r in load_runs(a["id"]) if r.get("id") != asked]))
+    try:
+        rows = process_now(a)
+    except BaseException as error:
+        with Lock():
+            runs = [r for r in load_runs(a["id"]) if r.get("id") != asked]
+            runs.insert(0, dict(id=f"failed-{started}", state="failed", started=started, ended=now_ms(), exit=1, kind="script",
+                                repo=a["repo"], manual=True, screen="Run now failed: " + str(error)))
+            save_runs(a["id"], prune(runs))
+        raise
+    if not rows:
+        drop_asked()
+        raise RuntimeError("the process answered nothing")
+    row = rows[0]
+    with Lock():
+        runs = [r for r in load_runs(a["id"]) if r.get("id") != asked]
+        if row.get("started") is False:
+            run = record_refusal(runs, a, row)
+        else:
+            record_receipt(runs, a, row, started, manual=True)
+            run = next(r for r in runs if r["id"] == row["slot"])
+        save_runs(a["id"], prune(runs))
+    print(json.dumps(dict(refused=True, reason=row["reason"], run=run["id"]) if row.get("started") is False
+                     else dict(started=True, run=run["id"], state=run["state"], summary=row.get("summary"))))
 
 
 def run_now(aid):
@@ -757,7 +953,7 @@ def run_now(aid):
     if a.get("processJob") or aid.startswith("process-"):
         if not a.get("active"):
             raise SystemExit("managed delivery is paused")
-        print(json.dumps(process_tick(a,max(now_ms()-60000,window["sinceMs"]))))
+        run_process_now(a)
         return
     with Lock():
         r = start(a, window, manual=True)
