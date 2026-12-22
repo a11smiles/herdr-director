@@ -54,3 +54,18 @@ class RoleGuideTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class BrokerPlanReviewBriefTests(unittest.TestCase):
+    """The broker brief a plan reviewer gets is composed by named pieces, so a live eval can run the very text."""
+
+    def test_the_plan_review_brief_is_composed_from_named_pieces_and_carries_the_plan_contents_check(self):
+        from kit.runtime import broker_cli
+        brief = broker_cli.assignment_brief("Decide whether the plan satisfies exactly the written criteria.", "act1",
+                                            ["1. The formatter returns EMPTY."])
+        self.assertIn("Assigned action: act1", brief)
+        self.assertIn("1. The formatter returns EMPTY.", brief)
+        self.assertIn("kind=criterion-gap", brief)
+        self.assertIn("{kind:plan-findings,findings:[...]}", broker_cli.PLAN_REVIEW_NOTE)
+        self.assertIn("Approve when all written criteria are satisfied within scope.", broker_cli.PLAN_REVIEW_NOTE)
+        self.assertNotIn("Plan contents check", broker_cli.PLAN_REVIEW_NOTE)
