@@ -49,6 +49,10 @@ query($project:ID!, $field:String!, $iteration:String!, $cursor:String) {
 }"""
 
 
+class Answered(Unreadable):
+    """GitHub answered with an error about the query's content (a node it cannot resolve), not a transport failure. The text is its answer."""
+
+
 def query(argv):
     """One read of GitHub. An answer that does not come, or does not parse into JSON data, is Unreadable: the
     transport failed, which says nothing about the Task read for."""
@@ -61,6 +65,12 @@ def query(argv):
         from .step_clock import charge
         charge("GitHub reads",time.monotonic()-begun)
     if result.returncode:
+        try:
+            said = json.loads(result.stdout)
+        except (TypeError,ValueError):
+            said = None
+        if isinstance(said,dict) and said.get("errors"):
+            raise Answered(json.dumps(said["errors"])[:500])
         raise Unreadable("GitHub Project inventory unavailable")
     try:
         data = json.loads(result.stdout)
