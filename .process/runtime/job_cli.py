@@ -167,11 +167,17 @@ def collect_now(cfg, store, now, job_name, *, read_queue=train_inventory, read_r
         check_budget.clear()
 
 
-def _manual_target(binding,state,job,now):
+def _manual_target(binding,state,job,now,on_demand=False):
     """The slot a manual request would take and the reason it cannot, as (slot, why). A promotion takes the slot of the
-    train that is open; a build that would be deferred for a promotion is not started."""
+    train that is open; a build that would be deferred for a promotion is not started. The process's own request for the
+    review job is stopped by the slot that stops it in the broker's eyes (review_on_demand.blocking_slot), no other."""
     from .manual_job import clock, in_flight, manual_slot
-    flight = in_flight(state,job)
+    if on_demand and job == "completed-work-review":
+        from .review_on_demand import blocking_slot
+        blocked = blocking_slot(state,now,False)
+        flight = (blocked[0],{"state":blocked[1]}) if blocked else None
+    else:
+        flight = in_flight(state,job)
     if flight:
         return flight[0],f"already running: {job} {clock(flight[0])} ({flight[1].get('state')})"
     if job != "train-promotion":
@@ -232,7 +238,13 @@ def _collect_now(cfg, store, now, job, read_queue, read_reviews, observe, read_q
     _, state = store.read()
     if not state or (state["owner"] or {}).get("machine") != cfg["machine"]:
         raise Refused("schedule requires current ownership")
-    slot, why = _manual_target(binding,state,job,now)
+    if on_demand and job == "completed-work-review":
+        from .review_on_demand import release_gone
+        # The worker holds the job's lock itself: a slot left with no inventory is the work of one that is gone.
+        if release_gone(store,state["epoch"],state,now,False,lambda slot,why:print(
+                f"Delivery review slot {slot.rsplit('/',1)[-1]} cleared: {why}",file=sys.stderr,flush=True)):
+            _, state = store.read()
+    slot, why = _manual_target(binding,state,job,now,on_demand)
     if why:
         return [refusal(job,slot,(state.get("jobs") or {}).get(slot,{}).get("state"),why)]
     if job == "train-promotion":

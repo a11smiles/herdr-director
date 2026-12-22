@@ -127,7 +127,7 @@ def answer(rt, args, argv, *, wait=WAIT, spawn=spawn, sleep=time.sleep, clock=ti
         if isinstance(result, dict) and result.get("fault"):
             from .dispatch import Refused
             raise Refused(result["fault"])
-        if result is None and args.slot is None and args.since_ms is not None:
+        if result is None and args.slot is None and (args.since_ms is not None or getattr(args,"on_demand",False)):
             # The worker ended and left no answer (killed, or its code gone): the slot is not checked. The fault is on
             # the slot and in the log, and the next tick collects the slot again.
             from .dispatch import Refused

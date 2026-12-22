@@ -14,7 +14,7 @@ from .delivery_review import review_cause
 from .journal import Conflict,waited
 from .process_text import exempt_recorded
 from .job_cli import review_inventory
-from .review_on_demand import blocking_slot, request_collection, close_stuck, entry_for, forget_requests, owed_reviews, record_requests, spent, stuck_reasons
+from .review_on_demand import blocking_slot, collecting, release_gone, request_collection, close_stuck, entry_for, forget_requests, owed_reviews, record_requests, spent, stuck_reasons
 from .jobs import finish_review_inventory
 from .plans import read_plan, save_bytes
 from .pull_review import review_inputs,review_packet,ReviewTargetChanged,ReviewEvidenceChanged,ReviewChecksPending
@@ -153,7 +153,12 @@ class ScheduledReview:
         owed = owed_reviews(state)
         if not owed or time.monotonic() < self.request_after:
             return None
-        blocked = blocking_slot(state,self.now())
+        alive = lambda:collecting(self.cfg)
+        def said_gone(slot,why):
+            print(f"Delivery review slot {slot.rsplit('/',1)[-1]} cleared: {why}; the review is requested again",file=sys.stderr,flush=True)
+        if release_gone(self.store,state["epoch"],state,self.now(),alive,said_gone):
+            _,state = self.store.read()
+        blocked = blocking_slot(state,self.now(),alive)
         if blocked:
             waiting = self.__dict__.setdefault("waitingSaid",set())
             if blocked[0] not in waiting:
@@ -172,6 +177,11 @@ class ScheduledReview:
             raise
         started = [row for row in rows or () if row.get("started")]
         if not started:
+            refused = self.__dict__.setdefault("refusalsSaid",set())
+            for row in rows or [dict(reason="the request answered no row")]:
+                if (row.get("slot"),row.get("reason")) not in refused:
+                    refused.add((row.get("slot"),row.get("reason")))
+                    print(f"Delivery review on demand was refused: {row.get('reason')}",file=sys.stderr,flush=True)
             self.request_after = time.monotonic()+60
             return None
         _,live = self.store.read()

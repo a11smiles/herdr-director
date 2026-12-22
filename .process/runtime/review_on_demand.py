@@ -1,7 +1,6 @@
 """A delivery review requested on demand: the Tasks that have reached Complete and are owed a review now, and the record
 that the request was made. The :00/:30 slots stay as the safety net; this only brings the review forward, so what is
 reviewed (the head, the inputs, the rerun limit) is decided where it always was (delivery_review, scheduled_review)."""
-import datetime
 import hashlib
 import json
 
@@ -135,24 +134,86 @@ def close_stuck(store, epoch, slot):
     raise Conflict("the stuck review slot could not be closed: the journal was busy for every try; it is closed on the next pass")
 
 
-def blocking_slot(state, now):
-    """The open review slot that stops a request, as (slot, why), or None: one that is running (reserved a moment ago,
-    its inventory not yet read), or that still has a candidate whose reviewer can be launched or whose verdict can be
-    published. A slot no candidate of which can progress, or whose worker is gone for longer than a tick resumes, does not."""
-    from .job_detach import RESUME_HOURS, _instant
-    for slot, job in sorted(state.get("jobs", {}).items()):
-        if job.get("job") != "completed-work-review" or job.get("state") == "complete":
-            continue
-        if "inventory" not in job:
-            when = _instant(slot)
-            if when is not None and now - when <= datetime.timedelta(hours=RESUME_HOURS):
-                return slot, "its queue is still being read"
-            continue
-        remaining = [row for row in job.get("candidates", []) if str(row["issue"]) not in job.get("verdicts", {})
-                     and (job.get("preparations", {}).get(str(row["issue"])) or {}).get("next") not in FINISHED]
-        if remaining and not stuck_reasons(state, slot):
-            return slot, "a reviewer can still be launched for it"
+REVIEW = "completed-work-review"
+GRACE = 120   # seconds a worker may hang past its own timeout before its slot is taken as abandoned
+
+
+def collecting(cfg):
+    """Whether a live worker holds the review job's lock (the operating system's, so a worker that died holds nothing):
+    True or False, or None when this configuration has no cache to hold it in."""
+    from . import job_detach
+    from .jobs import building
+    if not cfg.get("cache"):
+        return None
+    with building(job_detach.lock_path(cfg, REVIEW)) as mine:
+        return not mine
+
+
+def unread(state, slot, job, now, alive):
+    """How a review slot without its inventory stands, as ("reading", why) while a live worker is collecting it or
+    ("gone", why) when none is: no worker holds the job, or the worker has outlived its own timeout. `alive` is whether a
+    worker holds the job (None when unknown, which is taken as yes within the worker's life)."""
+    from .job_detach import LIFE, _instant
+    when = _instant(slot)
+    if when is None:
+        return "gone", "its time is not readable"
+    age = (now - when).total_seconds()
+    if age > LIFE + GRACE:
+        return "gone", f"its worker is gone: it should have ended {int(age - LIFE)} s ago"
+    if alive is False:
+        return "gone", "its worker is gone: no process is collecting the queue"
+    return "reading", "its queue is still being read"
+
+
+def slot_blocks(state, slot, now, alive):
+    """Why this review slot stops a request, as (kind, why), or None. ONE answer for the broker that asks and the worker that
+    starts the slot: `kind` is "reading" (its worker is collecting), "gone" (no worker is: it blocks nothing and is cleared) or
+    "reviewing" (a candidate's reviewer can still be launched, or its verdict published)."""
+    job = state["jobs"][slot]
+    if job.get("job") != REVIEW or job.get("state") == "complete":
+        return None
+    if "inventory" not in job:
+        return unread(state, slot, job, now, alive() if callable(alive) else alive)
+    remaining = [row for row in job.get("candidates", []) if str(row["issue"]) not in job.get("verdicts", {})
+                 and (job.get("preparations", {}).get(str(row["issue"])) or {}).get("next") not in FINISHED]
+    if remaining and not stuck_reasons(state, slot):
+        return "reviewing", "a reviewer can still be launched for it"
     return None
+
+
+def blocking_slot(state, now, collecting=None):
+    """The open review slot that stops a request, as (slot, why), or None: one whose queue is being read by a live worker, or
+    that still has a candidate whose reviewer can be launched or whose verdict can be published. A slot no candidate of which
+    can progress, or whose worker is gone, does not. `collecting` is whether a worker holds the job (a value or a call)."""
+    memo = []
+    def alive():
+        if not memo:
+            memo.append(collecting() if callable(collecting) else collecting)
+        return memo[0]
+    for slot in sorted(state.get("jobs", {})):
+        found = slot_blocks(state, slot, now, alive)
+        if found and found[0] != "gone":
+            return slot, found[1]
+    return None
+
+
+def release_gone(store, epoch, state, now, alive, say):
+    """Clear the review slots a collecting worker reserved and left without an inventory (`say` is told each, with the reason): the
+    slot holds nothing, a new request is made in its place. The slots cleared."""
+    from .manual_job import discard
+    memo = []
+    def known():
+        if not memo:
+            memo.append(alive() if callable(alive) else alive)
+        return memo[0]
+    cleared = []
+    for slot in sorted(state.get("jobs", {})):
+        found = slot_blocks(state, slot, now, known)
+        if found and found[0] == "gone":
+            discard(store, epoch, slot)
+            say(slot, found[1])
+            cleared.append(slot)
+    return cleared
 
 
 def request_collection(cfg, store, config):
@@ -163,5 +224,5 @@ def request_collection(cfg, store, config):
     from .launch_argv import argv_for
     argv = argv_for(kit_root()/"bin/process-broker", "inventory-due", "--config", str(config), "--job", "completed-work-review",
                     "--now", "--on-demand")
-    args = types.SimpleNamespace(job="completed-work-review", now=True, slot=None, since_ms=None)
+    args = types.SimpleNamespace(job=REVIEW, now=True, on_demand=True, slot=None, since_ms=None)
     return job_detach.answer(types.SimpleNamespace(cfg=cfg, store=store), args, argv)
