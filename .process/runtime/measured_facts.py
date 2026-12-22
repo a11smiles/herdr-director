@@ -21,6 +21,7 @@ def measured_gates(head,packet,security,*,delivery=None,clock=time.time):
     gates = [
         gate("hosted-checks",not hosted_checks_failed(pull) and not pending,
              "; ".join([f'rollup {pull.get("checkRollup")}',*runs,"none pending" if not pending else "pending: "+", ".join(pending)]),at),
+        gate("pull-request-head",pull.get("head",head)==head,f"the pull request head is {head}",at),
         gate("mergeable",pull["mergeable"]=="MERGEABLE",f'GitHub reports {pull["mergeable"]}',at),
         gate("review-threads",not pull["unresolved"],
              f'{pull.get("threadCount",len(pull["unresolved"]))} review threads, {len(pull["unresolved"])} unresolved',at),
@@ -46,7 +47,7 @@ def measured_gates(head,packet,security,*,delivery=None,clock=time.time):
 SECTION = "Measured by the process at this head"
 NOT_MEASURED = "not measured"
 # Every gate the section names, in the order it is read; a gate with no measurement for the head is listed as not measured.
-LISTED = ("hosted-checks","mergeable","review-threads","security-review","metadata-validation","delivery-check",
+LISTED = ("hosted-checks","pull-request-head","mergeable","review-threads","security-review","metadata-validation","delivery-check",
           "criteria","code-review","draft","qa-gate","trunk-check","provenance")
 
 
