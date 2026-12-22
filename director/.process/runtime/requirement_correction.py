@@ -25,7 +25,7 @@ from .dispatch import Refused
 from .journal import Conflict
 from .plans import read_plan
 from .task_links import owned_state
-from .tracker import query
+from .tracker import Gone,query
 from .rulings import RulingCovers,as_questions as rulings_as,note_refusal,public as rulings_public,refused_by,ruling_rows
 
 ATTEMPTS=3
@@ -33,6 +33,7 @@ RULING_TRIES=3
 HOURLY=6
 HOUR=3600
 DAY=24*HOUR
+CEILING=3  # times ROUNDS: the most analyst turns one Requirement has in a day across every set of gaps
 ROUNDS=5  # the review's own bound (five turns of one written state), applied to the correction turns of one Requirement in a day
 SUBJECT="correction"
 STAGE="requirement-review"
@@ -103,6 +104,13 @@ def unstarted_tasks(state,context):
     taken=set(state.get("migrationInventory",{}))|set(state.get("landedTasks",{}))
     return sorted(row["number"] for row in context["tasks"] if row["state"]=="open" and str(row["number"]) not in taken
                   and (str(row["number"]) not in state.get("tasks",{}) or untouched(state,row["number"])))
+
+
+def finished(state,number):
+    """Whether this Task is complete: merged and landed, or past its last stage. Its text is registered and ledgered: no analyst turn
+    rewrites it, and a finding about it is the architect's, filed once."""
+    return (str(number) in state.get("landedTasks",{})
+            or (state.get("tasks",{}).get(str(number)) or {}).get("stage") in ("complete","done"))
 
 
 def withdraw(cfg,store,binding,enabled,numbers,*,out=None):
@@ -236,7 +244,116 @@ def clerical_pairs(result,items):
 
 def fault_pairs(state,requirement):
     row=state.get("requirementCorrections",{}).get(str(requirement)) or {}
-    return {(issue,reason) for issue,reason in [*row.get("faultItems",[]),*row.get("mootItems",[])]}
+    return {(issue,reason) for issue,reason in [*row.get("faultItems",[]),*row.get("mootItems",[]),*row.get("sealedItems",[])]}
+
+
+SEALS=("sealedItems","sealedTasks","readFailures")
+
+
+def seal_kind(live,task):
+    """How a Task read from the tracker stands: "sealed" when its body can no longer be corrected whatever the journal says (a criteria
+    ledger, a closed issue, or no longer this Task: transferred), "dropped" when it was closed as not planned (nobody is told, nothing is
+    filed), else None."""
+    if live.get("number")!=task:
+        return "sealed"
+    if live.get("state")!="open":
+        return "dropped" if live.get("state_reason")=="not_planned" else "sealed"
+    return "sealed" if "<!-- criteria-ledger" in (live.get("body") or "") else None
+
+
+def known_seals(row,receipt):
+    """{Task: kind} sealed for this review's verdict. A seal belongs to one verdict: a new review reads the Tasks again."""
+    return dict(row.get("sealedTasks") or {}) if row.get("sealedReview")==receipt else {}
+
+
+def clear_seals(cfg,store,binding,enabled,requirement,row,receipt):
+    """Forget the seals of an earlier verdict (and the read failures counted for it): a reopened Task goes back to the analyst and is
+    held again like any Task with an open text gap."""
+    if row.get("sealedReview")!=receipt and any(row.get(key) for key in SEALS):
+        update(cfg,store,binding,enabled,requirement,lambda r:r.update(sealedItems=[],sealedTasks={},readFailures={},sealedReview=None))
+        for key in SEALS:
+            row.pop(key,None)
+        row["sealedReview"]=None
+
+
+def file_sealed(cfg,store,binding,enabled,requirement,gone,*,out=None):
+    """File the items of sealed Tasks once for the architect (idempotent, no read); they hold nothing."""
+    if not gone:
+        return
+    from .correction_release import file_texts
+    try:
+        file_texts(cfg,store,binding,enabled,requirement,gone)
+        note_filing(cfg,store,binding,enabled,requirement,"sealed",None,out=out)
+    except (Conflict,OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError) as error:
+        note_filing(cfg,store,binding,enabled,requirement,"sealed",error,out=out)
+
+
+def sealing(cfg,store,binding,enabled,requirement,items,anchor,receipt,*,read=query,out=None):
+    """Read, just before a turn is sent, the Tasks it would carry (those of the items and the anchor) and seal what can no longer be
+    corrected. Returns (changed, waiting): changed when a seal was recorded (the step is taken again without those Tasks), waiting when a
+    Task could not be read now (the step ends for this pass; after ATTEMPTS passes in a row the Task is taken out and the fault is said).
+    A 404 or a transferred Task is sealed at once. Only a Task never read for this verdict is read: a sealed one never is."""
+    out=out or sys.stderr
+    prefix=f"repos/{binding['slug']}/issues/"
+    _,state=owned_state(cfg,store,binding,enabled)
+    row=state.get("requirementCorrections",{}).get(str(requirement)) or {}
+    counts=dict(row.get("readFailures") or {})
+    found,waiting={},False
+    for task in sorted(({row_["issue"] for row_ in items}|{anchor})-{requirement}):
+        try:
+            kind=seal_kind(read(["api",prefix+str(task)]),task)
+        except Gone:
+            kind="sealed"
+        except FAILURES as error:
+            n=counts.get(str(task),0)+1
+            if n>=ATTEMPTS:
+                counts.pop(str(task),None)
+                found[task]="dropped"
+                print(f"Requirement correction fault: Requirement #{requirement} could not read Task #{task} {n} passes in a row "
+                      f"({' '.join(str(error).split())[:120]}): its items are taken out of this review's correction and hold no Task. "
+                      "Nobody is asked",file=out,flush=True)
+            else:
+                counts[str(task)]=n
+                waiting=True
+            continue
+        counts.pop(str(task),None)
+        if kind:
+            found[task]=kind
+    def record(r):
+        old=known_seals(r,receipt)
+        r.update(sealedReview=receipt,readFailures=counts,sealedTasks={**old,**{str(t):k for t,k in found.items()},},
+                 sealedItems=[*([] if r.get("sealedReview")!=receipt else r.get("sealedItems") or []),
+                              *([x["issue"],x["reason"]] for x in items if x["issue"] in found)])
+    if found or counts!=dict(row.get("readFailures") or {}):
+        update(cfg,store,binding,enabled,requirement,record)
+    return bool(found),waiting
+
+
+def note_filing(cfg,store,binding,enabled,requirement,filer,error,*,out=None):
+    """Count consecutive failures of one filer for the architect. After ATTEMPTS in a row the Requirement correction fault line names the
+    failure, once for the streak; a success of that filer ends its streak. The journal is written only when the count or the announced
+    state changes. Nothing is asked of anyone: the filing is tried again on every pass."""
+    out=out or sys.stderr
+    _,state=owned_state(cfg,store,binding,enabled)
+    row=state.get("requirementCorrections",{}).get(str(requirement)) or {}
+    fails=row.get("filingStreaks") if isinstance(row.get("filingStreaks"),dict) else {}
+    said=row.get("filingFaulted") if isinstance(row.get("filingFaulted"),dict) else {}
+    if error is None:
+        if fails.get(filer) or said.get(filer):
+            streaks={**fails,filer:0}
+            update(cfg,store,binding,enabled,requirement,lambda r:r.update(filingStreaks=streaks,filingFailures=sum(streaks.values()),
+                                                                         filingFaulted={**said,filer:False}))
+        return
+    count=min(fails.get(filer,0)+1,ATTEMPTS)
+    announce=count>=ATTEMPTS and not said.get(filer)
+    if count!=fails.get(filer,0) or announce:
+        streaks={**fails,filer:count}
+        update(cfg,store,binding,enabled,requirement,lambda r:r.update(filingStreaks=streaks,filingFailures=sum(streaks.values()),
+                                                                     filingFaulted={**said,filer:said.get(filer) or announce}))
+    if announce:
+        print(f"Requirement correction fault: Requirement #{requirement} could not file a gap for the architect ({filer}) {count} passes in a row: "
+              f"{' '.join(str(error).split())[:200]}. Nobody is asked: the filing is tried again on every pass and the gap holds no Task",
+              file=out,flush=True)
 
 
 def stale(state,rec,details):
@@ -408,11 +525,12 @@ def typed_edge(row):
 
 
 def dependency_split(items,recorded):
-    """(items the analyst can write, moot items). An item that is structurally about one dependency edge is moot when that edge is
+    """(items the analyst can write, moot items, routed items). An item that is structurally about one dependency edge is moot when that edge is
     no longer recorded: the project manager already ended it, and no description would change that. The tracker is read once for
-    each Task; an unreadable tracker decides nothing and the item stands as it was, as does every other item."""
+    each Task. An edge that is still recorded (or cannot be read) is routed: it is the architect's to end (architect_gaps), never the
+    analyst's, and it counts against no turn. Every other item is the analyst's as it was."""
     moot,read=[],{}
-    kept=[]
+    kept,routed=[],[]
     for row in items:
         edge=typed_edge(row)
         if edge is None:
@@ -422,10 +540,36 @@ def dependency_split(items,recorded):
             if edge[0] not in read:
                 read[edge[0]]=recorded(edge[0])
         except FAILURES:
-            kept.append(row)
+            routed.append(row)  # an unreadable tracker decides nothing: the edge is the architect's, never the analyst's
             continue
-        (kept if edge[1] in read[edge[0]] else moot).append(row)
-    return kept,moot
+        (routed if edge[1] in read[edge[0]] else moot).append(row)
+    return kept,moot,routed
+
+
+def next_steps(verdict,state=None):
+    """Who holds the next step for each open gap of the verdict, in words: the business analyst (a description it writes, in a turn),
+    the architect (a dependency edge it ends, filed once) and the reviewer (a missing Task it must supply as newTasks, which the
+    process then files). Empty when no gap is open."""
+    analyst,architect,reviewer=[],[],[]
+    for gap in verdict.get("gaps",[]):
+        edge=typed_edge(gap)
+        if edge is not None:
+            architect.append(f"#{edge[0]} -> #{edge[1]}")
+        elif state is not None and complete_text(state,gap,verdict.get("requirement")):
+            architect.append(f"the text of complete Task #{gap['issue']}")
+        elif gap.get("kind")=="missing-task" and not verdict.get("proposedTasks"):
+            reviewer.append(f"#{gap.get('issue')}")
+        elif not gap.get("conflict"):
+            analyst.append(f"#{gap.get('issue')}")
+    parts=[]
+    if analyst:
+        parts.append("the business analyst rewrites the criteria of "+", ".join(sorted(set(analyst))))
+    if architect:
+        parts.append("the architect (filed once) takes "+", ".join(sorted(set(architect))))
+    if reviewer:
+        parts.append("the reviewer must supply newTasks for the missing Task(s) of "+", ".join(sorted(set(reviewer)))
+                     +" so the process can file them")
+    return "; ".join(parts)
 
 
 def brief(items):
@@ -523,7 +667,7 @@ def idle(requirement,why,receipt,out):
 
 
 def advance(cfg,store,binding,requirement,enabled,result=None,*,read=query,review=None,write=None,number=None,
-            waits=None,head=None,answer=None,raise_question=None,out=None,clock=time.time,comment=None,recorded=None):
+            waits=None,head=None,answer=None,raise_question=None,out=None,clock=time.time,comment=None,recorded=None,_sealed=False):
     """Move the Requirement's correction one step. Without a verdict it only carries a correction already under way.
     Returns what its Tasks wait for, or None when there is nothing the analyst can correct."""
     out=out or sys.stderr
@@ -641,9 +785,18 @@ def advance(cfg,store,binding,requirement,enabled,result=None,*,read=query,revie
     if not items:
         return idle(requirement,"the review's gaps are none the analyst can write (conflicts, other Tasks' or started Tasks' criteria)",
                     result["receipt"],out)
-    candidates=unstarted_tasks(state,context)
-    if not candidates:
-        return idle(requirement,"no open Task of it is left whose criteria may still be corrected",result["receipt"],out)
+    clear_seals(cfg,store,binding,enabled,requirement,row,result["receipt"])
+    held=known_seals(row,result["receipt"])
+    # A Task sealed for this verdict (a criteria ledger, a closed issue, transferred) is no candidate and no item of the analyst: its items
+    # are filed once for the architect and hold nothing; one closed as not planned is dropped without a filing.
+    gone=[item for item in items if held.get(str(item["issue"]))=="sealed"]
+    items=[item for item in items if str(item["issue"]) not in held]
+    file_sealed(cfg,store,binding,enabled,requirement,gone,out=out)
+    candidates=[n for n in unstarted_tasks(state,context) if str(n) not in held]
+    if not candidates or (not items and not gone):
+        return idle(requirement,"no open Task of it is left whose criteria may still be corrected" if not candidates else
+                    "its only gaps are the text of Tasks whose body is sealed (a criteria ledger, a closed issue), which are filed once for the architect "
+                    "(they hold no Task and are no turn of the business analyst)",result["receipt"],out)
     # The turn is recorded on a Task nobody registered when there is one, else on a registered Task the review
     # names: a registered Task that only waits for its seat is not withdrawn to carry somebody else's correction.
     unregistered=[number for number in candidates if str(number) not in state.get("tasks",{})]
@@ -656,7 +809,10 @@ def advance(cfg,store,binding,requirement,enabled,result=None,*,read=query,revie
     if recorded is None:
         from .blockers import blocker_report
         recorded=lambda issue:{r["number"] for r in blocker_report(binding,issue,read=read)["relationships"] if r["state"]=="open"}
-    items,moot=dependency_split(items,recorded)
+    items,moot,routed=dependency_split(items,recorded)
+    if routed and not items and not moot:
+        return idle(requirement,"its only gap is an unsupported dependency edge, which is filed once for the architect (it holds no Task and "
+                    "is no turn of the business analyst)",result["receipt"],out)
     if moot:
         lines=[[row["issue"],row["reason"]] for row in moot]
         said="; ".join(f"#{i} {' '.join(str(t).split())[:110]}" for i,t in lines)
@@ -678,7 +834,7 @@ def advance(cfg,store,binding,requirement,enabled,result=None,*,read=query,revie
                       "Tasks, and no further turn is sent for these items",file=out,flush=True)
                 update(cfg,store,binding,enabled,requirement,lambda r:r.update(faulted=hashlib.sha256(problem.encode()).hexdigest()))
                 from .correction_release import release
-                release(cfg,store,binding,enabled,requirement,anchor,moot,[g for g in result.get("gaps",[]) if not g.get("conflict")],problem)
+                release(cfg,store,binding,enabled,requirement,anchor,moot,[g for g in result.get("gaps",[]) if not g.get("conflict") and not own_route(state,g,requirement)],problem)
             return OWNER
     if not items:
         return REVIEWING if moot else None
@@ -693,16 +849,18 @@ def advance(cfg,store,binding,requirement,enabled,result=None,*,read=query,revie
             if not items:
                 return REVIEWING
     problem=brief(items)
+    holders=next_steps(result,state)
     def fault(why,tail="the correction is tried again when its items change"):
         """Log the fault once for these items and remember which gaps are clerical: nobody is asked."""
         key=hashlib.sha256(problem.encode()).hexdigest()
         if row.get("faulted")!=key:
             print(f"Requirement correction fault: Requirement #{requirement} {why}: {problem}. Nobody is asked: its "
-                  f"clerical gaps no longer hold its Tasks, a product decision is asked as a Question, and {tail}",file=out,flush=True)
+                  f"clerical gaps no longer hold its Tasks, a product decision is asked as a Question, and {tail}"
+                  +(f". Next step: {holders}" if holders else ""),file=out,flush=True)
             update(cfg,store,binding,enabled,requirement,lambda r:r.update(
                 faulted=key,faultItems=[[i,reason] for i,reason in clerical_pairs(result,items)]))
             from .correction_release import release
-            release(cfg,store,binding,enabled,requirement,anchor,items,[g for g in result.get("gaps",[]) if not g.get("conflict")],problem)
+            release(cfg,store,binding,enabled,requirement,anchor,items,[g for g in result.get("gaps",[]) if not g.get("conflict") and not own_route(state,g,requirement)],problem)
     # The try count belongs to one set of items: a different set starts at zero and is sent to the analyst at once.
     key=items_key(items)
     fresh=row.get("turnsFor")!=key
@@ -726,8 +884,23 @@ def advance(cfg,store,binding,requirement,enabled,result=None,*,read=query,revie
         if new:
             update(cfg,store,binding,enabled,requirement,lambda r:r.update(reviewAfresh=result["receipt"]))
         return OWNER
-    from .undelivered import counted
+    from .undelivered import counted,kept
     daily=counted(row,clock(),DAY)
+    # The bound counts one set of items at a time: turns spent on another set never starve this one. The ceiling below bounds all sets.
+    sets=row.get("turnKeys") or {}
+    # A turn recorded before sets were named belongs to the set the row was last sent for (pinned once, as "legacySet").
+    of=lambda turn:sets[turn] if turn in sets else row.get("legacySet") or row.get("turnsFor")
+    per={}
+    for at,turn in kept(row):
+        if clock()-at<DAY:
+            per[of(turn)]=per.get(of(turn),0)+1
+    daily=[None]*per.get(key,0)
+    ceiling=sum(1 for at,_ in kept(row) if clock()-at<DAY)
+    if ceiling>=CEILING*ROUNDS and not owed:
+        # Whatever the sets, a Requirement never has more than CEILING times the bound in analyst turns in a day.
+        fault(f"had {ceiling} correction turns in the last day over several sets of gaps (the daily ceiling of {CEILING*ROUNDS})",
+              "no further turn is sent for a day")
+        return OWNER
     if len(daily)>=ROUNDS and not owed:
         # Turns of one Requirement are bounded whatever the reviewer words next: the items of a reviewer that finds something
         # new each time are a new set each time, and no set would ever be spent. The gaps are released and filed once.
@@ -751,6 +924,13 @@ def advance(cfg,store,binding,requirement,enabled,result=None,*,read=query,revie
     if answer is None:
         from .question_hold import recorded_answer
         answer=lambda question:recorded_answer(cfg,state,question)
+    if not _sealed:
+        changed,waiting=sealing(cfg,store,binding,enabled,requirement,items,anchor,result["receipt"],read=read,out=out)
+        if waiting:
+            return idle(requirement,"a Task it would carry could not be read now; it is read again on the next pass",result["receipt"],out) or CORRECTING
+        if changed:
+            return advance(cfg,store,binding,requirement,enabled,result,read=read,review=review,write=write,number=number,waits=waits,head=head,
+                           answer=answer,raise_question=raise_question,out=out,clock=clock,comment=comment,recorded=recorded,_sealed=True)
     packet=observe(binding,anchor,context,items,answers,result["receipt"],state,read=read,head=head,answer=answer,
                    rulings=ruling_rows(cfg,state,requirement),refused=refused_by(state,anchor))
     # A Task that is registered and nothing more is corrected like one never registered: its turn is the analyst's.
@@ -780,7 +960,9 @@ def advance(cfg,store,binding,requirement,enabled,result=None,*,read=query,revie
                      dispatches=[*(at for at,_ in recent),int(clock())],dispatchActions=[*(turn for _,turn in recent),receipt],
                      lost=[at for at in r.get("lost",[]) if clock()-at<DAY],
                      lostActions=[turn for turn in r.get("lostActions",[]) if turn in {t for _,t in recent}],
-                     rulingTried=[str(a["question"]) for a in answers])
+                     rulingTried=[str(a["question"]) for a in answers],
+                     legacySet=r.get("legacySet") or r.get("turnsFor") if not r.get("turnKeys") else r.get("legacySet"),
+                     turnKeys={**{t:k for t,k in (r.get("turnKeys") or {}).items() if t in {t for _,t in recent}},receipt:key})
         update(cfg,store,binding,enabled,requirement,dispatched)
         print(f"Requirement #{requirement} correction dispatched: {problem}",file=out,flush=True)
     return CORRECTING
@@ -859,6 +1041,38 @@ def started(state,number):
     return str(number) in taken or (str(number) in state.get("tasks",{}) and not untouched(state,number))
 
 
+def complete_text(state,gap,requirement):
+    """Whether the gap is about the text of a complete Task (never the Requirement's own criteria): its text is registered and
+    ledgered, so it is not rewritten; the gap is the architect's, filed once, and it holds no Task."""
+    return (not gap.get("conflict") and type(gap.get("issue"))==int and gap["issue"]!=requirement
+            and finished(state,gap["issue"]))
+
+
+def own_route(state,gap,requirement):
+    """Whether a gap has its own once-filed route to the architect (an unsupported edge, or the text of a complete Task) and so
+    belongs to no bulk finding."""
+    return typed_edge(gap) is not None or complete_text(state,gap,requirement)
+
+
+def text_gaps(state,verdict):
+    """The review's gaps about the text of complete Tasks, each worded by what it is about (issue and the criteria and issues it names),
+    never by how the reviewer worded it."""
+    requirement=verdict.get("requirement")
+    return [dict(gap,origin=gap["reason"]) for gap in verdict.get("gaps",[]) if complete_text(state,gap,requirement)]
+
+
+def edge_gaps(verdict):
+    """The review's unsupported dependency edges, each worded by its edge alone (a rewording of the same edge is the same gap): the
+    architect ends the edge, and the native link already orders its two Tasks."""
+    found=[]
+    for gap in verdict.get("gaps",[]):
+        edge=typed_edge(gap)
+        if edge is not None:
+            found.append(dict(gap,origin=gap["reason"],reason=f"unsupported dependency #{edge[0]} -> #{edge[1]}: the architect ends the "
+                                                              "edge; the native link already orders the two Tasks"))
+    return found
+
+
 def architect_gaps(state,verdict):
     """The gaps no analyst turn can write, which go to the architect in the first pass: a dependency or duplicate-owner conflict,
     and a contradiction of Task text against its Requirement (`task-text`) whose Tasks have all started. The finding names the
@@ -869,7 +1083,7 @@ def architect_gaps(state,verdict):
           and (gap.get("resolution")=="task-text" or (gap.get("resolution")=="owner-answer" and gap.get("requirementMatches")))
           and any(i!=number for i in gap.get("affected",[]))
           and not any(i!=number and not started(state,i) for i in gap.get("affected",[]))]
-    return unsupported(verdict)+[dict(gap,origin=gap["reason"],reason=f"{gap['reason']} The Requirement's written criteria win: the started Task(s) "
+    return unsupported(verdict)+edge_gaps(verdict)+[dict(gap,origin=gap["reason"],reason=f"{gap['reason']} The Requirement's written criteria win: the started Task(s) "
                                       +", ".join(f"#{i}" for i in gap.get("affected",[]) if i!=number)
                                       +" must be corrected to match it, and the Task's own lead applies that text change inside the Task.")
                                  for gap in owed]
@@ -985,6 +1199,11 @@ def blocking(result,issue,tasks,clerical=()):
         if (str(gap.get("reason","")).startswith(BUDGET_GAP) or (number,gap.get("reason")) in clerical or gap.get("clerical")
                 or answered_wording(gap,result)):
             return False
+        if gap.get("conflict")=="contradiction" and (gap.get("resolution")=="task-text"
+                                                      or (gap.get("requirementMatches") and any(i!=requirement for i in gap.get("affected",[])))):
+            # The Requirement's criterion is right and a Task's text contradicts it: only that Task is held. A sibling builds to the
+            # Requirement's criteria and its own text, which this gap does not say are wrong.
+            return issue in gap.get("affected",()) and issue!=requirement
         if number==issue or issue in gap.get("affected",()):
             return True
         if number in others:

@@ -53,6 +53,11 @@ class Answered(Unreadable):
     """GitHub answered with an error about the query's content (a node it cannot resolve), not a transport failure. The text is its answer."""
 
 
+class Gone(Unreadable):
+    """GitHub answered 404: what was read for does not exist (deleted, or no longer in this repository). Unlike a transport failure, this is
+    evidence about the item."""
+
+
 def query(argv):
     """One read of GitHub. An answer that does not come, or does not parse into JSON data, is Unreadable: the
     transport failed, which says nothing about the Task read for."""
@@ -69,6 +74,8 @@ def query(argv):
             said = json.loads(result.stdout)
         except (TypeError,ValueError):
             said = None
+        if isinstance(said,dict) and str(said.get("status"))=="404":
+            raise Gone("GitHub does not have it")
         if isinstance(said,dict) and said.get("errors"):
             raise Answered(json.dumps(said["errors"])[:500])
         raise Unreadable("GitHub Project inventory unavailable")
