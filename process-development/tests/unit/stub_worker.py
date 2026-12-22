@@ -173,7 +173,7 @@ def _qa(self, lead, head, *, report=None):
     sheet.write_text(json.dumps(dict(issue=lead["issue"], head=head, plan=state["actions"][row["id"]]["plan"],
                                      criteria=[dict(criterion=c, evidence="Ran the check on the head: it passed.") for c in criteria],
                                      report=report or "| Row | Result |\n| --- | --- |\n| unit | passed |\n",
-                                     confidence=dict(level="C3")))
+                                     confidence=dict(level="C3"))))
     self.finish(row, env, "approved", sheet)
     return row
 
