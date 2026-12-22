@@ -162,9 +162,14 @@ class EditIssueLinkTests(unittest.TestCase):
         # Requirements under different Features: the Features are linked.
         results["boundary"] = [([21], [], None)]
         self.listing = [{"number": 21}]
-        with patch.dict("os.environ", {"PROCESS_ANSWER_BLOCKER": "5:11"}):
+        with patch.dict("os.environ", {"PROCESS_ANSWER_BLOCKER": "5:11", "PROCESS_FEATURE_BLOCKERS": "planned"}):
             self.assertEqual(self.w["link"]("blocked-by", 5, 11), 0)
             self.assertEqual(self.calls[-1][2:4], ("POST", "repos/org/project/issues/20/dependencies/blocked_by"))
+        # Under "order" a Feature's block holds no Task: the block stays on the Task, and the process says so.
+        self.listing = [{"number": 11}]
+        with patch.dict("os.environ", {"PROCESS_ANSWER_BLOCKER": "5:11", "PROCESS_FEATURE_BLOCKERS": "order"}):
+            self.assertEqual(self.w["link"]("blocked-by", 5, 11), 0)
+            self.assertEqual(self.calls[-1][2:4], ("POST", "repos/org/project/issues/5/dependencies/blocked_by"))
 
     def test_iteration_is_set_cleared_or_refused_and_always_read_back(self):
         ni, st = self.ni, self.st

@@ -115,7 +115,7 @@ def level(nodes, blocked, blocker):
     return None
 
 
-def correct(binding, nodes, *, link=None, unlink=None, out=None):
+def correct(binding, nodes, *, features=True, link=None, unlink=None, out=None):
     """Say each cross-parent edge and move it to its level through the issue editor: the new edge is written first, and the
     old one is removed only after that succeeded, so no dependency is ever dropped. Returns the edges moved."""
     if link is None or unlink is None:
@@ -129,10 +129,17 @@ def correct(binding, nodes, *, link=None, unlink=None, out=None):
     moved = []
     for blocked, blocker in cross_parent(nodes):
         pa, pb = nodes[blocked]["parent"], nodes[blocker]["parent"]
-        say(("fault", blocked, blocker), f"Backlog fault: #{blocked} is blocked by #{blocker}, which has a different parent "
-            f"(#{pa} vs #{pb})", out)
         pair = level(nodes, blocked, blocker)
+        if not (pair and nodes[pair[0]]["kind"] == "Feature" and not features):
+            say(("fault", blocked, blocker), f"Backlog fault: #{blocked} is blocked by #{blocker}, which has a different parent "
+                f"(#{pa} vs #{pb})", out)
         if not pair or pair == (blocked, blocker):
+            continue
+        if nodes[pair[0]]["kind"] == "Feature" and not features:
+            # A repair never weakens a block: a Feature's edge holds no Task under this setting, so the edge stays on the Task.
+            say(("order", blocked, blocker), f"Backlog fault: #{blocked} is blocked by #{blocker}, which has a different parent "
+                f"(#{pa} vs #{pb}); not moved to Feature #{pair[0]}<-#{pair[1]} because Feature blocks do not hold Tasks under "
+                "this project's setting (featureBlockers: order): the owner decides", out)
             continue
         try:
             if pair[1] not in nodes.get(pair[0], {}).get("blockers", []):
@@ -194,7 +201,7 @@ def withdraw(state, key):
     """Take the Task out of the journal's registered Tasks and free what it holds. Its turns stay in `actions` and `stages`
     as history, which is what keeps any verdict it already has from being asked for again."""
     task = state["tasks"].pop(key)
-    for field in ("taskRecovery", "issueTeams", "fileWaits"):
+    for field in ("taskRecovery", "issueTeams", "fileWaits", "slotLent"):
         (state.get(field) or {}).pop(key, None)
     receipt = (task.get("ownerDecision") or {}).get("receipt")
     for ident in (receipt, (task.get("ownerDecision") or {}).get("asked")):
@@ -313,6 +320,7 @@ class Structure:
         from .iteration_limits import feature_mode
         nodes = read_graph(binding, read=self.read)
         # The block holds until it is repaired: the Tasks it holds are taken back first, then the edge is moved.
-        return_blocked(self.store, state, self.enabled, nodes, features=feature_mode(binding) != "order", status=self.status,
+        features = feature_mode(binding) != "order"
+        return_blocked(self.store, state, self.enabled, nodes, features=features, status=self.status,
                        write=self.write, binding=binding)
-        correct(binding, nodes, link=self.link, unlink=self.unlink)
+        correct(binding, nodes, features=features, link=self.link, unlink=self.unlink)

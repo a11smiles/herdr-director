@@ -95,6 +95,17 @@ class CrossParentTests(unittest.TestCase):
         self.assertEqual(calls, [])
         self.assertIn("is not moved to #10<-#11: would close a cycle", out.getvalue())
 
+    def test_a_feature_edge_that_would_not_hold_is_not_moved_and_the_task_edge_stays(self):
+        nodes, out, calls = backlog(), io.StringIO(), []
+        nodes[100]["blockers"] = [200]
+        bs.SAID.clear()
+        moved = bs.correct({}, nodes, features=False, link=lambda a, b: calls.append(1), unlink=lambda a, b: calls.append(2), out=out)
+        self.assertEqual((moved, calls), ([], []))
+        self.assertEqual(out.getvalue().count("not moved to Feature #1<-#2 because Feature blocks do not hold Tasks under this "
+                                              "project's setting (featureBlockers: order): the owner decides"), 1)
+        self.assertEqual(bs.correct({}, nodes, features=False, link=None, unlink=None, out=out), [])
+        self.assertEqual(out.getvalue().count("owner decides"), 1)
+
     def test_a_pair_already_recorded_at_the_level_is_not_written_again(self):
         nodes, calls = backlog(), []
         nodes[100]["blockers"] = [110]
@@ -141,10 +152,12 @@ class ReturnTests(unittest.TestCase):
         nodes[100]["blockers"] = [200]
         state = journal(**{"100": {}, "101": {}})
         state["taskRecovery"] = {"100": dict(next="x")}
+        state["slotLent"] = {"100": dict(reason="y")}
         store, gone, said = self.sweep(state, nodes)
         self.assertEqual(gone, ["100"])
         self.assertEqual(sorted(store.state["tasks"]), ["101"])
         self.assertNotIn("100", store.state["taskRecovery"])
+        self.assertNotIn("100", store.state["slotLent"])
         self.assertEqual(said.strip(), "Task #100 returned to the backlog: blocked by #200, which is not delivered; it is selected "
                                        "again by itself when #200 is delivered")
         self.assertEqual(self.sweep(store.state, nodes)[1], [])

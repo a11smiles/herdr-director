@@ -138,16 +138,16 @@ def change_label(number, action, label):
 
 
 def parent_level(number, other):
-    """The pair (blocked, blocker) a block of `number` by `other` is recorded at: the two issues when they share a parent,
-    else their parents (Requirements under one Feature), else those parents' parents (Features)."""
+    """(blocked, blocker, kind) a block of `number` by `other` is recorded at: the two issues when they share a parent,
+    else their parents (Requirements under one Feature), else those parents' parents (Features); kind is the level's Type."""
     blocked, blocker = new_issue.read_issue(number), new_issue.read_issue(other, as_blocker=True)
     for _ in range(3):
         if blocked.parent == blocker.parent or blocked.parent is None or blocker.parent is None:
-            return blocked.number, blocker.number
+            return blocked.number, blocker.number, blocked.kind
         blocked, blocker = new_issue.read_issue(blocked.parent), new_issue.read_issue(blocker.parent)
         if blocked.number == blocker.number:
             break
-    return number, other
+    return number, other, "Task"
 
 
 def link(kind, number, other):
@@ -160,14 +160,22 @@ def link(kind, number, other):
     # broker names the one pair it means, both must be open Tasks of this repository, and a pair that has different
     # parents is recorded where the rule puts it (the Requirements under one Feature, else the Features), never as
     # a Task blocked by a Task of another Requirement. The Task's own record in the broker holds the Task meanwhile.
+    answer = False
     if (not sub and os.environ.get("PROCESS_ANSWER_BLOCKER") == "%d:%d" % (number, other)
             and all(set_status.type_name(row, n) == "Task" and row.get("state") == "open"
                     for row, n in ((parent, number), (child, other)))):
-        pair = parent_level(number, other)
-        if pair != (number, other):
+        found = parent_level(number, other)
+        pair = found[:2]
+        if pair != (number, other) and found[2] == "Feature" and os.environ.get("PROCESS_FEATURE_BLOCKERS", "order") == "order":
+            # A Feature's block holds no Task under this setting: the block stays on the Task, where it holds.
+            print("Backlog fault: #%d is blocked by #%d, which has a different parent; not moved to Feature #%d<-#%d because "
+                  "Feature blocks do not hold Tasks under this project's setting (featureBlockers: order): the owner decides"
+                  % (number, other, *pair), file=sys.stderr)
+            answer = True
+        elif pair != (number, other):
             print("#%d and #%d have different parents: the block is recorded at #%d is blocked by #%d" % (number, other, *pair))
             return link("blocked-by", *pair)
-    if not sub:
+    if not sub and not answer:
         target=new_issue.read_issue(number)
         own=new_issue.read_parent(target.parent)
         blockers,parents=new_issue.read_blockers([other],own)
