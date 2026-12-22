@@ -26,8 +26,10 @@ class TrainCleanupTests(unittest.TestCase):
     def test_a_train_branch_names_its_promotion_slot(self):
         instant = train_cleanup.slot_instant(CONFIG, "train/2026-12-17-1330")
         self.assertEqual(instant.isoformat(), "2026-12-17T13:30:00-05:00")
-        for branch in ("feature/2026-12-17-1330", "train/2026-12-17-1400", "train/latest", "train/2026-13-40-0130"):
+        for branch in ("feature/2026-12-17-1330", "train/latest", "train/2026-13-40-0130"):
             self.assertIsNone(train_cleanup.slot_instant(CONFIG, branch))
+        # A train renamed for a promotion run ahead of its schedule is named for that minute and is still recognised.
+        self.assertEqual(train_cleanup.slot_instant(CONFIG, "train/2026-12-17-1400").isoformat(), "2026-12-17T14:00:00-05:00")
 
     def test_only_drafts_of_slots_a_later_slot_followed_are_superseded(self):
         read = Mock(side_effect=[page(pull(477, "train/2026-12-08-0130"), pull(502, "train/2026-12-17-0130"),
@@ -43,6 +45,12 @@ class TrainCleanupTests(unittest.TestCase):
         self.assertEqual(train_cleanup.superseded_trains(BINDING, dict(jobs={}), read=Mock(side_effect=AssertionError)), [])
         with self.assertRaisesRegex(Refused, "incomplete list"):
             train_cleanup.superseded_trains(BINDING, self.STATE, read=Mock(return_value=dict(errors=[1])))
+
+    def test_a_draft_named_for_an_unscheduled_minute_is_recognised_and_superseded_like_any_other(self):
+        draft = dict(pull(9, "train/2026-12-16-2231"), instant=train_cleanup.slot_instant(CONFIG, "train/2026-12-16-2231"))
+        found = train_cleanup.superseded_trains(BINDING, self.STATE, trains=[draft])
+        self.assertEqual([number for number, _, _ in found], [9])
+        self.assertEqual(train_cleanup.open_trains(BINDING, read=Mock(return_value=page(pull(9, "train/2026-12-16-2231"))))[0]["number"], 9)
 
     def test_an_empty_draft_is_closed_with_its_reason_and_a_refused_close_is_raised(self):
         run = Mock(return_value=Mock(returncode=0, stderr=""))
