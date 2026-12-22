@@ -81,8 +81,8 @@ class LiveEdgeTests(DependencyItemCase):
         self.assertEqual(self.sent, [], "no analyst turn is dispatched for an item that is about dependency edges")
         self.assertEqual(self.row()["routedEdges"], [[601, 701], [601, 702]])
         self.assertEqual(self.row()["status"], "written")
-        # the words the Task stays held with are the ones the kit's own path reads to end exactly those edges
-        self.assertEqual(question_hold.disputed_by(REASON, 601, [701, 702], [701, 702]), {701, 702})
+        # the words the Task stays held with (analyst.py composes them as "#<issue> <reason>") are the ones the kit's own path reads to end exactly those edges
+        self.assertEqual(question_hold.disputed_by(f"#601 {REASON}", 601, [701, 702], [701, 702]), {701, 702})
         self.assertFalse(results[-1]["ready"], "the Task stays held until the kit's path ends the edges")
         self.assertIn("goes to the unsupported-dependency path", self.out.getvalue())
 
