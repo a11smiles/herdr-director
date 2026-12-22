@@ -104,12 +104,14 @@ def original_of(thread,*,read=query):
             break
         page=((read(["api","graphql","-f","query="+THREAD,"-f","id="+thread,"-f","after="+cursor]).get("data") or {}).get("node") or {}).get("all") or {}
         said+=page.get("nodes") or []
+    # A thread that goes on past what was read may hold a reply that was not.
+    more=(page.get("pageInfo") or {}).get("hasNextPage") is True
     said=said[1:]
     # The process's own notes (where the comment went, the developer's confirmed reason it posted) are not a reviewer's reply.
     said=[row for row in said if not (row.get("body") or "").startswith((CARRIED_SAID,OWN_SAID))]
     replies=[((row.get("author") or {}).get("login") or "a reviewer",row.get("body") or "") for row in said]
     return dict(body=first["body"],hunk=first.get("diffHunk") or "",author=(first.get("author") or {}).get("login"),last=last["body"],
-                replies=replies,times=[written_at(row.get("createdAt")) for row in said])
+                replies=replies,more=more,times=[written_at(row.get("createdAt")) for row in said])
 
 
 def written_at(text):
@@ -409,7 +411,7 @@ class Carrier:
                 if case is None:
                     continue
                 settled=action.get("settledAt")
-                newer=any(at>=settled for at in original["times"]) if settled is not None else bool(original["times"])
+                newer=(any(at>=settled for at in original["times"]) if settled is not None else bool(original["times"])) or original["more"]
                 ready=(case=="corrected" or confirmed_head(state,key,action["head"])) and not newer
                 if ready and contains(binding,action["head"],head):
                     return action["head"],said,True,False
