@@ -4,6 +4,10 @@ The rule, as plain if/then statements:
 
   IF an issue has an open blocker (its own blockedBy, or the blockedBy of its parent Requirement or that Requirement's
      Feature, which holds for all of its children) THEN it is not started: it is not selected, registered, seated or queued.
+     "Held" has ONE definition: the readiness test selection itself runs (tracker.task_readiness with ancestors: the
+     ready-check blocker condition, which counts a blockedBy edge between different parents too, and the
+     ancestor_blockers Requirement and Feature rules under the project's featureBlockers mode). This module never
+     judges a blocker by its own rule; it only asks that test, and takes a Task out only when that test refuses it.
   IF a registered Task is found with such a blocker and it has no published pull request and no development work of its
      own to keep THEN the process takes it out of the journal (its turns stay in the record as history), frees what it
      holds and says so; the blocker's delivery makes selection pick it again by itself. IF it has work to keep THEN it
@@ -21,7 +25,7 @@ import time
 from .dispatch import Refused
 
 QUERY = ("query($owner:String!,$name:String!,$cursor:String){repository(owner:$owner,name:$name){issues(states:OPEN,first:100,"
-         "after:$cursor){pageInfo{hasNextPage endCursor}nodes{number issueType{name}parent{number}labels(first:30){nodes{name}}"
+         "after:$cursor){pageInfo{hasNextPage endCursor}nodes{number issueType{name}parent{number}"
          "blockedBy(first:50){nodes{number state}}}}}}")
 WORK = ("development", "conformance", "qa", "completion", "publish-task-pr", "verify-task-completion")
 LIVE = ("reserved", "launched", "acknowledged")
@@ -53,51 +57,12 @@ def read_graph(binding, *, read=None):
         for node in page.get("nodes") or []:
             nodes[node["number"]] = dict(kind=(node.get("issueType") or {}).get("name"),
                                          parent=(node.get("parent") or {}).get("number"),
-                                         labels=sorted(l["name"] for l in (node.get("labels") or {}).get("nodes") or []),
                                          blockers=sorted(b["number"] for b in (node.get("blockedBy") or {}).get("nodes") or []
                                                          if b.get("state") == "OPEN"))
         if not page["pageInfo"]["hasNextPage"]:
             return nodes
         cursor = page["pageInfo"]["endCursor"]
     raise Refused("the open issues are more than the backlog read allows")
-
-
-def feature_holds(nodes, feature, mode, debt="debt"):
-    """Whether an open Feature blocker holds the Tasks of the Feature it blocks, under the project's featureBlockers mode:
-    "order" never; "all" always; "planned" while it has an open Requirement or Bug that is not debt."""
-    if mode == "all":
-        return True
-    if mode != "planned":
-        return False
-    return any(node["parent"] == feature and node["kind"] in ("Requirement", "Bug") and debt not in node.get("labels", [])
-               for node in nodes.values())
-
-
-def held_by(nodes, number, features="all", debt="debt"):
-    """{blocker: the issue whose edge it is}: the open blockers of this issue, of its parent and of that parent's
-    parent. An edge of the parent holds for every child; an open blocker is undelivered whatever it waits on itself.
-    A Feature's edge holds a blocker under the project's featureBlockers mode (`features`; True is "all", False "order"):
-    selection holds a Task on a Feature's block under the same mode, and the two never disagree."""
-    mode = {True: "all", False: "order"}.get(features, features)
-    found, here, seen = {}, number, set()
-    while here is not None and here in nodes and here not in seen:
-        seen.add(here)
-        for blocker in nodes[here]["blockers"]:
-            if nodes[here]["kind"] != "Feature" or feature_holds(nodes, blocker, mode, debt):
-                found.setdefault(blocker, here)
-        here = nodes[here]["parent"]
-    return found
-
-
-def chain(nodes, blocker, limit=6):
-    """The open blockers a blocker itself waits on, for the line that names it."""
-    waits, front = [], [blocker]
-    while front and len(waits) < limit:
-        for number in nodes.get(front.pop(0), {}).get("blockers", []):
-            if number not in waits:
-                waits.append(number)
-                front.append(number)
-    return waits
 
 
 def cross_parent(nodes):
@@ -189,21 +154,58 @@ def returned_wait(state, issue):
     return [n for n in row.get("waitsOn", []) if str(n) in (state.get("tasks") or {}) and str(n) not in (state.get("landedTasks") or {})]
 
 
-def blocked_tasks(state, nodes, features=True, debt="debt"):
-    """{Task: {blocker: via}} for each registered, undelivered Task that an open blocker holds: a blocker the tracker records
-    (its own, its Requirement's, its Feature's), a Task it waits for in the journal, or the claimant of its files."""
+def blocker_gap(gap):
+    """Whether a readiness gap is a blocker: the ready-check blocker condition, an ancestor (Requirement or Feature) block, or an
+    open dependency of the Task's Requirement. Any other gap (a Question, a lane, sizing) is not a reason to take a Task out."""
+    reason = str(gap.get("reason") or "")
+    return bool(gap.get("ancestor") or reason.startswith(("Condition 5 failed", "open question dependency",
+                                                           "open same-parent-peer dependency")))
+
+
+def named(reason):
+    """The issue a blocker gap names first: after "blocked by <kind> #N" for an ancestor, else the first #N."""
+    import re
+    found = re.search(r"blocked by \w+ #(\d+)", reason) or re.search(r"#(\d+)", reason)
+    return int(found.group(1)) if found else None
+
+
+def candidates(state):
+    """The registered Tasks the journal lets the sweep take out: not delivered, no work to keep, no turn out, no Question
+    they wait on. A Task with a live lead is stood down first by the sweep (it is not a candidate until that lead is settled)."""
+    from .admission import turn_out
+    from .question_hold import waiting
+    asked = waiting(state)
+    return [key for key, task in sorted((state.get("tasks") or {}).items())
+            if key.isdigit() and key not in (state.get("landedTasks") or {}) and not work_to_keep(state, key, task)
+            and not task.get("active") and not turn_out(state, key) and int(key) not in asked
+            and not (task.get("ownerDecision") or {}).get("waitsOn")]
+
+
+def journal_waits(state):
+    """{Task: the registered, undelivered Tasks it waits for}: a park on Tasks or the claimant of its files, as the journal says."""
     from .seat_chain import waiting
     try:
-        waits = waiting(state)
+        return {int(k): sorted(v) for k, v in waiting(state).items() if v}
     except (KeyError, TypeError, ValueError, AttributeError):
-        waits = {}
+        return {}
+
+
+def measure(binding, state, *, ready=None, say_fault=None):
+    """{Task: [(blocker number, its gap reason)]} for each candidate that the readiness test selection runs refuses for a blocker.
+    A Task whose readiness cannot be measured is left as it is (selection would not start it either, and is told why)."""
+    if ready is None:
+        from .tracker import task_readiness as ready
+    waits = journal_waits(state)
     found = {}
-    for key, task in sorted((state.get("tasks") or {}).items()):
-        if not key.isdigit() or key in (state.get("landedTasks") or {}) or int(key) not in nodes:
+    for key in candidates(state):
+        if waits.get(int(key)):
             continue
-        held = held_by(nodes, int(key), features, debt)
-        for number in waits.get(int(key), ()):
-            held.setdefault(number, int(key))
+        try:
+            gaps = ready(binding["root"], int(key), ancestors=True)["gaps"]
+        except Exception as error:
+            say(("measure", key, str(error)[:60]), f"Task #{key} could not be measured for blockers: " + " ".join(str(error).split())[:160])
+            continue
+        held = [(named(g["reason"]), g["reason"]) for g in gaps if blocker_gap(g)]
         if held:
             found[key] = held
     return found
@@ -221,20 +223,20 @@ def withdraw(state, key):
     return task
 
 
-def sweep_state(state, nodes, now, features=True, debt="debt"):
-    """(changed, lines): stand a live lead of a blocked planning Task down, and withdraw each blocked Task that has no work
-    to keep and a blocker nobody is working on."""
-    from .admission import turn_out
-    from .question_hold import waiting
-    asked = waiting(state)
+def sweep_state(state, held, now):
+    """(changed, lines): stand a live lead of a blocked Task down, and withdraw each Task that selection's readiness test refuses for
+    a blocker (`held`, from measure) or that waits for a registered Task (a park, the claimant of its files) and has no work to
+    keep. The Task is recorded as returned, waiting for the registered Tasks only: selection does not start it while any of them
+    is registered and undelivered, and the record clears the moment the last is delivered or returned."""
+    waits = journal_waits(state)
     lines, changed = [], False
     for key in [k for k in (state.get("backlogReturns") or {}) if not returned_wait(state, k)]:
         state["backlogReturns"].pop(key)
         changed = True
-    for key, held in blocked_tasks(state, nodes, features, debt).items():
-        task = state["tasks"][key]
-        if (work_to_keep(state, key, task) or task.get("active") or turn_out(state, key) or int(key) in asked
-                or (task.get("ownerDecision") or {}).get("waitsOn")):
+    for key in candidates(state):
+        own = held.get(key) or []
+        queued = waits.get(int(key)) or []
+        if not own and not queued:
             continue
         lead = live_lead(state, key)
         if lead:
@@ -242,15 +244,16 @@ def sweep_state(state, nodes, now, features=True, debt="debt"):
             changed = True
             continue
         withdraw(state, key)
-        blocker = sorted(held)[0]
-        state.setdefault("backlogReturns", {})[key] = dict(waitsOn=sorted(held), at=now)
+        blocker = queued[0] if queued else own[0][0]
+        if queued:
+            state.setdefault("backlogReturns", {})[key] = dict(waitsOn=queued, at=now)
         lines.append(f"Task #{key} returned to the backlog: blocked by #{blocker}, which is not delivered; it is selected "
                      f"again by itself when #{blocker} is delivered")
         changed = True
     return changed, lines
 
 
-def return_blocked(store, snapshot, enabled, nodes, *, features=True, debt="debt", status=None, write=None, binding=None, clock=time.time, out=None):
+def return_blocked(store, snapshot, enabled, held, *, status=None, write=None, binding=None, clock=time.time, out=None):
     """One journal write for the Tasks that go back to the backlog; the board returns to Todo for each that the process had
     moved to In Progress (the one board write made here), and each is said once. Returns the Tasks returned."""
     from .dispatch import check_epoch
@@ -261,7 +264,7 @@ def return_blocked(store, snapshot, enabled, nodes, *, features=True, debt="debt
         if not enabled() or state["owner"] != snapshot["owner"]:
             return []
         before = set(state["tasks"])
-        changed, lines = sweep_state(state, nodes, int(clock()), features, debt)
+        changed, lines = sweep_state(state, held, int(clock()))
         if not changed:
             return []
         try:
@@ -302,9 +305,9 @@ class Structure:
     """The sweep on its own thread, every INTERVAL seconds: read the open issues once, correct the cross-parent edges, then
     take back every registered Task that an open blocker holds and that has nothing to keep."""
 
-    def __init__(self, cfg, store, enabled, *, clock=time.monotonic, read=None, link=None, unlink=None, status=None, write=None):
+    def __init__(self, cfg, store, enabled, *, clock=time.monotonic, read=None, ready=None, link=None, unlink=None, status=None, write=None):
         self.cfg, self.store, self.enabled, self.clock = cfg, store, enabled, clock
-        self.read, self.link, self.unlink, self.status, self.write = read, link, unlink, status, write
+        self.read, self.ready, self.link, self.unlink, self.status, self.write = read, ready, link, unlink, status, write
         self.due, self.thread = 0, None
 
     def poll(self):
@@ -332,10 +335,10 @@ class Structure:
         binding = project_binding(self.cfg["worktree"])
         if binding["slug"] != state["project"]:
             raise Refused("backlog structure belongs to another registered checkout")
-        from .iteration_limits import feature_mode
         nodes = read_graph(binding, read=self.read)
-        # The block holds until it is repaired: the Tasks it holds are taken back first, then the edge is moved.
-        features = feature_mode(binding)
-        return_blocked(self.store, state, self.enabled, nodes, features=features, debt=binding["project"].get("labels", {}).get("debt", "debt"), status=self.status,
-                       write=self.write, binding=binding)
-        correct(binding, nodes, features=features != "order", link=self.link, unlink=self.unlink)
+        # The block holds until it is repaired (the readiness test counts a cross-parent edge): the Tasks it holds are taken back
+        # first, then the edge is moved to its level.
+        held = measure(binding, state, ready=self.ready)
+        return_blocked(self.store, state, self.enabled, held, status=self.status, write=self.write, binding=binding)
+        from .iteration_limits import feature_mode
+        correct(binding, nodes, features=feature_mode(binding) != "order", link=self.link, unlink=self.unlink)

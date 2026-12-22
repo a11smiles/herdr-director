@@ -45,24 +45,43 @@ def kind_of(row, record):
     return "queue"
 
 
+# What the process records as the thing a published Task waits for, by `completionCheck.next` (task_completion, gate_findings,
+# review_repair): the hosted checks of its pull request, or the security review of its head.
+CHECKS = ("await-task-checks", "await-existing-pr-ci", "await-existing-pr-ci-correction")
+SECURITY = "review-task-security"
+
+
 def waits_for(state, issue, record, row):
-    """What a queue entry waits for, in the words the owner reads."""
+    """What a queue entry waits for, from the journal's own facts, in the order the process knows them:
+      draft train comment owed      queue_rank 0 (a recorded train review thread on its pull request)
+      a review comment owed         seat_yield.comments_since: unresolved comments recorded after its seat was given up
+      a failed delivery gate        a recorded gateCorrection (its development owes the correction)
+      hosted checks (CI)            completionCheck.next in CHECKS
+      the security review           completionCheck.next == review-task-security
+      the hourly delivery review    stage complete with a published pull request and no delivery review of its head
+      a free seat                   a ready entry with none of the above
+    and otherwise the reason the process recorded for the wait, verbatim (the last yielded seat's reason, else the row's)."""
     from .director import queue_rank
+    pr = (record.get("publication") or {}).get("pr")
+    where = f" of PR #{pr}" if pr else ""
     if queue_rank(state, issue) == 0:
         return "a comment owed on the draft train"
+    last = (record.get("seatYields") or [{}])[-1]
     if row.get("place") in READY:
         from .seat_yield import comments_since
-        last = (record.get("seatYields") or [{}])[-1]
         if comments_since(state, issue, record, last):
-            return "a review comment owed"
+            return "a review comment owed" + where
+        if record.get("gateCorrection"):
+            return "a failed delivery gate to correct" + where
         return "a free seat"
-    nxt = str((record.get("completionCheck") or {}).get("next") or "").lower()
-    text = str(row.get("reason") or "").lower()
-    if "check" in nxt or " ci" in " " + nxt or "hosted check" in text or "ci" in text.split():
-        return "CI on its pull request"
-    if "review" in nxt or "review" in text or record.get("stage") in ("complete", "delivery-review", "security"):
-        return "Copilot review"
-    return "a step outside its team"
+    nxt = (record.get("completionCheck") or {}).get("next")
+    if nxt in CHECKS:
+        return "hosted checks (CI)" + where
+    if nxt == SECURITY:
+        return "the security review" + where
+    if record.get("stage") == "complete" and pr:
+        return "the hourly delivery review" + where
+    return " ".join(str(last.get("reason") or row.get("reason") or "its wait").split())[:160]
 
 
 def classify(state, rows, now=None):
