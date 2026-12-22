@@ -1,4 +1,5 @@
 """Start an isolated, commissioned Director through the installed kit entry point."""
+import fcntl
 import hashlib
 import json
 import os
@@ -99,6 +100,17 @@ else: sys.exit(42)
                                 break
                             time.sleep(.1)
                         self.assertEqual(log.read_text().strip(),f"Director {slug} in {terminal}. Queue status: awaiting first dispatch.")
+                        # The detached start holds this request's lock for as long as it lives, and writes into the home
+                        # until it ends: nothing may remove the home before the lock is free.
+                        with log.with_suffix(".lock").open("a+b") as lock:
+                            deadline=time.monotonic()+35
+                            while True:
+                                try:
+                                    fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                                    break
+                                except BlockingIOError:
+                                    self.assertLess(time.monotonic(),deadline,"the detached start did not end")
+                                    time.sleep(.1)
                     for cwd in (nested, project):
                         (home/"terminal-cwd").write_text(str(cwd))
                         result=subprocess.run([helper,"--claude-prompt"],env=env,cwd=cwd,timeout=35,

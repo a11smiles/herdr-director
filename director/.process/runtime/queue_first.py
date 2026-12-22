@@ -15,7 +15,7 @@ import sys
 import time
 
 GUARD = 3
-READY = ("queued", "unseated")
+READY = ("queued",)   # the slot queue is the one place a Task waits for a seat (director.slot_queue)
 WAITING = ("resting", "process")
 SAID = set()
 

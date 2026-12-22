@@ -279,6 +279,7 @@ def past_conflicts(step,*,tries=4,said=None,what="Selection step"):
 
 
 BOOKKEEPING_LIMIT=25
+SEATS_PER_PASS=16   # a pass seats queued pull requests up to the free seats and never more than this
 
 
 LAND_EVERY=600
@@ -489,6 +490,8 @@ class DirectorChannel:
                 (out or (lambda text:print(text,file=sys.stderr,flush=True)))("Selection not run: "+reason)
 
     def close(self):
+        from . import coverage_wait
+        coverage_wait.close()
         self.team_pool.shutdown(wait=True)
         self.mailboxes.shutdown(wait=True)
         self.pool.shutdown(wait=True)
@@ -825,10 +828,29 @@ class DirectorChannel:
             own=eligible is None and required_status is None
             refused=[]
             booked=set()
+            given=[]   # the seats this pass gave to queued pull requests, in the order they were given
+            def answer(result=None):
+                """What the pass answers: the last seat given (or the answer that starts a Task, which the caller launches), with
+                the issues of the earlier seats named, and each seat said once in the log."""
+                if given:
+                    print("Pass seated "+", ".join(f"#{row['issue']}" for row in given),file=sys.stderr,flush=True)
+                if result is not None:
+                    return dict(result,also=[row["issue"] for row in given]) if given else result
+                return dict(given[-1],also=[row["issue"] for row in given[:-1]]) if len(given)>1 else given[-1]
+            def failed_after_seating(error,where):
+                print(f"Selection after seating #{given[-1]['issue']} {where}: {fault(error)} {' '.join(str(error).split())[:200]}"
+                      "; it is tried again on the next pass",file=sys.stderr,flush=True)
+                return answer()
             while True:
                 skipped={issue for issue,_ in refused}
-                result=past_conflicts(lambda:register_selected(self.cfg,self.store,binding,queue,frozenset(claimed)|skipped,
-                                                               epoch,enabled,**options))
+                try:
+                    result=past_conflicts(lambda:register_selected(self.cfg,self.store,binding,queue,frozenset(claimed)|skipped,
+                                                                   epoch,enabled,**options))
+                except Exception as error:
+                    # A seat this pass already gave stands and is the pass's answer; what failed is said and tried on the next pass.
+                    if not given:
+                        raise
+                    return failed_after_seating(error,"was not measured")
                 if own and bookkeeping(result) and len(booked)<BOOKKEEPING_LIMIT:
                     # Recording a merge that already landed seats nobody: the pass goes on to the next answer.
                     booked.add(result["issue"])
@@ -837,26 +859,53 @@ class DirectorChannel:
                 if own:
                     self.report_open_iterations(binding,queue,result,claimed)
                 if result["next"]!="resume-existing-pr":
+                    if given and result["next"]!="dispatch":
+                        # Nothing more to launch: whatever the later answer says, the seats given are the pass's answer.
+                        return answer()
                     break
                 try:
                     assigned=self.assign_team(result["issue"],self.store.read()[1])
-                except (Refused,RuntimeError) as error:
+                except Exception as error:
                     # One existing pull request that cannot be seated never keeps the seat from the next one. A
                     # launch that failed is not a refusal, and it ends the pass no more than a refusal does.
-                    if not own or len(refused)>=3 or (isinstance(error,CapacityFull) and not self.seat_free()):
-                        raise
-                    refused.append((result["issue"],seat_failure(error)))
-                    continue
+                    soft=(isinstance(error,(Refused,RuntimeError)) and own and len(refused)<3
+                          and not (isinstance(error,CapacityFull) and not self.seat_free()))
+                    if soft:
+                        refused.append((result["issue"],seat_failure(error)))
+                        continue
+                    if given:
+                        return failed_after_seating(error,"could not seat #%d"%result["issue"])
+                    raise
                 self.free_seat(None)
-                return dict(next="dispatched",issue=result["issue"],receipt=assigned["id"],
-                            terminal=assigned.get("terminal"),stage=assigned["stage"])
+                given.append(dict(next="dispatched",issue=result["issue"],receipt=assigned["id"],
+                                  terminal=assigned.get("terminal"),stage=assigned["stage"]))
+                try:
+                    more=bool(own and self.broker.capacity and len(given)<SEATS_PER_PASS and self.seat_free()
+                              and self.queued_pulls(self.store.read()[1],frozenset(claimed)|{result["issue"]}))
+                except Exception as error:
+                    return failed_after_seating(error,"could not look for the next queued entry")
+                if more:
+                    # A seat is still free and another queued pull request waits for it: it is seated in this pass too, in the
+                    # queue's order. Nothing is measured for the seat that is left over; the next pass does that. Without a
+                    # measured capacity there is no count of free seats, so one entry is seated and the next pass takes the rest.
+                    claimed=frozenset(claimed)|{result["issue"]}
+                    continue
+                return answer()
             if own:
                 self.free_seat(result,refused)
-            return result
+            return answer(result)
         result=recommend(queue, claimed, lambda issue: ready_in_checkout(binding["root"], issue))
         if eligible is None and required_status is None:
             self.report_open_iterations(binding,queue,result,claimed)
         return result
+
+    def queued_pulls(self,state,claimed):
+        """The queued existing pull requests that wait for a seat and that selection would hand out from the queue itself."""
+        from .director import slot_queue
+        from .owner_park import parked
+        receipts=state.get("migrationInventory",{})
+        return [number for number in slot_queue(state) if number not in claimed and str(number) not in state.get("tasks",{})
+                and (receipts.get(str(number)) or {}).get("next")=="resume-existing-pr" and not parked(receipts.get(str(number)))]
 
     def seat_free(self):
         """Whether a team seat is free right now. False when that cannot be measured."""
