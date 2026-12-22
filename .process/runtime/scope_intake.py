@@ -950,6 +950,7 @@ def register_selected(cfg,store,binding,queue,claimed,epoch,enabled,**options):
 
 COVERAGE_WAIT=8        # seconds a pass waits for one candidate's Requirement review before it goes on to the next candidate
 SELECTION_BUDGET=60   # seconds one selection pass may measure candidates while a seat waits
+MEASURED={}           # project -> {candidate: the count of candidates measured when this one last was}: a swept queue goes round from the longest ago
 SWEPT={}              # project -> the candidates measured unstartable since the last pass that ran to its end
 
 
@@ -1163,7 +1164,19 @@ def _select_next(cfg,store,binding,queue,claimed,epoch,enabled,*,swept=None,obse
                 return 1
             return 0 if coverage_wait.collected(slug,found["issue"]) else 2 if coverage_wait.age(slug,found["issue"]) is not None else 1
         # What was measured in an earlier pass goes last.
-        order=[row for row in sorted(queue["issues"],key=lambda found:(found["issue"] in swept,rank(found)))
+        # Among the candidates already swept (every one, once the passes keep running out of time) the one measured longest ago goes first,
+        # earliest iteration first: re-measuring from the front of the queue each time would never reach the ones behind it.
+        last=MEASURED.setdefault(slug,{})
+        for gone in set(last)-{found["issue"] for found in queue["issues"]}:
+            last.pop(gone)
+        place={}
+        for index,found in enumerate(queue["issues"]):
+            place.setdefault(found.get("iteration"),index)
+        def turn(found):
+            if found["issue"] not in swept:
+                return (False,rank(found),0,0)
+            return (True,rank(found),place.get(found.get("iteration"),0),last.get(found["issue"],0))
+        order=[row for row in sorted(queue["issues"],key=turn)
                if not (row["issue"] in claimed or row["issue"] in seen or later((queue.get("starts") or {}).get(row.get("iteration")))!=after)]
         ahead=reading_ahead(ctx,[row for row in order if not any(kept_verdict(ctx,row,kind) for kind in ("ready","coverage"))],
                             observe,ready,lambda:SELECTION_BUDGET-(clock()-started)) if own else None
@@ -1174,6 +1187,7 @@ def _select_next(cfg,store,binding,queue,claimed,epoch,enabled,*,swept=None,obse
                 if late():
                     return None
                 seen.add(row["issue"])
+                last[row["issue"]]=max(last.values(),default=0)+1
                 result=measured(ctx,row["issue"],lambda:consider_row(ctx,row) or work_blockers(ctx,row,seen))
                 if result and not waiting(result):
                     return result

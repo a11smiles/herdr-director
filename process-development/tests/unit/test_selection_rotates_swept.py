@@ -24,6 +24,7 @@ class SweptQueue(unittest.TestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
         self.addCleanup(scope_intake.SWEPT.clear)
+        self.addCleanup(scope_intake.MEASURED.clear)
         self.addCleanup(coverage_wait.RUNNING.clear)
         self.addCleanup(coverage_wait.GROUPS.clear)
         self.store = MemoryStore()
