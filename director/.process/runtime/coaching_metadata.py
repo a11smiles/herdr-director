@@ -78,6 +78,43 @@ def delivered_assessment(archive,action):
     return (packet,report) if isinstance(packet,dict) and isinstance(report,dict) else None
 
 
+BACKOFF = 60
+BACKOFF_LIMIT = 1800
+
+
+def turn_limit(job,tries):
+    """How many assessment turns the job may have used so far: `tries` more with each round that was given up."""
+    return tries*(job.get("metadataRounds",0)+1)
+
+
+def clear_undelivered(record,job,action):
+    """A settled turn delivered no assessment: forget it (its disposition is kept for the fault line), so the next pass
+    assigns a fresh turn, and zero a failure count an older version of the job left behind for the metadata step."""
+    changes = dict(metadataAction=None,undelivered=[*(job.get("undelivered") or []),str(action.get("disposition"))])
+    if (job.get("tries") or {}).get("metadata"):
+        changes["tries"] = dict(job["tries"],metadata=0)
+    record(**changes)
+
+
+def round_spent(state,slot,job,tries,clock,record,say,label):
+    """Whether the turns of this round are all used. If so the round is given up: the fault is recorded on the job (it
+    stays until a turn delivers, and is read by the place audit and the wait faults), said once when it is recorded, and
+    the next round waits BACKOFF seconds, doubling to BACKOFF_LIMIT."""
+    rounds = job.get("metadataRounds",0)
+    used = len((state.get("stages") or {}).get(slot+"/metadata",[]))
+    if used<tries*(rounds+1):
+        return False
+    wait = min(BACKOFF_LIMIT,BACKOFF*2**rounds)
+    at = int(clock())+wait
+    count = used-tries*rounds
+    why = ", ".join(job.get("undelivered") or ["unknown"])
+    if record(metadataRounds=rounds+1,undelivered=[],retryAt=at,
+              metadataFault=dict(label=label,round=rounds+1,count=count,dispositions=why,at=at)):
+        say(f"Process fault: {label}: {count} assessment turns ended without an assessment: {why}; "
+            f"a new round of turns follows in {wait} s")
+    return True
+
+
 def launch_metadata(director,binding,slot,state,pull,measurement,archive,patch,fence,enabled,*,kind="coaching",limit=5):
     """Assign the architect's assessment of the PR a project job of `kind` published (at most `limit` turns)."""
     from .reviewer_launch import deliver_train_review

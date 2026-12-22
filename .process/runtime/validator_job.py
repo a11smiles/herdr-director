@@ -61,6 +61,8 @@ def phase(job):
     if not job:
         return "assessing", None
     if job["state"] == "checking-publication":
+        if job.get("metadataFault"):
+            return "faulted", "metadata"
         return ("assessing" if (job.get("securityReview") or {}).get("verdict") == "pass" else "reviewing"), None
     result = job.get("result")
     if result == "assessed":
@@ -182,7 +184,8 @@ def advance(director, slot, enabled, *, clock=time.time, say=None):
 
 
 def turn(director, slot, tip, state, job, enabled, step, say, clock=time.time):
-    from .coaching_metadata import delivered_assessment, has_assessment, launch_metadata, verify_metadata
+    from .coaching_metadata import (clear_undelivered, delivered_assessment, has_assessment, launch_metadata, round_spent,
+                                    turn_limit, verify_metadata)
     from .config import project_binding
     from .journal import Conflict
     from .metadata_correction import merge_correction, split_block
@@ -273,22 +276,14 @@ def turn(director, slot, tip, state, job, enabled, step, say, clock=time.time):
                 if security_record(pull["body"]) != "completed" or not observed["current"]:
                     raise Refused("the validator update metadata did not record the verified security review")
         action_id = job.get("metadataAction")
-        rounds = job.get("metadataRounds", 0)
         if not action_id:
-            spent = state["stages"].get(slot + "/metadata", [])
-            if len(spent) >= TRIES * (rounds + 1):
-                # Every turn of this round ended without an assessment: say why, and try a new round after a wait.
-                wait = min(BACKOFF_LIMIT, BACKOFF * 2 ** rounds)
-                why = ", ".join(job.get("undelivered") or ["unknown"])
-                record(metadataRounds=rounds + 1, undelivered=[], retryAt=int(clock()) + wait)
-                say(f"Process fault: validator update PR #{pr}: {len(spent) - TRIES * rounds} assessment turns ended without "
-                    f"an assessment: {why}; a new round of turns follows in {wait} s")
+            if round_spent(state, slot, job, TRIES, clock, record, say, f"validator update PR #{pr}"):
                 return
             base = git(source["root"], "rev-parse", "HEAD")
             patch = review_patch(source["root"], pr, head, base, None, lambda raw: save_bytes(archive, raw))
             text = read_plan(archive, patch["sha256"]).decode(errors="replace")
             launch_metadata(director, binding, slot, state, pull, observed, archive, text, fence, enabled,
-                            kind=KIND, limit=TRIES * (rounds + 1))
+                            kind=KIND, limit=turn_limit(job, TRIES))
             return
         action = state["actions"][action_id]
         if action["status"] != "settled":
@@ -297,12 +292,12 @@ def turn(director, slot, tip, state, job, enabled, step, say, clock=time.time):
         if delivered is None:
             # An interrupted, idle, refused or exhausted turn settles with no assessment: it did not deliver. The next
             # pass assigns a fresh turn, as many as the round allows.
-            changes = dict(metadataAction=None, undelivered=list(job.get("undelivered") or []) + [str(action.get("disposition"))])
-            if (job.get("tries") or {}).get("metadata"):
-                changes["tries"] = dict(job["tries"], metadata=0)
-            record(**changes)
+            clear_undelivered(record, job, action)
             return
         packet, report = delivered
+        if job.get("metadataFault"):
+            record(metadataFault=None, undelivered=[])
+            return
         proposed = verify_metadata(packet, action, report, action["disposition"])
         if not job.get("appliedMetadata"):
             step[0] = "apply"
