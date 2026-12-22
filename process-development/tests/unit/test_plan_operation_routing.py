@@ -5,6 +5,7 @@ import unittest
 from unittest.mock import Mock
 
 from kit.runtime.delivery_publish import publish
+from kit.runtime.operational import draft_brief
 from kit.runtime.plans import read_plan, save_bytes
 
 import test_delivery_publish as base
@@ -86,3 +87,10 @@ class PlanOperationRoutingTests(unittest.TestCase):
         task.pop("gateCorrection")
         task, _ = self.verdict([RISK], table="", again=True)
         self.assertEqual((task["stage"], "planReturn" in task, task["riskRecheck"]["head"]), ("conformance", False, self.head))
+
+    def test_the_architect_is_told_the_operation_and_given_the_finding_verbatim_in_the_correction_file(self):
+        task, _ = self.verdict([OPERATION])
+        said, correction = draft_brief(self.cfg, dict(planReturn=task["planReturn"]))
+        self.assertIn("O2", said)
+        self.assertEqual((correction["kind"], correction["operation"], correction["findings"]), ("plan-operation", "O2", [OPERATION]))
+        self.assertEqual([row["row"] for row in correction["gateRows"]], ["G12"])
