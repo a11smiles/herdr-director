@@ -201,8 +201,11 @@ def prepare_open_train(binding, observation, *, record=read_record, metadata=rev
                 **(dict(blockedMembers=refused) if blocked else {}))
 
 
-def promotion_screen(binding,branch,included,lock,storage,*,queue=train_inventory,screen=screen_train):
-    ready = queue(binding,binding["project"]["train"]["readyStatus"])
+def promotion_screen(binding,branch,included,lock,storage,*,queue=None,screen=screen_train,state=None):
+    ready = (queue or train_inventory)(binding,binding["project"]["train"]["readyStatus"])
+    if state is not None:
+        from .train_delivered import without_undelivered
+        ready = without_undelivered(state,ready)
     selected = [dict(pr=row["pr"],head=row["head"]) for row in ready["candidates"]]
     with review_checkout(binding) as source:
         result = screen(source,branch,selected,lock) if selected else dict(joined=[],report=None)
@@ -506,10 +509,7 @@ class PromotionService:
         it, the same way as when its head moves or it loses Ready."""
         if run.seam.screen is not promotion_screen:
             return run.seam.screen
-        from .train_delivered import without_undelivered
-        return lambda binding,branch,included,lock,storage:promotion_screen(
-            binding,branch,included,lock,storage,
-            queue=lambda project,ready:without_undelivered(run.state,train_inventory(project,ready)))
+        return lambda binding,branch,included,lock,storage:promotion_screen(binding,branch,included,lock,storage,state=run.state)
 
     def screen_inventory(self,run,candidate):
         if self.confirm_unchanged(run) is None:
