@@ -44,7 +44,7 @@ class UnrowedReadTests(unittest.TestCase):
             for _ in range(3):
                 drive.unrowed({}, state, memory)
             self.assertEqual((len(calls), said.getvalue().count("review not read")), (1, 1))
-            self.assertRegex(said.getvalue(), r"\(ValueError at test_unrowed_reads\.py:\d+ in unrowed: packet gone\)")
+            self.assertRegex(said.getvalue(), r"\(ValueError at requirement_drive\.py:\d+ in unrowed: packet gone\)")
             state["stages"]["140/requirement-review"].append("r2")
             state["actions"]["r2"] = {}
             drive.unrowed({}, state, memory)
