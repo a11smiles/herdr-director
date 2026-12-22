@@ -480,7 +480,9 @@ def route(binding,state,issue,storage,result,*,measure=failed_checks,rerun=rerun
             and not (task.get("active") or task.get("gateCorrection") or task.get("correction")) and published.get("head")==head):
         # What the check faults is written in the description: its writer corrects it, and no developer is sent
         # after a text that no file of the checkout holds.
-        return description_returned(state,issue,storage,result)
+        from . import body_repair
+        mended=body_repair.repair(binding,state,issue,storage,result)
+        return mended if mended is not None else description_returned(state,issue,storage,result)
     if (not failed or task.get("active") or task.get("gateCorrection") or task.get("correction")
             or published.get("head")!=head
             or (artifact.get("head")!=head and not (failed==["threads"] and descends(state,issue,task,head)))):
