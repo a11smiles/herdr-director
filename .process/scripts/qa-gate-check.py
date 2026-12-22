@@ -84,7 +84,8 @@ HEADER = ["Row", "Command", "Head", "Exit", "Summary", "Result"]
 RESULTS = ("PASS", "FAIL", "BLOCKED", "EXEMPT")
 TOKENS = ("PENDING-PUBLICATION", "REVIEWER")  # PENDING-PUBLICATION: not measurable before the PR exists; REVIEWER: run at review
 HOLDS = ("FAIL", "BLOCKED")  # results that hold Complete (G13, DoC 4)
-RESULT_WORD = re.compile(r"[*`\s]*([A-Za-z]+(?:-[A-Za-z]+)*)")  # a Result cell's first word; anything after it is allowed
+RESULT_WORD = re.compile(r"[*`\s]*([A-Za-z]+)")  # a Result cell's first word; anything after it is allowed
+TOKEN_WORD = re.compile(r"[*`\s]*(PENDING-PUBLICATION|REVIEWER)(?![A-Za-z0-9])")  # the two fixed tokens, matched whole
 RULING = re.compile(r"\"[^\"]+\"|“[^”]+”")  # a double-quoted ruling, in the Summary or Result cell
 SHA = re.compile(r"[0-9a-fA-F]{40}")
 SHORT_SHA = re.compile(r"[0-9a-fA-F]{7,39}")
@@ -305,8 +306,9 @@ def check_tables(lines, head, required, published=True):
                 kind = "short SHA" if SHORT_SHA.fullmatch(cell) else "Head"
                 problems.append("G2: row %s: %s %s is not the PR head %s" % (name, kind, cell or "(empty)", head))
             result = row[5] if len(row) > 5 else ""
+            token = TOKEN_WORD.match(result)
             match = RESULT_WORD.match(result)
-            word = match.group(1) if match else result.strip()
+            word = token.group(1) if token else match.group(1) if match else result.strip()
             if word == "PENDING-PUBLICATION" and published:
                 problems.append("G13: row %s is PENDING-PUBLICATION: measure it now the pull request is published" % name)
             elif word in TOKENS:
