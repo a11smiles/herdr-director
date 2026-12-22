@@ -23,6 +23,7 @@ from .seat_yield import fault
 STOP="stop"
 RESUME_TURNS,DISMISS,PRODUCT,HOLD="resume-with-turns","dismiss-as-debt","ask-product-question","hold-for-process-repair"
 GRANT_SCOPE="grant-plan-scope"
+RETURN_PLAN="return-plan-operation"
 APPROVE_PLAN,APPROVE_CHANGES="approve-plan-as-written","approve-plan-with-named-changes"
 STAGES=("refinement","plan","development","conformance","qa","security","completion","delivery-review")
 WORDS=("referral.json","dispute.md")
@@ -45,7 +46,7 @@ def rows(record):
 def spent(record,stop):
     """Whether the bound on rulings for this stop (`stop/task/<receipt>/` or `stop/pr/<pr>-<head>/`) is reached."""
     done=[row for row in rows(record) if str(row.get("case","")).startswith(stop) and not row.get("outage") and not row.get("retry")]
-    return len([row for row in done if row.get("choice") in (RESUME_TURNS,GRANT_SCOPE,DISMISS,PRODUCT)])>=RULINGS or len(done)>=CASES
+    return len([row for row in done if row.get("choice") in (RESUME_TURNS,GRANT_SCOPE,DISMISS,PRODUCT,RETURN_PLAN)])>=RULINGS or len(done)>=CASES
 
 
 OUTAGE="governor invocation failed"
@@ -456,7 +457,7 @@ def task_stop(state,issue,task,own,now):
     receipt=hashlib.sha256(canonical([state["project"],issue,"governor-stop",asked,count])).hexdigest()
     # `refused` names the step the process itself was refused at: a stop made again from this one keeps it, so that a
     # re-examination runs that step again instead of putting the old refusal to the Governor.
-    kept={key:own[key] for key in ("stage","resume","correction","head","scopeHandoff","refused") if key in own}
+    kept={key:own[key] for key in ("stage","resume","correction","head","scopeHandoff","refused","repeatedGate") if key in own}
     if "scopeHandoff" in own:
         # The scope a refused developer handoff asked for stays with its stop until it is decided.
         kept["scope"]=list(own.get("scope") or [])
@@ -682,6 +683,14 @@ def approve_plan(state,issue,task,own,row,now):
                 criterion=row["criterion"],statement=row["statement"],at=now,kind=STOP))
 
 
+def returnable_plan(record,own,entry):
+    """Whether this stop is a delivery review the process ran to its limit on a Task whose approved plan was not yet returned for
+    its published head: the Governor may then return the plan to its architect."""
+    gate=own.get("repeatedGate") or {}
+    return bool(not entry and gate and record.get("approvedPlan") and own.get("stage")=="delivery-review"
+                and (record.get("planOperation") or {}).get("head")!=gate.get("head"))
+
+
 def case(cfg,state,issue,record,own,*,entry=False,words=worker_words,load=None,thread=referred_thread):
     """The Governor case for one stop, assembled from the journal."""
     told=history(cfg,state,issue,words=words,load=load)
@@ -701,6 +710,15 @@ def case(cfg,state,issue,record,own,*,entry=False,words=worker_words,load=None,t
                             "Task goes on to development; closure states why. "+APPROVE_CHANGES+": the plan meets them once "
                             "the changes in closure are made; it is approved with those changes, which amend it and which the "
                             "developer is told. Name each change precisely.")
+    if returnable_plan(record,own,entry):
+        # A delivery review run to its limit that says the same Not Ready: if what it faults is an operation the approved plan
+        # prescribed, no change within the Task's scope can pass it, and only the plan's architect can correct it.
+        options.insert(1,RETURN_PLAN)
+        facts["question"]+=(" "+RETURN_PLAN+": the finding faults an operation the approved plan prescribes, which cannot pass as "
+                            "written whatever the code is; the plan goes back to its architect with the review's finding to correct "
+                            "that operation (its criteria and files stay as they are), then its review and the verdicts on the "
+                            "published head are made again with no developer turn. Offered once for a head. Choose "
+                            +RESUME_TURNS+" when the finding is a defect of the code.")
     from . import held_gate
     gate=None if entry else held_gate.facts(cfg,record)
     if gate:
