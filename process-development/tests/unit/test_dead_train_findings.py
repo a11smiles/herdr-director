@@ -311,6 +311,48 @@ class Developing(World):
         self.assertEqual(len([r for r in self.gh.log() if r["method"] == "GET" and r["path"].endswith("pulls/%d" % self.train)]), 1)
 
 
+class Repointed(Developing):
+    """A Task in development on a packet that names a dead thread of a train-only file: the packet is repointed to the carried
+    general comment, and the developer's numbered answer to it settles it."""
+    def packet_for(self, dead):
+        row = dict(thread=dead, path=TRAIN_ONLY[0], line=TRAIN_ONLY[1], author="copilot-pull-request-reviewer", body=TRAIN_ONLY[2],
+                   number=1, train=dict(pr=self.train))
+        packet = dict(gate="threads", issue=123, pr=456, head=self.heads[456], checks=[], threads=[row], numbered=True,
+                      instruction="Answer every comment.")
+        from kit.runtime.authority import canonical
+        from kit.runtime.plans import save_bytes
+        return save_bytes(self.storage(), canonical(packet))
+
+    def repointed(self):
+        dead = self.remark(*TRAIN_ONLY)
+        self.observe()
+        self.develop(self.packet_for(dead))
+        self.die()
+        self.observe()
+        task = self.store.read()[1]["tasks"]["123"]
+        self.store.state["actions"]["turn"].update(gateEvidence=task["correction"])
+        return dead, task
+
+    def test_a_repointed_general_row_keeps_its_comment_and_its_answer_settles_it_in_one_round_and_resolves_the_dead_thread(self):
+        from kit.runtime import comment_rounds
+        dead, task = self.repointed()
+        row, = json.loads(read_plan(self.storage(), task["correction"]))["threads"]
+        self.assertEqual((row["general"], row["thread"].startswith("general-"), row["thread"] != dead), (True, True, True))
+        self.assertIn(TRAIN_ONLY[2], row["body"])
+        head = self.finish("Thread 1: corrected - removed the note")
+        self.observe()
+        closed = self.close(head)
+        self.assertEqual(closed["closedThreads"], [row["thread"]])
+        self.assertEqual(closed["generalSettled"], [row["thread"]])
+        self.store.state["tasks"]["123"].update({k: v for k, v in closed.items() if k != "closedThreads"})
+        self.observe()
+        self.observe()
+        self.assertTrue(self.threads(self.train)[0]["isResolved"])
+        self.assertIsNone(self.route(), "the finding is not sent to a developer a second time")
+        state = self.store.read()[1]
+        self.assertEqual(comment_rounds.rounds(state, 123, state["tasks"]["123"], self.storage()), 1)
+
+
 class Ruled(World):
     """The Governor's closing paths reach a general carried comment as they reach a thread."""
     carry = General.carry
