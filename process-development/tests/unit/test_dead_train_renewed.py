@@ -159,3 +159,8 @@ class Long(Settled):
         thread, = self.carried(456)
         self.assertIn("Still unguarded", thread["comments"][0]["body"])
         self.assertEqual([row["thread"] for row in self.owed(456)], [thread["id"]])
+
+    def test_a_thread_longer_than_the_bound_may_hold_a_newer_reply_and_is_carried_as_owed(self):
+        self.long_thread(320)
+        thread, = self.carried(456)
+        self.assertEqual([row["thread"] for row in self.owed(456)], [thread["id"]])
