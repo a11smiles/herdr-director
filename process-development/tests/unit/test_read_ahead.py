@@ -97,6 +97,15 @@ class ReadAheadTests(unittest.TestCase):
         again = ahead.first(dict(issue=1), lambda binding, row: live.append(row["issue"]) or "live")
         self.assertEqual((again, live), ("live", [1]))
 
+    def test_the_task_and_its_readiness_are_read_at_the_same_time(self):
+        started = threading.Event()
+        def observe(binding, row):
+            return dict(number=row["issue"]) if started.wait(5) else None
+        def readiness(root, issue):
+            started.set()
+        ahead = self.Ahead(Ctx, rows(1), observe=observe, readiness=readiness, window=1)
+        self.assertEqual(ahead.first(dict(issue=1), lambda binding, row: "by the pass"), dict(number=1))
+
     def test_a_read_that_failed_ahead_is_read_again_by_the_pass(self):
         def fails(binding, row):
             raise OSError("blip")

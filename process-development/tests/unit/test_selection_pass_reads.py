@@ -22,6 +22,7 @@ from tests import github_stub
 from tests.e2e_project import MemoryJournal, make_project
 
 LIVE_LATENCY, SCALE = 0.8, 5
+READS_FOR_ONE_SEATED = 27     # the installed pass's reads for a first candidate it seats; reading six ahead made it 54
 TASKS = {2: range(10, 16), 3: range(16, 22), 4: range(22, 28)}
 
 
@@ -61,7 +62,7 @@ class World:
         self.stop()
         self.tmp.cleanup()
 
-    def run(self, budget=60, wait=8):
+    def run(self, budget=60, wait=8, startable=False):
         from kit.runtime import analyst, coverage_wait, queue_first, requirement_context, scope_intake
         def review(cfg, store, binding, requirement, enabled, capacity):
             context = requirement_context.recent_context(binding, requirement)
@@ -75,7 +76,7 @@ class World:
         before, said = len(self.gh.log()), io.StringIO()
         os.environ["GH_STUB_LATENCY"] = self.latency
         began = time.monotonic()
-        with contextlib.redirect_stderr(said), patch.object(queue_first, "guard_refusal", lambda *a, **k: "guard"), \
+        with contextlib.redirect_stderr(said), patch.object(queue_first, "guard_refusal", lambda *a, **k: None if startable else "guard"), \
                 patch.object(scope_intake, "SELECTION_BUDGET", budget), patch.object(scope_intake, "COVERAGE_WAIT", wait):
             result = scope_intake.select_next(self.cfg, self.store, self.binding, self.queue, frozenset(), 1, lambda: True,
                                               blockers=lambda *_: [], coverage=coverage, capacity=lambda: (3, set()), origin="o")
@@ -93,6 +94,13 @@ class WholePassTests(unittest.TestCase):
         self.assertNotIn("not measured yet", said)
         self.assertNotIn("ran out of time", result.get("reason", ""))
         self.assertLess(took, 60 / SCALE)
+
+    def test_a_pass_that_seats_its_first_candidate_reads_no_more_than_that_candidate_needs(self):
+        world = World(0)
+        self.addCleanup(world.close)
+        result, took, said, reads = world.run(startable=True)
+        self.assertEqual(result.get("issue"), 10, (result, said))
+        self.assertLessEqual(len(reads), READS_FOR_ONE_SEATED, collections.Counter(row["method"] + " " + row["path"].split("?")[0] for row in reads).most_common(8))
 
     def test_the_project_is_read_once_for_each_requirement_and_no_candidate_costs_more_than_twelve_reads_of_github(self):
         world = World(0)
