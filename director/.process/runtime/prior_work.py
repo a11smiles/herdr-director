@@ -106,7 +106,8 @@ def planning_review(cfg,store,binding,packet,enabled,capacity,*,subject,stage,ar
         if clock()<due(found):
             return result("await-"+kind+"-review",last,undelivered=len(found),next_at=due(found))
         again=True
-    elif last and (((kept if own or subject=="text" else last["ordinal"])>=5 and not unstarted(last)) or (last["contextDigest"]==packet["digest"] and last["disposition"]!="not-delivered")):
+    elif last and (((kept if own or subject=="text" else last["ordinal"])>=5 and not unstarted(last)) or (last["contextDigest"]==packet["digest"] and last["disposition"]!="not-delivered"
+                                                                    and not (own and last.get("lastRefusal") and not last.get("assessment")))):
         return result("resolve-"+kind+"-review",last)
     require_capacity(state,capacity,issue)
     proof=save_bytes(archive,canonical(packet))
