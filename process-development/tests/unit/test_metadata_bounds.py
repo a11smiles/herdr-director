@@ -66,6 +66,24 @@ class BoundTests(unittest.TestCase):
                     self.assertTrue(said, out)
                     self.assertEqual({metadata_owners.kind(row)[1] for row in said}, {"drop"})
 
+    def test_time_beyond_the_span_the_notes_record_for_the_sessions_is_refused_never_totalled_and_repaired_by_the_writer(self):
+        # The notes carry each session's start and every commit's recordedAt: no agent was active or running longer than
+        # that span plus one day for each session (the ledger's day rows), whatever else the entry says.
+        for fields in (dict(wallSeconds=5_000_000), dict(activeSeconds=5_000_000)):
+            with self.subTest(fields=fields):
+                member = self.forged(11, **fields)
+                self.assertTrue(self.refusals(member))
+                code, out, err, _ = self.invoke({11: member}, "11", "--notes-only", "--check")
+                self.assertNotEqual(code, 0, out + err)
+                code, err, meta = self.train({10: self.member(10), 11: member, 12: self.member(12)})
+                if code == 0:
+                    self.assertTrue(all((meta["totals"][key] or 0) < 5_000_000 for key in ("wallSeconds", "activeSeconds")), meta["totals"])
+                code, out, err, _ = self.invoke({11: member}, "11", "--notes-only", "--json")
+                again = pull(self.fixture, number=11, body="Lane: Standard\n<!-- pr-metadata:\n%s\n-->" % out.strip())
+                self.assertEqual(self.refusals(again), [])
+                self.assertIn(DEV, err)
+                self.assertEqual(self.invoke({11: again}, "11", "--notes-only", "--check")[0], 0)
+
     def forged_entry(self):
         return {"role": "developer", "harness": "codex", "model": "m1", "sessions": [], "commits": 0, "wallSeconds": None,
                 "activeSeconds": None, "tokens": None, "lines": {"added": 0, "removed": 0}}
