@@ -277,6 +277,28 @@ class KeptWorkflowTests(unittest.TestCase):
             with self.assertRaises(Refused):
                 validator_update.plan(dict(project={}), root, "b" * 40, "a" * 64)
 
+    def test_an_edited_workflow_that_copies_the_whole_folder_another_way_is_kept_and_one_that_cannot_be_read_is_refused(self):
+        loop = ('          for source in sorted(trusted.glob("*.py")):\n'
+                '              if source.is_file() and not source.is_symlink():\n'
+                '                  shutil.copyfile(source, scripts / source.name)\n')
+        template = (KIT / "templates/ordinary-pr-metadata.yml").read_text()
+        self.assertIn(loop, template)
+        whole = {"copytree": '          shutil.copytree(trusted, scripts, dirs_exist_ok=True)\n',
+                 "cp wildcard": '          subprocess.run("cp .github/process-validator/*.py " + str(scripts), shell=True, check=True)\n',
+                 "cp folder": '          subprocess.run(["cp", "-R", ".github/process-validator/.", str(scripts)], check=True)\n'}
+        for name, step in whole.items():
+            with self.subTest(copies=name), tempfile.TemporaryDirectory() as tmp:
+                root, _ = self.project(tmp, template.replace(loop, step) + "# our note\n")
+                self.assertNotIn(".github/workflows/pr-metadata.yml", validator_update.changed(root)[0])
+        # A workflow the update cannot read is refused, never guessed at: the update PR's own check runs the workflow on
+        # the default branch (pull_request_target), so a wrong acceptance would break every later check.
+        unknown = '          subprocess.run(["fetch-validator", str(scripts)], check=True)\n'
+        with tempfile.TemporaryDirectory() as tmp:
+            root, _ = self.project(tmp, template.replace(loop, unknown) + "# our note\n")
+            with self.assertRaises(Refused) as caught:
+                validator_update.changed(root)
+            self.assertIn("restore it from templates/ordinary-pr-metadata.yml", str(caught.exception))
+
     def test_the_older_than_the_kit_line_carries_that_refusal(self):
         with tempfile.TemporaryDirectory() as tmp:
             text = self.edited_old()
