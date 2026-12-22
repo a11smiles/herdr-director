@@ -30,7 +30,7 @@ def _file_edges(cfg,store,binding,enabled,requirement,edges):
     (a read failure is transient); an edge no longer recorded is dropped (the correction step notes it)."""
     from .blockers import blocker_report
     from .correction_release import edge_key,file_edges,filed
-    from .requirement_correction import FAILURES,typed_edge
+    from .requirement_correction import FAILURES,note_filing,typed_edge
     state=owned_state(cfg,store,binding,enabled)[1]
     recorded={}
     live=[]
@@ -47,19 +47,20 @@ def _file_edges(cfg,store,binding,enabled,requirement,edges):
             live.append(gap)
     try:
         file_edges(cfg,store,binding,enabled,requirement,live)
+        note_filing(cfg,store,binding,enabled,requirement,None)
     except (Conflict,OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError) as error:
-        import sys
-        print(f"Requirement #{requirement} dependency edge not filed for the architect: {error}",file=sys.stderr,flush=True)
+        note_filing(cfg,store,binding,enabled,requirement,error)
 
 
 def _file_texts(cfg,store,binding,enabled,requirement,texts):
     """File each gap about the text of a complete Task once for the architect; it holds no Task. Nothing here can stop the review."""
     from .correction_release import file_texts
+    from .requirement_correction import note_filing
     try:
         file_texts(cfg,store,binding,enabled,requirement,texts)
+        note_filing(cfg,store,binding,enabled,requirement,None)
     except (Conflict,OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError) as error:
-        import sys
-        print(f"Requirement #{requirement} text of a complete Task not filed for the architect: {error}",file=sys.stderr,flush=True)
+        note_filing(cfg,store,binding,enabled,requirement,error)
 
 
 def task_review(cfg,store,binding,issue,enabled,capacity,*,ready=task_readiness,review=None,correct=None,file=None,conflict=None,observe=None,clock=time.time):
