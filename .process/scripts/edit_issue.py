@@ -137,18 +137,37 @@ def change_label(number, action, label):
     return 0
 
 
+def parent_level(number, other):
+    """The pair (blocked, blocker) a block of `number` by `other` is recorded at: the two issues when they share a parent,
+    else their parents (Requirements under one Feature), else those parents' parents (Features)."""
+    blocked, blocker = new_issue.read_issue(number), new_issue.read_issue(other, as_blocker=True)
+    for _ in range(3):
+        if blocked.parent == blocker.parent or blocked.parent is None or blocker.parent is None:
+            return blocked.number, blocker.number
+        blocked, blocker = new_issue.read_issue(blocked.parent), new_issue.read_issue(blocker.parent)
+        if blocked.number == blocker.number:
+            break
+    return number, other
+
+
 def link(kind, number, other):
     """`sub-issue`: `other` becomes a sub-issue of `number`. `blocked-by`: `other` blocks `number`."""
     sub = kind == "sub-issue"
     suffix, field = ("sub_issues", "sub_issue_id") if sub else ("dependencies/blocked_by", "issue_id")
     parent = set_status.gh("api", issue_path(number))
     child = set_status.gh("api", issue_path(other))
-    # A Task filed for an owner's answer blocks the Task that raised the Question wherever it sits: the broker names
-    # the one pair it means, and both must be open Tasks of this repository.
-    answer = (not sub and os.environ.get("PROCESS_ANSWER_BLOCKER") == "%d:%d" % (number, other)
-              and all(set_status.type_name(row, n) == "Task" and row.get("state") == "open"
-                      for row, n in ((parent, number), (child, other))))
-    if not sub and not answer:
+    # A Task filed for an owner's answer blocks the Task that raised the Question, and the backlog rule still holds: the
+    # broker names the one pair it means, both must be open Tasks of this repository, and a pair that has different
+    # parents is recorded where the rule puts it (the Requirements under one Feature, else the Features), never as
+    # a Task blocked by a Task of another Requirement. The Task's own record in the broker holds the Task meanwhile.
+    if (not sub and os.environ.get("PROCESS_ANSWER_BLOCKER") == "%d:%d" % (number, other)
+            and all(set_status.type_name(row, n) == "Task" and row.get("state") == "open"
+                    for row, n in ((parent, number), (child, other)))):
+        pair = parent_level(number, other)
+        if pair != (number, other):
+            print("#%d and #%d have different parents: the block is recorded at #%d is blocked by #%d" % (number, other, *pair))
+            return link("blocked-by", *pair)
+    if not sub:
         target=new_issue.read_issue(number)
         own=new_issue.read_parent(target.parent)
         blockers,parents=new_issue.read_blockers([other],own)

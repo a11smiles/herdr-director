@@ -961,6 +961,8 @@ class ServeServices:
         self.owner_stops = OwnerStops(cfg,store,rt.dispatch_enabled)
         from .question_hold import QuestionHolds
         self.question_holds = QuestionHolds(cfg,store,rt.dispatch_enabled)
+        from .backlog_structure import Structure
+        self.structure = Structure(cfg,store,rt.dispatch_enabled)
         from .question_alerts import QuestionAlerts
         self.question_alerts = QuestionAlerts(cfg,store,rt.dispatch_enabled)
         from .tab_names import TabNames
@@ -1006,7 +1008,7 @@ class ServeServices:
             steps.append(("process steps", self.process_steps))
             steps.append(("task starts", self.process_starts))
         steps += [("owner stops", self.owner_stops), ("question holds", self.question_holds),
-                  ("question alerts", self.question_alerts), ("backlog", self.debts), ("adjudication", self.adjudicator)]
+                  ("question alerts", self.question_alerts), ("backlog structure", self.structure), ("backlog", self.debts), ("adjudication", self.adjudicator)]
         if not waiting:
             steps += [("train promotion", self.promotions), ("train build", self.assemblies)]
         steps += [("scheduled reviews", self.scheduled_reviews), ("context meter", self.context),
