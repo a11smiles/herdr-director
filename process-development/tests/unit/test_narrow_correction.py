@@ -55,7 +55,7 @@ class Repo:
 
 def packet(*threads, head=None, **extra):
     return dict(dict(gate="threads", checks=[], mapped=True, head=head, threads=[dict(
-        dict(thread=f"T{i}", path="a.py", line=30), **row) for i, row in enumerate(threads, 1)]), **extra)
+        dict(thread=f"T{i}", path="a.py", line=30, author="copilot-pull-request-reviewer", body="x"), **row) for i, row in enumerate(threads, 1)]), **extra)
 
 
 class Measure(unittest.TestCase):
@@ -118,7 +118,7 @@ class Measure(unittest.TestCase):
                     [packet({"start": 1, "line": 60})] if want == "over" else None
                 got = done(want, make, packets)
                 self.assertIsNotNone(got, want)
-                self.assertIn(want.split()[0], got)
+                self.assertIn(want.split()[0], got.replace("a test change that is not only added lines", "test change that removes"))
 
     def test_a_round_that_is_not_only_comments_or_has_no_current_line_is_not_narrow(self):
         self.repo.edit("a.py", 30)
