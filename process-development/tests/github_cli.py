@@ -34,6 +34,8 @@ def command(state, argv):
                 i["title"] = argv[argv.index("--title") + 1]
             row["body"] = dict(title=i["title"], body=i.get("body"))
             return "https://github.example/%s/issues/%s\n" % (m["slug"], argv[2]), "", 0, row
+        if argv[:2] == ["pr", "checks"]:
+            return pr_checks(m, argv, row)
         if argv[:2] == ["pr", "merge"]:
             return merge(state, m, argv, row)
         if argv[:2] == ["repo", "clone"]:
@@ -107,3 +109,34 @@ def merge(state, m, argv, row):
         if other["state"] == "open" and other["base"] == p["base"] and m["branches"].get(other["head"], {}).get("sha") in reach:
             other["merged"], other["state"] = True, "closed"
     return "", "", 0, row
+
+
+CHECK_STATE = {"success": ("SUCCESS", "pass"), "failure": ("FAILURE", "fail"), "cancelled": ("CANCELLED", "fail"),
+               "skipped": ("SKIPPED", "skipping"), "neutral": ("NEUTRAL", "pass"), "timed_out": ("TIMED_OUT", "fail")}
+
+
+def pr_checks(m, argv, row):
+    """`gh pr checks N --repo R [--json fields]` of the head's check runs. Exit status as the real command: 0 all passed
+    (or skipped), 1 one failed, 8 one pending, and 1 with 'no checks reported' when the head has none."""
+    number = next((a for a in argv[2:] if a.isdigit()), None)
+    p = m["pulls"].get(str(number))
+    if p is None:
+        return "", "GraphQL: Could not resolve to a PullRequest with the number of %s. (repository.pullRequest)\n" % number, 1, row
+    head = m["branches"].get(p["head"], {}).get("sha") or p.get("head_sha")
+    runs = m["checks"].get(head, [])
+    if not runs:
+        return "", "no checks reported on the '%s' branch\n" % p["head"], 1, row
+    out = []
+    for r in runs:
+        if r.get("status", "completed") != "completed":
+            state, bucket = "IN_PROGRESS", "pending"
+        else:
+            state, bucket = CHECK_STATE.get(r.get("conclusion", "success"), ("FAILURE", "fail"))
+        out.append(dict(name=r["name"], state=state, bucket=bucket, workflow=r.get("workflow", "CI"), event="pull_request",
+                        description="", link="https://github.com/%s/actions/runs/%s/job/%s" % (m["slug"], r.get("run", 1), r["id"]),
+                        startedAt="2026-01-01T00:00:00Z", completedAt="2026-01-01T00:00:00Z"))
+    code = 1 if any(o["bucket"] == "fail" for o in out) else 8 if any(o["bucket"] == "pending" for o in out) else 0
+    if "--json" in argv:
+        wanted = argv[argv.index("--json") + 1].split(",")
+        return json.dumps([{k: o[k] for k in wanted} for o in out]) + "\n", "", code, row
+    return "".join("%s\t%s\t0\t%s\n" % (o["name"], o["bucket"], o["link"]) for o in out), "", code, row

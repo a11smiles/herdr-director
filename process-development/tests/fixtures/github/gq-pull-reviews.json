@@ -1,0 +1,51 @@
+{
+ "recorded": "2026-12-22",
+ "how": "read-only call through the rate-limited gateway (a public repository); anonymised to key structure (strings become class tokens, lists keep two elements)",
+ "kind": "graphql",
+ "call": "pullRequest{reviews(first:N){totalCount pageInfo{hasNextPage endCursor} nodes{id state body submittedAt author{login} commit{oid} authorAssociation url}}}",
+ "answer": {
+  "data": {
+   "repository": {
+    "pullRequest": {
+     "reviews": {
+      "totalCount": 3,
+      "pageInfo": {
+       "hasNextPage": true,
+       "endCursor": "<node-id>"
+      },
+      "nodes": [
+       {
+        "id": "<node-id>",
+        "state": "APPROVED",
+        "body": "<text>",
+        "submittedAt": "<time>",
+        "author": {
+         "login": "<text>"
+        },
+        "commit": {
+         "oid": "<sha>"
+        },
+        "authorAssociation": "CONTRIBUTOR",
+        "url": "<url>"
+       },
+       {
+        "id": "<node-id>",
+        "state": "COMMENTED",
+        "body": "<text>",
+        "submittedAt": "<time>",
+        "author": {
+         "login": "<text>"
+        },
+        "commit": {
+         "oid": "<sha>"
+        },
+        "authorAssociation": "MEMBER",
+        "url": "<url>"
+       }
+      ]
+     }
+    }
+   }
+  }
+ }
+}

@@ -120,6 +120,39 @@ class GitHubStubTests(unittest.TestCase):
         same_structure(self, nodes[0], self.recorded("gq-review-threads-multiline")["data"]["repository"]["pullRequest"]["reviewThreads"]["nodes"][0])
         same_structure(self, nodes[1], self.recorded("gq-review-threads-outdated")["data"]["repository"]["pullRequest"]["reviewThreads"]["nodes"][0])
 
+    def test_reviews_diffside_and_pr_checks_have_the_recorded_structure(self):
+        pr = self.pr
+        self.gh.review(pr, author="rev", state="COMMENTED")
+        self.gh.review(pr, author="boss", state="APPROVED")
+        self.gh.thread(pr, path="a.py", line=1, side="LEFT")
+        sha = self.gh.model()["branches"]["work"]["sha"]
+        self.gh.checks(sha, [dict(id=7, name="build", conclusion="success"), dict(id=8, name="lint", conclusion="skipped")])
+        query = ("query($owner:String!,$repo:String!,$number:Int!){repository(owner:$owner,name:$repo){pullRequest(number:$number){"
+                 "reviews(first:5){totalCount pageInfo{hasNextPage endCursor} nodes{id state body submittedAt author{login} "
+                 "commit{oid} authorAssociation url}} reviewThreads(first:5){nodes{id diffSide isOutdated path line startLine "
+                 "originalLine startDiffSide originalStartLine}}}}}")
+        code, body, error = self.call("api", "graphql", "-f", "query=" + query, "-f", "owner=o", "-f", "repo=r", "-F", "number=%d" % pr)
+        self.assertEqual(code, 0, error)
+        got = body["data"]["repository"]["pullRequest"]
+        recorded = self.recorded("gq-pull-reviews")["data"]["repository"]["pullRequest"]["reviews"]
+        same_structure(self, got["reviews"], recorded)
+        self.assertEqual([r["state"] for r in got["reviews"]["nodes"]], ["COMMENTED", "APPROVED"])
+        self.assertEqual(got["reviews"]["nodes"][0]["commit"]["oid"], sha)
+        same_structure(self, got["reviewThreads"]["nodes"][0],
+                       self.recorded("gq-thread-diffside")["data"]["repository"]["pullRequest"]["reviewThreads"]["nodes"][0])
+        self.assertEqual(got["reviewThreads"]["nodes"][0]["diffSide"], "LEFT")
+        done = subprocess.run(["gh", "pr", "checks", str(pr), "--repo", "o/r", "--json",
+                               "name,state,link,bucket,workflow,event,description,startedAt,completedAt"], capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0)
+        same_structure(self, json.loads(done.stdout)[0], self.recorded("cli-pr-checks")[0])
+        self.gh.checks(sha, [dict(id=9, name="x", conclusion="failure")])
+        self.assertEqual(subprocess.run(["gh", "pr", "checks", str(pr), "--repo", "o/r"], capture_output=True).returncode, 1)
+        self.gh.checks(sha, [dict(id=9, name="x", status="in_progress")])
+        self.assertEqual(subprocess.run(["gh", "pr", "checks", str(pr), "--repo", "o/r"], capture_output=True).returncode, 8)
+        self.gh.checks(sha, [])
+        none = subprocess.run(["gh", "pr", "checks", str(pr), "--repo", "o/r"], capture_output=True, text=True)
+        self.assertEqual((none.returncode, none.stderr.strip()), (1, "no checks reported on the 'work' branch"))
+
     def test_project_view_and_error_answers_have_the_recorded_structure(self):
         code, body, _ = self.call("project", "view", "1", "--owner", "org", "--format", "json")
         same_structure(self, body, self.recorded("cli-project-view"))

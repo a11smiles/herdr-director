@@ -116,6 +116,11 @@ class Model:
                 "mergeCommit": {"__typename": "Commit", "oid": p["merge_commit"]} if p.get("merge_commit") else None,
                 "labels": Conn({"name": n} for n in p["labels"]),
                 "repository": {"__typename": "Repository", "nameWithOwner": m["slug"]},
+                "reviews": lambda a: Conn(({"__typename": "PullRequestReview", "id": r["id"], "state": r["state"], "body": r["body"],
+                                           "submittedAt": r["submittedAt"], "author": login(r["author"]), "authorAssociation": "MEMBER",
+                                           "url": "https://github.example/%s/pull/%d#pullrequestreview-%d" % (m["slug"], number, i),
+                                           "commit": {"__typename": "Commit", "oid": r["commit"] or head}}
+                                          for i, r in enumerate(m["reviews"].get(str(number), []), 1))),
                 "reviewThreads": lambda a: Conn(self.thread(t) for t in m["threads"].get(str(number), [])),
                 "closingIssuesReferences": lambda a: Conn(self.issue(i["number"]) for i in self.closing(p)),
                 "comments": Conn({"__typename": "IssueComment", "body": c["body"], "author": login(c["user"])}
@@ -126,7 +131,7 @@ class Model:
 
     def thread(self, t):
         return {"__typename": "PullRequestReviewThread", "id": t["id"], "isResolved": t["isResolved"],
-                "isOutdated": t["isOutdated"], "path": t["path"], "line": t["line"], "startLine": t["startLine"],
+                "isOutdated": t["isOutdated"], "diffSide": t.get("diffSide", "RIGHT"), "startDiffSide": None, "path": t["path"], "line": t["line"], "startLine": t["startLine"],
                 "originalLine": t["originalLine"], "originalStartLine": t["startLine"],
                 "pullRequest": lambda a: self.pull(t["pr"]),
                 "comments": Conn({"__typename": "PullRequestReviewComment", "id": c["id"], "body": c["body"], "fullDatabaseId": c["dbid"],

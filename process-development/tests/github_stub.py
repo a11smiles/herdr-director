@@ -108,7 +108,7 @@ def secondary_limit():
 
 def empty_model(slug="o/r", default="main"):
     return {"slug": slug, "default": default, "seq": 1000, "branches": {}, "commits": {}, "pulls": {}, "threads": {},
-            "checks": {}, "annotations": {}, "releases": [], "tags": {}, "tag_objects": {}, "issues": {}, "comments": {},
+            "checks": {}, "reviews": {}, "annotations": {}, "releases": [], "tags": {}, "tag_objects": {}, "issues": {}, "comments": {},
             "project": {"id": "PVT_1", "number": 1, "owner": "org", "statusField": "Status", "items": {}, "options": {},
                         "iterations": []}, "compare": {}, "reruns": [], "others": {}}
 
@@ -265,7 +265,7 @@ class GitHub:
         self.mutate(work)
 
     def thread(self, pr, path="a.py", line=10, start=None, original=None, outdated=False, resolved=False, author="rev",
-               body="comment", replies=()):
+               body="comment", replies=(), side="RIGHT"):
         out = []
 
         def work(m):
@@ -274,12 +274,18 @@ class GitHub:
             comments = [dict(author=author, body=body, id="PRRC_%s_0" % tid, dbid=700000 + 100 * len(rows))] + [
                 dict(author=a, body=b, id="PRRC_%s_%d" % (tid, i + 1), dbid=700000 + 100 * len(rows) + i + 1)
                 for i, (a, b) in enumerate(replies)]
-            rows.append(dict(pr=pr, id=tid, isResolved=resolved, isOutdated=outdated, path=path,
+            rows.append(dict(pr=pr, id=tid, isResolved=resolved, isOutdated=outdated, diffSide=side, path=path,
                              line=None if outdated else line, startLine=None if outdated else start,
                              originalLine=original if original is not None else line, comments=comments))
             out.append(tid)
         self.mutate(work)
         return out[0]
+
+    def review(self, pr, author="rev", state="APPROVED", commit=None, body=""):
+        """A submitted review of the pull request (GraphQL `reviews`); `commit` defaults to the head it is made on."""
+        self.mutate(lambda m: m["reviews"].setdefault(str(pr), []).append(dict(
+            id="PRR_%d_%d" % (pr, len(m["reviews"].get(str(pr), [])) + 1), author=author, state=state, body=body, commit=commit,
+            submittedAt="2026-01-01T00:00:00Z")))
 
     def checks(self, sha, runs):
         self.mutate(lambda m: m["checks"].__setitem__(sha, runs))
