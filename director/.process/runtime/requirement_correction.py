@@ -244,7 +244,65 @@ def clerical_pairs(result,items):
 
 def fault_pairs(state,requirement):
     row=state.get("requirementCorrections",{}).get(str(requirement)) or {}
-    return {(issue,reason) for issue,reason in [*row.get("faultItems",[]),*row.get("mootItems",[])]}
+    return {(issue,reason) for issue,reason in [*row.get("faultItems",[]),*row.get("mootItems",[]),*row.get("sealedItems",[])]}
+
+
+def sealed(row):
+    """Whether a Task's body can no longer be corrected whatever the journal says: it carries a criteria ledger (its criteria are
+    ticked and hashed) or its issue is closed. Completed, closed or merged elsewhere is as complete as completed here."""
+    return row.get("state")!="open" or "<!-- criteria-ledger" in (row.get("body") or "")
+
+
+def sealing(cfg,store,binding,enabled,requirement,items,*,read=query,out=None):
+    """(items the analyst can write, items whose Task body is sealed). A sealed item is taken out of the analyst's set before any turn is
+    sent and filed once for the architect like a gap on a complete Task; it holds nothing, and the rest of the review goes on in the
+    same pass. A Task that cannot be read now keeps its item: the read is tried again next pass."""
+    prefix=f"repos/{binding['slug']}/issues/"
+    live,kept,gone={},[],[]
+    for row in items:
+        task=row["issue"]
+        if task==requirement:
+            kept.append(row)
+            continue
+        try:
+            if task not in live:
+                live[task]=read(["api",prefix+str(task)])
+        except FAILURES:
+            kept.append(row)
+            continue
+        (gone if sealed(live[task]) else kept).append(row)
+    if gone:
+        from .correction_release import file_texts
+        try:
+            file_texts(cfg,store,binding,enabled,requirement,gone)
+            note_filing(cfg,store,binding,enabled,requirement,None,out=out)
+        except (Conflict,OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError) as error:
+            note_filing(cfg,store,binding,enabled,requirement,error,out=out)
+        lines=[[row["issue"],row["reason"]] for row in gone]
+        _,state=owned_state(cfg,store,binding,enabled)
+        if ((state.get("requirementCorrections",{}).get(str(requirement)) or {}).get("sealedItems") or [])!=lines:
+            update(cfg,store,binding,enabled,requirement,lambda r:r.update(sealedItems=lines))
+    return kept,gone
+
+
+def note_filing(cfg,store,binding,enabled,requirement,error,*,out=None):
+    """Count consecutive failures of a filing for the architect. After ATTEMPTS in a row the Requirement correction fault line names the
+    failure, once for the streak; a success ends the streak. Nothing is asked of anyone: the filing is tried again on the next pass."""
+    out=out or sys.stderr
+    if error is None:
+        _,state=owned_state(cfg,store,binding,enabled)
+        if (state.get("requirementCorrections",{}).get(str(requirement)) or {}).get("filingFailures"):
+            update(cfg,store,binding,enabled,requirement,lambda r:r.update(filingFailures=0,filingFaulted=False))
+        return
+    said=" ".join(str(error).split())[:200]
+    _,state=owned_state(cfg,store,binding,enabled)
+    row=state.get("requirementCorrections",{}).get(str(requirement)) or {}
+    count=row.get("filingFailures",0)+1
+    announce=count>=ATTEMPTS and not row.get("filingFaulted")
+    update(cfg,store,binding,enabled,requirement,lambda r:r.update(filingFailures=count,filingFaulted=bool(r.get("filingFaulted")) or announce))
+    if announce:
+        print(f"Requirement correction fault: Requirement #{requirement} could not file a gap for the architect {count} passes in a row: "
+              f"{said}. Nobody is asked: the filing is tried again on every pass and the gap holds no Task",file=out,flush=True)
 
 
 def stale(state,rec,details):
@@ -692,9 +750,11 @@ def advance(cfg,store,binding,requirement,enabled,result=None,*,read=query,revie
         from .blockers import blocker_report
         recorded=lambda issue:{r["number"] for r in blocker_report(binding,issue,read=read)["relationships"] if r["state"]=="open"}
     items,moot,routed=dependency_split(items,recorded)
-    if routed and not items and not moot:
-        return idle(requirement,"its only gap is an unsupported dependency edge, which is filed once for the architect (it holds no Task and "
-                    "is no turn of the business analyst)",result["receipt"],out)
+    items,gone=sealing(cfg,store,binding,enabled,requirement,items,read=read,out=out)
+    if (routed or gone) and not items and not moot:
+        return idle(requirement,"its only gaps are unsupported dependency edges or the text of Tasks whose body is sealed (a criteria ledger, or "
+                    "the issue is closed), which are filed once for the architect (they hold no Task and are no turn of the business analyst)",
+                    result["receipt"],out)
     if moot:
         lines=[[row["issue"],row["reason"]] for row in moot]
         said="; ".join(f"#{i} {' '.join(str(t).split())[:110]}" for i,t in lines)
