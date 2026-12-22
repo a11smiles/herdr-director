@@ -65,8 +65,8 @@ class ValidatorFileTests(unittest.TestCase):
             root = Path(scratch).resolve()
             assets = registration.project_validator_files(root)
             names = sorted(path.relative_to(root).as_posix() for path in assets)
-            self.assertEqual(names, [".github/process-validator/agent_logs.py", ".github/process-validator/pr-metadata.py",
-                                     ".github/process-validator/train_project.py", ".github/workflows/trusted-train.yml"])
+            self.assertEqual(names, sorted([".github/process-validator/" + name for name in registration.VALIDATOR_SCRIPTS]
+                                           + [".github/workflows/trusted-train.yml"]))
             helper = assets[root / ".github/process-validator/train_project.py"].decode()
             config = json.loads((kit / "config.json").read_bytes())
             self.assertIn("\nHOSTED_REPOSITORY = " + repr(config["repository"]) + "\n", helper)

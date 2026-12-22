@@ -13,6 +13,8 @@ import subprocess
 import tempfile
 import time
 
+from .registration import VALIDATOR_SCRIPTS
+
 # Seconds a measurement is kept. Builds are an hour apart, and a build may start minutes late or be resumed by a later
 # worker, so a measurement must outlive two builds to be served to the next one at all; what can change it (head,
 # description, checks, default branch, signed state, agent notes, the kit's validator) is in its key, so the limit only
@@ -25,7 +27,7 @@ NOTES = "refs/notes/agent"
 MEASURED_DIR = None
 # Seconds each phase of the last build took, and how many members were measured.
 PHASES = {}
-KIT_FILES = ("scripts/pr-metadata.py", "scripts/agent_logs.py", "scripts/train_project.py", "runtime/metadata_assessment.py")
+KIT_FILES = tuple("scripts/"+name for name in VALIDATOR_SCRIPTS)+("runtime/metadata_assessment.py",)
 STATE_BRANCH = "process-state"
 FINGERPRINT = """query($owner:String!,$name:String!,$main:String!,$state:String!,$notes:String!%s){repository(owner:$owner,name:$name){
   main: ref(qualifiedName:$main){target{oid}} state: ref(qualifiedName:$state){target{oid}}

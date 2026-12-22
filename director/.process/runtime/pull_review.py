@@ -380,7 +380,7 @@ query($owner:String!, $repo:String!, $number:Int!, $reviewer:String!, $after:Str
       commits(last:1) { nodes { commit { oid statusCheckRollup { state """+CONTEXTS+""" } } } }
       reviewThreads(first:100,after:$after) {
         totalCount pageInfo { hasNextPage endCursor }
-        nodes { id isResolved path line originalLine }
+        nodes { id isResolved isOutdated diffSide path line startLine originalLine }
       }
     }
   }
@@ -455,14 +455,15 @@ def review_patch(root,pr,head,base,since,archive):
                 bytes=len(data),sha256=digest)
 
 
-def review_qa_gate(binding,pr,head,*,run=subprocess.run):
+def review_qa_gate(binding,pr,head,*,run=subprocess.run,approved=None):
     if "gate" not in binding["project"]:
         return dict(required=False)
     root = binding["root"]
     command = Path(__file__).resolve().parents[1]/"scripts/qa-gate-check"
     result = run([*argv_for(command),"--expected-head",head,str(pr),"--no-delivery-check"],cwd=root,
-                 env=dict(os.environ,PROCESS_PROJECT_ROOT=root),stdin=subprocess.DEVNULL,
-                 text=True,capture_output=True,timeout=300)
+                 env=dict({k:v for k,v in os.environ.items() if k!="PROCESS_QA_APPROVED_HEAD"},PROCESS_PROJECT_ROOT=root,
+                  **({"PROCESS_QA_APPROVED_HEAD":approved} if approved else {})),
+                 stdin=subprocess.DEVNULL,text=True,capture_output=True,timeout=300)
     if result.returncode not in (0,1):
         raise Refused(f"could not measure QA gates (exit {result.returncode})")
     return dict(required=True,passed=result.returncode == 0,report=result.stdout)
@@ -508,7 +509,7 @@ def review_provenance(binding,pr,head,body,*,run=subprocess.run,required=False):
     return dict(required=True,counts=counts,manual=manual,claims=report["claims"],exit=result.returncode)
 
 
-def review_packet(binding,issue,pr,head,since=None,archive=None):
+def review_packet(binding,issue,pr,head,since=None,archive=None,approved=None):
     """Collect only measured inputs to the scheduled reviewer. Creating the packet cannot publish a verdict."""
     if type(pr) is not int or pr < 1 or not isinstance(head,str) or not SHA.fullmatch(head):
         raise Refused("positive PR number and full head required")
@@ -540,7 +541,7 @@ def review_packet(binding,issue,pr,head,since=None,archive=None):
             scope.pop("details",None)
         metadata = tolerate_unassessed(_read_metadata(source,pr,head))
         exemptions = review_exemptions(source,pr,head)
-        qa_gate = review_qa_gate(source,pr,head)
+        qa_gate = review_qa_gate(source,pr,head,approved=approved)
         trunk = review_trunk(source,issue,pr,head)
         provenance = review_provenance(source,pr,head,before["body"])
     if task_evidence(binding,issue,pr,head) != task or pull_facts(inspect_pull(binding,pr,head,include_body=True)) != pull_facts(before):
@@ -593,7 +594,10 @@ def inspect_pull(binding, number, head, *, read=query,include_body=False,promoti
             seen.add(key)
             if not row["isResolved"]:
                 unresolved.append(dict(thread=key,path=row["path"],
-                                       line=row["line"] if row["line"] is not None else row["originalLine"]))
+                                       line=row["line"] if row["line"] is not None else row["originalLine"],
+                                       **({"start":row["startLine"]} if row.get("startLine") is not None else {}),
+                                       **({"side":row["diffSide"]} if row.get("diffSide") else {}),
+                                       **({"outdated":True} if row.get("isOutdated") is True or ("isOutdated" in row and row["line"] is None) else {})))
         info = page["pageInfo"]
         if info["hasNextPage"] is False:
             break
