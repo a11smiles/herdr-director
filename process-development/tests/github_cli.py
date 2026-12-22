@@ -24,6 +24,16 @@ def command(state, argv):
                 p["body"] = argv[argv.index("--body") + 1]
             row["body"] = dict(title=p["title"], body=p["body"])
             return "https://github.example/%s/pull/%s\n" % (m["slug"], argv[2]), "", 0, row
+        if argv[:2] == ["issue", "edit"]:
+            i = m["issues"].get(argv[2])
+            if i is None:
+                return "", "GraphQL: Could not resolve to an issue or pull request with the number of %s. (repository.issue)\n" % argv[2], 1, row
+            if "--body-file" in argv:
+                i["body"] = open(argv[argv.index("--body-file") + 1], encoding="utf-8", newline="").read()
+            if "--title" in argv:
+                i["title"] = argv[argv.index("--title") + 1]
+            row["body"] = dict(title=i["title"], body=i.get("body"))
+            return "https://github.example/%s/issues/%s\n" % (m["slug"], argv[2]), "", 0, row
         if argv[:2] == ["pr", "merge"]:
             return merge(state, m, argv, row)
         if argv[:2] == ["repo", "clone"]:
