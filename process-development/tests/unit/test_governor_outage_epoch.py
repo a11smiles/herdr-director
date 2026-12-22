@@ -107,6 +107,25 @@ class CommandExitIsAnOutageTests(ReopenedCaseFixture):
         self.assertNotEqual(self.task["stage"], "adjudicate-delivery-gate")
         self.assertNotIn("held", self.task.get("gateDecision") or {})
 
+    def test_a_provider_that_always_exits_one_is_asked_with_the_growing_wait_and_named_a_process_defect_once(self):
+        exits = dict(route="owner", reason="governor invocation failed", diagnostic=dict(kind="command-exit", code=1))
+        asked, log = self.run_for([exits], 400, 60)
+        self.assertEqual((asked, log.count("process defect")), (9, 1), log)
+        self.assertEqual(self.task["stage"], "adjudicate-delivery-gate")
+
+    def test_an_operating_system_failure_is_an_outage_asked_again_for_ever_and_never_held(self):
+        gone = dict(route="owner", reason="governor invocation failed", diagnostic=dict(kind="operating-system", errno=2))
+        asked, _ = self.run_for([gone], 40, 10 ** 5)
+        self.assertEqual(asked, 40)
+
+
+class UnusableAnswerIsHeldTests(OutageFixture):
+    def test_the_same_unreadable_answer_three_times_running_holds_the_gate(self):
+        bad = dict(route="owner", reason="governor invocation failed", diagnostic=dict(kind="invalid-response", boundary="x"))
+        asked, _ = self.run_for([bad], 40, 10 ** 5)
+        self.assertEqual(asked, 3)
+        self.assertNotEqual(self.task["stage"], "adjudicate-delivery-gate")
+
 
 if __name__ == "__main__":
     unittest.main()
