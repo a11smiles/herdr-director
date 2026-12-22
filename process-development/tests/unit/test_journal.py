@@ -24,7 +24,7 @@ class JournalTests(unittest.TestCase):
         with patch.object(self.second,"_run",wraps=self.second._run) as git:
             self.assertEqual(self.second.read()[0],initial)
             operations=[c.args[0] for c in git.call_args_list]
-            self.assertIn("ls-remote",operations)
+            self.assertNotIn("ls-remote",operations)  # a local remote's ref is read from its files
             self.assertNotIn("fetch",operations)
         winning = self.first.append(initial, {"count": 1, "version": 1})
         with self.assertRaises(Conflict):

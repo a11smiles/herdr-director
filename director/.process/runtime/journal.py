@@ -1,8 +1,10 @@
 """Git snapshot journal. Each write proposes a single child; the remote rejects divergent writers."""
 
+import collections
 import json
 import fcntl
 import hashlib
+import marshal
 import os
 from contextlib import contextmanager
 from pathlib import Path
@@ -192,6 +194,9 @@ class Journal:
             known = self._known_head()
             if known is not None:
                 return known[0]
+        local = self._local_head()
+        if local is not None:
+            return local[0]
         try:
             probe = self._run("ls-remote", "--exit-code", self.remote, REF, check=False)
         except subprocess.TimeoutExpired as error:
@@ -205,6 +210,37 @@ class Journal:
         self._validate_oid(oid)
         self._record_head(oid)
         return oid
+
+    def _local_head(self):
+        """(head,) read straight from the ref files when the journal's remote is a plain bare repository on this host, else None
+        (and the remote is asked). Asking a program for what a file holds took 50 ms of every read. Anything that is not
+        the ordinary layout (another ref format, a symbolic ref, an unreadable or odd file) is left to Git."""
+        remote = Path(self.remote)
+        if not remote.is_absolute():
+            return None
+        try:
+            if not (remote / "HEAD").is_file() or (remote / "reftable").exists():
+                return None
+            try:
+                text = (remote / REF).read_text().strip()
+            except FileNotFoundError:
+                text = None
+            if text is None:
+                # the loose ref is read before the packed ones: packing writes the packed file first and then removes the loose ref
+                try:
+                    packed = (remote / "packed-refs").read_text().splitlines()
+                except FileNotFoundError:
+                    packed = []
+                for line in packed:
+                    if line.endswith(" " + REF):
+                        text = line.split()[0]
+                        break
+                else:
+                    return (None,)
+            self._validate_oid(text)
+            return (text,)
+        except (OSError, ValueError):
+            return None
 
     def _known_head(self):
         """(head,) when this host recorded it within `share_head` seconds, else None."""
@@ -305,6 +341,67 @@ class Journal:
         return proposal
 
 
+def _refused(self, *args, **kwargs):
+    raise TypeError("a view of the journal's state cannot be changed: read() it for a copy of your own")
+
+
+class FrozenDict(dict):
+    """A dict that shows a parsed journal state and refuses every change to it."""
+    __setitem__ = __delitem__ = clear = pop = popitem = setdefault = update = __ior__ = _refused
+    def __copy__(self): return dict(self)
+    def __deepcopy__(self, memo): return _thaw(self)
+    def __reduce__(self): return (dict, (_thaw(self),))
+
+
+class FrozenList(list):
+    __setitem__ = __delitem__ = __iadd__ = __imul__ = append = extend = insert = pop = remove = clear = sort = reverse = _refused
+    def __copy__(self): return list(self)
+    def __deepcopy__(self, memo): return _thaw(self)
+    def __reduce__(self): return (list, (_thaw(self),))
+
+
+def _freeze(value):
+    if type(value) is dict:
+        return FrozenDict({key: _freeze(item) for key, item in value.items()})
+    if type(value) is list:
+        return FrozenList([_freeze(item) for item in value])
+    return value
+
+
+def _thaw(value):
+    if isinstance(value, dict):
+        return {key: _thaw(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_thaw(item) for item in value]
+    return value
+
+
+class Held:
+    """The parsed state of one verified head, kept as immutable history: `private()` is a copy its caller may change (a third of the time a deep
+    copy takes, from the packed form), `shown()` is the one frozen tree every looker shares."""
+    def __init__(self, state):
+        self.packed = marshal.dumps(state if type(state) is dict else _thaw(state))
+        self._shown = None
+        self._turn = threading.Lock()
+
+    def private(self):
+        return marshal.loads(self.packed)
+
+    def shown(self):
+        shown = self._shown
+        if shown is None:
+            with self._turn:
+                shown = self._shown
+                if shown is None:
+                    shown = self._shown = _freeze(marshal.loads(self.packed))
+        return shown
+
+
+# How many verified heads a process keeps. A reader asks for the head on every read, so only the newest two are ever asked for again.
+KEEP_HEADS = 2
+_TABLE = threading.Lock()
+
+
 class SignedJournal:
     """Bind each trusted snapshot to its project and actual parent commit."""
 
@@ -381,10 +478,12 @@ class SignedJournal:
     share_reads = 0
     _shared = None
 
-    def _shared_read(self):
+    def _shared_read(self, view=False):
         shared = self._shared
         if shared and time.monotonic()-shared[0] < self.share_reads and self._still_witnessed(shared[1]):
-            return shared[1], (None if shared[2] is None else json.loads(shared[2]))
+            if shared[2] is None:
+                return shared[1], None
+            return shared[1], (shared[2].shown() if view else shared[2].private())
         return None
 
     def _still_witnessed(self, head):
@@ -399,27 +498,36 @@ class SignedJournal:
 
     def _remember(self, head, state):
         if self.share_reads:
-            self._shared = (time.monotonic(), head, None if state is None else json.dumps(state))
+            held = None if state is None else self._held(head) or Held(state)
+            self._shared = (time.monotonic(), head, held)
 
     def read(self):
+        """The head and a copy of its state that the caller may change."""
+        return self._timed(False)
+
+    def view(self):
+        """The head and its state for a caller that only looks: nothing is copied, and every attempt to change it raises TypeError."""
+        return self._timed(True)
+
+    def _timed(self, view):
         from .step_clock import charge
         begun = time.monotonic()
         try:
-            return self._read()
+            return self._read(view)
         finally:
             charge("journal", time.monotonic()-begun)
 
-    def _read(self):
+    def _read(self, view=False):
         sharing = self.share_reads and not getattr(_HOLD, "held", False)
-        hit = sharing and self._shared_read()
+        hit = sharing and self._shared_read(view)
         if hit:
             return hit
         with self._observation_order():
             # A reader ahead in the queue may have observed the journal while this one waited.
-            hit = sharing and self._shared_read()
+            hit = sharing and self._shared_read(view)
             if hit:
                 return hit
-            head, state = self._read_verified()
+            head, state = self._read_verified(view=True) if view else self._read_verified()
             self._remember(head, state)
             return head, state
 
@@ -431,12 +539,13 @@ class SignedJournal:
             forget()
         return self.read()
 
-    # The head this process last verified, with its state as JSON. A commit id names its content, so what was verified for
-    # one id stands for it: an unchanged head costs no fetch, no signature check and no provenance check, and any other
-    # id is read and verified in full. The head is still asked for (the shared head record or the remote) on every read.
-    # The signers the owner trusts are part of what was verified: the reuse ends the moment that file differs from the one the
-    # head was verified against, so a key the owner removed stops vouching for a head it signed.
-    _verified = None
+    # The heads this process has verified, newest last (KEEP_HEADS of them), each with its parsed state. A commit id names its content,
+    # so what was verified for one id stands for it: an unchanged head costs no fetch, no parse, no signature check and no provenance
+    # check, and any other id is read and verified in full. The head is still asked for on every read (the ref itself, or the shared head
+    # record or the remote) and only an identical id reuses the parse. The signers the owner trusts are part of the key: the reuse ends
+    # the moment that file differs from the one the head was verified against, so a key the owner removed stops vouching for a head it
+    # signed.
+    _heads = None
 
     def _trusted(self):
         """The digest of the trust file as it is now, or None when it cannot be read (nothing is reused then)."""
@@ -445,17 +554,34 @@ class SignedJournal:
         except (OSError, TypeError, ValueError, AttributeError):
             return None
 
-    def _read_verified(self):
-        kept = self._verified
+    def _held(self, head, trusted=None):
+        """The kept parse of `head` verified against the trust file as it is now (or `trusted`), else None."""
+        trusted = self._trusted() if trusted is None else trusted
+        with _TABLE:
+            held = (self._heads or {}).get((head, trusted)) if trusted is not None else None
+            if held is not None:
+                self._heads.move_to_end((head, trusted))
+            return held
+
+    def _keep(self, head, trusted, held):
+        if trusted is None:
+            return
+        with _TABLE:
+            if self._heads is None:
+                self._heads = collections.OrderedDict()
+            self._heads[(head, trusted)] = held
+            self._heads.move_to_end((head, trusted))
+            while len(self._heads) > KEEP_HEADS:
+                self._heads.popitem(last=False)
+
+    def _read_verified(self, view=False):
         trusted = self._trusted()
-        if kept is not None and trusted is not None and kept[2] == trusted:
-            current = self.journal.head()
-            if current == kept[0]:
-                self._observe(current)
-                return current, json.loads(kept[1])
-            head, envelope = self.journal.read(current)
-        else:
-            head, envelope = self.journal.read()
+        current = self.journal.head() if trusted is not None else None
+        held = self._held(current, trusted) if trusted is not None else None
+        if held is not None:
+            self._observe(current)
+            return current, (held.shown() if view else held.private())
+        head, envelope = self.journal.read(current) if trusted is not None else self.journal.read()
         if head is None:
             self._observe(None)
             return None, None
@@ -472,8 +598,11 @@ class SignedJournal:
                 or event.get("state", {}).get("project") != self.project):
             raise ValueError("invalid journal provenance")
         self._observe(head)
-        self._verified = None if trusted is None else (head, json.dumps(event["state"]), trusted)
-        return head, event["state"]
+        if trusted is None:
+            return head, (_freeze(event["state"]) if view else event["state"])
+        held = Held(event["state"])
+        self._keep(head, trusted, held)
+        return head, (held.shown() if view else event["state"])
 
     def append(self, parent, state):
         from .step_clock import charge
@@ -498,7 +627,8 @@ class SignedJournal:
         if not self.signing_key or state.get("project") != self.project:
             raise ValueError("journal signing authority required")
         # Never sign state on top of an untrusted or unrelated predecessor.
-        observed, _ = self._read_verified()
+        trusted = self._trusted()
+        observed, _ = self._read_verified(view=True)
         if observed != parent:
             raise Conflict("journal parent changed")
         event = {"version": 1, "project": self.project, "purpose": "project-state",
@@ -509,4 +639,7 @@ class SignedJournal:
         self.authority.verify(event,signature,"process-journal")
         head = self.journal.append(parent, {"event": event, "signature": signature})
         self._observe(head, commission=parent is None)
+        if trusted is not None:
+            # This process has just signed, verified and pushed exactly this event on the parent it verified: the head is as good as one read.
+            self._keep(head, trusted, Held(json.loads(json.dumps(state, allow_nan=False))))
         return head
