@@ -464,7 +464,7 @@ def task_stop(state,issue,task,own,now):
     over=spent(task,f"stop/task/{asked}/") or bool(ruled)
     told={} if over or not own.get("noticed") else dict(noticed=True)
     return held(dict(kept,receipt=receipt,asked=asked,stopped=own.get("stopped") or own["reason"],at=now,ask=False,governor=STOP,
-                     **told,**stop_reason(own.get("stopped") or own["reason"],over,count,ruled)),state,issue)
+                     **told,**stop_reason(own.get("stopped") or own["reason"],over,count,ruled,issue)),state,issue)
 
 
 def ran(state,issue):
@@ -509,7 +509,12 @@ def held(found,state,issue):
     return dict(found,examined=examined(state,issue)) if found.get("defect") else found
 
 
-def stop_reason(stopped,defect,count,ruled=None):
+def stop_reason(stopped,defect,count,ruled=None,issue=None):
+    if ruled and ruled.get("choice")==HOLD and ruled.get("refusal"):
+        # Held after the settlement refusal of a turn: the words are said where the owner reads the wait.
+        if ruled.get("ruledBy")=="process":
+            return dict(reason=f"Task #{issue} held for process repair: its {ruled.get('refusalStage')} turn was refused twice with the same words: {ruled['refusal']}",defect=True)
+        return dict(reason=f"{stopped}, and the Governor held it for process repair: its {ruled.get('refusalStage')} turn was refused: {ruled['refusal']}",defect=True)
     if ruled and ruled.get("choice")==HOLD:
         return dict(reason=f"{stopped}, and the Governor held it for process repair",defect=True)
     if ruled and not ruled.get("choice"):
@@ -528,7 +533,7 @@ def entry_stop(state,issue,entry,own,now):
     ruled=unmoved(state,issue,entry,entry_prefix(own)) or closed_case(entry,entry_prefix(own))
     over=spent(entry,entry_prefix(own)) or bool(ruled)
     told={} if over else {key:own[key] for key in ("noticed","quiet") if key in own}
-    return held(dict(kept,stopped=stopped,at=now,governor=STOP,**told,**stop_reason(stopped,over,len(rows(entry)),ruled)),state,issue)
+    return held(dict(kept,stopped=stopped,at=now,governor=STOP,**told,**stop_reason(stopped,over,len(rows(entry)),ruled,issue)),state,issue)
 
 
 def review_loop(state,issue,task):
@@ -823,7 +828,13 @@ def apply_task(cfg,store,epoch,issue,packet,result,now,*,parent=None):
                 or packet["action"]!=f"stop/task/{own['asked']}/{len(rows(task))}"):
             return None
         row=dict(ruling_row(packet,result,now),ran=ran(state,issue),kit=kit_release())
-        if row.get("choice")==HOLD:
+        from .repeated_refusal import latest
+        refused=latest(state,issue,task)
+        if row.get("choice")==HOLD and refused:
+            # A hold after a settlement refusal is the process's defect and is kept: more turns would be refused again.
+            row.update(refusalTurn=result.get("refusalTurn") or refused["id"],refusalStage=refused["stage"],refusal=refused["lastRefusal"],
+                       ruledBy="process" if result.get("ruledBy")=="process" else "governor")
+        elif row.get("choice")==HOLD:
             row=dict(hold_forward(cfg,state,issue,row,packet,now),ran=row["ran"],kit=row["kit"])
         if row.get("choice")==PRODUCT and parent is None:
             row=dict(stage=STOP,case=packet["action"],at=now,reason="the Task's parent could not be read to file the product Question")
@@ -1110,6 +1121,11 @@ def gate_allowed(store,epoch,issue,name):
 def decide(cfg,store,state,authority,evaluate,target,packet):
     from .governor import decide_case
     run=lambda:decide_case(store,cfg["machine"],state["epoch"],packet,authority,cfg["governorEvidence"],evaluate,target=target)
+    from .repeated_refusal import hold as repeated_hold
+    held_result=repeated_hold(state,packet["issue"],(state.get("tasks",{}).get(str(packet["issue"])) or {}))
+    if held_result:
+        # The worker was refused for the same words twice: another turn is refused again, so the Task is held as a defect.
+        return held_result
     name=gate_name(packet)
     if name and not gate_allowed(store,state["epoch"],packet["issue"],name):
         from .governor_continue import default
@@ -1135,6 +1151,10 @@ def decide(cfg,store,state,authority,evaluate,target,packet):
 
 
 def said(key,row):
+    if row.get("ruledBy")=="process" and row.get("refusal"):
+        sys.stderr.write(f"{key} held for process repair: its {row.get('refusalStage')} turn was refused twice with the same words: {row['refusal']}\n")
+        sys.stderr.flush()
+        return
     print(f"{key} Governor ruling on its stop: "+(row.get("choice") or (HOLD+" by default" if row.get("closed") else "none"))+(", "+row["reason"] if row.get("reason") else ""),
           file=sys.stderr,flush=True)
 
