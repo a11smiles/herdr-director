@@ -62,6 +62,24 @@ class PipelineStubTests(unittest.TestCase):
         self.assertEqual(code, 0, error)
         self.assertIsNone(body["data"]["organization"])                          # as GitHub answers for an unknown owner
 
+    def test_project_item_edit_sets_the_status_option_and_is_logged_as_a_write_and_refuses_a_foreign_item(self):
+        # gh project item-edit --format json answers the item {"id", "type"} (https://cli.github.com/manual/gh_project_item-edit)
+        project = self.gh.model()["project"]
+        self.gh.issue(8, title="Eight", kind="Task", parent=6, status="Planned")
+        done = lambda *a: self.call("project", "item-edit", "--id", "PVTI_8", "--project-id", project["id"], "--field-id", "F_Status",
+                                    "--single-select-option-id", *a, "--format", "json")
+        option = project["options"].get("In Progress") or "o4"
+        self.gh.mutate(lambda m: m["project"]["options"].update({"In Progress": option}))
+        code, body, error = done(option)
+        self.assertEqual(code, 0, error)
+        self.assertEqual(body["id"], "PVTI_8")
+        self.assertEqual(self.gh.model()["project"]["items"]["8"]["status"], "In Progress")
+        self.assertTrue([w for w in self.gh.writes() if w[0].startswith("PROJECT ITEM-EDIT")])
+        code, body, error = self.call("project", "item-edit", "--id", "PVTI_404", "--project-id", project["id"], "--field-id", "F_Status",
+                                      "--single-select-option-id", option, "--format", "json")
+        self.assertEqual(code, 1)
+        self.assertIn("Could not resolve to a node", error)
+
 
 if __name__ == "__main__":
     unittest.main()
