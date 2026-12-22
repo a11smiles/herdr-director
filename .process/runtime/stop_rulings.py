@@ -488,10 +488,11 @@ def same_stop(record,own):
 
 def reasked_once(record,own):
     """Whether the bound on a repeated stop is first put to the Governor: the plan can be returned for this head and no case was
-    asked for this stop on the bound yet."""
+    decided for this stop on the bound yet: an outage or an answer the process refused is no decision and leaves it to be asked again
+    (under the outage and refused-answer bounds those rows already have)."""
     gate=own.get("repeatedGate")
     return bool(returnable_plan(record,own,False) and own.get("correction")
-                and not any(row.get("boundAsked") and row.get("repeatedGate")==gate for row in rows(record)))
+                and not any(row.get("boundAsked") and row.get("choice") and row.get("repeatedGate")==gate for row in rows(record)))
 
 
 def ran(state,issue):
