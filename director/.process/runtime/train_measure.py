@@ -13,15 +13,23 @@ import subprocess
 import tempfile
 import time
 
-TTL = 2400
+# Seconds a measurement is kept. Builds are an hour apart, and a build may start minutes late or be resumed by a later
+# worker, so a measurement must outlive two builds to be served to the next one at all; what can change it (head,
+# description, checks, default branch, signed state, agent notes, the kit's validator) is in its key, so the limit only
+# bounds what the key cannot see.
+TTL = 7500
+# The pull requests that already ride this slot's draft train: measured before the other Ready candidates.
+FIRST = frozenset()
+NOTES = "refs/notes/agent"
 # The directory the broker's cache holds measurements in; set for the span of one scheduled check, None otherwise.
 MEASURED_DIR = None
 # Seconds each phase of the last build took, and how many members were measured.
 PHASES = {}
 KIT_FILES = ("scripts/pr-metadata.py", "scripts/agent_logs.py", "scripts/train_project.py", "runtime/metadata_assessment.py")
 STATE_BRANCH = "process-state"
-FINGERPRINT = """query($owner:String!,$name:String!,$main:String!,$state:String!%s){repository(owner:$owner,name:$name){
-  main: ref(qualifiedName:$main){target{oid}} state: ref(qualifiedName:$state){target{oid}} %s}}"""
+FINGERPRINT = """query($owner:String!,$name:String!,$main:String!,$state:String!,$notes:String!%s){repository(owner:$owner,name:$name){
+  main: ref(qualifiedName:$main){target{oid}} state: ref(qualifiedName:$state){target{oid}}
+  notes: ref(qualifiedName:$notes){target{oid}} %s}}"""
 MEMBER = ("p%d: pullRequest(number:%d){headRefOid updatedAt body commits(last:1){nodes{commit{oid "
           "statusCheckRollup{state}}}}}")
 
@@ -52,15 +60,17 @@ def kit_digest(kit=None):
 
 
 def fingerprints(binding, numbers, read):
-    """{pull request: key} from one GraphQL read of every member, or {} when it cannot be read."""
+    """{pull request: key} from one GraphQL read of every member, or {} when it cannot be read. The validator reads the
+    agent notes, and the process's own backfill writes a note without moving the pull request's `updatedAt`: the head of
+    the notes is in every key, so a new note measures every member again."""
     owner, name = binding["slug"].split("/", 1)
     fields = " ".join(MEMBER % (n, n) for n in sorted(set(numbers)))
     document = FINGERPRINT % ("", fields)
     try:
         data = read(["api", "graphql", "-f", "query="+document, "-f", "owner="+owner, "-f", "name="+name,
-                     "-f", "main=refs/heads/"+binding["branch"], "-f", "state=refs/heads/"+STATE_BRANCH])
+                     "-f", "main=refs/heads/"+binding["branch"], "-f", "state=refs/heads/"+STATE_BRANCH, "-f", "notes="+NOTES])
         repository = data["data"]["repository"]
-        base = [((repository.get(key) or {}).get("target") or {}).get("oid") for key in ("main", "state")]
+        base = [((repository.get(key) or {}).get("target") or {}).get("oid") for key in ("main", "state", "notes")]
         kit = kit_digest()
         found = {}
         for number in numbers:

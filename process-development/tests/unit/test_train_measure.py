@@ -10,10 +10,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from kit.runtime import jobs, train_candidates, train_measure  # noqa: E402
 
 
-def graphql(updated="t1", state="ok"):
+def graphql(updated="t1", state="ok", notes="n1"):
     row = lambda n: dict(headRefOid="a" * 40, updatedAt=updated, body="b",
                          commits=dict(nodes=[dict(commit=dict(oid="a" * 40, statusCheckRollup=dict(state=state)))]))
     return lambda argv: dict(data=dict(repository=dict(main=dict(target=dict(oid="m")), state=dict(target=dict(oid="s")),
+                                                         notes=dict(target=dict(oid=notes)),
                                                          p1=row(1), p2=row(2))))
 
 
@@ -49,6 +50,49 @@ class MeasureCache(unittest.TestCase):
         self.owed(calls, graphql(updated="t2"))
         self.owed(calls, graphql(state="failing"))
         self.assertEqual(len(calls), 6)
+
+    def test_a_new_head_of_the_agent_notes_measures_every_member_again_and_the_query_names_the_notes(self):
+        calls, asked = [], []
+        def reads(argv):
+            asked.append(argv)
+            return graphql(notes="n1")(argv)
+        self.owed(calls, reads)
+        self.owed(calls, graphql(notes="n1"))
+        self.assertEqual(len(calls), 2)
+        self.owed(calls, graphql(notes="n2"))
+        self.assertEqual(len(calls), 4)
+        self.assertIn("notes=refs/notes/agent", asked[0])
+        self.assertIn("$notes:String!", [part for part in asked[0] if part.startswith("query=")][0])
+
+    def test_a_measurement_outlives_the_hour_between_builds(self):
+        calls = []
+        self.owed(calls, graphql())
+        import time
+        real = time.time
+        time.time = lambda: real() + 3700
+        self.addCleanup(setattr, time, "time", real)
+        self.owed(calls, graphql())
+        self.assertEqual(len(calls), 2)
+        time.time = lambda: real() + 2 * 3600 + 400
+        self.owed(calls, graphql())
+        self.assertEqual(len(calls), 4)
+
+    def test_members_of_the_draft_train_are_measured_first_and_each_answer_is_kept_as_it_arrives(self):
+        order = []
+        def run(argv, **options):
+            order.append(int(argv[argv.index("--notes-only") - 1]))
+            if len(order) == 2:
+                raise OSError("worker killed")
+            return SimpleNamespace(stdout="", returncode=0, stderr="")
+        from unittest.mock import patch
+        with patch.object(train_candidates, "VALIDATORS", 1):
+            self.assertEqual(train_candidates.security_owed(
+                dict(root="/x", slug="o/r", branch="main"), [(2, "a" * 40), (1, "a" * 40)], run=run,
+                checkout=lambda b: nullcontext(dict(root="/x")), read=graphql()), {})
+        self.assertEqual(order, [2, 1])
+        calls = []
+        self.owed(calls, graphql(), answer="")
+        self.assertEqual(len(calls), 1)  # only the member whose measurement did not finish is measured again
 
     def test_valid_members_are_remembered_too_and_unreadable_fingerprints_cache_nothing(self):
         calls = []

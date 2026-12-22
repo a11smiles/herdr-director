@@ -164,8 +164,12 @@ def security_owed(binding,rows,*,run=None,checkout=None,read=query):
                 # Each member's validation is its own read of the hosted state: they run side by side (the gateway still
                 # spaces the requests), so a train of N members costs about the slowest few, not their sum.
                 from concurrent.futures import ThreadPoolExecutor
+                from concurrent.futures import as_completed
                 with train_measure.timed("metadata"), ThreadPoolExecutor(max_workers=VALIDATORS) as pool:
-                    for result in pool.map(lambda row:_quiet(validate,*row),stale):
+                    # Submitted in the order given (members first); each answer is kept the moment it arrives, so a
+                    # worker that is killed leaves every finished measurement to its successor.
+                    for done in as_completed([pool.submit(_quiet,validate,*row) for row in stale]):
+                        result = done.result()
                         if result:
                             if result[1]:
                                 found[result[0]] = result[1]
@@ -281,7 +285,11 @@ def train_inventory(binding,ready,*,read=query,comments=open_comments,metadata=s
 
     # A pull request whose level needs a security review on this base, and has none, joins no train: a train that
     # carries it no longer matches the inventory and is assembled again without it.
-    owed = metadata(binding,[(row["pr"],row["head"]) for row in prs.values()]) if prs else {}
+    from . import train_measure
+    # Members of this slot's draft train are measured before the other Ready candidates, so a build cut short has
+    # measured (and kept) the ones its train needs first.
+    ranked = sorted(prs.values(),key=lambda row:row["pr"] not in train_measure.FIRST)
+    owed = metadata(binding,[(row["pr"],row["head"]) for row in ranked]) if prs else {}
     for number,reason in sorted(owed.items()):
         row = prs.pop(number,None)
         if row is None:

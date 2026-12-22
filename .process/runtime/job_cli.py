@@ -351,6 +351,9 @@ def collect_job(cfg,store,state,binding,job,slot,now,*,read_queue,read_reviews,r
                 print(f"Train build {slot.rsplit('/',1)[-1]} deferred: {why}; its Ready pull requests are for the next train",
                       file=sys.stderr,flush=True)
                 return dict(items=[],scanned=0,deferred=why)
+            from . import train_measure
+            from .train_cleanup import slot_members
+            train_measure.FIRST = slot_members(binding,slot)
         return train_queue(state,binding,read_queue,read_riders if job == "train-build" else None,cfg,
                            slot if job == "train-build" else None)
     lock = Path(cfg["cache"])/"train-build.lock" if job == "train-build" and cfg.get("cache") else None
@@ -364,6 +367,7 @@ def collect_job(cfg,store,state,binding,job,slot,now,*,read_queue,read_reviews,r
     finally:
         if job == "train-build":
             train_measure.MEASURED_DIR = None
+            train_measure.FIRST = frozenset()
     if job == "train-build" and isinstance(record,dict) and not record.get("running") and train_measure.PHASES:
         train_measure.PHASES["assembly"] = max(0,time.monotonic()-began-sum(train_measure.PHASES.values()))
         print(train_measure.report(slot,len(record.get("candidates") or ())),file=sys.stderr,flush=True)
