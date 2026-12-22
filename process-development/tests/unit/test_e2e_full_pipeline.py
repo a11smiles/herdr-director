@@ -3,6 +3,7 @@ rehearsal's recording `hc`, each role by StubWorker). Each hand-off between a tu
 timed and counted in broker ticks; the table is printed at the end of the run."""
 import json
 import os
+import shutil
 from unittest.mock import patch
 import time
 import unittest
@@ -58,6 +59,8 @@ class Handoffs:
 class Pipeline(unittest.TestCase):
     def setUp(self):
         self.temp = short_root()
+        # last of all: a job the broker detached can still write its evidence after the root was removed (the runner fails a run that leaves it)
+        self.addCleanup(lambda: (time.sleep(3), shutil.rmtree(self.temp.name, ignore_errors=True)))
         self.addCleanup(self.temp.cleanup)
         self.rh = rh = PipelineRehearsal(self.temp.name, SOURCE)
         self.addCleanup(rh.end_strays)
