@@ -44,6 +44,8 @@ Head: <the full SHA of the PR's head commit>
 | <id> | `<command>` | <full SHA> | 0 | <summary line with passed, failed and skipped counts> | PASS |
 | <id> | `<command>` | <full SHA> | <non-zero exit> | <summary line with counts> | FAIL |
 | <id> | `<command>` | <full SHA> | <exit code, or none> | <the exact refusal or error> | BLOCKED: <reason> |
+| <id> | `<command>` | <full SHA> | none | not measurable before the PR is published | PENDING-PUBLICATION (before publication only: measured after it) |
+| <id> | `<command>` | <full SHA> | none | run by the delivery reviewer at review time | REVIEWER |
 | <id> | `<command>` | <full SHA> | <exit code, or none> | <summary line with counts, or the exact refusal> | <PASS, FAIL or BLOCKED: reason>; EXEMPT: <ruling, who gave it and when it was received> |
 | <id> | `<command>` | <full SHA> | none | not run | EXEMPT: <ruling that excuses running this row, who gave it and when it was received> |
 

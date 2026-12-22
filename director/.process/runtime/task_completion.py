@@ -359,45 +359,17 @@ def complete_task(binding,state,issue,storage,qa_storage,fence,*,inspect=inspect
                 finding=dict(issue=issue,pr=pr,head=head,gate="provenance",claims=claims,report=qa["report"])
                 return dict(next="correct-provenance-report",head=head,reportOwner="qa",
                             digest=save_bytes(storage,canonical(finding)))
+        # Raised before the head's first completion, or after a delivery review answered Not Ready on it, and once for a
+        # head: a finished Task another caller measures again keeps its Complete, and a record QA answered stands. The
+        # QA gate check faults a pending row too, so a record that fails only that gate goes to QA before the gates.
+        from .qa_refresh import refresh_finding
+        raise_now=(not already_written or qa_record) and task.get("qaRecordRaised")!=head
+        found=refresh_finding(binding,issue,task,pull,qa,raise_now,changed,packet,review["verdict"]) if failed in ([],["qa"]) else None
+        if found:
+            finding,stale=found
+            return dict(next="refresh-qa-record",head=head,pr=pr,rows=stale,digest=save_bytes(storage,canonical(finding)))
         if failed:
             return dict(next="resolve-task-gates",head=head,failed=failed,evidence=save_bytes(storage,canonical(packet)))
-        from .qa_record import stale_rows
-        # Raised before the head's first completion, or after a delivery review answered Not Ready on it, and once for a
-        # head: a finished Task another caller measures again keeps its Complete, and a record QA answered stands.
-        raise_now=(not already_written or qa_record) and task.get("qaRecordRaised")!=head
-        stale=stale_rows(pull["body"]) if raise_now else []
-        review=task.get("reviewFindings") or {}
-        said=[]
-        if raise_now and review.get("head")==head and not stale:
-            # The review said Not Ready with every criterion passed and names no file of this diff: its findings are
-            # about the record, whatever words they use, and QA gets them as they were written.
-            from .qa_record import about_the_record
-            from .gate_findings import changed_files
-            if about_the_record(review.get("findings") or [],(changed or changed_files)(binding,pr)):
-                said=list(review["findings"])
-        if stale or said:
-            if stale:
-                instruction=(f"The description of PR #{pr} still marks these QA rows and gates BLOCKED for a publication "
-                             f"or hosted run that has since happened: {', '.join(stale)}. Every hosted check of head "
-                             f"{str(head)[:12]} has run and the delivery gates hold. Measure each of those rows and gates "
-                             "again on the published head, and report its result as measured: PASS with its evidence, "
-                             "or FAIL or BLOCKED with the reason it is not met now.")
-            else:
-                instruction=(f"The delivery review answered Not Ready on head {str(head)[:12]} of PR #{pr} with every criterion "
-                             "passed, and its findings name no file of the pull request, so they are about the QA record in "
-                             "the description. The findings, word for word:\n"+"\n".join("- "+text for text in said)
-                             +"\nMeasure what each finding says on the published head and report each row or gate as measured.")
-            from .qa_record import mentioned_rows
-            named=stale or mentioned_rows(qa["report"],said)
-            recorded=task.get("securityReview") or {}
-            instruction+=(" Update only the rows and gates named; do not change any other row"+(f" (named: {', '.join(named)})" if named else "")
-                          +". The facts the process measured on this head are in correction.json under measured: restate them, do not guess.")
-            measured=dict(head=head,checks=dict(rollup=pull.get("checkRollup"),pending=list(pull["pendingChecks"])),
-                          mergeable=pull["mergeable"],unresolvedThreads=len(pull["unresolved"]),
-                          security=dict(verdict=recorded.get("verdict"),head=recorded.get("head")))
-            finding=dict(gate="qa-record",issue=issue,pr=pr,head=head,rows=named,reviewerFindings=said,instruction=instruction,
-                         measured=measured,report=qa["report"])
-            return dict(next="refresh-qa-record",head=head,pr=pr,rows=stale,digest=save_bytes(storage,canonical(finding)))
         fence()
         if pull_facts(inspect(trusted,pr,head,include_body=True))!=pull_facts(pull) or current_status(trusted,issue)!=starting:
             raise Refused("task PR changed before its Complete write")

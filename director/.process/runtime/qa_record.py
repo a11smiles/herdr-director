@@ -5,8 +5,15 @@ checks have run, a row that still says so is a stale record, not a measurement."
 import re
 
 TOKEN="PENDING-PUBLICATION"
-OWN=re.compile(r"(?i)\b(?:pending|awaits?|awaiting|after)\s+(?:the\s+)?(?:publication|hosted)\b|\bhosted\b[^|]*\bpending\b")
-ELSEWHERE=re.compile(r"(?i)#\d+|\b(?:owner|decision|subscription|environment|credentials?)\b")
+# A row waiting for this pull request's publication says so in so many words; one waiting for "hosted" work or CI may be
+# waiting for an environment the project lacks, which is not a stale record.
+PUBLISHED=re.compile(r"(?i)\b(?:pending|awaits?|awaiting|after|until|before)\s+(?:the\s+)?(?:pull request\s+|pr\s+)?publication\b"
+                     r"|\bnot\s+yet\s+(?:been\s+)?published\b|\bunpublished\b")
+HOSTED=re.compile(r"(?i)\b(?:pending|awaits?|awaiting|after)\s+(?:the\s+)?hosted\b|\bhosted\b[^|]*\bpending\b"
+                  r"|\b(?:pending|awaits?|awaiting)\s+(?:the\s+)?(?:ci|checks|run)\b")
+ELSEWHERE=re.compile(r"(?i)\b(?:owner|decision|subscription|credentials?)\b")
+ENVIRONMENT=re.compile(r"(?i)\benvironment\b")
+TASK=re.compile(r"#(\d+)")
 SEPARATOR=re.compile(r"^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$")
 
 
@@ -17,17 +24,40 @@ def cells_of(line):
     return [cell.strip() for cell in line.strip("|").split("|")]
 
 
-def rows_of(body):
-    """(id, result cell, whole row) of every data row of every table of `body`, outside code fences, in order. The
-    result cell is the column headed Result; a table without one has no rows here."""
-    found,fenced,header,column=[],False,None,None
-    lines=str(body or "").splitlines()
-    for number,line in enumerate(lines):
-        if line.strip().startswith("```"):
-            fenced=not fenced
-            header=None
+def literal_lines(body):
+    """The (number, line) pairs of `body` that Markdown reads as text: not inside a ``` or ~~~ fence, an HTML comment or an
+    indented code block."""
+    fence,comment=None,False
+    for number,line in enumerate(str(body or "").splitlines()):
+        stripped=line.strip()
+        if fence:
+            if stripped.startswith(fence):
+                fence=None
             continue
-        cells=None if fenced else cells_of(line)
+        if comment:
+            comment="-->" not in line
+            continue
+        if stripped.startswith(("```","~~~")):
+            fence=stripped[:3]
+            yield number,None
+            continue
+        if stripped.startswith("<!--"):
+            comment="-->" not in line
+            yield number,None
+            continue
+        if line.startswith(("    ","\t")):
+            yield number,None
+            continue
+        yield number,line
+
+
+def rows_of(body):
+    """(id, result cell, whole row) of every data row of every table of `body`, outside code and comments, in order. The
+    result cell is the column headed Result; a table without one has no rows here."""
+    found,header,column=[],None,None
+    lines=str(body or "").splitlines()
+    for number,line in literal_lines(body):
+        cells=cells_of(line) if line is not None else None
         if cells is None:
             header=None
             continue
@@ -44,7 +74,15 @@ def rows_of(body):
     return found
 
 
-def stale_rows(body):
+def waits_for_own_publication(reason,pr=None):
+    """Whether the reason a row is blocked is this pull request's own publication or hosted run: not another Task (a #N
+    that is not this pull request), an owner decision, or an environment or access the project lacks."""
+    if ELSEWHERE.search(reason) or any(int(number)!=pr for number in TASK.findall(reason)):
+        return False
+    return bool(PUBLISHED.search(reason) or (HOSTED.search(reason) and not ENVIRONMENT.search(reason)))
+
+
+def stale_rows(body,pr=None):
     """The ids (matrix row or gate) of the table rows of `body` whose result cell is PENDING-PUBLICATION, or BLOCKED for
     this pull request's own publication or hosted run, in the order they stand. A row blocked for another Task, an
     environment the project lacks or an owner decision is not stale."""
@@ -54,8 +92,7 @@ def stale_rows(body):
         if plain.upper().startswith(TOKEN):
             found.append(name)
         elif plain.casefold().startswith("blocked"):
-            reason=" ".join(cells[1:])
-            if OWN.search(reason) and not ELSEWHERE.search(reason):
+            if waits_for_own_publication(" ".join(cells[1:]),pr):
                 found.append(name)
     return found
 
@@ -75,16 +112,48 @@ def about_the_record(findings,files):
     return bool(findings) and files is not None and not any(names_file(str(text),files) for text in findings)
 
 
+def positioned_rows(report):
+    """The rows of `report` keyed by id and by which row of that id it is, so two rows sharing an id stay two."""
+    seen,found={},{}
+    for name,_,cells in rows_of(report):
+        seen[name]=seen.get(name,0)+1
+        found[(name,seen[name])]=cells
+    return found
+
+
 def changed_rows(old,new,named):
     """The ids of the rows other than `named` that differ between two records: a row whose cells changed, one that
-    appeared and one that vanished, in the order of the earlier record and then the later."""
-    before={name:cells for name,_,cells in rows_of(old)}
-    after={name:cells for name,_,cells in rows_of(new)}
-    order=[*before,*(name for name in after if name not in before)]
-    return [name for name in order if name not in set(named) and before.get(name)!=after.get(name)]
+    appeared and one that vanished, in the order of the earlier record and then the later. Rows that share an id are
+    compared one by one."""
+    before,after=positioned_rows(old),positioned_rows(new)
+    order=[*before,*(key for key in after if key not in before)]
+    return list(dict.fromkeys(key[0] for key in order if key[0] not in set(named) and before.get(key)!=after.get(key)))
 
 
 def mentioned_rows(report,findings):
     """The ids of the rows of `report` that a finding names, as a whole word."""
     text="\n".join(str(entry) for entry in findings)
     return [name for name,_,_ in rows_of(report) if re.search(r"(?<![\w-])"+re.escape(name)+r"(?![\w-])",text)]
+
+
+POST_PUBLICATION=("The pull request is published. For each row named below, record the measured result from correction.json: "
+                  "PASS or FAIL with the evidence named there. Do not write PENDING-PUBLICATION or BLOCKED for a row whose "
+                  "measurement is in the packet. Change no other row.")
+
+REVIEWER_ROW=("A row or gate that says the delivery reviewer runs it after publication is not yours to measure: record it as "
+              "REVIEWER in the result cell (run by the delivery reviewer at review time).")
+
+
+def qa_instruction(rows,said):
+    """What QA is told when the record comes back to it after publication: the post-publication text only."""
+    text=POST_PUBLICATION+(" Rows: "+", ".join(rows)+"." if rows else "")
+    if said:
+        text+=" The delivery review's findings, word for word:\n"+"\n".join("- "+str(entry) for entry in said)+"\n"
+    return text+" "+REVIEWER_ROW+" The measured packet is /run/process-grant/correction.json under measured."
+
+
+def architect_instruction(pr,head,rows):
+    """What the architect is told once QA has recorded the measured results: republish the description, head unchanged."""
+    return (f"QA has recorded the measured results of the rows named below for head {str(head)[:12]} of PR #{pr} in the "
+            "verified QA report. Republish the description of the pull request with that report as its QA record, on the "
+            "same head, and change no other part of the description."+(" Rows: "+", ".join(rows)+"." if rows else ""))

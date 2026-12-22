@@ -11,7 +11,9 @@ that can only be measured after publication (hosted checks, mergeability, review
 threads, the delivery check on the pushed head) is recorded as
 `PENDING-PUBLICATION` in the result cell, never as BLOCKED; BLOCKED is for a
 check that cannot run at all. The process returns for it after publication and
-asks QA to measure it. Signing this stage's evidence hands the
+asks QA to measure it. A row or gate that says the delivery reviewer runs it after
+publication is not yours to measure: record it as `REVIEWER` in the result cell,
+meaning run by the delivery reviewer at review time. Signing this stage's evidence hands the
 commit to the architect for PR creation. The delivery reviewer verifies the
 hosted checks on the published head before the task can become Complete.
 

@@ -157,6 +157,12 @@ def pending_checks(binding,head,rollup,read,*,current=None,runs=None):
 FAILED_RUNS = {"FAILURE","TIMED_OUT","CANCELLED","STARTUP_FAILURE","ACTION_REQUIRED"}
 
 
+def named_conclusions(runs):
+    """Each check of the head by name with its conclusion (a check run's, or a status context's state)."""
+    return [dict(name=row["name"],conclusion=row.get("conclusion") or row.get("status")) if row["__typename"]=="CheckRun"
+            else dict(name=row["context"],conclusion=row.get("state")) for row in runs]
+
+
 def superseded_failures(runs):
     """Whether every failed check run of the head was superseded by a later run of the same check, in the same
     workflow, that succeeded. GitHub's aggregate rollup keeps counting a failed run of an earlier workflow run after a
@@ -630,4 +636,4 @@ def inspect_pull(binding, number, head, *, read=query,include_body=False,promoti
     return dict(**details,repository=binding["slug"],pr=number,head=head,state=first["state"],draft=first["isDraft"],
                 base=first["baseRefName"],mergeable=first["mergeable"],reviewer=reviewer,
                 reviewedHead=reviewed,updatedAt=first["updatedAt"],threadCount=count,unresolved=unresolved,
-                checkRollup=state,pendingChecks=pending)
+                checkRollup=state,pendingChecks=pending,checks=named_conclusions(runs))

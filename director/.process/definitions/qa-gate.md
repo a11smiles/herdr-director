@@ -8,7 +8,7 @@ in project-root `.process-records/notes/qa-gate-terms.md`, when present.
 
 ## QA gate (binding; approved by the product owner)
 
-Your verdict is a table with one row per gate line, G1 to G30. Each row is PASS, FAIL or BLOCKED, with its evidence; an exempt row follows [qa-matrix.md](qa-matrix.md) rule 4, retaining its actual result if it ran or recording `not run` and EXEMPT for an explicit run exemption. QA recommends Complete only when every non-exempt row is PASS at the PR's exact head, allowing G30's carry-forward. One non-exempt FAIL, BLOCKED or unexecuted row means FAIL. Neither QA, the developer nor the architect may waive a row; only the product owner exempts one, by a quoted ruling. A verdict missing any row is rejected.
+Your verdict is a table with one row per gate line, G1 to G30. Each row is PASS, FAIL or BLOCKED, with its evidence; an exempt row follows [qa-matrix.md](qa-matrix.md) rule 4, retaining its actual result if it ran or recording `not run` and EXEMPT for an explicit run exemption. QA recommends Complete only when every non-exempt row is PASS at the PR's exact head, allowing G30's carry-forward. One non-exempt FAIL, BLOCKED or unexecuted row means FAIL. Neither QA, the developer nor the architect may waive a row; only the product owner exempts one, by a quoted ruling. A verdict missing any row is rejected. A row only measurable after publication is `PENDING-PUBLICATION` before it and measured after it, and one remaining on a published PR fails like BLOCKED; a row the delivery reviewer runs itself at review time is `REVIEWER`.
 
 Head
 - G1. QA's head SHA equals the PR's head SHA at verdict time (`gh pr view <n> --json headRefOid`), as the full 40 characters in the same case.

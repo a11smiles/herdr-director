@@ -66,7 +66,11 @@ regressions.
    PRs, before the train merges into the default branch
    ([merge-train.md](../workflows/merge-train.md)). A missing row, a row at
    another head, or a failing or BLOCKED row with no product-owner exemption
-   is a finding against the PR's QA. A PR's changed paths never narrow QA's
+   is a finding against the PR's QA. A `PENDING-PUBLICATION` row is a row QA
+   could not measure before publication; after publication the process has QA
+   record its measured result, so one still present at review is a finding. A
+   `REVIEWER` row is the reviewer's own gate to run now and is never a finding
+   by itself. A PR's changed paths never narrow QA's
    rows; they only guide the diff review.
 3. **Only the reviewer sets Ready or Not Ready, and it never sets Done.** The
    statuses and who may set each are in `tracker.statuses` of
