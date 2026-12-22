@@ -9,6 +9,7 @@ import re
 import subprocess
 import sys
 from .launch_argv import argv_for
+from . import kit_root
 import threading
 import tempfile
 import time
@@ -1313,7 +1314,7 @@ def _inventory_due(rt, args):
         job_detach.work(rt,args,lambda failed:_collect_inline(rt,args,at,failed,resume=True))
         return _PRINTED
     if job_detach.applies(args):
-        return job_detach.answer(rt,args,argv_for(Path(__file__).resolve().parents[1]/"bin/process-broker","inventory-due",
+        return job_detach.answer(rt,args,argv_for(kit_root()/"bin/process-broker","inventory-due",
                                  "--config",args.config,"--job",args.job,*(["--now"] if args.now else ["--since-ms",str(args.since_ms)])))
     return _collect_inline(rt,args,datetime.now(timezone.utc))
 
