@@ -95,10 +95,10 @@ class NotDependencyTests(DependencyItemCase):
 
 
 class LiveEdgeTests(DependencyItemCase):
-    def test_an_item_whose_edge_is_still_recorded_goes_to_the_analyst_as_it_always_did(self):
+    def test_an_item_whose_edge_is_still_recorded_goes_to_the_architect_never_the_analyst(self):
         self.verdict["gaps"] = self.verdict["findings"] = [dict(issue=601, reason=REASON)]
-        self.assertEqual(self.step(self.verdict, recorded=lambda issue: {701}), rc.CORRECTING)
-        self.assertEqual(len(self.sent), 1)
+        self.assertIsNone(self.step(self.verdict, recorded=lambda issue: {701}))
+        self.assertEqual(self.sent, [])
         self.assertNotIn("routedEdges", self.row())
         self.assertNotIn("goes to the unsupported-dependency path", self.out.getvalue())
 
@@ -114,12 +114,12 @@ class ReadTests(DependencyItemCase):
         self.step(self.verdict, recorded=recorded)
         self.assertEqual(reads, [601])
 
-    def test_a_failed_read_keeps_the_item_for_the_analyst(self):
+    def test_a_failed_read_leaves_the_item_to_the_architect_never_the_analyst(self):
         def recorded(issue):
             raise rc.Refused("tracker unavailable")
         self.verdict["gaps"] = self.verdict["findings"] = [dict(issue=601, reason=REASON)]
-        self.assertEqual(self.step(self.verdict, recorded=recorded), rc.CORRECTING)
-        self.assertEqual(len(self.sent), 1)
+        self.assertIsNone(self.step(self.verdict, recorded=recorded))
+        self.assertEqual(self.sent, [])
 
 
 class RepeatedFindingTests(DependencyItemCase):
