@@ -120,6 +120,58 @@ class StandingClosesOnlyWhatItWasAskedTests(StandingFixture):
         self.assertEqual([row["number"] for row in owed["threads"]], [1])
 
 
+class StandingRulingIsPerFindingTests(StandingFixture):
+    """An answered case lists only the comments its ruling closed; one ruling is asked and given for one finding."""
+    DEFECT = StandingClosesOnlyWhatItWasAskedTests.DEFECT
+    SECOND = "[R2] Add a retry around the upload."
+    ANSWER = dict(route="implement", choice=cr.ANSWER, criterion="AC1", closure="No criterion asks for it.")
+
+    def rule(self, rows, ruling):
+        evidence = save_bytes(self.storage, json.dumps(dict(pull=dict(unresolved=[
+            dict(thread=row["thread"], path=row["path"], line=row["line"]) for row in rows]))).encode())
+        decision = gate_findings.route(BINDING, self.state, 1, self.storage, dict(failed=["threads"], head=HEAD, evidence=evidence),
+                                       comments=lambda binding, found: rows, answers=lambda binding, base, head: {})["gateDecision"]
+        self.task.update(stage="adjudicate-delivery-gate", gateDecision=decision)
+        close = Mock(return_value=True)
+        with patch.object(adj, "decide_case", return_value=ruling), patch("kit.runtime.stop_rulings.close_comment", close), patch("builtins.print"):
+            _, state = self.store.read()
+            adj.adjudicate_gate(self.cfg, self.store, state, 1, Mock(), Mock(), clock=lambda: 10 ** 6, binding=lambda cfg: BINDING)
+        return decision, close
+
+    def finding(self, thread, path, line, body):
+        return dict(thread=thread, path=path, line=line, author=OWNER, body=body)
+
+    def test_a_defect_nobody_ruled_on_is_in_no_answered_list_and_has_no_tally_from_the_ruling(self):
+        self.answered(3)
+        rows = [self.finding("TF", "w.yml", 39, FINDING), self.finding("TD", "auth.py", 4, self.DEFECT)]
+        self.rule(rows, self.ANSWER)
+        defect = cr.finding_key(rows[1])
+        before = cr.answered_before(BINDING, self.state, 1, self.task, self.storage, answers=lambda *a: {})
+        self.assertEqual([row["thread"] for row in before if row["thread"] in ("TF", "TD")], ["TF"])
+        self.assertEqual([row["path"] for row in before if cr.finding_key(row) == defect], [])
+        told = reviewer_launch.answered_findings(BINDING, self.state, 1, self.storage)
+        self.assertEqual([row["path"] for row in told if row["path"] == "auth.py"], [])
+        self.assertEqual([row["path"] for row in told if "ruled: not required" in row["answer"]], ["w.yml"])
+        self.assertEqual(cr.standing(before, [dict(rows[1])], self.task), [])
+
+    def test_two_standing_findings_are_ruled_one_case_each_and_the_one_not_ruled_stays_open(self):
+        for index in range(3):
+            packet = save_bytes(self.storage, json.dumps(dict(gate="threads", pr=7, head=("%x" % (index + 1)) * 40, checks=[], numbered=True, threads=[
+                dict(thread="TF", path="w.yml", line=39, body=FINDING, number=1, author=OWNER),
+                dict(thread="TG", path="x.yml", line=3, body=self.SECOND, number=2, author=OWNER)])).encode())
+            self.turn(f"two{index}", gateEvidence=packet, head=("%x" % (index + 5)) * 40, answersOnly={"1": WHY, "2": WHY})
+            self.state["actions"][f"two{index}"]["inputHead"] = ("%x" % (index + 1)) * 40
+        rows = [self.finding("TF", "w.yml", 39, FINDING), self.finding("TG", "x.yml", 3, self.SECOND)]
+        decision, close = self.rule(rows, self.ANSWER)
+        self.assertEqual([row["path"] for row in decision["standing"]], ["w.yml"])
+        self.assertEqual([call.args[3] for call in close.call_args_list], ["TF"])
+        self.assertEqual(self.task["stage"], "adjudicate-delivery-gate")
+        self.assertEqual((self.task["gateDecision"]["reason"], [row["path"] for row in self.task["gateDecision"]["standing"]]),
+                         (cr.STANDING, ["x.yml"]))
+        self.assertEqual([row["thread"] for row in cr.answered_before(BINDING, self.state, 1, self.task, self.storage, answers=lambda *a: {})
+                          if row["thread"] == "TG"], [])
+
+
 class DeliveryReviewerToldTests(unittest.TestCase):
     """The launch fixture of the delivery reviewer's own tests, used as it stands (not inherited: its tests run once, there)."""
     def setUp(self):
