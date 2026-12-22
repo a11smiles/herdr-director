@@ -82,6 +82,18 @@ class SetBoundTests(base.CorrectionCase):
             self.assertEqual(self.step(self.finding(158, 2)), rc.OWNER)
             self.assertEqual(len(self.sent), 2)
 
+    def test_turns_recorded_before_gap_sets_were_named_belong_to_the_set_they_were_sent_for(self):
+        self.bodies[32] = base.NUMBERED
+        self.store.state["requirementCorrections"] = {"32": dict(status="failed", anchor=158, turns=6, turnsFor="the-old-stuck-set", at=self.now,
+                                                                 dispatches=[self.now - 600 * n for n in range(1, 7)])}
+        self.assertEqual(self.step(self.finding(601, 7)), rc.CORRECTING)
+        self.settle(None, disposition="interrupted")
+        self.step()
+        self.bodies[601] = base.TASK + "\nNote.\n"
+        self.now += 700
+        self.assertEqual(self.step(self.finding(601, 7)), rc.CORRECTING, "the old turns did not move to the new set")
+        self.assertEqual(len(self.sent), 2)
+
 
 class MissingTaskReviewTests(unittest.TestCase):
     def setUp(self):
