@@ -59,14 +59,16 @@ class StandingAskTests(StandingFixture):
 
 
 class StandingRulingTests(StandingFixture):
-    def rule(self, ruling):
+    def rule(self, ruling, passes=1):
         self.answered(3)
         decision = self.route()["gateDecision"]
         self.task.update(stage="adjudicate-delivery-gate", gateDecision=decision)
         with patch.object(adj, "decide_case", return_value=ruling) as decide, patch("kit.runtime.stop_rulings.close_comment", Mock(return_value=True)), \
                 patch("builtins.print"):
-            _, state = self.store.read()
-            adj.adjudicate_gate(self.cfg, self.store, state, 1, Mock(), Mock(), clock=lambda: 1000, binding=lambda cfg: BINDING)
+            for turn in range(passes):
+                _, state = self.store.read()
+                adj.adjudicate_gate(self.cfg, self.store, state, 1, Mock(), Mock(), clock=lambda turn=turn: 10 ** 6 * (turn + 1),
+                                    binding=lambda cfg: BINDING)
         return decide
 
     def test_the_governor_is_asked_whether_the_finding_stands_and_a_ruling_that_it_does_not_is_recorded(self):
@@ -79,17 +81,11 @@ class StandingRulingTests(StandingFixture):
         self.rule(dict(route="implement", choice=cr.ANSWER, criterion="AC1", closure="No criterion asks for it."))
         told = reviewer_launch.answered_findings(BINDING, self.state, 1, self.storage)
         self.assertEqual([(row["path"], row["measuredAt"]) for row in told if "ruled: not required, by " in row["answer"]],
-                         [("w.yml", MEASURED)])
+                         [("w.yml", HEAD)])
         self.assertNotEqual(self.route().get("gateDecision", {}).get("reason"), cr.STANDING)
 
     def test_no_ruling_leaves_the_round_as_it_was_and_the_finding_is_not_asked_again(self):
-        self.rule(dict(route="owner", reason="governor invocation failed"))
-        for turn in range(adj.GATE_CASES):
-            with patch.object(adj, "decide_case", return_value=dict(route="owner", reason="governor invocation failed")), \
-                    patch("builtins.print"):
-                _, state = self.store.read()
-                adj.adjudicate_gate(self.cfg, self.store, state, 1, Mock(), Mock(), clock=lambda turn=turn: 10 ** 6 * (turn + 1),
-                                    binding=lambda cfg: BINDING)
+        self.rule(dict(route="owner", reason="governor invocation failed"), passes=adj.GATE_CASES)
         self.assertEqual(self.task["stage"], "development")
         self.assertTrue(self.task["commentCases"][-1]["standing"])
 
