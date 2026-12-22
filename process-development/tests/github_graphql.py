@@ -273,7 +273,11 @@ def graphql(state, fields):
                 variables[key] = bind(default, {})
         if state["faults"]:
             from github_stub import Service
-            Service(state).apply_faults("%s graphql" % ("POST",))
+            service = Service(state)
+            service.apply_faults("%s graphql" % ("POST",))
+            if op == "mutation":
+                # A fault may name one mutation: "MUTATION resolveReviewThread" (several are joined by commas).
+                service.apply_faults("MUTATION " + row["path"])
         model = Model(state, op == "mutation")
         if row["write"] and state["switches"].get("eventual_consistency") and not state["stale"]:
             import copy
