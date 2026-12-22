@@ -260,6 +260,20 @@ class MetadataRows(unittest.TestCase):
                 self.assertEqual(self.rows(self.pr(record), journal), {})
         self.assertEqual(self.rows(self.pr(), self.journal()), {})
 
+    def evidence(self, described, commented):
+        """A PR whose description holds `described` QA rows on B and whose one comment holds `commented` rows on A."""
+        def table(head, rows):
+            return "\n".join(["| Row | Command | Head | Exit | Summary | Result |", "|---|---|---|---|---|---|"] +
+                              [f"| {row} | run | {head} | 0 | s | {result} |" for row, result in rows]) + "\n"
+        pr = self.pr(dict(base=self.A, head=self.B, digest=self.digest))
+        pr["body"] = table(self.B, described) + pr["body"].split("\n", 3)[3]
+        pr["comments"] = dict(nodes=[dict(createdAt="2026-01-01T00:00:00Z", body=table(self.A, commented))])
+        return pr
+
+    def test_inherited_rows_only_fill_row_ids_without_current_head_evidence(self):
+        pr = self.evidence([("unit", "FAIL"), ("lint", "PASS")], [("unit", "PASS"), ("lint", "FAIL"), ("e2e", "PASS")])
+        self.assertEqual(self.rows(pr, self.journal()), {"unit": "failed", "lint": "passed", "e2e": "passed"})
+
     def test_a_hand_written_block_on_a_wide_head_gains_the_old_rows_today(self):
         # The hole: an author writes the block by hand, naming any ancestor that once had QA rows.
         record = dict(base=self.A, head=self.B, digest=self.digest)
