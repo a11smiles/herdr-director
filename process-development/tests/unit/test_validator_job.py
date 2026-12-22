@@ -191,6 +191,73 @@ class Advance(unittest.TestCase):
         self.run_pass(security=self.security("fail"))
         self.assertEqual(self.job()["result"], "blocked")
 
+    def undelivered_turn(self, disposition, number):
+        """The architect's turn `number` settled the way an interrupted, idle, refused or exhausted worker settles: with
+        a disposition and the evidence it was given, and no assessment."""
+        packet = dict(slot=SLOT, pr=50, head=HEAD, body=self.body, actor=ACTOR, evidence=self.observed["evidence"])
+        receipt = "m%d" % number
+        self.store.state["actions"][receipt] = dict(id=receipt, status="settled", disposition=disposition, inputHead=HEAD,
+                                                    pr=50, cause=SLOT, stage="validator-metadata", ordinal=number,
+                                                    evidence=save_bytes(self.archive, canonical(packet)))
+        self.store.state["stages"].setdefault(SLOT + "/metadata", []).append(receipt)
+        self.store.state["jobs"][SLOT]["metadataAction"] = receipt
+
+    def launcher(self, launched):
+        """The real launcher's bookkeeping: a turn is reserved and recorded, at most `limit` of them."""
+        def launch(director, binding, slot, state, pull, observed, archive, text, fence, enabled, *, kind, limit):
+            attempts = self.store.state["stages"].setdefault(SLOT + "/metadata", [])
+            if len(attempts) >= limit:
+                raise Refused("validator-update metadata reached its %d-turn limit" % limit)
+            receipt = "m%d" % (len(attempts) + 1)
+            attempts.append(receipt)
+            self.store.state["actions"][receipt] = dict(id=receipt, status="reserved", stage="validator-metadata")
+            self.store.state["jobs"][SLOT]["metadataAction"] = receipt
+            launched.append(receipt)
+        return launch
+
+    def test_a_settled_turn_without_an_assessment_is_a_turn_that_did_not_deliver_and_a_fresh_one_is_launched(self):
+        launched = []
+        self.store.state["jobs"][SLOT]["securityReview"] = dict(action="s", head=HEAD, base="c" * 40, verdict="pass",
+                                                                review="r1", issue=None)
+        self.undelivered_turn("interrupted", 1)
+        self.run_pass(launch=self.launcher(launched))
+        self.assertEqual((self.job()["tries"], self.said), ({}, []))
+        self.assertIsNone(self.job().get("metadataAction"))
+        self.run_pass(launch=self.launcher(launched))
+        self.assertEqual(launched, ["m2"])
+        self.assertEqual(self.job()["metadataAction"], "m2")
+
+    def test_when_the_turns_of_a_round_all_end_undelivered_the_fault_names_why_and_a_new_round_follows_a_growing_wait(self):
+        launched = []
+        launch = self.launcher(launched)
+        self.store.state["jobs"][SLOT]["securityReview"] = dict(action="s", head=HEAD, base="c" * 40, verdict="pass",
+                                                                review="r1", issue=None)
+        self.undelivered_turn("interrupted", 1)
+        self.run_pass(launch=launch)
+        self.run_pass(launch=launch)
+        self.assertEqual(launched, ["m2"], (self.said, self.job()["tries"]))
+        self.store.state["actions"]["m2"].update(status="settled", disposition="exhausted")
+        self.run_pass(launch=launch)
+        self.run_pass(launch=launch)
+        job = self.job()
+        self.assertEqual((job["state"], launched), ("checking-publication", ["m2"]))
+        self.assertEqual(len(self.said), 1)
+        self.assertIn("validator update PR #50", self.said[0])
+        self.assertIn("2 assessment turns ended without an assessment: interrupted, exhausted", self.said[0])
+        self.assertNotIn("KeyError", self.said[0])
+        self.assertEqual(job["retryAt"], 1060)
+        self.now[0] = 1061
+        self.run_pass(launch=launch)
+        self.assertEqual(launched, ["m2", "m3"])
+        self.store.state["actions"]["m3"].update(status="settled", disposition="interrupted")
+        self.run_pass(launch=launch)
+        self.run_pass(launch=launch)
+        self.store.state["actions"]["m4"].update(status="settled", disposition="interrupted")
+        self.run_pass(launch=launch)
+        self.run_pass(launch=launch)
+        self.assertEqual(self.job()["retryAt"], 1061 + 120)
+        self.assertEqual(len(self.said), 2)
+
     def test_a_wait_for_a_seat_is_no_failed_try_and_a_job_that_is_not_in_its_turn_is_left_alone(self):
         asked = []
 
