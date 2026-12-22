@@ -699,6 +699,14 @@ def advance(cfg,store,binding,requirement,enabled,result=None,*,read=query,revie
                   "owner already answered" % (requirement,"s" if len(said)>1 else "",", ".join(f"#{n}" for n in said),RULING_TRIES),
                   file=out,flush=True)
             update(cfg,store,binding,enabled,requirement,lambda r:r.update(rulingDefect=said))
+    if row.get("turnsFor")==key and refused_twice(state,row):
+        # Two turns in a row were refused for the identical words: the analyst was told the same thing twice and cannot clear it,
+        # so a third would be refused again. The gaps are released and filed once, as at the bound, and a fresh review is due.
+        new=row.get("faulted")!=hashlib.sha256(problem.encode()).hexdigest()
+        fault("had two correction turns in a row refused with the identical refusal","no further turn is sent for these items")
+        if new:
+            update(cfg,store,binding,enabled,requirement,lambda r:r.update(reviewAfresh=result["receipt"]))
+        return OWNER
     from .undelivered import counted
     daily=counted(row,clock(),DAY)
     if len(daily)>=ROUNDS and not owed:
@@ -811,6 +819,14 @@ def conflicts(result):
             if reason not in found or (gap.get("undecided") and not found[reason].get("undecided")):
                 found[reason]=gap
     return list(found.values())
+
+
+def refused_twice(state,row):
+    """Whether the Requirement's last two correction turns were both delivered and refused, with the identical refusal."""
+    from .repeated_refusal import told,twice
+    actions=state.get("actions",{})
+    turns=[actions[key] for key in row.get("dispatchActions",[]) if key in actions][-2:]
+    return len(turns)==2 and all(t.get("status")=="settled" and t.get("disposition")!="approved" and told(t) for t in turns) and twice(turns)
 
 
 def backoff(spent):
