@@ -1,0 +1,59 @@
+"""What QA is handed to refresh a stale record, and what the process accepts back: the process's own measured packet, the
+rows to update, and a refused refresh that changes any other row."""
+import hashlib
+import json
+from pathlib import Path
+import tempfile
+import unittest
+
+from kit.runtime.authority import canonical
+from kit.runtime.dispatch import Refused
+from kit.runtime.plans import read_plan, save_bytes
+from kit.runtime.qa_record import changed_rows
+from kit.runtime.worker_receipts import Assessment, assess_qa
+
+from qa_record_support import CLEAN,HEAD,STALE,completion
+from test_worker_grants import CRITERIA
+
+
+class MeasuredPacketTests(unittest.TestCase):
+    def test_the_correction_carries_what_the_process_measured_so_qa_restates_facts_instead_of_guessing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result,_,storage = completion(STALE,tmp,task=dict(securityReview=dict(verdict="pass",head=HEAD)))
+            found = json.loads(read_plan(storage,result["digest"]))
+        self.assertEqual(found["measured"],dict(head=HEAD,checks=dict(rollup="SUCCESS",pending=[]),mergeable="MERGEABLE",
+                                                 unresolvedThreads=0,security=dict(verdict="pass",head=HEAD)))
+        self.assertIn("update only the rows and gates named",found["instruction"].lower())
+        self.assertIn("do not change any other row",found["instruction"].lower())
+
+
+class ChangedRowsTests(unittest.TestCase):
+    def test_a_row_outside_the_named_ones_that_changed_appeared_or_vanished_is_reported(self):
+        self.assertEqual(changed_rows(STALE,CLEAN,["typecheck","lint","G1"]),[])
+        self.assertEqual(changed_rows(STALE,CLEAN,["lint"]),["typecheck","G1"])
+        self.assertEqual(changed_rows(STALE,CLEAN.replace("| G2 | PASS |","| G2 | FAIL |"),["typecheck","lint","G1"]),["G2"])
+        self.assertEqual(changed_rows(STALE,CLEAN.replace("| G2 | PASS | Candidate checks freshly executed. |\n",""),
+                                      ["typecheck","lint","G1"]),["G2"])
+
+
+class RefusedRefreshTests(unittest.TestCase):
+    def settle(self,report):
+        with tempfile.TemporaryDirectory() as directory:
+            area = Path(directory)/"area"
+            (area/"grant").mkdir(parents=True)
+            (area/"outbox").mkdir()
+            cfg = dict(witness=str(Path(directory)/"head"))
+            finding = save_bytes(Path(directory)/"head.pr-evidence",canonical(dict(gate="qa-record",rows=["typecheck","lint","G1"],report=STALE)))
+            state = dict(tasks={"7":dict(artifact="art",approvedPlan="p"*64,criteria=CRITERIA)},actions=dict(art=dict(head=HEAD)))
+            action = dict(issue=7,stage="qa",inputHead=HEAD,plan="p"*64,gateEvidence=finding)
+            raw = json.dumps(dict(issue=7,head=HEAD,plan="p"*64,report=report,criteria=[dict(criterion=CRITERIA[0],evidence="Observed.")])).encode()
+            digest = hashlib.sha256(raw).hexdigest()
+            (area/"outbox"/(digest+".assessment")).write_bytes(raw)
+            return assess_qa(Assessment(cfg,area,state,action,digest,"approved"))==digest
+
+    def test_a_refreshed_record_that_changes_only_the_named_rows_is_accepted(self):
+        self.assertTrue(self.settle(CLEAN))
+
+    def test_a_refreshed_record_that_changes_another_row_is_refused_with_the_row_named(self):
+        with self.assertRaisesRegex(Refused,"G2"):
+            self.settle(CLEAN.replace("| G2 | PASS |","| G2 | FAIL |"))
