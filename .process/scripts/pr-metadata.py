@@ -2077,7 +2077,9 @@ def block_failures(value, computed, settings):
                             % (effective, review))
         elif computed["lane"] == "High":
             failures.append("the High lane needs a completed security review; securityReview is %s" % review)
-    listed = [a.get("id") for a in agent_list(value) if isinstance(a, dict)]
+    listed = [a.get("id") for a in agent_list(value) if isinstance(a, dict) and isinstance(a.get("id"), str)]
+    failures += ["agents has an entry whose id is not text: %s" % json.dumps(a.get("id"))[:80]
+                 for a in agent_list(value) if isinstance(a, dict) and not isinstance(a.get("id"), str)]
     failures += ["agents has %d entries with the id %s; an id names one agent" % (listed.count(i), json.dumps(i))
                  for i in sorted({i for i in listed if listed.count(i) > 1}, key=str)]
     failures += ["agent %s has a count that is negative or not a whole number (commits, lines.added, lines.removed)"
