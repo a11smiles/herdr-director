@@ -99,7 +99,8 @@ class FreshPath(unittest.TestCase):
         turns = [(row["stage"], row["ordinal"], row["disposition"]) for row in state["actions"].values() if row["stage"] != "issue-team"]
         self.assertEqual(turns, [(stage, 1, "approved") for stage in PATH[1:8] if stage != "start"])
         lead = next(row for row in state["actions"].values() if row["stage"] == "issue-team")
-        self.assertEqual((lead["status"], lead["disposition"]), ("settled", "awaits-delivery-review"))
+        # (a lead whose Task waits a minute on the process's own step gives its seat up for it: either way the seat is free)
+        self.assertEqual((lead["status"], lead["disposition"] in ("awaits-delivery-review", "interrupted")), ("settled", True))
         self.assertEqual(standing, (False, "moved: complete"))
         # Each stage's dispatch went out once: by its lead when the lead was at work, by the process when it was idle.
         # After the project started the Task, its development dispatch was named with its command like any other.
@@ -126,8 +127,8 @@ class FreshPath(unittest.TestCase):
         self.assertEqual((task["ownerDecision"]["verify"]["delivered"], task["ownerDecision"]["ask"], task.get("publicationError"), held),
                          (HEAD, True, None, set()))
         lead = next(row for row in state["actions"].values() if row["stage"] == "issue-team")
-        # its lead was stood down on the pass that saw the Task at the stage the process carries, or parked with it
-        self.assertEqual((lead["status"], lead["disposition"] in ("owner-decision", "awaits-delivery-review")), ("settled", True))
+        # its lead was stood down on the pass that saw the Task at the stage the process carries, or parked with it, or gave the seat up after the minute it waited
+        self.assertEqual((lead["status"], lead["disposition"] in ("owner-decision", "awaits-delivery-review", "interrupted")), ("settled", True))
 
     def test_a_task_already_stopped_for_an_empty_delivery_is_parked_for_its_owner_before_any_ruling(self):
         from kit.runtime import director, operational, scope_amendment

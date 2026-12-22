@@ -178,17 +178,17 @@ class SeatYieldTests(unittest.TestCase):
                 patch.object(issue_team, "queue_file_wait", side_effect=lambda channel, lead, packet, error, **more: queued.append(packet["role"])):
             self.assertFalse(run(state, NOW + 5000))
         self.assertEqual(queued, ["developer"], "the process queues the dispatch itself, as it does a lead's own refusal")
-        # Once queued, the step the lead would owe is nobody's: the seat is free after two minutes, then rests while #8 edits.
+        # Once queued, the step the lead would owe is nobody's: the seat is free after a minute, then rests while #8 edits.
         state["fileWaits"] = {"7": dict(lead="lead", role="developer", since=NOW, files=["a.py"], reason=str(held))}
         self.store.state = copy.deepcopy(state)
         self.assertEqual(seat_yield.file_wait(state, lead)["kind"], "files")
         with patch.object(seat_yield, "idle_step", return_value=STEP), patch("kit.runtime.herdr.worker_launch_parent", return_value=None):
-            self.assertFalse(run(state, NOW + 100))
+            self.assertFalse(run(state, NOW + 30))
             self.assertTrue(run(state, NOW + 500))
         after = self.store.state
         row = after["tasks"]["7"]["seatYields"][-1]
-        self.assertEqual(seat_yield.FILES_AFTER, 120)
-        self.assertIn("yielded its seat after 2 idle minutes", row["reason"])
+        self.assertEqual(seat_yield.FILES_AFTER, 60)
+        self.assertIn("yielded its seat after 1 idle minute", row["reason"])
         self.assertEqual((row["kind"], row["blockers"], after["tasks"]["7"]["stage"]), ("files", [8], "plan"))
         self.assertTrue(seat_yield.resting(after, 7, NOW + 90000), "while #8 holds the files")
         again = copy.deepcopy(after)
@@ -362,13 +362,13 @@ class FinishedExistingTests(unittest.TestCase):
         self.state["actions"]["rev2"]["head"] = "b" * 40
         self.assertIsNotNone(seat_yield.needs_no_team(self.state, 7), "a review of another head says nothing about this one")
 
-    def test_the_seat_is_given_up_two_minutes_after_the_last_turn_and_the_task_rests_until_its_state_changes(self):
+    def test_the_seat_is_given_up_a_minute_after_the_last_turn_and_the_task_rests_until_its_state_changes(self):
         area_root = tempfile.TemporaryDirectory()
         self.addCleanup(area_root.cleanup)
         area = Path(area_root.name)
         (area / "outbox").mkdir()
         (area / "grant/team-replies").mkdir(parents=True)
-        self.state["actions"]["plan1"].update(stage="qa", settledAt=NOW - 130)
+        self.state["actions"]["plan1"].update(stage="qa", settledAt=NOW - 70)
         store, closed, said = Store(self.state), [], []
         channel = SimpleNamespace(cfg=self.channel.cfg, enabled=lambda: True, store=store)
         def check(now):
@@ -377,10 +377,10 @@ class FinishedExistingTests(unittest.TestCase):
                     patch("kit.runtime.issue_team.team_status", return_value=dict(stage="await-publication-verification", role=None, nextAction=None)):
                 return seat_yield.yield_idle_seat(channel, area, state, state["actions"]["lead"], clock=lambda: now, observe=lambda *a: IDLE,
                                                   close=lambda cfg, live, lead: closed.append(lead["id"]), out=said.append)
-        self.assertFalse(check(NOW - 20), "under two minutes since the last turn")
+        self.assertFalse(check(NOW - 20), "under a minute since the last turn")
         self.assertTrue(check(NOW))
         self.assertEqual(closed, ["lead"])
-        self.assertIn("Task #7 yielded its seat after 2 idle minutes: PR #56 is verified complete on aaaaaaaaaaaa", said[0])
+        self.assertIn("Task #7 yielded its seat after 1 idle minute: PR #56 is verified complete on aaaaaaaaaaaa", said[0])
         self.assertIn("takes a seat again when its state changes", said[0])
         entry = store.state["migrationInventory"]["7"]
         self.assertEqual((entry["seatYields"][-1]["kind"], store.state["actions"]["lead"]["disposition"]), ("process", "interrupted"))
