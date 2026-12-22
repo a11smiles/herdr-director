@@ -106,7 +106,8 @@ class ChangeQueue:
         except BaseException as error:
             # A sequencer that dies leaves nothing hanging: what it held and what is queued fail loudly, and the next
             # submit starts another.
-            print(f"Journal sequencer died: {type(error).__name__} {str(error)[:200]}",file=sys.stderr,flush=True)
+            from .seat_yield import fault
+            print(f"Journal sequencer died: {fault(error)} {str(error)[:200]}",file=sys.stderr,flush=True)
             self._fail(self.held+self._drain(), RuntimeError(f"the journal sequencer died before the change was written: {error}"))
             self.held = []
 

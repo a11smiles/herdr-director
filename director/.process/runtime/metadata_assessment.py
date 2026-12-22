@@ -870,6 +870,7 @@ class MetadataSweep:
             return []
         self.next_at=self.clock()+60
         from .pull_review import _read_metadata,review_checkout
+        from .pr_locks import pr_lock
         results=[]
         try:
             found=pulls(binding,state)
@@ -897,11 +898,20 @@ class MetadataSweep:
                 self.checked[(pr,head)]=self.clock()
                 say=lambda line,pr=pr:self.log(pr,line)
                 try:
-                    if is_train:
-                        outcome=train(source,pr,head,log=say,fence=self.fence)
-                    else:
-                        outcome=task(self.cfg,state,source,pr,head,issue,measure=measure or _read_metadata,log=say,
-                                     fence=self.fence)
+                    # Only the write of this one pull request is held: a step on another is never kept waiting for the sweep.
+                    lock=pr_lock(pr)
+                    if not lock.acquire(blocking=False):
+                        # A step is writing this pull request: it is read in the next cycle, and the others are not kept waiting.
+                        self.checked[(pr,head)]=float("-inf")
+                        continue
+                    try:
+                        if is_train:
+                            outcome=train(source,pr,head,log=say,fence=self.fence)
+                        else:
+                            outcome=task(self.cfg,state,source,pr,head,issue,measure=measure or _read_metadata,log=say,
+                                         fence=self.fence)
+                    finally:
+                        lock.release()
                 except (Refused,OSError,ValueError,KeyError,subprocess.SubprocessError) as error:
                     outcome="invalid"
                     if isinstance(error,Refused) and " unavailable (exit " in str(error):

@@ -68,14 +68,7 @@ def step_order(row):
 
 # One writer at a time on a pull request: the completion check and the metadata sweep both write its description.
 PR_WRITES=threading.Lock()
-_PR_LOCKS,_PR_LOCKS_GUARD={},threading.Lock()
-
-
-def pr_lock(pr):
-    """The one writer of a pull request: its description is written by a completion step or by the metadata sweep, never both
-    at once, and never held for another pull request's."""
-    with _PR_LOCKS_GUARD:
-        return _PR_LOCKS.setdefault(str(pr),threading.RLock())
+from .pr_locks import pr_lock
 
 
 # The seconds between looks for a Task that has come due or an ended step, and the seconds after which a worker still at its
@@ -1549,8 +1542,7 @@ class TaskPublication:
         file_faults(self.cfg,self.store,self.store.read()[1],self.enabled)
         if self.metadata is not None:
             try:
-                with PR_WRITES:
-                    self.metadata.run(binding,self.store.read()[1])
+                self.metadata.run(binding,self.store.read()[1])
             except Exception as error:  # A sweep that cannot run never holds publication back.
                 print("PR metadata sweep:",fault(error),str(error)[:200],file=sys.stderr,flush=True)
         for parent,child in state.get("pendingTaskLinks",{}).items():
