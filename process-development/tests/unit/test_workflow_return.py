@@ -102,14 +102,12 @@ class ReregisteredTaskTests(unittest.TestCase):
         self.register()
         self.assertEqual(self.draft()["cause"], "initial")
 
-    def test_a_task_registered_again_in_a_later_epoch_is_left_as_it_is_today(self):
+    def test_a_task_registered_again_in_a_later_epoch_is_owed_a_new_draft_under_its_own_cause(self):
         self.planned_then_returned()
         self.state["epoch"] = 2
         self.register()
-        self.assertEqual(self.cause(), "initial")
-        self.assertNotIn("returnedPlan", self.state["tasks"]["31"])
-        with self.assertRaisesRegex(Refused, "already supplied"):
-            self.draft(2)
+        self.assertEqual(self.cause(), "reregistered/1")
+        self.assertEqual(self.draft(2)["cause"], "reregistered/1")
 
     def test_a_reregistered_task_that_takes_a_scope_decision_after_its_new_plan_is_owed_the_successor_draft(self):
         self.planned_then_returned()
