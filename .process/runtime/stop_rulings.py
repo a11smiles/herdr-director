@@ -461,11 +461,20 @@ def task_stop(state,issue,task,own,now):
     if "scopeHandoff" in own:
         # The scope a refused developer handoff asked for stays with its stop until it is decided.
         kept["scope"]=list(own.get("scope") or [])
-    ruled=unmoved(state,issue,task,f"stop/task/{asked}/") or closed_case(task,f"stop/task/{asked}/")
+    ruled=unmoved(state,issue,task,f"stop/task/{asked}/") or closed_case(task,f"stop/task/{asked}/") or same_stop(task,own)
     over=spent(task,f"stop/task/{asked}/") or bool(ruled)
     told={} if over or not own.get("noticed") else dict(noticed=True)
     return held(dict(kept,receipt=receipt,asked=asked,stopped=own.get("stopped") or own["reason"],at=now,ask=False,governor=STOP,
                      **told,**stop_reason(own.get("stopped") or own["reason"],over,count,ruled,issue)),state,issue)
+
+
+def same_stop(record,own):
+    """The earlier ruling of more turns on this very stop (the same head, the same finding), or None. The turns ran and the review
+    found the same again on the unchanged head: another ruling of more turns would send the developer for nothing, so the stop is the
+    process's defect, held for repair where the under-work report names it a process fix."""
+    gate=own.get("repeatedGate")
+    done=[row for row in rows(record) if gate and row.get("repeatedGate")==gate and row.get("choice")==RESUME_TURNS]
+    return done[-1] if done else None
 
 
 def ran(state,issue):
@@ -518,6 +527,9 @@ def stop_reason(stopped,defect,count,ruled=None,issue=None):
         return dict(reason=f"{stopped}, and the Governor held it for process repair: its {ruled.get('refusalStage')} turn was refused: {ruled['refusal']}",defect=True)
     if ruled and ruled.get("choice")==HOLD:
         return dict(reason=f"{stopped}, and the Governor held it for process repair",defect=True)
+    if ruled and ruled.get("repeatedGate"):
+        return dict(reason=f"{stopped}, and the Governor had ruled {ruled['choice']} for this same finding on the same head: the "
+                           "turns ran and the review found it again, so another ruling would send the developer for nothing",defect=True)
     if ruled and not ruled.get("choice"):
         return dict(reason=f"{stopped}, and {ruled['reason'] if ruled.get('closed') else NO_TURNS}",defect=True)
     if ruled:
@@ -874,6 +886,9 @@ def apply_task(cfg,store,epoch,issue,packet,result,now,*,parent=None):
                 or packet["action"]!=f"stop/task/{own['asked']}/{len(rows(task))}"):
             return None
         row=dict(ruling_row(packet,result,now),ran=ran(state,issue),kit=kit_release())
+        if own.get("repeatedGate"):
+            # What the ruling was given for: the same finding on the same head ruled again is no new stop.
+            row["repeatedGate"]=own["repeatedGate"]
         from .repeated_refusal import latest
         refused=latest(state,issue,task)
         if row.get("choice")==HOLD and refused:
