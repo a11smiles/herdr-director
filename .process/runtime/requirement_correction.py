@@ -356,6 +356,12 @@ def note_filing(cfg,store,binding,enabled,requirement,filer,error,*,out=None):
               file=out,flush=True)
 
 
+def stale(state,rec,details):
+    """An Alert of the Requirement correction or review is never asked of the owner any more: one left from an earlier
+    release is withdrawn by the process."""
+    return details["action"].startswith((ALERT,SPENT_REVIEW))
+
+
 def observe(binding,anchor,context,items,answers,receipt,state=None,*,read=query,head=None,answer=None,rulings=(),refused=()):
     """What the analyst corrects from: the Requirement and the unstarted Tasks named by an item as they read now,
     the Feature, the items and the recorded answers."""
