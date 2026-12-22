@@ -15,6 +15,7 @@ from rehearsal_fixture import SLUG, short_root
 
 SOURCE = Path(list(kit.__path__)[0])
 ISSUE = 11
+READY = "o5"           # the Ready option of the pipeline board (pipeline_fixture.STATUSES)
 
 
 def one_task(board):
@@ -87,7 +88,7 @@ class Pipeline(unittest.TestCase):
             return lead[0] if lead else None
         return rh.wait(reviewed, "the launched architect", 240)
 
-    def test_one_task_goes_from_selection_to_merged(self):
+    def test_one_task_goes_from_selection_to_ready(self):
         rh, worker = self.rh, self.worker
         lead = self.start()
         self.assertEqual(lead["issue"], ISSUE)
@@ -111,7 +112,7 @@ class Pipeline(unittest.TestCase):
         print("stage after publish:", stage(state), [w[:2] for w in rh.gh.writes() if w[0] not in ("ISSUE EDIT", "PROJECT ITEM-EDIT")])
         # from here the broker launches the next turns itself: answer each with its stub role and record what the Task's stage does
         handlers = dict(security=worker.security, **{"delivery-review": worker.delivery_review})
-        idle, job_started = 0, False
+        idle, job_started, ready_at, delivered_at, job_at = 0, False, None, None, None
         done, seen, started, leads, stages = set(), [], time.time(), {lead["id"]}, []
         while time.time() - started < 900:
             s = rh.journal()
@@ -145,6 +146,8 @@ class Pipeline(unittest.TestCase):
                     print("lead asked for", what, "->", stage(rh.journal()), flush=True)
             if stage(s) in ("ready", "train", "merged"):
                 break
+            if stage(s) == "complete" and delivered_at is None:
+                delivered_at = time.time()
             idle = idle + 1 if stage(s) == "complete" and not now[1] else 0
             if idle == 20 and not job_started:                                  # the half hour strikes: the schedule's own start of the review job
                 job_started = True
@@ -153,18 +156,55 @@ class Pipeline(unittest.TestCase):
                 import datetime as dt
                 with patch.dict(os.environ, rh.env):
                     rows = collect_now(private_configuration(rh.config), rh.store, dt.datetime.now(dt.timezone.utc), "completed-work-review")
-                print("completed-work-review start after", idle, "s of waiting:", rows, flush=True)
+                self.assertEqual((rows[0]["started"], rows[0]["issues"]), (True, [ISSUE]), rows)
+                job_at = time.time()
                 idle = 0
-            if idle == 150:                                                     # 150 s with nothing launched: say what the Task holds
-                task = s["tasks"][str(ISSUE)]
-                print("IDLE AT complete:", {k: (str(v)[:300]) for k, v in task.items() if k not in ("history",)})
-                print("actions:", [(a["stage"], a["status"], a.get("disposition")) for a in s["actions"].values() if a["issue"] == ISSUE])
-                print("log:\n" + "\n".join((rh.root / "broker.err").read_text().splitlines()[-25:]))
-                print("WRITES:", [(w[0], str(w[1])[:90], str(w[2])[:200]) for w in rh.gh.writes()][-14:])
-                print("JOBS:", {k: {f: str(v)[:160] for f, v in j.items() if f in ("job", "state", "published", "preparations", "verdicts")} for k, j in s.get("jobs", {}).items()})
-                print("REVIEW ACTIONS:", [{f: str(v)[:120] for f, v in a.items() if f in ("stage", "status", "disposition", "head", "pr", "assessment")} for a in s["actions"].values() if a["stage"] == "delivery-review"])
+            if job_started and ready_at is None and any(w[0] == "MUTATION" and w[2].get("variables", {}).get("option") == READY for w in rh.gh.writes()):
+                ready_at = time.time()
+                counts = rh.passes(job_at, ready_at)
+                self.hand.rows.append(("review job started -> Ready", ready_at - job_at, counts.get("tick", 0), counts, rh.lane_runs(job_at, ready_at)))
                 break
             time.sleep(1)
         print("stages after publish:", seen)
         print("turns the relaunched architect asked for:", stages)
         print("broker log tail:\n" + "\n".join((rh.root / "broker.err").read_text().splitlines()[-14:]))
+        # -- what the run did, stage by stage ---------------------------------------------------------------------------------
+        self.assertIsNotNone(ready_at, "the delivery review did not set Ready")
+        writes = rh.gh.writes()
+        def count(kind, needle=""):
+            return len([w for w in writes if w[0] == kind and needle in str(w[1]) + str(w[2])])
+        self.assertEqual(count("PR CREATE"), 1)                                   # one pull request, opened through the real open-pr script
+        self.assertGreaterEqual(count("POST", "requested_reviewers"), 2)         # the code review asked for the first head and again for the correction
+        self.assertEqual(count("MUTATION", "resolveReviewThread"), 1)            # the one comment resolved once, after its correction
+        self.assertEqual(len(rh.reviews), 2)                            # the automated reviewer read two heads
+        verdicts = [w for w in writes if w[0] == "ISSUE COMMENT"]
+        self.assertEqual(len(verdicts), 1)
+        self.assertIn("verdict=Ready", verdicts[0][2]["body"])                    # the delivery verdict marker, on the published head
+        status = [w[2]["variables"]["option"] for w in writes if w[0] == "MUTATION" and "updateProjectV2ItemFieldValue" in str(w[2])]
+        self.assertEqual(status[-1], READY)
+        states = [row[1] for row in seen]
+        for expected in ("development", "completion", "publish-task-pr", "verify-task-completion", "complete"):
+            self.assertIn(expected, states)
+        # -- the owner's bar: a process-owned hand-off needs one broker pass, and under a minute ------------------------------
+        slow = {"plan review -> task started"}                                   # task_publication.py: the start waits two 15 s lane passes (reported)
+        for name, seconds, ticks, counts, runs in self.hand.rows:
+            if name in slow:
+                self.assertLess(seconds, 120, name)
+            else:
+                self.assertLess(seconds, 60, "%s took %.1f s" % (name, seconds))
+
+
+
+class Schedule(unittest.TestCase):
+    @unittest.expectedFailure
+    def test_a_delivered_task_waits_no_longer_than_a_minute_for_its_delivery_review(self):
+        """DEFECT (reported): the delivery review is launched only by the completed-work-review job, which the schedule starts at
+        minutes [0, 30] (.process/config.json, "completed-work-review"): a delivered Task waits up to 30 minutes for its review."""
+        config = json.loads((SOURCE / "config.json").read_text())
+        minutes = sorted(config["jobs"]["completed-work-review"]["minutes"])
+        gaps = [(b - a) % 60 or 60 for a, b in zip(minutes, minutes[1:] + minutes[:1])]
+        self.assertLessEqual(max(gaps), 1, "the longest wait for the next slot is %d minutes" % max(gaps))
+
+
+if __name__ == "__main__":
+    unittest.main()
