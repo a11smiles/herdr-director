@@ -52,3 +52,107 @@ class StubWorker:
         self.ack(action)
         self.settle(action, "approved", report)
         return report
+
+    # -- the architect and the specialists it requests ---------------------------------------------------------------
+    def bin(self, name):
+        return self.rh.kit / "bin" / name
+
+    def ask(self, lead, role):
+        """The architect asks the Director for a specialist through its private mailbox (the real `dispatch-role`)."""
+        done = self.rh.run([self.bin("process-director"), "dispatch-role", str(lead["issue"]), role], self.rh.mailbox(lead))
+        if done.returncode:
+            raise AssertionError("dispatch-role %s refused: %s %s" % (role, done.stdout, done.stderr))
+        return json.loads(done.stdout)
+
+    def specialist_env(self, row):
+        return self.rh.worker_env(row, row["terminal"])
+
+    def begin(self, row, env=None):
+        env = env or self.specialist_env(row)
+        done = self.rh.run([self.bin("process-worker"), "ack"], env)
+        assert done.returncode == 0, done.stderr
+        self.rh.wait(lambda s: s["actions"][row["id"]]["status"] == "acknowledged", row["stage"] + " acknowledgment")
+        return env
+
+    def finish(self, row, env, verdict="approved", *files, cwd=None):
+        done = self.rh.run([self.bin("process-worker"), "settle", verdict, *files], env, **({"cwd": cwd} if cwd else {}))
+        if done.returncode:
+            raise AssertionError("settle %s refused: %s %s" % (row["stage"], done.stdout, done.stderr))
+        return self.rh.wait(lambda s: s["actions"][row["id"]]["status"] == "settled" and s, row["stage"] + " settlement")
+
+    def architect(self, lead, plan_text=None):
+        """The architect's draft: it acknowledges its turn, asks for its own refinement stage and settles the plan."""
+        self.begin(lead, self.rh.worker_env(lead, lead["terminal"]))
+        row = self.ask(lead, "application-architect")
+        assert (row["stage"], row["terminal"]) == ("refinement", lead["terminal"]), row
+        grant = self.rh.area(lead["id"]) / "grant/team-stages" / row["id"]
+        env = dict(PROCESS_WORKER_GRANT=str(grant / "grant"), PROCESS_WORKER_OUTBOX=str(self.rh.area(lead["id"]) / "stage-out" / row["id"]),
+                   HC_TERMINAL_ID=lead["terminal"])
+        self.begin(row, env)
+        issue = lead["issue"]
+        criterion = self.rh.journal()["tasks"][str(issue)]["criteria"][0]
+        text = plan_text or PLAN % dict(criterion=criterion, issue=issue)
+        draft = self.rh.root / ("draft-%d.json" % issue)
+        draft.write_text(json.dumps(dict(issue=issue, previous=None, resources=dict(sql=False, heavy=False), text=text)))
+        self.finish(row, env, "approved", draft)
+        return row
+
+    def plan_review(self, lead, verdict="approved"):
+        row = self.ask(lead, "codex-plan-reviewer")
+        assert row["stage"] == "plan", row
+        env = self.begin(row)
+        self.finish(row, env, verdict)
+        return row
+
+    def developer(self, lead, *, files=None, message=None, record=None):
+        """A developer's turn: a real commit with the agent note on the checkout the broker made, the six-item record, settle."""
+        issue = lead["issue"]
+        row = self.ask(lead, "developer")
+        assert row["stage"] == "development", row
+        env = self.begin(row)
+        checkout = self.rh.area(row["id"]) / "checkout"
+        def git(*args):
+            done = subprocess.run(["git", "-c", "user.name=dev", "-c", "user.email=dev@example.test", *args], cwd=checkout,
+                                  capture_output=True, text=True)
+            assert done.returncode == 0, (args, done.stderr)
+            return done.stdout.strip()
+        for name, content in (files or {"src/feature_%d.py" % issue: "VALUE = %d\n" % issue}).items():
+            (checkout / name).parent.mkdir(parents=True, exist_ok=True)
+            (checkout / name).write_text(content)
+            git("add", name)
+        git("commit", "-q", "-m", message or "Add feature %d\n\nRefs #%d\nLane: Standard\n" % (issue, issue))
+        head = git("rev-parse", "HEAD")
+        git("notes", "--ref=agent", "add", "-m", json.dumps(dict(schemaVersion=1, agent={}, session={}, lines={})), head)
+        (Path(env["PROCESS_WORKER_OUTBOX"]) / "before-push.md").write_text(record or BEFORE_PUSH)
+        state = self.finish(row, env, "approved", cwd=checkout)
+        assert state["actions"][row["id"]]["head"] == head
+        return row, head
+
+    def conformance(self, lead, head):
+        row = self.ask(lead, "codex-plan-reviewer")
+        assert row["stage"] == "conformance", row
+        env = self.begin(row)
+        floor = json.loads((Path(env["PROCESS_WORKER_GRANT"]) / "risk-evidence.json").read_text())["floor"]
+        verdict = self.rh.area(row["id"]) / "risk.json"
+        verdict.write_text(json.dumps(dict(risk=dict(level=floor, rationale="One new module with no sensitive path."))))
+        self.finish(row, env, "approved", verdict)
+        return row
+
+
+PLAN = """## Criterion 1
+%(criterion)s
+Run the check and compare the result.
+## Scope
+- `src/feature_%(issue)d.py`
+## Plan contents
+File types: Python (PEP 8, the repository's review rules); self-check: `python3 -m py_compile src/feature_%(issue)d.py`.
+Breaks: none.
+Fact-checks: none.
+"""
+
+BEFORE_PUSH = "\n".join(["1. Linters: `python3 -m py_compile` exit 0; the affected suite exit 0.",
+                         "2. Claims: the PR body states only what the diff does; checked against the diff.",
+                         "3. Inputs: no inputs in this diff.",
+                         "4. Parsers: no parsers in this diff.",
+                         "5. Secrets: no secrets in this diff.",
+                         "6. Guards: no guards in this diff."]) + "\n"

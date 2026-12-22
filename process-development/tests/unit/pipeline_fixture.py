@@ -2,6 +2,8 @@
 real workers' commands, the fake Herdr, and a GitHub whose answers have the recorded shapes and whose writes are logged."""
 import json
 import os
+import threading
+import time
 from pathlib import Path
 
 from rehearsal_fixture import Rehearsal, SLUG, backlog
@@ -33,4 +35,40 @@ class PipelineRehearsal(Rehearsal):
         (self.tools / "gh").symlink_to(self.gh.bin / "gh")
         self.env["GH_STUB_STATE"] = str(self.gh.state_path)
         self.env["GH_STUB_TRACE"] = str(self.root / "gh-refused.jsonl")
+        # the pass probe: one line per broker tick and per service poll, in the broker's own process only
+        self.probe = self.root / "passes.log"
+        self.env["PASS_PROBE_LOG"] = str(self.probe)
+        self.env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(Path(__file__).parent / "pass_probe"), self.env.get("PYTHONPATH")]))
         return self
+
+    # -- what the broker did, and when ----------------------------------------------------------------------------
+    def watch(self, every=.25):
+        """Record when each action first appeared in the journal and when it first showed each status."""
+        self.seen, self.stop_watch = {}, threading.Event()
+        def run():
+            while not self.stop_watch.is_set():
+                try:
+                    state = self.journal()
+                except Exception:
+                    time.sleep(every)
+                    continue
+                now = time.time()
+                for key, row in state["actions"].items():
+                    self.seen.setdefault(key, {}).setdefault("reserved", now)
+                    self.seen[key].setdefault(row["status"], now)
+                self.stop_watch.wait(every)
+        self.watcher = threading.Thread(target=run, daemon=True)
+        self.watcher.start()
+
+    def unwatch(self):
+        self.stop_watch.set()
+        self.watcher.join(5)
+
+    def passes(self, start, end):
+        """Broker ticks and service polls (by name) written between two wall times."""
+        counts = {}
+        for line in self.probe.read_text().splitlines() if self.probe.exists() else []:
+            at, _, name = line.partition(" ")
+            if start <= float(at) <= end:
+                counts[name] = counts.get(name, 0) + 1
+        return counts
