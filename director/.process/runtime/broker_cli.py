@@ -683,6 +683,8 @@ def _check_arguments(parser,args):
         parser.error("--now, --slot and --since-ms are alternatives")
     if (args.now or args.slot is not None) and not args.job:
         parser.error("--now and --slot name a job")
+    if args.on_demand and not (args.operation == "inventory-due" and args.now):
+        parser.error("--on-demand belongs to inventory-due --now")
     if (args.worker is None) != (args.worker_at is None) or (args.worker is not None and not (
             args.operation == "inventory-due" and args.job and (args.now or args.since_ms is not None))):
         parser.error("--worker and --worker-at belong to a detached inventory-due of one job")
@@ -1322,7 +1324,8 @@ def _inventory_due(rt, args):
 
 def _collect_inline(rt, args, now, on_fault=None, resume=False):
     if args.now:
-        return collect_now(rt.cfg,rt.store,now,args.job,on_fault=on_fault) if on_fault else collect_now(rt.cfg,rt.store,now,args.job)
+        options = ({"on_fault":on_fault} if on_fault else {})|({"on_demand":True} if getattr(args,"on_demand",False) else {})
+        return collect_now(rt.cfg,rt.store,now,args.job,**options)
     if args.slot is not None:
         return slot_rows(rt.cfg,rt.store,args.job,args.slot)
     since = datetime.fromtimestamp(args.since_ms/1000,timezone.utc) if args.since_ms is not None else None

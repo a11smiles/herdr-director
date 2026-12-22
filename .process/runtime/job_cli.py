@@ -154,13 +154,15 @@ def _collect_due(cfg, store, now, read_queue, read_reviews, *, job_name, since, 
 
 def collect_now(cfg, store, now, job_name, *, read_queue=train_inventory, read_reviews=None, observe=observe_train,
                 read_questions=None, read_progress=progress_inventory, director_window=automation_window,
-                read_riders=None, budget=300, on_fault=None, bring=None):
-    """Start one managed job on demand: the receipt rows (one) of the manual slot, or of the refusal in words."""
+                read_riders=None, budget=300, on_fault=None, bring=None, on_demand=False):
+    """Start one managed job on demand: the receipt rows (one) of the manual slot, or of the refusal in words. With `on_demand`
+    the request is the process's own (not a person's): the slot is marked so, and a start that is refused or fails leaves no
+    slot behind."""
     from . import check_budget
     check_budget.start(budget)
     try:
         return _collect_now(cfg,store,now,job_name,read_queue,read_reviews,observe,read_questions,read_progress,
-                            director_window,read_riders,on_fault,bring)
+                            director_window,read_riders,on_fault,bring,on_demand)
     finally:
         check_budget.clear()
 
@@ -212,8 +214,8 @@ def settled(observe,binding,slot):
 
 
 def _collect_now(cfg, store, now, job, read_queue, read_reviews, observe, read_questions, read_progress, director_window,
-                 read_riders, on_fault=None, bring=None):
-    from .manual_job import clock, mark, receipt, refusal
+                 read_riders, on_fault=None, bring=None, on_demand=False):
+    from .manual_job import clock, discard, mark, receipt, refusal
     group = {"train":cfg.get("trainEnabled") is True,"session-timers":cfg.get("sessionTimersEnabled") is True}
     window = director_window(cfg,store.read()[1])
     if window is None:
@@ -265,13 +267,17 @@ def _collect_now(cfg, store, now, job, read_queue, read_reviews, observe, read_q
                              read_questions=read_questions,read_progress=read_progress,observe=observe,
                              read_riders=read_riders or (riding_trains if read_queue is train_inventory else None))
     except Refused as error:
+        if on_demand:
+            discard(store,state["epoch"],slot)
         return [refusal(job,slot,None,f"not started: {error}")]
     except Exception as error:
+        if on_demand:
+            discard(store,state["epoch"],slot)
         if on_fault:
             on_fault(error,slot)
         raise
-    mark(store,state["epoch"],slot)
-    return [receipt(job,slot,record)]
+    mark(store,state["epoch"],slot,"onDemand" if on_demand else "manual")
+    return [receipt(job,slot,dict(record,onDemand=True) if on_demand else record)]
 
 
 def slot_rows(cfg, store, job, slot):
