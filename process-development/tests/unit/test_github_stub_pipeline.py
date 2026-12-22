@@ -103,6 +103,27 @@ class PipelineStubTests(unittest.TestCase):
             self.assertEqual(done.returncode, 1)
             self.assertIn("is not part of a stack", done.stderr)
 
+    def test_a_stub_backed_by_git_follows_pushes_made_after_it_was_attached_when_the_live_git_switch_is_on(self):
+        import os, subprocess as sp, tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            bare, work = os.path.join(tmp, "o.git"), os.path.join(tmp, "w")
+            env = dict(os.environ, GIT_AUTHOR_NAME="x", GIT_AUTHOR_EMAIL="x@x", GIT_COMMITTER_NAME="x", GIT_COMMITTER_EMAIL="x@x")
+            run = lambda *a, **k: sp.run(a, check=True, capture_output=True, text=True, env=env, **k).stdout.strip()
+            run("git", "init", "-q", "-b", "main", work)
+            run("git", "-C", work, "commit", "-q", "--allow-empty", "-m", "base")
+            run("git", "clone", "-q", "--bare", work, bare)
+            self.gh.attach_git(bare)
+            self.gh.switch(live_git=True)
+            run("git", "-C", work, "checkout", "-q", "-b", "pushed")
+            run("git", "-C", work, "commit", "-q", "--allow-empty", "-m", "later")
+            sha = run("git", "-C", work, "rev-parse", "HEAD")
+            run("git", "-C", work, "push", "-q", bare, "pushed")
+            code, body, error = self.call("api", "repos/o/r/branches/pushed")
+            self.assertEqual(code, 0, error)
+            self.assertEqual(body["commit"]["sha"], sha)                       # the push is read without an explicit sync
+            code, body, error = self.call("api", "repos/o/r/branches/pushed")
+            self.assertEqual(body["commit"]["sha"], sha)
+
 
 if __name__ == "__main__":
     unittest.main()
