@@ -278,6 +278,24 @@ class Record(unittest.TestCase):
                 state = self.state(narrow=record)
                 self.assertFalse(nc.stands(state, 7, state["tasks"]["7"], self.A, self.B))
 
+    def two(self, first, second, total=100):
+        entries, prior = [], self.A
+        for head, lines in ((self.B, first), (self.C, second)):
+            entry = dict(prior=prior, start=prior, head=head, lines=lines, files=["a.py"], hunks=[["a.py", 31, 1, 31, 1]],
+                         threads=["T1"], action="d1")
+            entry["digest"] = nc.seal(entry)
+            entries.append(entry)
+            prior = head
+        return dict(base=self.A, head=self.C, rounds=2, lines=total, entries=entries)
+
+    def test_a_line_count_is_a_nonnegative_integer_before_it_is_added(self):
+        state = self.state(narrow=self.two(2, 3, 5))
+        self.assertIsNotNone(nc.valid(state, 7, state["tasks"]["7"], self.C))
+        for name, first, second in (("negative offset", 101, -1), ("bool", True, 1), ("float", 1.0, 1), ("string", "1", 1)):
+            with self.subTest(name):
+                state = self.state(narrow=self.two(first, second))
+                self.assertIsNone(nc.valid(state, 7, state["tasks"]["7"], self.C))
+
     def test_the_approvals_of_the_base_must_still_hold(self):
         state = self.state(narrow=self.narrow(), disputedReview=dict(stage="qa", head=self.A))
         self.assertIsNone(nc.valid(state, 7, state["tasks"]["7"], self.B))
