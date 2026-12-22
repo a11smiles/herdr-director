@@ -23,8 +23,9 @@ class RecoveryRoutingTests(unittest.TestCase):
         self.channel.dispatch.assert_not_called()
 
     def setUp(self):
-        director.HEADS_REFUSED.clear()
-        self.addCleanup(director.HEADS_REFUSED.clear)   # a refused launch is remembered in memory for the process
+        for memory in (director.HEADS_REFUSED, director.WORKING, director.BOARD, director.OFFERED, director.ASKED):
+            memory.clear()      # a selection pass of another test leaves the board it read in memory for the process
+            self.addCleanup(memory.clear)   # a refused launch is remembered in memory for the process too
         self.store = MemoryStore()
         state = self.store.state
         owner = dict(machine="host", terminal="director")
