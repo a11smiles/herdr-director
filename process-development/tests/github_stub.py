@@ -422,6 +422,8 @@ def api(state, argv):
             out = subprocess.run(["jq", "-r", jq], input=out, capture_output=True, text=True).stdout.rstrip("\n")
         elif slurp and paginate:
             out = json.dumps([answer])
+        if "--silent" in argv:
+            out = ""                                                            # gh api --silent: no output on success
         return out + "\n" if out else "", "", 0, row
     except Failure as failure:
         row["status"] = failure.status or 599
@@ -477,7 +479,7 @@ def route(sv, method, path, body, paginate):
                 raise not_found()
             sv.write = method != "GET"
             return handler(sv, v, m, query, body, *groups)
-    if any(re.fullmatch(p[1], rest) for p in ROUTES):
+    if any(re.fullmatch(p[0][1], rest) for p in ROUTES):
         raise Failure(404, {"message": "Not Found", "documentation_url": "https://docs.github.com/rest", "status": "404"})
     raise not_found()
 
@@ -505,6 +507,7 @@ def pr_answer(m, p, full=True):
                 html_url="https://github.com/%s/pull/%d" % (m["slug"], p["number"]),
                 head=dict(ref=p["head"], sha=head_sha, repo=repo_answer(m)), base=dict(ref=p["base"], sha=base_sha, repo=repo_answer(m)),
                 user=dict(login=p.get("user", "bot")), labels=[dict(name=name) for name in p["labels"]],
+                requested_reviewers=[dict(login=login) for login in p.get("requested_reviewers", [])],
                 merged_at="2026-01-01T00:00:00Z" if p.get("merged") else None)
     if full:
         over["merged"] = bool(p.get("merged"))
@@ -567,6 +570,19 @@ def create_pull(sv, v, m, query, body):
                                      draft=bool(body.get("draft")), state="open", head=head, base=base, labels=[],
                                      merged=False, user="bot")
     return 201, pr_answer(m, m["pulls"][str(m["seq"])])
+
+
+def request_reviewers(sv, v, m, query, body, n):
+    """POST pulls/N/requested_reviewers {reviewers: [...]}: 201 with the pull request, its requested_reviewers listing each login
+    (https://docs.github.com/rest/pulls/review-requests#request-reviewers-for-a-pull-request)."""
+    p = need_pull(m, n)
+    asked = body.get("reviewers[]") or body.get("reviewers") or []
+    asked = [asked] if isinstance(asked, str) else list(asked)
+    if not asked:
+        raise invalid("Validation Failed", [dict(resource="PullRequest", field="reviewers", code="missing")])
+    p.setdefault("requested_reviewers", [])
+    p["requested_reviewers"] += [a for a in asked if a not in p["requested_reviewers"]]
+    return 201, pr_answer(m, p)
 
 
 def patch_pull(sv, v, m, query, body, n):
@@ -866,7 +882,7 @@ def rerun_failed(sv, v, m, query, body, run):
 
 ROUTES = [
     (("GET", r"pulls/(\d+)"), get_pull), (("GET", r"pulls"), list_pulls), (("POST", r"pulls"), create_pull),
-    (("PATCH", r"pulls/(\d+)"), patch_pull),
+    (("PATCH", r"pulls/(\d+)"), patch_pull), (("POST", r"pulls/(\d+)/requested_reviewers"), request_reviewers),
     (("GET", r"branches/(.+)/rename"), lambda *a: (_ for _ in ()).throw(not_found())),
     (("POST", r"branches/(.+)/rename"), rename_branch), (("GET", r"branches/(.+)"), get_branch),
     (("GET", r"git/ref/heads/(.+)"), get_head_ref), (("POST", r"git/refs"), create_ref),
