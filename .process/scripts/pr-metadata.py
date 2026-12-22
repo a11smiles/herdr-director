@@ -1303,8 +1303,9 @@ def qa_rows(pr, head, slug=None, default_branch="main"):
     """{row id: result} of the QA tables' rows at `head`, in the description, then the comments and reviews in time
     order (a comment's createdAt, a review's submittedAt); the newest wins. A row counts only with as many cells as
     its table's header."""
-    rows = {}
-    heads = {head, *narrow_base(pr, head, slug, default_branch)}
+    rows, inherited = {}, {}
+    bases = set(narrow_base(pr, head, slug, default_branch)) - {head}
+    heads = {head, *bases}
     posted = [(str(node.get("createdAt") or ""), node) for node in nodes(pr, "comments")] + \
         [(str(node.get("submittedAt") or ""), node) for node in nodes(pr, "reviews")]
     texts = [pr.get("body") or ""] + [node.get("body") or "" for _, node in sorted(posted, key=lambda pair: pair[0])]
@@ -1321,8 +1322,8 @@ def qa_rows(pr, head, slug=None, default_branch="main"):
                 row = cells(lines[index])
                 index += 1
                 if len(row) == len(header) and row[columns[1]].strip("`") in heads:
-                    rows[row[columns[0]]] = outcome(row[columns[2]])
-    return rows
+                    (rows if row[columns[1]].strip("`") == head else inherited)[row[columns[0]]] = outcome(row[columns[2]])
+    return {**inherited, **rows}
 
 
 def is_ancestor(commit, descendant, pr_number):
