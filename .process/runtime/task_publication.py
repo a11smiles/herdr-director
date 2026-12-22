@@ -91,6 +91,8 @@ RECORD_TRIES=12
 RECORD_PAUSE=0.1
 # Seconds a step waits for the sequencer's answer to its change before it fails loudly and is tried again next pass.
 RECORD_WAIT=120
+# Measurements of a Task's file claims made in one step when no claims check can verify them on a head that moved.
+ADMIT_TRIES=5
 
 
 
@@ -470,12 +472,14 @@ def provenance_handoff(state,task,issue,result):
 
 
 class TaskPublication:
-    def __init__(self,cfg,store,enabled,security=None,admission=None,check_start=None,metadata=None,lane="all"):
+    def __init__(self,cfg,store,enabled,security=None,admission=None,check_start=None,metadata=None,lane="all",claims=None):
         self.cfg,self.store,self.enabled,self.lane = cfg,store,enabled,lane
         # The sweep that keeps the block of every open Task PR and train PR valid; the running broker supplies it.
         self.metadata = metadata
         self.security = security
         self.admission = admission
+        # The cheap half of the admission (the file claims against the record as it is): checked again inside the writer hold.
+        self.claims = claims
         self.check_start = check_start
         self.pool = ThreadPoolExecutor(max_workers=1)
         self.future,self.next_at = None,0
@@ -597,71 +601,66 @@ class TaskPublication:
                         if changes:
                             self._record(turn,changes)
                         return None
-                    # A remeasured file claim is recorded only against the journal revision it was measured on. The
-                    # measurement takes longer than the gap between journal writes, so it runs with the writers held;
-                    # otherwise every result is dropped and the Task never starts.
-                    hold = getattr(self.store,"hold",None) if starting and task.get("recheckClaims") else None
-                    with hold() if hold else nullcontext():
+                    try:
                         try:
-                            try:
-                                changes = self._changes(turn)
-                            except Exception as error:
-                                from .dispatch import transient
-                                if not transient(error) or isinstance(error,(Refused,RecordMoved,Conflict)) and not isinstance(error,Unreadable):
-                                    raise
-                                # A read or a host answer that failed once is made again at once: the step is idempotent.
-                                changes = self._changes(turn)
-                            if changes is None:
-                                return None
-                            if task.get("publicationError"):
-                                changes["publicationError"]=None
-                            if task.get("processStep"):
-                                changes["processStep"]=None
-                            if self._review_owed(changes):
-                                # The answer is recorded and the review it owes is reserved in this step; a refusal of the
-                                # reservation is handled as any refusal of this step is, below.
-                                self._record(turn,changes)
-                                self._reserve_review(binding,key,witness,changes)
-                                return None
-                        except RecordMoved:
-                            return None
+                            changes = self._changes(turn)
                         except Exception as error:
-                            # Native project commands can supply their own refusal types. One task cannot starve its peers.
-                            detail = save_bytes(witness.with_suffix(".pr-evidence"),str(error).encode())
-                            changes = dict(publicationError=dict(stage=task["stage"],error=fault(error),detail=detail))
-                            if starting:
-                                # A start is tried again every pass. Its refusal is said, and one that stands is stopped.
+                            from .dispatch import transient
+                            if not transient(error) or isinstance(error,(Refused,RecordMoved,Conflict)) and not isinstance(error,Unreadable):
+                                raise
+                            # A read or a host answer that failed once is made again at once: the step is idempotent.
+                            changes = self._changes(turn)
+                        if changes is None:
+                            return None
+                        if task.get("publicationError"):
+                            changes["publicationError"]=None
+                        if task.get("processStep"):
+                            changes["processStep"]=None
+                        if self._review_owed(changes):
+                            # The answer is recorded and the review it owes is reserved in this step; a refusal of the
+                            # reservation is handled as any refusal of this step is, below.
+                            self._record(turn,changes)
+                            self._reserve_review(binding,key,witness,changes)
+                            return None
+                    except RecordMoved:
+                        return None
+                    except Exception as error:
+                        # Native project commands can supply their own refusal types. One task cannot starve its peers.
+                        detail = save_bytes(witness.with_suffix(".pr-evidence"),str(error).encode())
+                        changes = dict(publicationError=dict(stage=task["stage"],error=fault(error),detail=detail))
+                        if starting:
+                            # A start is tried again every pass. Its refusal is said, and one that stands is stopped.
+                            since = refusal_since(task.get("publicationError"),changes["publicationError"])
+                            changes["publicationError"]["since"] = since
+                            said = self._say_held(key,task["stage"],error,witness,what="start refused")
+                            if isinstance(error,CriteriaChanged) and self._replan_criteria(turn,error.criteria):
+                                return None
+                            from .admission import FilesHeld
+                            # A start behind the files another Task edits waits for that Task, which the refusal names; it is tried every pass and ends when they are free.
+                            if (int(time.time())-since>=START_BOUND and not isinstance(error,FilesHeld)
+                                    and self._stop_start(turn,said)):
+                                return None
+                        if not starting:
+                            said = self._say_held(key,task["stage"],error,witness)
+                            if self._stop_spent(turn,error,said):
+                                return None
+                            if (isinstance(error,ReviewTargetChanged) and task["stage"]=="verify-task-completion"
+                                    and retarget_task(self.store,turn.binding,key)):
+                                return None
+                            # A branch the moved default branch conflicts with goes back to its developer.
+                            moved = self._base_moved(turn)
+                            if moved:
+                                changes = moved
+                            else:
+                                # The step is tried again every pass. The same refusal standing past its bound has
+                                # no step left for the team: the Governor rules on it and the seat is free.
                                 since = refusal_since(task.get("publicationError"),changes["publicationError"])
                                 changes["publicationError"]["since"] = since
-                                said = self._say_held(key,task["stage"],error,witness,what="start refused")
-                                if isinstance(error,CriteriaChanged) and self._replan_criteria(turn,error.criteria):
+                                from .admission import LaunchHeld
+                                if (not isinstance(error,LaunchHeld) and int(time.time())-since>=PUBLICATION_BOUND
+                                        and self._stop_start(turn,said,stage=task["stage"])):
                                     return None
-                                from .admission import FilesHeld
-                                # A start behind the files another Task edits waits for that Task, which the refusal names; it is tried every pass and ends when they are free.
-                                if (int(time.time())-since>=START_BOUND and not isinstance(error,FilesHeld)
-                                        and self._stop_start(turn,said)):
-                                    return None
-                            if not starting:
-                                said = self._say_held(key,task["stage"],error,witness)
-                                if self._stop_spent(turn,error,said):
-                                    return None
-                                if (isinstance(error,ReviewTargetChanged) and task["stage"]=="verify-task-completion"
-                                        and retarget_task(self.store,turn.binding,key)):
-                                    return None
-                                # A branch the moved default branch conflicts with goes back to its developer.
-                                moved = self._base_moved(turn)
-                                if moved:
-                                    changes = moved
-                                else:
-                                    # The step is tried again every pass. The same refusal standing past its bound has
-                                    # no step left for the team: the Governor rules on it and the seat is free.
-                                    since = refusal_since(task.get("publicationError"),changes["publicationError"])
-                                    changes["publicationError"]["since"] = since
-                                    from .admission import LaunchHeld
-                                    if (not isinstance(error,LaunchHeld) and int(time.time())-since>=PUBLICATION_BOUND
-                                            and self._stop_start(turn,said,stage=task["stage"])):
-                                        return None
-                        self._record(turn,changes)
+                    self._record(turn,changes)
                 return serve
             serve = make_serve(state,read_at)
             if self.lane=="steps":
@@ -1355,11 +1354,34 @@ class TaskPublication:
         if task.get("recheckClaims"):
             if self.admission is None:
                 raise Refused("development resource check unavailable")
-            turn.measured_tip,measured_state=turn.fence()
-            return dict(launchAdmission=self.admission(measured_state,issue),recheckClaims=False)
+            return self._admit(turn)
         receipt = turn.funcs["start"](turn.binding,turn.state,issue,turn.funcs["materialize"](self.cfg,turn.state,issue),
                                       witness.with_suffix(".plans"),witness.with_suffix(".pr-evidence"),turn.fence)
         return dict(started=receipt)
+
+    def _admit(self,turn):
+        """A remeasured file claim is recorded only against the journal revision its claims were checked on. The reads of the
+        measurement (GitHub, git, the project's launch rules, the source) take longer than the gap between journal writes, so
+        they are made first, on no lock; the writers are held only to check the claims again on the head as it is and to write.
+        A head that moved with the claims unchanged is no reason to measure again; without a claims check it is, up to ADMIT_TRIES."""
+        hold = getattr(self.store,"hold",None) or nullcontext
+        for _ in range(ADMIT_TRIES):
+            tip,seen = turn.fence()
+            measured = self.admission(seen,turn.issue)
+            with hold():
+                tip_now,now = turn.fence()
+                if tip_now!=tip:
+                    if not self.claims:
+                        continue
+                    self.claims(now,turn.issue)
+                changes = dict(launchAdmission=measured,recheckClaims=False)
+                for name in ("publicationError","processStep"):
+                    if turn.task.get(name):
+                        changes[name] = None
+                turn.measured_tip = tip_now
+                self._record(turn,changes)
+            return None
+        raise RecordMoved("the journal moved on every measurement of the Task's claims; the next pass measures them again")
 
     def _completion_changes(self,turn):
         binding,state,issue,task,witness = turn.binding,turn.state,turn.issue,turn.task,turn.witness

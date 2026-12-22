@@ -307,7 +307,7 @@ class AdvanceTests(unittest.TestCase):
         self.assertEqual(self.store.tip, tip)
         job.advance(publish=Mock(return_value=dict(pr=44, head=HEAD, merged=False)), materialize=source)
         self.assertIsNone(self.store.state["tasks"]["7"]["publicationError"])
-        # a start's file claim is remeasured and recorded with the journal writers held
+        # a start's file claim is remeasured before the journal writers are held, and recorded with them held
         from contextlib import contextmanager
         held = []
         @contextmanager
@@ -320,7 +320,7 @@ class AdvanceTests(unittest.TestCase):
         admission = Mock(side_effect=lambda *a: dict(requiresStart=True, at=list(held)))
         self.job(admission=admission, check_start=Mock()).advance(materialize=source)
         task = self.store.state["tasks"]["7"]
-        self.assertEqual((task["launchAdmission"]["at"], task["recheckClaims"], held), (["in"], False, ["in", "out"]))
+        self.assertEqual((task["launchAdmission"]["at"], task["recheckClaims"], held), ([], False, ["in", "out"]))
 
     def test_a_task_whose_record_moves_during_the_pass_is_taken_from_the_record_as_it_is_and_never_counted_as_refused(self):
         self.task()
@@ -428,9 +428,10 @@ class AdvanceTests(unittest.TestCase):
         admission = Mock(return_value=dict(requiresStart=True, remeasured=True))
         job = self.job(admission=admission)
         turn = self.turn(job, funcs=dict(start=start, materialize=Mock()))
-        changes = job._start_changes(turn)
-        self.assertEqual((changes["launchAdmission"]["remeasured"], changes["recheckClaims"]), (True, False))
-        self.assertEqual(turn.measured_tip, self.store.tip)
+        self.assertIsNone(job._start_changes(turn))   # recorded by the step itself, on the head its claims were checked on
+        recorded = self.store.state["tasks"]["7"]
+        self.assertEqual((recorded["launchAdmission"]["remeasured"], recorded["recheckClaims"]), (True, False))
+        self.assertEqual(turn.measured_tip+1, self.store.tip)
 
     def test_a_refused_start_is_said_tried_again_and_stopped_when_it_stands(self):
         import contextlib

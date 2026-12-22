@@ -48,6 +48,7 @@ class AdmissionHoldLive(unittest.TestCase):
     def test_the_reads_of_an_admission_are_made_before_the_hold_and_only_the_claims_inside_it(self):
         def admission(state, issue):
             self.held_during.append(("admission", journal.holding()))
+            self.rival_writes(n=1)   # the record moves during the read: the claims are verified again, under the hold
             return dict(writeFiles=["a.py"])
 
         def claims(state, issue):

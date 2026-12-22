@@ -779,6 +779,13 @@ class BrokerRuntime:
             result["source"] = prepare_source(cfg,state,issue,project_binding(cfg["worktree"]))
         return result
 
+    def claims(self, state, issue):
+        """The file claims of the Task's admission against the record as it is: the part of an admission that is cheap, checked
+        again inside the journal's writer hold on the head the admission is written to."""
+        from .admission import check_files
+        resources = state["tasks"][str(issue)].get("resources")
+        check_files(project_binding(self.cfg["worktree"]),state,issue,(resources or {}).get("files",[]))
+
     def ensure_current(self, issue):
         from .analyst import require_task_review
         binding=project_binding(self.cfg["worktree"])
@@ -928,14 +935,14 @@ class ServeServices:
         def assess_task(binding,state,issue,storage,fence):
             return run_task_security(cfg,store,rt.capacity,rt.dispatch_enabled,binding,state,issue,storage,fence)
         from .metadata_assessment import MetadataSweep
-        self.publications = TaskPublication(cfg,store,rt.dispatch_enabled,security=assess_task,admission=rt.admission,check_start=rt.ensure_current,
+        self.publications = TaskPublication(cfg,store,rt.dispatch_enabled,security=assess_task,admission=rt.admission,claims=rt.claims,check_start=rt.ensure_current,
                                             metadata=MetadataSweep(cfg,store,rt.dispatch_enabled),lane="main")
         # The steps the process takes itself with no team, and the start of an approved plan, run in their own lanes
         # (task_publication.lane_of): a start that waits on the host never delays a step nearer the merge.
         self.process_steps = TaskPublication(cfg,store,rt.dispatch_enabled,security=assess_task,admission=rt.admission,
-                                             check_start=rt.ensure_current,lane="steps")
+                                             claims=rt.claims,check_start=rt.ensure_current,lane="steps")
         self.process_starts = TaskPublication(cfg,store,rt.dispatch_enabled,security=assess_task,admission=rt.admission,
-                                              check_start=rt.ensure_current,lane="starts")
+                                              claims=rt.claims,check_start=rt.ensure_current,lane="starts")
         for lane in (self.publications,self.process_steps,self.process_starts):
             lane.restarting = lambda:self.release.deferred is True
         for lane in (self.process_steps,self.process_starts):
