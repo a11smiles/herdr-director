@@ -129,6 +129,19 @@ class ReregisteredTaskTests(unittest.TestCase):
         self.assertEqual(self.cause(), "successor/d1")
         self.assertEqual(self.draft()["cause"], "successor/d1")
 
+    def test_a_task_whose_plan_was_returned_to_the_architect_is_owed_a_draft_when_registered_again(self):
+        self.register()
+        self.plan_and_approve("p1")
+        task = self.state["tasks"]["31"]
+        # What a release or an operation return leaves (operational.py, stop_rulings.py): the plan kept, the return pending.
+        task.update(stage="plan", planReturn=dict(receipt="r1", kind="release"))
+        withdraw(self.state, "31")
+        self.register()
+        task = current(self.state, 31)
+        self.assertEqual((task["stage"], task.get("approvedPlan")), ("plan", None))
+        self.assertEqual(self.cause(), "reregistered/1")
+        self.assertEqual(self.draft()["cause"], "reregistered/1")
+
 
 if __name__ == "__main__":
     unittest.main()
