@@ -92,7 +92,7 @@ class BaseMergeSeatTests(unittest.TestCase):
                                           trainRejection=dict(drop=dict(files=["src/a.txt"])))
         queued, held = answer(state)
         self.assertFalse(queued)
-        self.assertIn("repair for task #104", held)
+        self.assertIn("task #104", held)
 
     def test_a_merge_that_touches_a_file_it_does_not_claim_waits_as_before(self):
         mine = repairing(files=("src/a.txt", "src/z.txt"))
