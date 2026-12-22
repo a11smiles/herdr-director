@@ -527,7 +527,7 @@ def stop_reason(stopped,defect,count,ruled=None,issue=None):
         return dict(reason=f"{stopped}, and the Governor held it for process repair: its {ruled.get('refusalStage')} turn was refused: {ruled['refusal']}",defect=True)
     if ruled and ruled.get("choice")==HOLD:
         return dict(reason=f"{stopped}, and the Governor held it for process repair",defect=True)
-    if ruled and ruled.get("repeatedGate"):
+    if ruled and ruled.get("repeatedGate") and ruled.get("choice")==RESUME_TURNS:
         return dict(reason=f"{stopped}, and the Governor had ruled {ruled['choice']} for this same finding on the same head: the "
                            "turns ran and the review found it again, so another ruling would send the developer for nothing",defect=True)
     if ruled and not ruled.get("choice"):
