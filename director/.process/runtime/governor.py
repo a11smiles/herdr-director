@@ -65,6 +65,30 @@ def say_failure(packet,diagnostic):
           file=sys.stderr,flush=True)
 
 
+TOLD=set()
+
+
+def blocking_case(state,action_id):
+    """The case of the Task's Governor stage that a try again of `action_id` waits for: the newest other one, while it is
+    not settled (dispatch.reopen refuses a case while it stands). None when nothing blocks."""
+    row=state["actions"][action_id]
+    others=[key for key in state["stages"].get(f"{row['issue']}/{row['stage']}",[]) if key!=action_id]
+    return others[-1] if others and state["actions"][others[-1]]["status"]!="settled" else None
+
+
+def unsettled_waits(state):
+    """[(Task, blocking case)] for each case waiting to be tried again behind another that is not settled."""
+    found=[]
+    for key,history in (state.get("stages") or {}).items():
+        for action_id in history if str(key).endswith("/governor") else ():
+            row=state["actions"].get(action_id) or {}
+            if row.get("status")=="settled" and row.get("disposition")=="referred-to-owner" and row.get("failure")=="governor-invocation":
+                blocking=blocking_case(state,action_id)
+                if blocking and (row["issue"],blocking) not in found:
+                    found.append((row["issue"],blocking))
+    return found
+
+
 def read_case(state,digest,directory,authority):
     """Recover the original verified result for a Director without invoking the model or the check."""
     receipt=state.get("governorCases",{}).get(digest)
@@ -565,6 +589,12 @@ def settle_case(store,machine,epoch,packet,authority,artifact,evaluate,target,*,
                 if str(error)!="prior delivery needs reconciliation":
                     raise
                 # Another case of the Task is still open: its settlement comes first, and this one is tried when it has.
+                # Said once for each pair; after 30 minutes the wait-fault check lists it (wait_faults.unsettled_faults).
+                blocking=blocking_case(state,action_id)
+                if (packet["issue"],blocking) not in TOLD:
+                    TOLD.add((packet["issue"],blocking))
+                    print(f"Governor case for Task #{packet['issue']} waits for its earlier case {blocking} to settle",
+                          file=sys.stderr,flush=True)
                 return dict(route="await-evidence",issue=packet["issue"],receipt=action_id)
             action.update(attempts=before.get("attempts",1)+1,lastDiagnostic=before.get("diagnostic"))
         else:
