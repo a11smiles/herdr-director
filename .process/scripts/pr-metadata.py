@@ -2126,6 +2126,9 @@ def block_failures(value, computed, settings):
         elif computed["lane"] == "High":
             failures.append("the High lane needs a completed security review; securityReview is %s" % review)
     listed = [a.get("id") for a in agent_list(value) if isinstance(a, dict) and isinstance(a.get("id"), str)]
+    failures += ["agent %s has a role, model or harness that is not text (%s)" % (json.dumps(a["id"]), ", ".join(odd))
+                 for a in agent_list(value) if isinstance(a, dict) and isinstance(a.get("id"), str)
+                 for odd in [[k for k in ("role", "model", "harness") if a.get(k) is not None and not isinstance(a.get(k), str)]] if odd]
     failures += ["agents has an entry whose id is not text: %s" % json.dumps(a.get("id"))[:80]
                  for a in agent_list(value) if isinstance(a, dict) and not isinstance(a.get("id"), str)]
     failures += ["agents has %d entries with the id %s; an id names one agent" % (listed.count(i), json.dumps(i))
@@ -2449,7 +2452,9 @@ def recorded_contribution(pr, commits, found, settings, train_head, train_counts
     for ident, agent in author_agents(commits, found, settings).items():
         measured.setdefault(ident, agent)
     # An entry the notes do not credit is the member's own refusal (--validate); the train takes no credit from it.
-    wrong = [row for row in agent_differences(value, measured, ceilings_of(commits, found)) if not row.startswith("obsolete agent ")]
+    ceilings = ceilings_of(commits, found)
+    value = train_entries(number, value, measured, ceilings)
+    wrong = [row for row in agent_differences(value, measured, ceilings) if not row.startswith("obsolete agent ")]
     if wrong:
         raise Stale("#%d's agents differ from the notes at the train head: %s" % (number, ", ".join(wrong)))
     agents = {}
@@ -2470,6 +2475,40 @@ def recorded_contribution(pr, commits, found, settings, train_head, train_counts
                 agent.setdefault(key, default)
             agents[agent["id"]] = agent
     return agents, actual
+
+
+def finite(value, where="metadata"):
+    """The value with every number that is not finite (NaN, Infinity) blanked to null, each named on stderr: the JSON the
+    process publishes never carries one, whatever a member's block held."""
+    if isinstance(value, float) and not math.isfinite(value):
+        print("pr-metadata: %s holds %r; it is published as null" % (where, value), file=sys.stderr)
+        return None
+    if isinstance(value, dict):
+        return {key: finite(item, "%s.%s" % (where, key)) for key, item in value.items()}
+    if isinstance(value, list):
+        return [finite(item, "%s[%d]" % (where, index)) for index, item in enumerate(value)]
+    return value
+
+
+def train_entries(number, value, measured, ceilings):
+    """The member's block as a train reads it: an entry's role, model or harness that is not text, and a time beyond what
+    its notes allow, are each replaced by what the notes say (the writer's value, as --validate's refusal asks the
+    author for), and the member is named. A member validated before those refusals existed still rides the train."""
+    if not isinstance(value.get("agents"), list):
+        return value
+    entries = []
+    for entry in value["agents"]:
+        if isinstance(entry, dict) and isinstance(entry.get("id"), str):
+            noted = measured.get(entry["id"]) or {}
+            wrong = [key for key in ("role", "model", "harness") if entry.get(key) is not None and not isinstance(entry.get(key), str)]
+            wrong += beyond_notes(entry, (ceilings or {}).get(entry["id"]))
+            if wrong:
+                entry = dict(entry, **{key: noted.get(key) if key in noted else ("unknown" if key in ("role", "model", "harness") else None)
+                                       for key in wrong})
+                print("pr-metadata: #%d's agent %s records %s the notes do not allow; the train takes the notes' value"
+                      % (number, json.dumps(entry["id"]), ", ".join(wrong)), file=sys.stderr)
+        entries.append(entry)
+    return dict(value, agents=entries)
 
 
 def read_findings(path):
@@ -2635,7 +2674,7 @@ def main(argv):
             write(slug, number, pr["body"] or "", body, pr["headRefOid"])
             print("pr-metadata: wrote #%d's %s block" % (number, "train-metadata" if options["train"] else "pr-metadata"))
         elif "--json" in flags:
-            print(json.dumps(meta, indent=2, ensure_ascii=False))
+            print(json.dumps(finite(meta), indent=2, ensure_ascii=False, allow_nan=False))
         else:
             sys.stdout.write(body)
         for dropped, summaries in drops:
