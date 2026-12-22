@@ -114,14 +114,22 @@ async function callRunner(args, timeout = 60000) {
   throw new Error(`Python 3 isn't on PATH (${(last?.stderr ?? "").trim()})`);
 }
 
+/** The automations whose Run now was clicked and has not answered yet: shown as running from the click. */
+export const starting = new Set();
+
 /** What the runner answered, if it answered in JSON (a script automation's run prints its own record). */
 const answerOf = (text) => { try { const a = JSON.parse(String(text ?? "").trim().split("\n").pop()); return a && typeof a === "object" ? a : null; } catch { return null; } };
 
 /** Starts a run now (skipped and noted if the last one is still live). A managed job answers with the run it
  *  started (selected at once) or with the words of why it started nothing, which are thrown to be shown. */
 export async function runNow(id) {
-  const answer = answerOf(await callRunner(["run", id], 180000));
-  await loadAutomations();
+  if (starting.has(id)) return null;
+  starting.add(id); bump();
+  let answer;
+  try {
+    answer = answerOf(await callRunner(["run", id], 420000));
+    await loadAutomations();
+  } finally { starting.delete(id); bump(); }
   if (answer?.run) setPick("auto.run", answer.run);
   bump();
   if (answer?.refused) throw new Error(answer.reason || "nothing was started");
@@ -129,7 +137,7 @@ export async function runNow(id) {
 }
 
 /** A managed job whose manual or scheduled slot is still unfinished: Run now would only be refused. */
-export const inFlight = (a) => Boolean(a?.processJob) && Boolean(liveRun(a.id));
+export const inFlight = (a) => starting.has(a?.id) || (Boolean(a?.processJob) && Boolean(liveRun(a.id)));
 
 /** Is the every-minute job installed? force: install it whatever the last check said. */
 export async function ensureScheduler(force) {

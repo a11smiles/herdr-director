@@ -287,7 +287,7 @@ export const automationsView = {
     const nx = nextRun(a);
     const ident = a.kind !== "script" && a.agent === "claude" ? identityFor(a.repo) : null;
     const confirmDel = this.del === a.id, builtIn = isBuiltIn(a), last = builtIn ? lastResult(a.id) : null;
-    const act = (fn, what) => (_e, hcx) => hcx.spawn(async (cx) => { try { await fn(); } catch (e) { toastError(what, e); } cx.notify(); });
+    const act = (fn, what) => (_e, hcx) => { const run = fn(); hcx.notify(); hcx.spawn(async (cx) => { try { await run; } catch (e) { toastError(what, e); } cx.notify(); }); };
 
     return page("auto-page",
       h_flex().gap(10).items_center().flex_wrap()
