@@ -2,11 +2,13 @@
 import json
 from pathlib import Path,PurePosixPath
 import subprocess
+import time
 
 from .dispatch import Refused,unstarted
 from .delivery import SHA
 from .requirement_review import description,indexed,verify_source
 from .train_source import git
+from .undelivered import due,lost,run
 
 
 BRIEF="""Acknowledge the assignment with /run/process-grant/process-worker ack. Read packet.json in that grant.
@@ -35,6 +37,10 @@ An approved settlement records the assessment even when a criterion has unresolv
 def review_task(cfg,store,binding,packet,enabled,capacity,*,checkout=None,send=None):
     return planning_review(cfg,store,binding,packet,enabled,capacity,subject="task",stage="prior-work-review",
                            archive_name="prior-work-evidence",brief=BRIEF,report_fields=("criteria",),checkout=checkout,send=send)
+
+
+def clock():
+    return time.time()
 
 
 def planning_review(cfg,store,binding,packet,enabled,capacity,*,subject,stage,archive_name,brief,report_fields,checkout=None,send=None):
@@ -85,7 +91,22 @@ def planning_review(cfg,store,binding,packet,enabled,capacity,*,subject,stage,ar
     if last and last["contextDigest"]==packet["digest"] and last.get("assessment"):
         report=json.loads(read_plan(archive,last["assessment"]))
         return result("reviewed",last,digest=packet["digest"],**{k:report[k] for k in report_fields if k in report})
-    if last and ((last["ordinal"]>=5 and not unstarted(last)) or (last["contextDigest"]==packet["digest"] and last["disposition"]!="not-delivered")):
+    own=subject in ("correction","description")
+    # The turns no worker delivered are no turns of the stage's five: they never bound it and never spend its budget.
+    # A turn ended as moot delivered nothing and is not undelivered either: it counts for neither. A text correction shares its
+    # stage with the Task's description turns; it counts its own delivered turns, never the ordinal a stopped description turn raised.
+    kept=sum(1 for key in history if not lost(state["actions"][key]) and not unstarted(state["actions"][key])
+             and not state["actions"][key].get("moot") and (subject!="text" or state["actions"][key].get("planningSubject")=="text"))
+    # Turns that delivered nothing (undelivered or moot) take nothing from the budget of the turns that did: `kept` bounds them.
+    again=(own or subject=="text") and any(lost(state["actions"][key]) or state["actions"][key].get("moot") for key in history)
+    if own and lost(last):
+        # No worker delivered the last turn: nothing was said, so nothing is released, filed or counted as a try. A fresh turn
+        # follows the wait for the turns in a row that were not delivered (the first at once), whatever the text was in each.
+        found=run(state,history)
+        if clock()<due(found):
+            return result("await-"+kind+"-review",last,undelivered=len(found),next_at=due(found))
+        again=True
+    elif last and (((kept if own or subject=="text" else last["ordinal"])>=5 and not unstarted(last)) or (last["contextDigest"]==packet["digest"] and last["disposition"]!="not-delivered")):
         return result("resolve-"+kind+"-review",last)
     require_capacity(state,capacity,issue)
     proof=save_bytes(archive,canonical(packet))
@@ -95,7 +116,7 @@ def planning_review(cfg,store,binding,packet,enabled,capacity,*,subject,stage,ar
                 or live["stages"].get(stage_key,[])!=history):
             raise Refused("planning review lost its current assignment")
         require_capacity(live,capacity,issue)
-        row=reserve(live,*args,verified_delivery_head=True,iteration_key=iteration_key)
+        row=reserve(live,*args,verified_delivery_head=True,iteration_key=iteration_key,reassessment=again)
         row.update(evidence=proof,inputHead=packet["revision"],contextDigest=packet["digest"],planningSubject=subject)
         return row
     with checkout(binding) as source:

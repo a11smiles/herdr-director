@@ -26,7 +26,14 @@ KINDS = (
     ("not-json", r"the \S+ block isn't JSON", DROP),
     ("not-an-object", r"the \S+ block isn't a JSON object", DROP),
     ("several-lanes", r"the PR body has \d+ Lane: lines ", DROP),
+    ("agent-id-invalid", r"agents has an entry whose id is not text", DROP),
     ("agent-id-repeated", r"agents has \d+ entries with the id ", DROP),
+    ("agent-text-invalid", r"agent \S+ has a role, model or harness that is not text", DROP),
+    ("agent-count-invalid", r"agent \S+ (?:has a count that is negative or not a whole number)", DROP),
+    # What the notes do not back is the process's to clear first (the writer does); one the rewrite leaves is the author's (ONCE).
+    ("unearned", r"agent \S+ carries time, tokens or sessions but no commits or lines", PROCESS),
+    ("notes-do-not-credit", r"agent \S+ carries commits or lines the notes do not credit to it", PROCESS),
+    ("agents-not-list", r"agents is not a list of agent entries", DROP),
     ("no-block", r"(?:the description has|#\d+ has) no pr-metadata block", PROCESS),
     ("stale-block", r"pr-metadata block is stale at ", PROCESS),
     # The writer keeps the version a block states, so a wrong one is its author's to correct.
@@ -55,6 +62,12 @@ JOURNALED = (("attribution-unrecorded", r"attribution not yet recorded for \d+ d
 STAGES = {"confidence-unknown": "qa", "band-unknown": "development", "attribution-unrecorded": "development", "attribution-pending": "development", "value-not-allowed": "conformance",
           "assessor-unnamed": "conformance"}
 ROLES = {"security-review-owed": "security"}
+# Process-owned kinds the process rewrites once: a block still refused for one after that rewrite is its author's.
+ONCE = ("unearned", "notes-do-not-credit")
+# What a rewrite reports when the writer ran to the end (the block is now what it wrote, or it had nothing to change): only
+# then is a refusal that stays the author's. A write that failed, a block found valid, a field the process cannot compute
+# and a wait wrote nothing, and are tried again on the next pass, to BOUND.
+WROTE = ("repaired", "invalid")
 BOUND = 3
 SAID = {}
 
@@ -157,8 +170,14 @@ def settle(cfg, state, binding, preparation, previous, *, fence=lambda: None, re
              and previous.get("invalidMetadata") == preparation.get("invalidMetadata"))
     passes = (previous.get("metadataPasses", 0) if again else 0) + 1
     returned, held = {}, {}
+    # What the process rewrote, as "pull request|head|kind": a rewrite that failed is not recorded, and is tried again.
+    rewritten = set(previous.get("metadataRewritten") or []) if again else set()
     for member in members:
         lines, whose = member["reasons"], owner(member["reasons"])
+        keys = ["%s|%s|%s" % (member["pr"], member["head"], (kind(line) or ("",))[0]) for line in lines]
+        made = set(keys)
+        if whose == PROCESS and any((kind(line) or ("",))[0] in ONCE and key in rewritten for line, key in zip(lines, keys)):
+            whose = DROP  # the process rewrote the block for this kind on an earlier pass and it is still refused
         if whose == DROP:
             returned[str(member["pr"])] = dict(
                 pr=member["pr"], issue=member["issue"], head=member["head"], owner=AUTHOR,
@@ -175,6 +194,9 @@ def settle(cfg, state, binding, preparation, previous, *, fence=lambda: None, re
                 outcome = repair(cfg, state, binding, member, fence)
             except (Refused, OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
                 outcome = "not rewritten (%s)" % (str(error)[:200] or fault(error))
+            else:
+                if outcome in WROTE:
+                    rewritten |= made
             if passes >= BOUND:
                 stages = sorted({STAGES.get((kind(line) or ("",))[0]) for line in lines})
                 if len(stages) == 1 and stages[0]:
@@ -199,4 +221,4 @@ def settle(cfg, state, binding, preparation, previous, *, fence=lambda: None, re
         return dict(next="drop-failed-member-checks", failedMembers=returned)
     if held:
         return dict(next="refresh-train-assembly", metadataHeld=held)
-    return dict(preparation, metadataPasses=passes)
+    return dict(preparation, metadataPasses=passes, metadataRewritten=sorted(rewritten))

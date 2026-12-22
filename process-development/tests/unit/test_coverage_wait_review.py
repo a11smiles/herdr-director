@@ -14,8 +14,11 @@ from test_selection_never_waits_for_a_review import TASK, Pass
 
 
 def forget():
-    from kit.runtime import coverage_wait
+    from kit.runtime import coverage_wait, director
     coverage_wait.RUNNING.clear()
+    # a selection pass remembers the board it read, in the process's memory: no later test may meet it
+    for memory in (director.WORKING, director.BOARD, director.OFFERED, director.ASKED, director.HEADS_REFUSED):
+        memory.clear()
 
 
 class CollectedTests(unittest.TestCase):

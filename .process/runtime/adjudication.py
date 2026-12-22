@@ -9,7 +9,7 @@ import tempfile
 import time
 
 from .dispatch import BudgetExhausted, check_epoch, turns_used
-from .governor import decide_case, governor_target, invoke
+from .governor import decide_case, governor_target, invoke, FAILED as NO_ANSWER
 from .governor_delivery import deliver_branches
 from .implementation_choice import handle_choices
 from .journal import Conflict
@@ -194,8 +194,9 @@ def adjudicate_gate(cfg,store,state,issue,authority,evaluate,*,repair=repair_pub
     ended=None
     if comments:
         # A round the Task's limit or an unchanged head has already answered is closed here, with no Governor turn.
-        ended=comment_rounds.ending(task,decision,comment_rounds._packet(storage,decision["digest"]).get("threads",[]),
-                                    decision.get("round") or count+1)
+        # A finding that stands is ruled by the Governor whatever the limit: the limit closes comments nobody has ruled on.
+        ended=None if decision.get("standing") else comment_rounds.ending(
+            task,decision,comment_rounds._packet(storage,decision["digest"]).get("threads",[]),decision.get("round") or count+1)
     cases=decision.get("cases",0)
     if cases:
         # A case the Governor returned without a ruling is followed by a new one, never by a question to the owner.
@@ -250,6 +251,7 @@ def adjudicate_gate(cfg,store,state,issue,authority,evaluate,*,repair=repair_pub
     else:
         if cases and clock()-decision.get("caseAt",0)<GATE_RETRY:
             return
+        past_limit=bool(decision.get("standing")) and (decision.get("round") or count+1)>comment_rounds.LIMIT
         try:
             result=decide_case(store,cfg["machine"],state["epoch"],packet,authority,cfg["governorEvidence"],evaluate,
                                target=governor_target(cfg))
@@ -259,8 +261,15 @@ def adjudicate_gate(cfg,store,state,issue,authority,evaluate,*,repair=repair_pub
             return
         if result.get("choice")=="retain-delivery-hold":
             result=dict(route="hold",reason=GATE_HELD[2]+": "+str(result.get("closure") or "no reason given"))
-        elif result["route"]!="implement" and cases+1<GATE_CASES:
+        elif result["route"]!="implement" and (cases+1<GATE_CASES or (past_limit and result.get("reason")==NO_ANSWER)):
+            # A Governor that could not be reached has not ruled: a standing finding past the round limit stays open and
+            # is put again when the provider is back, and the limit never closes it for want of an answer.
             again=dict(decision,cases=cases+1,caseAt=int(clock()))
+        elif result["route"]!="implement" and past_limit:
+            # A spent budget or a case settled without a ruling will not change by being put again, and the limit must not
+            # close the finding unread: the gate is held as one whose Governor cannot rule is, said once.
+            result=dict(route="hold",reason=f"{GATE_HELD[0]}: the Governor gave no ruling on a standing review finding "
+                                            f"({result.get('reason') or 'no reason given'})")
         elif result["route"]!="implement":
             # The Governor could not be reached or could not decide: the correction within the approved scope is the
             # forward default, and its own turn budget bounds it.
@@ -276,6 +285,14 @@ def adjudicate_gate(cfg,store,state,issue,authority,evaluate,*,repair=repair_pub
             print(f"Task #{issue} review comments wait: a comment of the round is not on PR head {decision['head'][:12]} "
                   "any more, so the reason is posted once the pull request is read again",file=sys.stderr,flush=True)
             return
+    left=comment_rounds.unclosed(cfg,decision,closed) if closed is not None else None
+    more=[]
+    if left and decision.get("standing"):
+        # One ruling is about one finding: another finding of the round that stands is put to the Governor as its own case.
+        asked={found["key"] for found in decision["standing"]}
+        more=[found for found in comment_rounds.standing(
+            comment_rounds.answered_before((binding or comment_rounds.binding_of)(cfg),state,issue,task,storage),
+            comment_rounds._packet(storage,left).get("threads",[]),task) if found["key"] not in asked][:1]
     for _ in range(8):
         said=None
         tip,fresh=store.read()
@@ -286,6 +303,20 @@ def adjudicate_gate(cfg,store,state,issue,authority,evaluate,*,repair=repair_pub
             return
         if again:
             current["gateDecision"]=again
+        elif closed is not None and left and more:
+            current["gateDecision"]=dict(gate="threads",head=decision["head"],digest=left,receipt=current.get("prReceipt"),exhausted=[],
+                                         reason=comment_rounds.STANDING,round=decision.get("round") or count+1,standing=more,chained=True)
+            said=comment_rounds.record(current,decision,result,count,int(clock()),closed=closed,rest=left)
+        elif closed is not None and left:
+            # The ruling closed only the findings it was asked about: the other comments of the round are open and go the
+            # ordinary way, to the developer for a correction or a reason.
+            from .gate_findings import STAGES
+            current.pop("gateDecision")
+            current.update(stage="development",gateCorrection=dict(head=decision["head"],digest=left),correction=left)
+            current["gateFindings"]=[*current.get("gateFindings",[]),left]
+            current["ownerTurns"]={**current.get("ownerTurns",{}),
+                                   **{stage:current.get("ownerTurns",{}).get(stage,0)+1 for stage in STAGES}}
+            said=comment_rounds.record(current,decision,result,count,int(clock()),closed=closed,rest=left)
         elif closed is not None:
             # Every comment of the round has its reason and is resolved; the head did not change, so the completion
             # check goes on from where it stood and no review is made again.

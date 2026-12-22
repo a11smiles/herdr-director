@@ -1,0 +1,30 @@
+{
+ "recorded": "2026-12-22",
+ "how": "read-only call through the rate-limited gateway (a public repository); anonymised to key structure (strings become class tokens, lists keep two elements)",
+ "kind": "cli",
+ "call": "gh pr checks N --repo O/R --json name,state,link,bucket,workflow,event,description,startedAt,completedAt",
+ "answer": [
+  {
+   "bucket": "pass",
+   "completedAt": "<time>",
+   "description": "",
+   "event": "pull_request_target",
+   "link": "<url>",
+   "name": "<text>",
+   "startedAt": "<time>",
+   "state": "SUCCESS",
+   "workflow": "<text>"
+  },
+  {
+   "bucket": "skipping",
+   "completedAt": "<time>",
+   "description": "",
+   "event": "pull_request_target",
+   "link": "<url>",
+   "name": "<text>",
+   "startedAt": "<time>",
+   "state": "SKIPPED",
+   "workflow": "<text>"
+  }
+ ]
+}

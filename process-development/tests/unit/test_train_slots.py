@@ -83,5 +83,22 @@ class PublicationTests(unittest.TestCase):
         self.assertIn("reserved its slot", said.getvalue())
 
 
+class EndedSlotTests(unittest.TestCase):
+    """A build that began long before its promotion and is still unpublished once that promotion has completed must not
+    publish a train named for the slot that ended: a train's name is the promotion time it will actually merge at."""
+    LATE = "o/r/train-build/2026-12-21T05:17:00+00:00"
+    NEXT = "o/r/train-build/2026-12-21T07:17:00+00:00"
+    DONE = {"jobs": {PROMOTION: dict(job="train-promotion", state="complete")}}
+    BINDING = dict(slug="o/r", project=dict(train=dict(TRAIN, branchPrefix="train/", timeZone="UTC", promotions=["06:30", "18:30"])))
+
+    def test_a_build_unpublished_after_its_promotion_completed_is_left_for_the_next_train(self):
+        self.assertIn("06:30 UTC promotion has already run", build_deferral(self.BINDING, self.DONE, self.LATE))
+        self.assertIsNone(build_deferral(self.BINDING, self.DONE, self.NEXT))
+
+    def test_the_build_of_the_next_hour_feeds_the_next_promotion(self):
+        self.assertEqual(next_promotion(self.BINDING, datetime(2026, 12, 21, 7, 17, tzinfo=timezone.utc))[0],
+                         "o/r/train-promotion/2026-12-21T18:30:00+00:00")
+
+
 if __name__ == "__main__":
     unittest.main()

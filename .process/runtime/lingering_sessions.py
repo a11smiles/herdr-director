@@ -89,7 +89,10 @@ def refused_out(row, now):
 def end_turn(state, row, now, reason):
     """Settle one open turn as not delivered, free the Task's slot and its recheck, and say why on the row."""
     from .workflow import restore_recheck
-    spent = (row.get("ordinal", 0) >= FILING_LAST if row["stage"] == "backlog-filing" else bool(last_turn(state, row)))
+    # A Requirement's own review and correction turn that no receipt reached is bounded by its wait and its fault, never parked as
+    # spent (undelivered.parks): the next turn of a fresh worker is the process's own way out. Every other turn is as it was.
+    from .undelivered import parks
+    spent = (row.get("ordinal", 0) >= FILING_LAST if row["stage"] == "backlog-filing" else parks(row) and bool(last_turn(state, row)))
     row.update(status="settled", disposition="exhausted" if spent else "interrupted", settledAt=now,
                endedBy=dict(reason=reason, at=now, terminal=row.get("terminal")))
     restore_recheck(state, row)

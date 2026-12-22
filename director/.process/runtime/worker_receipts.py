@@ -49,11 +49,13 @@ def publish_grant_reply(path,result):
     os.replace(out.name,path)
 
 
-def source_for(cfg, state, issue):
+def source_for(cfg, state, issue, stage=None):
     """Where this Task's turn starts: its delivered head or admitted base, brought up to the default branch by the
-    process before a developer is given it (base_refresh)."""
+    process before a developer is given it (base_refresh), and for a plan's drafting and review to its present head
+    (fresh_source)."""
     from .base_refresh import apply
-    return apply(cfg,state["tasks"][str(issue)],plain_source(cfg,state,issue))
+    from .fresh_source import current
+    return apply(cfg,state["tasks"][str(issue)],current(cfg,state,issue,plain_source(cfg,state,issue),stage))
 
 
 def plain_source(cfg, state, issue):
@@ -316,12 +318,34 @@ def verify_worker_head(cfg, area, state, action, head, attribution=None):
         action["outOfPlan"] = sorted(beyond)
     else:
         action.pop("outOfPlan",None)
+    if not action.get("repairPr") and not merge and not source.get("main") and action.get("gateEvidence") and action.get("narrowFor")!=head:
+        judge_correction(cfg,area,state,action,head)
     if not action.get("repairPr") and source.get("main"):
         merge = dict(files=state["tasks"][str(action["issue"])]["baseConflict"]["files"])
     if merge:
         left = unresolved(area/("verified-"+head+".git"),head,merge["files"])
         if left:
             raise Refused("conflict markers remain in "+", ".join(left)+": resolve them and commit again")
+
+
+def judge_correction(cfg, area, state, action, head):
+    """Decide from the commits whether this correction changes only the lines its review comments pointed at
+    (narrow_correction), and record the decision on the turn with one log line. Anything unreadable is not narrow."""
+    from . import narrow_correction
+    task=state["tasks"][str(action["issue"])]
+    packets=[]
+    for digest in dict.fromkeys((action.get("gateEvidence"),action.get("threadEvidence"))):
+        if digest:
+            try:
+                packets.append(json.loads(read_plan(witness_area(cfg,".pr-evidence"),digest)))
+            except (OSError,ValueError,Refused):
+                packets.append(None)
+    record,line=narrow_correction.decide(state,action["issue"],task,action,area/("verified-"+head+".git"),packets,head)
+    action.pop("narrow",None)
+    if record:
+        action["narrow"]=record
+    action["narrowFor"]=head
+    narrow_correction.say(line)
 
 
 def verify_worker_finding(cfg, area, state, action, digest):
@@ -457,7 +481,9 @@ def assess_refinement(env):
         narrowed=narrows(approved,paths,resources)
         if not narrowed and (paths!=approved["files"] or (resources is not None and resources!=approved)):
             from .scope_amendment import draft_refusal
-            raise Refused(draft_refusal(action["issue"],sorted(set(paths)-set(approved["files"]))))
+            raise Refused(draft_refusal(action["issue"],sorted(set(paths)-set(approved["files"])),
+                                        missing=sorted(set(approved["files"])-set(paths)),decided=approved["files"],given=paths,
+                                        resources=(approved,resources) if resources is not None else None))
     result=dict(plan=sha,resources=resources)
     if task.get("scopeDecision") and narrowed:
         result["narrow"]=paths
@@ -1032,7 +1058,7 @@ def remember_refusal(store, action_id, reason):
     for _ in range(4):
         tip, state = store.read()
         action = (state or {}).get("actions", {}).get(action_id)
-        if not action or (action.get("stage") != "requirement-review" and not action.get("planningSubject")
+        if not action or (action.get("stage") not in ("requirement-review","refinement") and not action.get("planningSubject")
                           and not (action.get("stage") == "development" and action.get("gateEvidence"))):
             return
         action["lastRefusal"] = " ".join(reason.split())[:600]
@@ -1162,11 +1188,13 @@ def receive(cfg, store, action_id, *, enabled=None):
 
 
 def verify_pr_handoff(state,action,report):
+    from . import narrow_correction
     task = state["tasks"][str(action["issue"])]
     qa = state["actions"][task["qaReceipt"]]
     if (not isinstance(report,dict) or set(report)!={"issue","head","qa","branch","title","body"}
             or (report["issue"],report["head"],report["qa"])!=(action["issue"],action["inputHead"],qa["assessment"])
-            or qa["status"]!="settled" or qa["disposition"]!="approved" or qa["inputHead"]!=action["inputHead"]
+            or qa["status"]!="settled" or qa["disposition"]!="approved"
+            or not narrow_correction.stands(state,action["issue"],task,qa["inputHead"],action["inputHead"])
             or not isinstance(report["branch"],str) or not report["branch"] or report["branch"].startswith(("-","refs/"))
             or not isinstance(report["title"],str) or not re.fullmatch(r"\[[^\[\]\r\n]+\] [^\r\n]+",report["title"])
             or not isinstance(report["body"],str) or not report["body"].strip()):
@@ -1256,6 +1284,14 @@ class ReceiptCollector:
                 # The refusal is worded by the process itself and tells the worker what to correct.
                 print("Worker settlement refused", action_id, str(refusal)[:400], file=sys.stderr, flush=True)
                 remember_refusal(self.store, action_id, str(refusal))
+                # The same refusal again and again is no silent repeat: it is counted as every other refused receipt is, and at the
+                # third it is recorded on the turn, where the existing steps of its lead, a fresh worker and the Governor take it.
+                try:
+                    for line in note_receipt_refusal(self.cfg, self.store, self.__dict__.setdefault("refused", {}), action_id,
+                                                     "Refused "+" ".join(str(refusal).split())[:400],send=lambda *_:None):
+                        print(line, file=sys.stderr, flush=True)
+                except (OSError, RuntimeError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
+                    print("Worker refusal count pending", action_id, fault(error), file=sys.stderr, flush=True)
                 try:
                     return_settlement(self.cfg, self.store, area, action_id, str(refusal),
                                       example=getattr(refusal,"example",None))

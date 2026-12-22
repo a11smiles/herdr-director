@@ -115,9 +115,10 @@ def verify_rewrite(packet,assigned,report,disposition):
 
 
 def attempts(state,issue):
-    """The Task's description rewrites in order, without the ones that never reached a worker."""
+    """The Task's description rewrites in order, without the ones that never reached a worker or that no worker delivered."""
+    from .undelivered import lost
     rows=[state["actions"][key] for key in state.get("stages",{}).get(f"{issue}/{STAGE}",[])]
-    return [row for row in rows if row.get("planningSubject")==SUBJECT
+    return [row for row in rows if row.get("planningSubject")==SUBJECT and not lost(row)
             and row.get("disposition") not in {"superseded-before-delivery","not-delivered"}]
 
 

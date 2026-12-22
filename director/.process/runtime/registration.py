@@ -116,12 +116,27 @@ def registered_remote(binding,profile):
     raise Refused("checkout origin differs from the registered repository identity")
 
 
+# The one list of the hosted validator's scripts, written under `.github/process-validator/`. The hosted runner has
+# these files alone, so every script the validator imports belongs here; the workflow templates copy the folder's
+# files, the measurement key (train_measure.KIT_FILES) and the installation guide name this list.
+VALIDATOR_SCRIPTS = ("agent_logs.py", "narrow_check.py", "pr-metadata.py", "train_project.py")
+# The ways a hand-edited workflow copies the whole validator folder (every script, whatever the set is): a glob of its
+# .py files, a copy of the folder itself, or a shell copy of its files. A workflow this does not recognise is refused,
+# not guessed at: the update pull request is checked by the workflow on the default branch (pull_request_target), so
+# a wrong acceptance would be found only after the merge, by every later pull request's check.
+COPIES_FOLDER = re.compile(
+    rb"""\.glob\(\s*["']\*\.py["']\s*\)"""
+    rb"""|copytree\(\s*(?:trusted|Path\(\s*["']\.github/process-validator/?["']\s*\)|["']\.github/process-validator/?["'])\s*,"""
+    rb"""|\bcp\b[^\n]*\.github/process-validator/(?:\*\.py|\*|\.)(?=["'\s,\]])""")
+
+
 def previous_validator(root, path):
     previous = {
         ".github/process-validator/config.json": {"c2f6b390559a407754caedf75f0864bd4b7f801c6c5563199d14ee3ead15d66e"},
         ".github/workflows/trusted-train.yml": {"17cc2f63eb90eafac6b88392a8a1c736b574c0138a4a78b8928ae91981e19583",
                                                 "72ce8bf3e89d7706c167fac1cf5bbfd230347a902dbff71e5ec7f6e0aa719916",
-                                                "f3d1d8d6ba2329451a29a88e1ac4ac35e361264a22791120963d67d3f5bc4d67"},
+                                                "f3d1d8d6ba2329451a29a88e1ac4ac35e361264a22791120963d67d3f5bc4d67",
+                                                "7184ddba35e23a5f7fbef9bed0aaa4dda1580006acb5cc2f9448ae781cefb2d4"},
         ".github/workflows/pr-metadata.yml": {"3191d579892f472be37335efe1a33dad573a1f0dd518289a660c39972027248f",
                                              "a82da9252f9309f2d2e5ba12c80e3cc9e9caac0c54a9bd96b13e6898e943a7a9",
                                              "9e34ff883eec9c8a1ca68f7d7849cd36d557847aa1f8c32d297392f045962792",
@@ -162,6 +177,8 @@ def previous_validator(root, path):
         return hashlib.sha256(normalized).hexdigest() in {
             "e00c9a1b922dfe03425f2a0176ea422cbc403c40f7345a88be264112c4e4979e",
             "3614e911591ec0cad8193e86294a89c942db1061867e4316527d62adb67355de",
+            "280b6ed9751f783f94151664362b36830453318bc165e834a8c17c09e6917cb3",
+            "3461e447ff0b10a11f1b03e9e4f85b832caa1d71c30464c1eb9138761e6e023e",
         }
     return False
 
@@ -203,7 +220,7 @@ def project_validator_files(root, *, strict=True):
     as a reviewable change instead. Path safety is checked either way."""
     kit = Path(__file__).resolve().parents[1]
     assets = {root/".github/process-validator"/name: (kit/"scripts"/name).read_bytes()
-              for name in ("agent_logs.py", "train_project.py", "pr-metadata.py")}
+              for name in VALIDATOR_SCRIPTS}
     # Hosted runners have no machine install. Pin their shared settings from this release.
     helper = root / ".github/process-validator/train_project.py"
     config = json.loads((kit / "config.json").read_bytes())
@@ -225,6 +242,12 @@ def project_validator_files(root, *, strict=True):
         if tag and digest:
             ordinary=ordinary.replace(b'KIT_TAG: ""',b'KIT_TAG: "'+tag[1]+b'"').replace(
                 b'KIT_SHA256: ""',b'KIT_SHA256: "'+digest[1]+b'"')
+        if not (previous_validator(root,workflow) or prior==ordinary) and b"process-validator" in prior and not (
+                COPIES_FOLDER.search(prior) or all(name.encode() in prior for name in VALIDATOR_SCRIPTS)):
+            missing = ", ".join(name for name in VALIDATOR_SCRIPTS if name.encode() not in prior)
+            raise Refused(f"update refused: workflow pr-metadata.yml was hand-edited and does not copy {missing}, so the new "
+                          "pr-metadata.py would fail with ModuleNotFoundError; restore it from templates/ordinary-pr-metadata.yml "
+                          "or copy every .py of .github/process-validator")
         if previous_validator(root,workflow) or prior==ordinary:
             if not (tag and digest):
                 for path in ("config.json", "runtime/settings.py"):
