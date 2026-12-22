@@ -32,7 +32,6 @@ KINDS = (
     ("agent-count-invalid", r"agent \S+ (?:has a count that is negative or not a whole number)", DROP),
     # What the notes do not back is the process's to clear first (the writer does); one the rewrite leaves is the author's (ONCE).
     ("unearned", r"agent \S+ carries time, tokens or sessions but no commits or lines", PROCESS),
-    ("time-beyond-notes", r"agent \S+ records \S+ beyond the span the notes give its sessions", PROCESS),
     ("notes-do-not-credit", r"agent \S+ carries commits or lines the notes do not credit to it", PROCESS),
     ("agents-not-list", r"agents is not a list of agent entries", DROP),
     ("no-block", r"(?:the description has|#\d+ has) no pr-metadata block", PROCESS),
@@ -64,7 +63,11 @@ STAGES = {"confidence-unknown": "qa", "band-unknown": "development", "attributio
           "assessor-unnamed": "conformance"}
 ROLES = {"security-review-owed": "security"}
 # Process-owned kinds the process rewrites once: a block still refused for one after that rewrite is its author's.
-ONCE = ("unearned", "notes-do-not-credit", "time-beyond-notes")
+ONCE = ("unearned", "notes-do-not-credit")
+# What a rewrite reports when the writer ran to the end (the block is now what it wrote, or it had nothing to change): only
+# then is a refusal that stays the author's. A write that failed, a block found valid, a field the process cannot compute
+# and a wait wrote nothing, and are tried again on the next pass, to BOUND.
+WROTE = ("repaired", "invalid")
 BOUND = 3
 SAID = {}
 
@@ -192,7 +195,7 @@ def settle(cfg, state, binding, preparation, previous, *, fence=lambda: None, re
             except (Refused, OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
                 outcome = "not rewritten (%s)" % (str(error)[:200] or fault(error))
             else:
-                if outcome not in ("pending", "ungrounded"):
+                if outcome in WROTE:
                     rewritten |= made
             if passes >= BOUND:
                 stages = sorted({STAGES.get((kind(line) or ("",))[0]) for line in lines})

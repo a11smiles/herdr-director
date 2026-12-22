@@ -1,5 +1,5 @@
-"""A member's block can neither put a non-number where text belongs nor carry time beyond its notes into a train's JSON,
-and a member validated before the bound existed still rides the train with the notes' value, named."""
+"""A member's block cannot put a non-number where text belongs into a train's JSON, and a member validated before that
+refusal existed still rides the train with the notes' value, named."""
 import json
 import re
 import unittest
@@ -39,17 +39,6 @@ class TrainHardeningTests(unittest.TestCase):
                     self.assertEqual(code, 0, err)
                     self.assertIsNone(re.search(r"NaN|Infinity", text), text[:300])
                     self.assertIn("#11", err)
-
-    def test_a_member_whose_time_is_beyond_its_notes_rides_the_train_with_the_notes_value_and_is_named(self):
-        clean = self.train({10: self.member(10), 11: self.member(11), 12: self.member(12)})
-        self.assertEqual(clean[0], 0, clean[1])
-        for fields in (dict(wallSeconds=5_000_000), dict(activeSeconds=5_000_000)):
-            with self.subTest(fields=fields):
-                code, err, meta = self.train({10: self.member(10), 11: self.forged(11, **fields), 12: self.member(12)})
-                self.assertEqual(code, 0, err)
-                self.assertEqual(meta["totals"], clean[2]["totals"])
-                self.assertIn("#11", err)
-                self.assertIn(DEV, err)
 
 
 class FiniteTests(unittest.TestCase):

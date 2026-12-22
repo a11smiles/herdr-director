@@ -9,7 +9,7 @@ import tempfile
 import time
 
 from .dispatch import BudgetExhausted, check_epoch, turns_used
-from .governor import decide_case, governor_target, invoke
+from .governor import decide_case, governor_target, invoke, FAILED as NO_ANSWER
 from .governor_delivery import deliver_branches
 from .implementation_choice import handle_choices
 from .journal import Conflict
@@ -251,6 +251,7 @@ def adjudicate_gate(cfg,store,state,issue,authority,evaluate,*,repair=repair_pub
     else:
         if cases and clock()-decision.get("caseAt",0)<GATE_RETRY:
             return
+        past_limit=bool(decision.get("standing")) and (decision.get("round") or count+1)>comment_rounds.LIMIT
         try:
             result=decide_case(store,cfg["machine"],state["epoch"],packet,authority,cfg["governorEvidence"],evaluate,
                                target=governor_target(cfg))
@@ -260,11 +261,15 @@ def adjudicate_gate(cfg,store,state,issue,authority,evaluate,*,repair=repair_pub
             return
         if result.get("choice")=="retain-delivery-hold":
             result=dict(route="hold",reason=GATE_HELD[2]+": "+str(result.get("closure") or "no reason given"))
-        elif result["route"]!="implement" and (cases+1<GATE_CASES or (decision.get("standing")
-                                                                       and (decision.get("round") or count+1)>comment_rounds.LIMIT)):
+        elif result["route"]!="implement" and (cases+1<GATE_CASES or (past_limit and result.get("reason")==NO_ANSWER)):
             # A Governor that could not be reached has not ruled: a standing finding past the round limit stays open and
-            # is put again, and the limit never closes it for want of an answer.
+            # is put again when the provider is back, and the limit never closes it for want of an answer.
             again=dict(decision,cases=cases+1,caseAt=int(clock()))
+        elif result["route"]!="implement" and past_limit:
+            # A spent budget or a case settled without a ruling will not change by being put again, and the limit must not
+            # close the finding unread: the gate is held as one whose Governor cannot rule is, said once.
+            result=dict(route="hold",reason=f"{GATE_HELD[0]}: the Governor gave no ruling on a standing review finding "
+                                            f"({result.get('reason') or 'no reason given'})")
         elif result["route"]!="implement":
             # The Governor could not be reached or could not decide: the correction within the approved scope is the
             # forward default, and its own turn budget bounds it.

@@ -57,7 +57,12 @@ class OneReviewerRoundTests(RoundOnceFixture):
         self.work(both, [ANSWER("F")] + [NONE] * 9)
         self.assertEqual(self.task["stage"], "development")
         self.develop("devg")
-        self.assertLessEqual(self.decide(NEW).get("gateDecision", {}).get("round", 0), EXPECTED_NEW_ROUND)
+        # The round before was the Governor's and returned no ruling: the next head's comment goes to the developer as
+        # always (comment_rounds.owed), so no decision exists; the rounds counted are the four of one reviewer round.
+        self.assertEqual(cr.rounds(self.state, 1, self.task, self.storage), EXPECTED_NEW_ROUND - 1)
+        routed = self.decide(NEW)
+        self.assertNotIn("gateDecision", routed)
+        self.assertEqual((routed["stage"], bool(routed["correction"])), ("development", True))
 
 
 class UnreachableGovernorIsNoRulingTests(RoundOnceFixture):
