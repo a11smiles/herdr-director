@@ -5,6 +5,7 @@ absent here is an `undefinedField` error to the query that asks for it, so add w
 of the real shape to fixtures/github/ with a contract check). Shapes: recordings gq-*.json; mutations follow
 https://docs.github.com/en/graphql/reference/mutations ."""
 import json
+import zlib
 
 from github_graphql import Conn
 from github_stub import Failure, invalid, sha_for
@@ -119,7 +120,15 @@ class Model:
                 "isOutdated": t["isOutdated"], "path": t["path"], "line": t["line"], "startLine": t["startLine"],
                 "originalLine": t["originalLine"], "originalStartLine": t["startLine"],
                 "comments": Conn({"__typename": "PullRequestReviewComment", "id": c["id"], "body": c["body"],
-                                  "author": login(c["author"]), "path": t["path"]} for c in t["comments"])}
+                                  "author": login(c["author"]), "path": t["path"], "createdAt": "2026-01-01T00:00:00Z",
+                                  "fullDatabaseId": str(c.get("dbid") or zlib.crc32(c["id"].encode())),
+                                  "diffHunk": c.get("diffHunk", ""),
+                                  "url": "https://github.example/%s/pull/%s#discussion_r%s" % (
+                                      self.m["slug"], self.thread_pull(t), c.get("dbid") or zlib.crc32(c["id"].encode()))}
+                                 for c in t["comments"])}
+
+    def thread_pull(self, t):
+        return next((number for number, rows in self.m["threads"].items() if t in rows), 0)
 
     def issue(self, number):
         m = self.m

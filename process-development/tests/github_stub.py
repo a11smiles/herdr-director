@@ -215,13 +215,15 @@ class GitHub:
         return out[0]
 
     def thread(self, pr, path="a.py", line=10, start=None, original=None, outdated=False, resolved=False, author="rev",
-               body="comment", replies=()):
+               body="comment", replies=(), hunk=""):
+        """A review thread on `pr`; `hunk` is the diff hunk its first comment was made on (it ends at the commented line)."""
         out = []
 
         def work(m):
             rows = m["threads"].setdefault(str(pr), [])
             tid = "PRRT_%d_%d" % (pr, len(rows) + 1)
-            comments = [dict(author=author, body=body, id="PRRC_%s_0" % tid)] + [
+            m["seq"] += 1
+            comments = [dict(author=author, body=body, id="PRRC_%s_0" % tid, dbid=m["seq"], diffHunk=hunk)] + [
                 dict(author=a, body=b, id="PRRC_%s_%d" % (tid, i + 1)) for i, (a, b) in enumerate(replies)]
             rows.append(dict(id=tid, isResolved=resolved, isOutdated=outdated, path=path,
                              line=None if outdated else line, startLine=None if outdated else start,
@@ -229,6 +231,12 @@ class GitHub:
             out.append(tid)
         self.mutate(work)
         return out[0]
+
+    def close_pull(self, number, merged=False):
+        """The pull request closed: merged, or (the default) closed without merging, as the host shows each."""
+        def work(m):
+            m["pulls"][str(number)].update(state="closed", merged=bool(merged))
+        self.mutate(work)
 
     def checks(self, sha, runs):
         self.mutate(lambda m: m["checks"].__setitem__(sha, runs))
@@ -504,6 +512,110 @@ def patch_pull(sv, v, m, query, body, n):
     return 200, pr_answer(m, p)
 
 
+HUNK_HEADER = re.compile(r"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@")
+
+
+def diff_rows(patch):
+    """(position, old line, new line, text, hunk start index) of each line of a patch below its first header; a deleted line has
+    no new line and an added one no old line. `position` counts from the line under the first header, as the host does."""
+    rows, old, new, start = [], 0, 0, 0
+    for index, line in enumerate((patch or "").split("\n")):
+        found = HUNK_HEADER.match(line)
+        if found:
+            old, new, start = int(found.group(1)), int(found.group(2)), index
+            if index:
+                rows.append((index, None, None, line, start))
+            continue
+        marker = line[:1]
+        rows.append((index, old if marker != "+" else None, new if marker != "-" else None, line, start))
+        old += marker != "+"
+        new += marker != "-"
+    return rows
+
+
+def hunk_through(patch, side, line):
+    """The diff hunk a review comment on `line` carries: the hunk's header and its lines up to and including that line."""
+    lines = (patch or "").split("\n")
+    for position, old, new, text, start in diff_rows(patch):
+        if (new if side == "RIGHT" else old) == line:
+            return "\n".join(lines[start:position + 1])
+    return None
+
+
+def pull_files(sv, v, m, query, body, n):
+    """https://docs.github.com/en/rest/pulls/pulls#list-pull-requests-files : the files the pull request changes against its
+    base; a file whose diff is too large to show has no `patch`. A file several commits touched takes its newest commit's entry
+    (seed one cumulative commit for a combined diff)."""
+    return 200, _files_answer(v, need_pull(v, n), query)
+
+
+def _pull_rows(v, p):
+    head = v["branches"].get(p["head"], {}).get("sha") or p.get("head_sha")
+    base = v["branches"].get(p["base"], {}).get("sha")
+    ahead = [s for s in ancestry(v, head) if s not in ancestry(v, base)]
+    rows = {}
+    for sha in sorted(ahead, key=lambda s: len(ancestry(v, s))):
+        for f in v["commits"][sha]["files"]:
+            rows[f["filename"]] = f
+    return head, rows
+
+
+def _files_answer(v, p, query):
+    _, rows = _pull_rows(v, p)
+    template = fixture("rest-pull-files")[0]
+    out = []
+    for f in rows.values():
+        item = expand(template, {k: f[k] for k in template if k in f})
+        if "patch" not in f:
+            del item["patch"]
+        out.append(item)
+    size, page = int(query.get("per_page", 30)), int(query.get("page", 1))
+    return out[(page - 1) * size:page * size]
+
+
+def create_review_comment(sv, v, m, query, body, n):
+    """https://docs.github.com/en/rest/pulls/comments#create-a-review-comment-for-a-pull-request : body, commit_id and path are
+    required; subject_type `line` (the default) needs a `line` that is part of the diff on `side`; `file` needs only the path.
+    The refusals are GitHub's `pull_request_review_thread.*` validation errors."""
+    p = need_pull(m, n)
+    for name in ("body", "commit_id", "path"):
+        if not body.get(name):
+            raise invalid("Validation Failed", [dict(resource="PullRequestReviewComment", code="missing_field", field=name)])
+    head, rows = _pull_rows(m, p)
+    if body["commit_id"] != head:
+        raise invalid("Validation Failed", [dict(resource="PullRequestReviewComment", code="custom", field="commit_id",
+                                                 message="commit_id is not part of the pull request")])
+    if body["path"] not in rows:
+        raise invalid("Validation Failed", [dict(resource="PullRequestReviewComment", code="custom",
+                                                 field="pull_request_review_thread.path",
+                                                 message="pull_request_review_thread.path must be part of the diff")])
+    subject = body.get("subject_type") or "line"
+    side = body.get("side") or "RIGHT"
+    line = int(body["line"]) if str(body.get("line", "")).isdigit() else None
+    patch = rows[body["path"]].get("patch")
+    hunk = hunk_through(patch, side, line) if subject == "line" and line is not None else None
+    if subject == "line" and hunk is None:
+        raise invalid("Validation Failed", [dict(resource="PullRequestReviewComment", code="custom",
+                                                 field="pull_request_review_thread.line",
+                                                 message="pull_request_review_thread.line must be part of the diff")])
+    m["seq"] += 1
+    tid_rows = m["threads"].setdefault(str(n), [])
+    tid = "PRRT_%d_%d" % (n, len(tid_rows) + 1)
+    comment = dict(author="bot", body=body["body"], id="PRRC_%s_0" % tid, dbid=m["seq"], diffHunk=hunk or "")
+    tid_rows.append(dict(id=tid, isResolved=False, isOutdated=False, path=body["path"], line=line if subject == "line" else None,
+                         startLine=None, originalLine=line if subject == "line" else None, comments=[comment],
+                         subjectType="LINE" if subject == "line" else "FILE"))
+    position = next((r[0] for r in diff_rows(patch) if (r[2] if side == "RIGHT" else r[1]) == line), None) if subject == "line" else None
+    link = "https://github.com/%s/pull/%d#discussion_r%d" % (m["slug"], n, m["seq"])
+    template = fixture("rest-pull-review-comments")[0]
+    return 201, expand(template, dict(
+        id=m["seq"], node_id=comment["id"], diff_hunk=hunk or "", path=body["path"], commit_id=head, original_commit_id=head,
+        user=dict(login="bot"), body=body["body"], html_url=link, line=line if subject == "line" else None,
+        original_line=line if subject == "line" else None, side=side if subject == "line" else None,
+        start_line=None, original_start_line=None, start_side=None, position=position, original_position=position,
+        subject_type=subject))
+
+
 def branch_answer(m, name):
     b = m["branches"].get(name)
     if not b:
@@ -764,6 +876,7 @@ def rerun_failed(sv, v, m, query, body, run):
 
 ROUTES = [
     (("GET", r"pulls/(\d+)"), get_pull), (("GET", r"pulls"), list_pulls), (("POST", r"pulls"), create_pull),
+    (("GET", r"pulls/(\d+)/files"), pull_files), (("POST", r"pulls/(\d+)/comments"), create_review_comment),
     (("PATCH", r"pulls/(\d+)"), patch_pull),
     (("GET", r"branches/(.+)/rename"), lambda *a: (_ for _ in ()).throw(not_found())),
     (("POST", r"branches/(.+)/rename"), rename_branch), (("GET", r"branches/(.+)"), get_branch),
