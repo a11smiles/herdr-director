@@ -329,6 +329,23 @@ class PipelineStubTests(unittest.TestCase):
         node = body["data"]["node"]["comments"]["nodes"][0]
         self.assertEqual((node["body"], node["author"]["login"], sorted(node)), ("please", "rev", ["author", "body", "createdAt"]))
 
+    def test_an_answered_review_thread_is_read_by_the_kits_tail_query_and_resolved_with_a_mutation(self):
+        tail = ("query($id:ID!){node(id:$id){... on PullRequestReviewThread{id isResolved\n  pullRequest{number headRefOid state} "
+                "first:comments(first:1){nodes{fullDatabaseId}}\n  last:comments(last:1){nodes{body author{login}}}}}}")
+        resolve = "mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{id isResolved}}}"
+        tid = self.gh.thread(self.pr, path="a.py", line=1, author="rev", body="please")
+        code, body, error = self.call("api", "graphql", "-f", "query=" + tail, "-f", "id=" + tid)
+        self.assertEqual(code, 0, error)
+        node = body["data"]["node"]
+        self.assertEqual((node["id"], node["isResolved"], node["pullRequest"]["number"], node["pullRequest"]["state"]), (tid, False, self.pr, "OPEN"))
+        self.assertTrue(node["first"]["nodes"][0]["fullDatabaseId"])
+        self.assertEqual((node["last"]["nodes"][0]["body"], node["last"]["nodes"][0]["author"]["login"]), ("please", "rev"))
+        code, body, error = self.call("api", "graphql", "-f", "query=" + resolve, "-f", "id=" + tid)
+        self.assertEqual(code, 0, error)
+        self.assertTrue(body["data"]["resolveReviewThread"]["thread"]["isResolved"])
+        code, body, error = self.call("api", "graphql", "-f", "query=" + tail, "-f", "id=" + tid)
+        self.assertTrue(body["data"]["node"]["isResolved"])
+
 
 if __name__ == "__main__":
     unittest.main()

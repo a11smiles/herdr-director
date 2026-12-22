@@ -132,7 +132,10 @@ class Pipeline(unittest.TestCase):
                     s = rh.journal()
                     print("STEP FAILED; actions of the Task:", [(a["stage"], a["status"], a.get("disposition"), a.get("head", "")[:8]) for a in s["actions"].values() if a["issue"] == ISSUE])
                     print("stages so far:", seen, stages)
-                    print("broker log tail:\n" + "\n".join((rh.root / "broker.err").read_text().splitlines()[-14:]))
+                    log = (rh.root / "broker.err").read_text().splitlines()
+                    print("broker log tail:\n" + "\n".join(log[-14:]))
+                    print("broker log, thread lines:\n" + "\n".join(l[:400] for l in log if "thread" in l.lower() or "resolve" in l.lower()))
+                    print("stub writes:", [w for w in rh.gh.writes()][-12:])
                     raise
                 if what:
                     stages.append((round(time.time() - started), what, head[:8]))
