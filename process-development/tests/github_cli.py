@@ -34,6 +34,8 @@ def command(state, argv):
                 i["title"] = argv[argv.index("--title") + 1]
             row["body"] = dict(title=i["title"], body=i.get("body"))
             return "https://github.example/%s/issues/%s\n" % (m["slug"], argv[2]), "", 0, row
+        if argv[:2] == ["issue", "view"]:
+            return issue_view(m, argv, row)
         if argv[:2] == ["pr", "list"]:
             return pr_list(m, argv, row)
         if argv[:2] == ["pr", "checks"]:
@@ -70,6 +72,25 @@ def command(state, argv):
     except Failure as failure:
         return "", "gh: %s\n" % failure.body.get("message"), 1, row
     return "", "gh stub: unsupported command %s\n" % " ".join(argv[:3]), 1, row
+
+
+def issue_view(m, argv, row):
+    """`gh issue view N [--repo R] --json fields` (fixtures/github/cli-issue-view.json): the requested fields of the issue."""
+    number = next((a for a in argv[2:] if a.isdigit()), None)
+    i = m["issues"].get(str(number))
+    if i is None:
+        return "", "GraphQL: Could not resolve to an issue or pull request with the number of %s. (repository.issue)\n" % number, 1, row
+    shown = "OPEN" if i["state"] == "open" else "CLOSED"
+    views = dict(number=i["number"], title=i["title"], body=i["body"] or "", state=shown, closed=i["state"] != "open",
+                 url="https://github.com/%s/issues/%d" % (m["slug"], i["number"]), id=i["node"], assignees=[],
+                 labels=[dict(id="L_%s" % n, name=n, description="", color="ededed") for n in i["labels"]],
+                 author=dict(id="U_2", is_bot=False, login="bot", name=""), createdAt=i["created"], updatedAt=i["created"],
+                 stateReason="" if i["state"] == "open" else "COMPLETED")
+    wanted = argv[argv.index("--json") + 1].split(",") if "--json" in argv else ["title", "body"]
+    unknown = [k for k in wanted if k not in views]
+    if unknown:
+        return "", "Unknown JSON field: \"%s\"\n" % unknown[0], 1, row
+    return json.dumps({k: views[k] for k in sorted(wanted)}) + "\n", "", 0, row
 
 
 def merge(state, m, argv, row):
