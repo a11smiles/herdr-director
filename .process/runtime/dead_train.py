@@ -397,7 +397,7 @@ class Carrier:
                 if case is None:
                     continue
                 settled=action.get("settledAt")
-                newer=any(at>settled for at in original["times"]) if settled is not None else bool(original["times"])
+                newer=any(at>=settled for at in original["times"]) if settled is not None else bool(original["times"])
                 ready=(case=="corrected" or confirmed_head(state,key,action["head"])) and not newer
                 if ready and contains(binding,action["head"],head):
                     return action["head"],said,True,False
