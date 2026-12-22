@@ -1169,7 +1169,13 @@ def _idle_check(channel,area,state,lead):
     from .dispatch import transient
     from .read_faults import clear,hold
     checks=channel.__dict__.setdefault("leadIdleChecks",{})
-    if time.monotonic()>=checks.get(lead["id"],0):
+    # A Task that moved (a turn settled, a stage or head changed) is checked in this pass, not up to a minute later: the step
+    # it now owes is sent or told to the idle lead at once. The minute is only the pace for a Task that has not moved.
+    from .seat_yield import mark
+    seen=channel.__dict__.setdefault("leadIdleMarks",{})
+    here=mark(state,lead["issue"])
+    if seen.get(lead["id"])!=here or time.monotonic()>=checks.get(lead["id"],0):
+        seen[lead["id"]]=here
         checks[lead["id"]]=time.monotonic()+60
         from .seat_yield import fault,yield_idle_seat
         said=channel.__dict__.setdefault("leadCheckSaid",{})
@@ -1368,6 +1374,10 @@ def sent_role(status,step):
         return status.get("role")
     if kind=="dispatch-approved-candidate" and named.get("stage")==status.get("stage"):
         # The review of a corrected candidate that the adjudication admitted: its stage's own reviewer, nothing to decide.
+        return status.get("role")
+    if kind=="dispatch-verified-correction" and status.get("stage")=="development":
+        # A rejected head whose correction is owed stands at development: the developer's own turn, nothing to decide. A lead
+        # that was left to type it sat idle for the whole idle bound, was replaced, and the Task queued for a seat again.
         return status.get("role")
     return None
 

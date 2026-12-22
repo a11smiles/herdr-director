@@ -1244,7 +1244,12 @@ class ReceiptCollector:
                     action = receive(self.cfg, self.store, action_id, enabled=self.enabled)
                     for status, marker in (("acknowledged", "ack"), ("settled", "settle")):
                         if action["status"] == status:
+                            first = marker == "ack" or not (area/"received-ack").exists()
                             (area/("received-" + marker)).touch(mode=0o600)
+                            if first:
+                                # The turn is taken up for the first time: a long hand-off to it is said once, with its wait.
+                                from .handoff_gap import say
+                                say(self.store, action_id)
                 self.retry_after.pop(action_id, None)
             except SettlementRefused as refusal:
                 self.retry_after[action_id] = now + 30
