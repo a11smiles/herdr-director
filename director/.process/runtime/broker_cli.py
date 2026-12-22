@@ -63,6 +63,7 @@ from .monitor import DeliveryWatch
 from .refill import legacy_signal
 from .interrupted_work import deliver as deliver_interrupted_work,verify as verify_interrupted_work
 from .seat_yield import fault
+from .review_contents import DRAFT_NOTE as PLAN_DRAFT_NOTE,PLAN_CHECK,PLAN_MARK,PUSH_MARK,PUSH_NOTE,plan_applies,push_brief
 
 
 # What every developer needs before the first check: the worker's limits and that nobody is watching its terminal.
@@ -190,6 +191,9 @@ def destination(config,store,stage):
             brief+=unshown_note(action["unverifiedChecks"])
         if stage=="conformance":
             brief+=CONFORMANCE_NOTE
+            brief+=push_brief(config,state,task)
+        if stage=="development" and action.get(PUSH_MARK):
+            brief+=PUSH_NOTE
         if stage in {"conformance","qa"} and action.get("dispute"):
             from .worker_receipts import dispute_response
             disputed=action["dispute"]
@@ -220,6 +224,8 @@ def destination(config,store,stage):
                       "The project's registered independent plan reviewer decides approval.")
             from .operational import DRAFT_NOTE
             brief += DRAFT_NOTE
+            if action.get(PLAN_MARK):
+                brief += PLAN_DRAFT_NOTE
             if task.get("resourceAssessment"):
                 brief += (" The resources field holds the boolean fields sql and heavy, based on the project's "
                           "actual test and implementation requirements. The broker takes file claims from ## Scope.")
@@ -242,6 +248,8 @@ def destination(config,store,stage):
                     "Approve when all written criteria are satisfied within scope.")
             from .operational import review_brief
             brief+=review_brief(config,task,action)
+            if plan_applies(state,action["issue"]):
+                brief+="\n"+PLAN_CHECK
         from .choice_ruling import brief as amended
         brief+=amended(task)
         review_history=[]
