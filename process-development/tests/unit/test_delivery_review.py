@@ -257,4 +257,7 @@ class DeliveryReviewTests(unittest.TestCase):
             self.assertEqual(action["terminal"],"t3")
             grant = action_area(cfg,action["id"])/"grant"
             self.assertEqual((grant/"change.patch").read_bytes(),diff)
-            self.assertEqual(json.loads((grant/"packet.json").read_bytes()),packet)
+            delivered=json.loads((grant/"packet.json").read_bytes())
+            # The section of what the process measured at this head is added to the packet the reviewer is handed.
+            self.assertEqual(delivered.pop("Measured by the process at this head")["head"],head)
+            self.assertEqual(delivered,packet)

@@ -404,7 +404,7 @@ def launch_train_provenance(cfg,store,capacity,enabled,slot,job,storage,*,read=q
     body = fresh()
     identity = {k:packet[k] for k in ("pr","head","body")}
     identity["evidence"] = job["provenance"]
-    files = {"packet.json":canonical(dict(packet,**{SECTION:measured})),"description.md":body.encode(),"assignment-evidence.json":canonical(identity)}
+    files = {"packet.json":canonical(packet),"description.md":body.encode(),"assignment-evidence.json":canonical(identity)}
     for name,record in packet["commands"].items():
         if "stdout" in record:
             files[name+".json"] = read_plan(storage,record["stdout"])
@@ -449,7 +449,7 @@ def launch_principal(cfg,store,capacity,enabled,slot,job,storage,observe):
         if observe(binding,slot)!=job["promotion"]:
             raise ReviewEvidenceChanged("train changed before principal review")
     identity = dict(pr=number,head=head,evidence=prepared["principalEvidence"])
-    files = {"packet.json":canonical(dict(packet,**{SECTION:measured})),"assignment-evidence.json":canonical(identity)}
+    files = {"packet.json":canonical(packet),"assignment-evidence.json":canonical(identity)}
     for change in packet["changes"]:
         files[f'pr-{change["pr"]}.patch'] = read_plan(storage,change["patch"])
     if packet.get("aggregate"):
@@ -597,7 +597,7 @@ def run_task_security(cfg,store,capacity,enabled,binding,state,issue,storage,fen
             return admit_coaching_security(live,*arguments,packet=packet,evidence=evidence,kind=job_kind,limit=turn_limit)
         reserve_security = admit_adopted_security if adopted else admit_security
         return reserve_security(live,*arguments,packet=packet,evidence=evidence)
-    files = {"packet.json":canonical(dict(packet,**{SECTION:measured})),"change.patch":read_plan(storage,patch["sha256"]),
+    files = {"packet.json":canonical(packet),"change.patch":read_plan(storage,patch["sha256"]),
              "assignment-evidence.json":canonical(dict(issue=issue,pr=pr,head=head,evidence=evidence))}
     brief = """Read guidance/herdr.md, guidance/worker.md, packet.json and change.patch in /run/process-grant.
 Acknowledge with /run/process-grant/process-worker ack. Review the final-head changes and their callers for
