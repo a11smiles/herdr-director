@@ -167,6 +167,13 @@ class ReadyTests(unittest.TestCase):
                        jobs={self.BUILD % hour: dict(dict(job="train-build", state="complete"), **job)
                              for hour, job in dict({"12": {}}, **jobs).items()})
 
+    def setUp(self):
+        from datetime import datetime, timezone
+        from unittest.mock import patch
+        patcher = patch.object(places, "now", lambda: datetime(2026, 12, 18, 12, 40, tzinfo=timezone.utc))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_an_approved_pull_request_waits_for_the_next_train_build(self):
         self.assertEqual(places.task_place(self.state(), 412),
                          ("ready", "Ready: waits for the next train build (13:17 UTC)", None))

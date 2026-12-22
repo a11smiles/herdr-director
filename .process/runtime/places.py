@@ -66,6 +66,11 @@ def queue_reason(state,route,cap=None,seated=()):
     return "its turn in the repair queue has not come"
 
 
+def now():
+    from datetime import datetime,timezone
+    return datetime.now(timezone.utc)
+
+
 def ready_place(state,issue,pr,head):
     """The place of a delivered pull request whose delivery review approved this head, or None when no review has.
     It waits for the next hourly train build. Once a build that began after the approval has ended, it must be on a
@@ -87,8 +92,21 @@ def ready_place(state,issue,pr,head):
     builds.sort(key=lambda pair:pair[0])
     later=[(at,job) for at,job in builds if at.timestamp()>=since]
     if not later:
-        due=(builds[-1][0]+timedelta(hours=1)).strftime(" (%H:%M UTC)") if builds else ""
-        return "ready","Ready: waits for the next train build"+due,None
+        if not builds:
+            return "ready","Ready: waits for the next train build",None
+        last,job=builds[-1]
+        coming=last+timedelta(hours=1)
+        while coming<=now():
+            coming+=timedelta(hours=1)
+        said="Ready: waits for the next train build"+coming.strftime(" (%H:%M UTC)")
+        clock=last.strftime("%H:%M UTC")
+        if job.get("fault"):
+            said+="; the %s build failed (%s)"%(clock,str(job["fault"])[:120])
+        elif job.get("state")!="complete" and last+timedelta(minutes=30)<now():
+            said+="; the %s build did not finish"%clock
+        elif now()-last>timedelta(hours=2):
+            said+="; the last recorded build, %s, is hours old"%clock
+        return "ready",said,None
     at,job=later[-1]
     clock=at.strftime("%H:%M UTC")
     left=[row for row in job.get("excluded",[]) if row.get("pr")==pr or row.get("issue")==issue]
