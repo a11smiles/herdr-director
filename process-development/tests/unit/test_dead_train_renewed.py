@@ -9,7 +9,7 @@ from pathlib import Path
 
 from kit.runtime import comment_rounds, review_threads
 from kit.runtime.plans import read_plan
-from test_dead_train_comments import World, A_PATCH, REVIEWER, change
+from test_dead_train_comments import World, A_PATCH, REVIEWER, TRAIN_NAME, change
 
 HUNK = "@@ -10,3 +13,4 @@\n const a = 1;\n+const token = read();"
 REMARK = "[R1] Handle the empty token."
@@ -64,6 +64,10 @@ class Settled(World):
         self.heads[456] = head
         return head
 
+    def train_takes(self, head):
+        """The draft train carries the member's corrected head, as the closing path asks before it answers a train comment."""
+        self.gh.commit(TRAIN_NAME, "the train takes the corrected head", parent=head)
+
     def reply(self, dead, body, later):
         """The reviewer writes on the train's thread `later` seconds after the pass that last ran."""
         at = iso(self.now + later)
@@ -115,3 +119,21 @@ class Renewed(Settled):
         thread, = self.carried(456)
         self.assertIn("Still unguarded", thread["comments"][0]["body"])
         self.assertIn("Still unguarded", json.loads(read_plan(self.storage(), self.route()["correction"]))["threads"][0]["body"])
+
+    def test_the_process_s_own_reply_with_the_developer_s_reason_is_not_a_reviewer_reply_and_the_answered_thread_is_not_carried(self):
+        dead = self.remark("src/a.ts", 14, REMARK, hunk=HUNK)
+        self.observe()
+        self.send("first")
+        head = self.settle("first", "Thread 1: not an issue - the token is checked upstream")
+        self.train_takes(head)
+        # the closing posts the reason on the train's thread, after the turn settled, and its resolve fails once
+        self.gh.reply_time(iso(self.now + 60))
+        self.gh.fault(r"MUTATION resolveReviewThread", status=502, times=1)
+        with self.assertRaises(Exception):
+            self.close(head)
+        self.assertIn("checked upstream", self.threads(self.train)[0]["comments"][-1]["body"])
+        self.die()
+        self.observe()
+        self.observe()
+        self.assertEqual((self.carried(456), self.owed(456)), ([], []))
+        self.assertTrue(self.threads(self.train)[0]["isResolved"])
