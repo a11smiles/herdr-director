@@ -146,8 +146,7 @@ class Writing(Base):
                 self.setUp()
                 self.tasks(**{"361": task("development", pr=900), "484": task("development")})
                 self.state["actions"] = {"t1": turn(first)}
-                with self.assertRaisesRegex(admission.FilesHeld, f"task #{first}"):
-                    admission.claim_conflict(self.state, second)
+                self.assertEqual(admission.overlap_holder(self.state, second), first)
 
 
 class Merged(Base):
