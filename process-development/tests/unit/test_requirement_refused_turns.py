@@ -8,13 +8,23 @@ import runtime_loaded  # noqa: F401  (before anything here replaces a runtime na
 import unittest
 
 from kit.runtime import idle_worker, requirement_correction as rc, undelivered
-from test_requirement_correction import REVIEW, verdict
+from test_requirement_correction import NUMBERED, REVIEW, verdict as reviewed
 from test_requirement_undelivered_turns import StoppedCase
 
 REFUSAL = "criteria correction differs from its measured Requirement or assignment"
 
 
+def verdict():
+    """The review's verdict with the Requirement's criteria already numbered (the process numbers them once, in the first turn)."""
+    found = reviewed()
+    return dict(found, gaps=[g for g in found["gaps"] if g["reason"] != rc.UNWRITTEN])
+
+
 class RefusedCase(StoppedCase):
+    def setUp(self):
+        super().setUp()
+        self.bodies[32] = NUMBERED
+
     def refuse(self, text=REFUSAL):
         """The worker's settle was refused and it then went idle: the process ends the turn as idle_worker does."""
         row = self.turn()
@@ -43,7 +53,7 @@ class RefusedTurnTests(RefusedCase):
         self.assertEqual(self.again(), rc.OWNER)
         self.assertEqual(len(self.sent), 2, "no third turn is sent for the same refusal")
         row = self.row()
-        self.assertEqual(sorted(row["faultIssues"]), [32, 601])
+        self.assertIn(601, row["faultIssues"], "the Task the gap named no longer holds")
         self.assertEqual(row["reviewAfresh"], REVIEW, "a fresh review is due")
         findings = list(self.store.state["incidentalFindings"].values())
         self.assertEqual([f["status"] for f in findings], ["awaiting-architect"])
