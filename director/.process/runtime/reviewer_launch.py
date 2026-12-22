@@ -126,12 +126,15 @@ def launch_reviewer(cfg,store,capacity,enabled,slot,row,prepared,cause):
     binding,packet,patch = load_review_packet(cfg,prepared)
     issue,pr,head = row["issue"],row["pr"],row["head"]
     confirm_review_target(cfg,binding,packet,row)
-    command = launch_argv(spec["harness"],spec["role"],BRIEF+carried_note(cfg,state,issue),spec.get("model"))
+    from .delivery_review import review_holder
+    from .measured_facts import SECTION,note,section
+    measured = section(review_holder(state,issue),head)
+    command = launch_argv(spec["harness"],spec["role"],BRIEF+carried_note(cfg,state,issue)+note(measured),spec.get("model"))
     with review_checkout(binding) as source:
         if refresh_stale_attribution(cfg,store,enabled,epoch,source,packet,row) is False:
             return False
         fetch_review_head(source,pr,head)
-        files = {"packet.json":canonical(packet),"change.patch":patch,
+        files = {"packet.json":canonical(dict(packet,**{SECTION:measured})),"change.patch":patch,
                  "assignment-evidence.json":canonical(dict(issue=issue,pr=pr,head=head,evidence=prepared["evidence"]))}
         def send(action):
             return send_reviewer(cfg,store,enabled,source,head,spec,command,files,action,writable=True)

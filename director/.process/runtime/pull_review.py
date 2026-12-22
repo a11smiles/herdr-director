@@ -24,13 +24,14 @@ def hosted_checks_failed(pull):
 
 
 def pull_facts(pull):
-    """GitHub can advance updatedAt while all measured review facts stay identical."""
-    return {key:value for key,value in pull.items() if key != "updatedAt"}
+    """GitHub can advance updatedAt while all measured review facts stay identical. The named list of checks is carried
+    beside the facts (the completion record keeps it): it is not one of them, so a pull request's digest is what it was."""
+    return {key:value for key,value in pull.items() if key not in ("updatedAt","checks")}
 
 
 def review_inputs(packet):
     """Identify the facts reviewed independently of polling times and journal history."""
-    facts = {key:value for key,value in packet.items() if key not in {"reviewHistory","ownerReviewDependencies"}}
+    facts = {key:value for key,value in packet.items() if key not in {"reviewHistory","ownerReviewDependencies","Measured by the process at this head"}}
     if "pull" in facts:
         facts["pull"] = pull_facts(facts["pull"])
     return hashlib.sha256(canonical(facts)).hexdigest()
@@ -152,6 +153,12 @@ def pending_checks(binding,head,rollup,read,*,current=None,runs=None):
     if current is not None:
         current.update((("id", row["id"]), row) for row in current_check_rows(check_groups, binding["slug"], head, read))
     return sorted(names)
+
+
+def named_conclusions(runs):
+    """Each check of the head by name with its conclusion (a check run's, or a status context's state)."""
+    return [dict(name=row["name"],conclusion=row.get("conclusion") or row.get("status")) if row["__typename"]=="CheckRun"
+            else dict(name=row["context"],conclusion=row.get("state")) for row in runs]
 
 
 FAILED_RUNS = {"FAILURE","TIMED_OUT","CANCELLED","STARTUP_FAILURE","ACTION_REQUIRED"}
@@ -630,4 +637,4 @@ def inspect_pull(binding, number, head, *, read=query,include_body=False,promoti
     return dict(**details,repository=binding["slug"],pr=number,head=head,state=first["state"],draft=first["isDraft"],
                 base=first["baseRefName"],mergeable=first["mergeable"],reviewer=reviewer,
                 reviewedHead=reviewed,updatedAt=first["updatedAt"],threadCount=count,unresolved=unresolved,
-                checkRollup=state,pendingChecks=pending)
+                checkRollup=state,pendingChecks=pending,checks=named_conclusions(runs))

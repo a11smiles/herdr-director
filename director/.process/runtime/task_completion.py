@@ -19,6 +19,7 @@ from .train_source import git
 from .task_security import prior_security_findings
 from .security_threads import resolve_verified
 from .launch_argv import argv_for
+from .measured_facts import measured_gates
 
 
 def task_status(binding,issue):
@@ -364,15 +365,21 @@ def complete_task(binding,state,issue,storage,qa_storage,fence,*,inspect=inspect
         fence()
         if pull_facts(inspect(trusted,pr,head,include_body=True))!=pull_facts(pull) or current_status(trusted,issue)!=starting:
             raise Refused("task PR changed before its Complete write")
+        counted = dict(verdict="pass",evidence=f"the security review of {head} passed") if current_review and recorded.get("verdict")=="pass" else dict(
+            verdict=review["verdict"],evidence=f"the risk verdict is {review['verdict']}: no security review is required")
         if already_written:
-            return dict(next="complete",pr=pr,head=head,status=starting)
+            # The delivery check ran at the earlier Complete write; this pass keeps that measurement for this head only.
+            kept = [row for row in ((task.get("completionCheck") or {}).get("measured") or {}).get("gates",[])
+                    if row["name"]=="delivery-check" and task["completionCheck"]["measured"].get("head")==head]
+            return dict(next="complete",pr=pr,head=head,status=starting,measured=dict(head=head,gates=measured_gates(head,packet,counted)+kept))
         try:
             ids=ruling_ids(state,issue)
             write(trusted,issue,status,pr,head,fence,ids) if ids else write(trusted,issue,status,pr,head,fence)
         except DeliveryCheckFailed as refusal:
             return dict(next="resolve-task-gates",pr=pr,head=head,failed=["delivery-check"],problems=refusal.gaps)
+        delivered = dict(passed=True,evidence=f"the project's delivery check passed on {head} when the status writer wrote {status}")
         if old is not None:
             say_returned(pr,old,head)
     if current_status(binding,issue)!=status or inspect(binding,pr,head)["head"]!=head:
         raise Refused("Complete was not confirmed on the verified task head")
-    return dict(next="complete",pr=pr,head=head,status=status)
+    return dict(next="complete",pr=pr,head=head,status=status,measured=dict(head=head,gates=measured_gates(head,packet,counted,delivery=delivered)))
