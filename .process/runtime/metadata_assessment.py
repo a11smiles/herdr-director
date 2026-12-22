@@ -285,7 +285,8 @@ def recorded(cfg,state,issue,head,evidence,*,load=read_plan):
     if ruled:
         # A review settled by a Governor ruling is stated where the confidence is read.
         confidence["limitations"]=ruled
-    return dict(risk=risk,confidence=confidence),notes
+    narrow=dict(base=own["narrow"]["base"],head=head,digest=own["narrow"]["entries"][-1]["digest"]) if base_for(state,issue,own,head) else None
+    return dict(risk=risk,confidence=confidence,**({"narrowCorrection":narrow} if narrow else {})),notes
 
 
 def outside(notes):
@@ -355,6 +356,8 @@ def needs_writing(measurement,assess,body,notes=()):
         risk,confidence=held["risk"],held["confidence"]
     except (AttributeError,ValueError,KeyError,TypeError):
         return False
+    if assess.get("narrowCorrection") and json.loads(found.group(1)).get("narrowCorrection")!=assess["narrowCorrection"]:
+        return True
     person=lambda section:str(section.get("assessor")).startswith("human:@")
     defaulted=" ".join(notes)
     return (("risk from" not in defaulted and not person(risk)

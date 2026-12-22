@@ -346,7 +346,8 @@ def complete_task(binding,state,issue,storage,qa_storage,fence,*,inspect=inspect
         if self_checked and pull.get("checkRollup") not in {"SUCCESS","FAILURE","ERROR"}:
             return dict(next="await-task-checks",checks=pull["pendingChecks"],head=head,rollup=pull.get("checkRollup"))
         try:
-            packet = exempt_recorded(measure(trusted,issue,pr,head),state,issue,head,config)
+            from .narrow_correction import measuring
+            packet = exempt_recorded(measuring(state,issue,head,measure)(trusted,issue,pr,head),state,issue,head,config)
         except ReviewChecksPending as pending:
             return dict(next="await-task-checks",checks=pending.names,head=head)
         pull = packet["pull"]

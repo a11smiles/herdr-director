@@ -8,7 +8,7 @@ stays the approved one, the new head is recorded as a narrow correction of it (w
 security review, the hosted checks, the code reviewer, the completion check and the delivery gate all run on the new head.
 
 The test, in full (`measure`). Everything is read from the correction's own commits, base..head, where base is the head the
-developer was given (a process base refresh the Task was given is not part of the correction). A correction is narrow
+developer was given. A correction is narrow
 only when ALL of these hold; the first that fails is the reason it takes the full review, exactly as before:
 - the round's comments are one packet of unresolved review threads the process measured with their current line ranges
   (`mapped`), with no failing hosted check among them, and the correction has between 1 and COMMITS commits, none a merge;
@@ -16,56 +16,76 @@ only when ALL of these hold; the first that fails is the reason it takes the ful
   generated, vendored or pipeline file, and has a comment thread of the round on it;
 - every changed hunk lies, on the old side, inside the thread's range widened by MARGIN lines on both sides. A thread's
   range is its start line to its line; an outdated thread (the host maps its line to no line of the head) covers nothing;
-- a hunk in a test file never removes more lines than it adds;
+- a hunk in a test file only adds lines and removes none (a swapped assertion is the same length as the one it replaces);
+- only threads of the repository's automated reviewer cover lines, and only a row that says it is on the RIGHT (new) side:
+  a LEFT row, a row that says nothing of its side (stored before it was recorded) and an outdated thread cover nothing;
+  paths are read literally (no pathspec magic);
+- the correction adds at most as many lines as the comments flagged plus EXTRA_ADDED (5): a block of new code beside a
+  one-line comment is a different change, not a correction of the line;
+- the correction does not start on the process's own refresh of the default branch: the comments were made on the head
+  before the refresh, so a correction on the refresh is reviewed in full;
 - the correction changes at most ROUND_LINES lines, the corrections stacked on one fully reviewed head are at most STACK,
   and together they change at most TOTAL_LINES lines.
 MARGIN is 3: a comment names a line, and the fix for it reaches the statement around it, a guard or an import beside it,
 not a different function. ROUND_LINES is 40 and TOTAL_LINES 100: a comment-sized change, well under what the reviewers' own
 approvals took. STACK is 3 so that every fourth correction on a head is reviewed in full, and what the narrow ones change
-together stays bounded. A correction that starts on the process's own refresh of the default branch is measured from that
-merge, and the comment lines are taken to the merge only when the merge changed none of the files it corrects, so a base
-refresh neither makes a narrow correction look wide nor hides a wide one.
+together stays bounded. 
 
 The decision is recorded on the turn (`narrow`) and on the Task (`narrow`), sealed by a digest of its facts and bound to the
 head the reviews approved and to the head accepted. `stands` is the one place that says a review of one head stands for
 another, and only a recorded, sealed, still-valid correction makes it say so."""
 import fnmatch
-import hashlib
-import json
+import importlib.util
 import os
 import re
 import subprocess
 import sys
+from pathlib import Path
 
+
+def _shared():
+    """scripts/narrow_check.py, the validation the hosted check reads the signed journal with too."""
+    path=Path(__file__).resolve().parents[1]/"scripts"/"narrow_check.py"
+    spec=importlib.util.spec_from_file_location("narrow_check",path)
+    module=importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+_check=_shared()
+seal,valid,SHA=_check.seal,_check.valid,_check.SHA
+TOTAL_LINES,STACK,REVIEWED=_check.TOTAL_LINES,_check.STACK,_check.REVIEWED
 MARGIN=3
 ROUND_LINES=40
-TOTAL_LINES=100
-STACK=3
 COMMITS=10
-REVIEWED=("conformance","qa")
+EXTRA_ADDED=5
 GENERATED=("*.lock","*-lock.json","*-lock.yaml","*.lockb","go.sum","*.min.js","*.min.css","*.map","*.pb.go","*_generated.*",
            "*.generated.*","*.snap","*.svg","*.pdf","*.png","*.jpg","*.gif")
 PROTECTED=(".github/*",".process/*","*/node_modules/*","node_modules/*","*/vendor/*","vendor/*","*/dist/*","dist/*")
 TESTS=re.compile(r"(^|/)(tests?|spec|__tests__|e2e)/|(^|/)test_[^/]*$|_test\.[^/]*$|\.(test|spec)\.[^/]*$")
 HUNK=re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
-SHA=re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 
 
 class NotNarrow(Exception):
     """The first reason a correction takes the full review."""
 
 
-def canonical(value):
-    return json.dumps(value,sort_keys=True,separators=(",",":"),ensure_ascii=True).encode()
-
-
 def _git(repo,*args,ok=(0,)):
     env={k:v for k,v in os.environ.items() if not k.startswith("GIT_")}
     env.update(GIT_CONFIG_NOSYSTEM="1",GIT_CONFIG_GLOBAL=os.devnull)
-    done=subprocess.run(["git","--no-replace-objects","-C",str(repo),*args],env=env,capture_output=True,timeout=60)
+    done=subprocess.run(["git","--no-replace-objects","--literal-pathspecs","-C",str(repo),*args],env=env,capture_output=True,timeout=60)
     if done.returncode not in ok:
         raise NotNarrow("the commits cannot be read here")
     return done.returncode,done.stdout
+
+
+def trusted(row):
+    """Whether a comment's author is a reviewer the process recognises for the comment round (the repository's automated
+    reviewer, comment_rounds.AUTOMATED). A person's comment, a delivery review's finding under the owner's login and a
+    comment whose author is unknown never widen the lines a correction may change: a commenter, the PR's own author
+    included, could otherwise draw the range around any code with a multi-line comment."""
+    from .comment_rounds import automated
+    return automated(row)
 
 
 def covers(packets,base):
@@ -78,7 +98,8 @@ def covers(packets,base):
             raise NotNarrow("the round is not only review comments with measured lines")
         for row in packet["threads"]:
             line,start=row.get("line"),row.get("start")
-            if (not isinstance(row,dict) or row.get("train") or row.get("outdated") or type(line) is not int or line<1
+            if (not isinstance(row,dict) or row.get("train") or row.get("outdated") or row.get("side")!="RIGHT"
+                    or not trusted(row) or type(line) is not int or line<1
                     or not isinstance(row.get("path"),str) or not row["path"]):
                 continue
             first=start if type(start) is int and 1<=start<=line else line
@@ -128,7 +149,7 @@ def measure(repo,base,head,packets,*,git=_git):
     files=_changed(repo,base,head)
     if not files:
         raise NotNarrow("no change")
-    total,hunks,used,seen=0,[],set(),set()
+    total,hunks,used,seen,added_lines=0,[],set(),set(),0
     stats={}
     for row in git(repo,"diff","--numstat","-z","--no-renames","--no-ext-diff",base,head,"--")[1].split(b"\0"):
         if row:
@@ -153,66 +174,19 @@ def measure(repo,base,head,packets,*,git=_git):
             near=[thread for first,last,thread in cover[path] if first<=low and high<=last]
             if not near:
                 raise NotNarrow(f"a change at {path}:{old} outside every comment's lines")
-            if TESTS.search(path) and old_len>new_len:
-                raise NotNarrow("a test change that removes lines: "+path)
+            if TESTS.search(path) and not (old_len==0 and new_len>0):
+                # An assertion swapped for a no-op has the same length: no change to what a test says or does is narrow,
+                # only lines added beside it.
+                raise NotNarrow("a test change that is not only added lines: "+path)
             used.update(near)
+            added_lines+=new_len
             hunks.append([path,old,old_len,new,new_len])
     if total>ROUND_LINES:
         raise NotNarrow(f"{total} changed lines, over {ROUND_LINES}")
+    flagged=sum(max(1,last-first+1-2*MARGIN) for path in cover for first,last,thread in cover[path] if thread in used)
+    if added_lines>flagged+EXTRA_ADDED:
+        raise NotNarrow(f"{added_lines} added lines beside {flagged} flagged, over {flagged+EXTRA_ADDED}")
     return dict(lines=total,files=sorted({row[0] for row in hunks}),hunks=hunks,threads=sorted(used))
-
-
-def moved(repo,packets,base,files,*,git=_git):
-    """NotNarrow unless the comments' lines still stand at `base`: the head the comments were measured on is `base`, or the
-    process's own merge of the default branch left every file the correction changes as it was."""
-    for packet in packets:
-        measured=packet.get("head")
-        if measured==base:
-            continue
-        if not isinstance(measured,str) or not SHA.fullmatch(measured):
-            raise NotNarrow("the comments name no head")
-        for path in files:
-            if git(repo,"diff","--quiet",measured,base,"--",path,ok=(0,1))[0]:
-                raise NotNarrow("the base refresh changed a file the comments are on: "+path)
-
-
-def seal(entry):
-    keys=("prior","start","head","lines","files","hunks","threads","action")
-    return hashlib.sha256(canonical({key:entry.get(key) for key in keys})).hexdigest()
-
-
-def _approved(state,issue,task,head):
-    """Whether conformance and QA each hold an approving turn on `head` and its plan, with nothing disputed or unshown."""
-    from .dispatch import review_receipts
-    if (not head or task.get("disputedReview") or (task.get("disputeCase") or {}).get("state")=="pending"
-            or task.get("unverifiedChecks") or task.get("metadataCorrection") or task.get("baseConflict")):
-        return False
-    for stage in REVIEWED:
-        rows=[row for key,row in review_receipts(state,issue,stage) if key not in task.get("ownerReopened",())]
-        if not any(row.get("disposition")=="approved" and row.get("inputHead")==head
-                   and row.get("plan")==task.get("approvedPlan") and row.get("texts")==task.get("textDigest") for row in rows):
-            return False
-    return True
-
-
-def valid(state,issue,task,head):
-    """The Task's recorded narrow correction when it stands for `head`: its chain is sealed, runs from one fully reviewed
-    head to `head`, and the reviews of that head are still approvals. None otherwise."""
-    record=task.get("narrow")
-    if not isinstance(record,dict) or record.get("head")!=head or not isinstance(record.get("entries"),list) or not record["entries"]:
-        return None
-    prior=record.get("base")
-    lines=0
-    for entry in record["entries"]:
-        if (not isinstance(entry,dict) or entry.get("prior")!=prior or entry.get("digest")!=seal(entry)
-                or not SHA.fullmatch(str(entry.get("head")))):
-            return None
-        prior=entry["head"]
-        lines+=entry.get("lines") if type(entry.get("lines")) is int else TOTAL_LINES+1
-    if (prior!=head or lines!=record.get("lines") or len(record["entries"])!=record.get("rounds") or record["rounds"]>STACK
-            or lines>TOTAL_LINES or not _approved(state,issue,task,record["base"])):
-        return None
-    return record
 
 
 def base_for(state,issue,task,head):
@@ -233,16 +207,12 @@ def reviewed_heads(state,issue,task,head):
 
 
 def starting(state,issue,task,given):
-    """(fully reviewed head, rounds already stacked on it, lines already changed) for a turn given head `given`, or None.
-    `given` is the head the turn started on, or the process's refresh of one."""
-    refreshed=task.get("baseRefreshed") or {}
-    candidates=[given]+([refreshed["head"]] if refreshed.get("merge")==given and refreshed.get("head") else [])
-    for candidate in candidates:
-        record=valid(state,issue,task,candidate) if task.get("narrow") else None
-        if record:
-            return record["base"],record["rounds"],record["lines"]
-        if _approved(state,issue,task,candidate):
-            return candidate,0,0
+    """(fully reviewed head, rounds already stacked on it, lines already changed) for a turn given head `given`, or None."""
+    record=valid(state,issue,task,given) if task.get("narrow") else None
+    if record:
+        return record["base"],record["rounds"],record["lines"]
+    if _check.approved(state,issue,task,given):
+        return given,0,0
     return None
 
 
@@ -252,6 +222,8 @@ def decide(state,issue,task,action,repo,packets,head=None,*,git=_git):
     head,given=head or action.get("head"),action.get("inputHead")
     name=f"Task #{issue} correction {str(head)[:12]}"
     try:
+        if (task.get("baseRefreshed") or {}).get("merge")==given:
+            raise NotNarrow("the correction starts on a base refresh: its comments were made on the head before it")
         found=starting(state,issue,task,given)
         if not found:
             raise NotNarrow("no head with both conformance and QA approved")
@@ -261,7 +233,6 @@ def decide(state,issue,task,action,repo,packets,head=None,*,git=_git):
         facts=measure(repo,given,head,packets,git=git)
         if spent+facts["lines"]>TOTAL_LINES:
             raise NotNarrow(f"{spent+facts['lines']} lines changed since {reviewed[:12]}, over {TOTAL_LINES}")
-        moved(repo,packets,given,facts["files"],git=git)
     except (NotNarrow,OSError,ValueError,KeyError,TypeError,IndexError,subprocess.SubprocessError) as error:
         reason=str(error) if isinstance(error,NotNarrow) else "the correction could not be measured"
         return None,f"{name}: not narrow ({reason}): full review"
@@ -302,3 +273,15 @@ def limitation(record):
             f"correction of it ({record['rounds']} correction{'' if record['rounds']==1 else 's'}, {record['lines']} changed "
             f"lines, each hunk within {MARGIN} lines of a review comment; record {record['entries'][-1]['digest'][:12]}). "
             "Hosted checks, the code reviewer and the security review ran on this head.")
+
+
+def measuring(state,issue,head,measure):
+    """`measure` (pull_review.review_packet or one shaped like it) bound to the head whose QA rows stand for `head`: the
+    gate script and the metadata validator accept the approved head's rows for it, and only when the Task carries a valid
+    sealed record. Any other head, a forged or stale record: `measure` itself, exactly as before."""
+    task=(state.get("tasks") or {}).get(str(issue)) or {}
+    base=base_for(state,issue,task,head) if task.get("narrow") else None
+    if not base:
+        return measure
+    import functools
+    return functools.partial(measure,approved=base)
