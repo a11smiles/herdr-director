@@ -55,10 +55,11 @@ class EntryPointTests(unittest.TestCase):
         self.assertEqual(channel.queued_pulls(channel.store.view()[1], frozenset()), [])
 
     def test_a_task_review_without_coverage_looks_at_the_state(self):
-        from kit.runtime.analyst import task_review
+        from kit.runtime import analyst
+        review = analyst.task_review
         store = Looking(dict(requirementSplits={}, scopeReconciliations={}))
         binding = dict(project=dict(tracker=dict()))
-        result = task_review(dict(), store, binding, 7, lambda: True, None)
+        result = review(dict(), store, binding, 7, lambda: True, None)
         self.assertEqual((result["ready"], store.looked), (True, 1))
 
     def test_the_place_audit_report_looks_at_the_state(self):
