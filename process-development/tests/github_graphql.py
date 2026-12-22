@@ -173,7 +173,7 @@ class Executor:
         for field in selection:
             if "name" not in field:
                 cond = field["fragment"]
-                if cond is None or cond == typename:
+                if cond is None or cond == typename or cond in (obj.get("__implements__") or ()):
                     out.update(self.run(field["selection"], obj, typename, path))
                 continue
             name = field["name"]
@@ -273,7 +273,7 @@ def graphql(state, fields):
                 variables[key] = bind(default, {})
         if state["faults"]:
             from github_stub import Service
-            Service(state).apply_faults("%s graphql" % ("POST",))
+            Service(state).apply_faults("POST graphql " + text)
         model = Model(state, op == "mutation")
         if row["write"] and state["switches"].get("eventual_consistency") and not state["stale"]:
             import copy

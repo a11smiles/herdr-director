@@ -4,12 +4,13 @@ Live shape: a lead's own refinement turn was refused five times for "the revisio
 resources differ from the recorded scope decision" with nothing named, then its seat was taken back and the cycle ran again."""
 import json
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
 import runtime_loaded  # noqa: F401
-from kit.runtime import worker_receipts
+from kit.runtime import lingering_sessions, worker_receipts, workflow
 from kit.runtime.dispatch import acknowledge, record_launch, reserve
 from kit.runtime.scope_amendment import draft_refusal
 from kit.runtime.worker_receipts import ReceiptCollector, SettlementRefused, action_area
@@ -73,6 +74,56 @@ class RefinementHandoffTests(unittest.TestCase):
                 collector.poll()
         refusal = store.state["actions"][receipt].get("receiptRefusal")
         self.assertEqual((refusal or {}).get("count"), 3)
+
+    def test_after_the_third_identical_refusal_the_turn_ends_and_a_fresh_worker_is_dispatched_with_the_refusal_in_its_brief(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        cfg = dict(machine="m", project="r", checkoutRoot=tmp.name, witness=str(Path(tmp.name) / "head"), worktree=tmp.name)
+        store = MemoryStore()
+        store.state.update(owner=dict(machine="m", terminal="director"), tasks={"7": dict(criteria=["one"], stage="plan")})
+        row = reserve(store.state, 7, "refinement", "initial", 1)
+        receipt = row["id"]
+        store.state["workerLaunchParents"] = {receipt: "t9"}
+        record_launch(store.state, receipt, 1, "worker")
+        acknowledge(store.state, receipt, 1, "worker")
+        area = action_area(cfg, receipt)
+        (area / "grant").mkdir(parents=True)
+        (area / "outbox").mkdir()
+        (area / "grant/key").write_text("k")
+        packet = dict(request=dict(operation="settle", cause=receipt, assessment="a" * 64), signature="s")
+        (area / "outbox/settle.json").write_text(json.dumps(packet))
+        collector = ReceiptCollector(cfg, store, clock=lambda: 10)
+        collector.project_prefix = ""
+        area.rename(Path(tmp.name) / receipt)
+        said = "the revision omits 1 required probe: c1-signin-setuser"
+        for _ in range(3):
+            collector.retry_after.clear()
+            collector.next_scan = 0
+            with patch.object(worker_receipts, "receive", side_effect=SettlementRefused(said)), \
+                    patch.object(worker_receipts, "return_settlement"):
+                collector.poll()
+        refusal = store.state["actions"][receipt]["receiptRefusal"]
+        self.assertEqual(refusal["count"], 3)
+        # The worker does not correct it within the bound: the turn ends and the stage is given again.
+        later = refusal["at"] + lingering_sessions.REFUSED_BOUND + 1
+        store.state["actions"][receipt]["acknowledgedAt"] = refusal["at"] - 1
+        with patch("kit.runtime.worker_receipts.release_worker_grant"):
+            lingering_sessions.sweep(cfg, store, {}, clock=lambda: later, run=lambda *a, **k: Mock(returncode=0, stdout=json.dumps(dict(terminals=[])), stderr=""),
+                                     out=lambda text: None, find=lambda *_: None)
+        ended = store.state["actions"][receipt]
+        self.assertEqual((ended["status"], ended["disposition"]), ("settled", "interrupted"))
+        self.assertIn("c1-signin-setuser", ended["lastRefusal"])
+        store.state["tasks"]["7"].update(active=None)
+        fresh = workflow.authorize_draft(store.state, 7, 1)
+        self.assertNotEqual(fresh["id"], receipt)
+        self.assertEqual(fresh["status"], "reserved")
+        with tempfile.TemporaryDirectory() as scratch:
+            fixture = Fixture("refinement", scratch, previousPlan="old", id=fresh["id"])
+            fixture.state["actions"] = store.state["actions"]
+            fixture.state["stages"] = store.state["stages"]
+            fixture.send()
+            self.assertIn("c1-signin-setuser", fixture.brief)
+            self.assertIn("refused", fixture.brief)
 
 
 if __name__ == "__main__":

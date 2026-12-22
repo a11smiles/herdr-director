@@ -14,6 +14,7 @@ from unittest.mock import Mock, patch
 
 from kit.runtime.authority import canonical
 from kit.runtime.dispatch import Refused
+from kit.runtime.registration import VALIDATOR_SCRIPTS
 from kit.runtime.plans import save_bytes,read_plan
 from kit.runtime.promotion_finish import finish,STAGES,_Stage
 from kit.runtime.promotion_record import final_description,promote_verified,publish_final_description
@@ -32,7 +33,7 @@ class PromotionFinishTests(unittest.TestCase):
                 repository=dict(slug="o/r",defaultBranch="main"),train=dict(branchPrefix="release/"))))
             modules = root/".github/process-validator"
             modules.mkdir(parents=True)
-            for name in ("pr-metadata.py","train_project.py","agent_logs.py"):
+            for name in VALIDATOR_SCRIPTS:
                 shutil.copy2(kit/"scripts"/name,modules/name)
             subprocess.run(["git","add","."],cwd=root,check=True)
             subprocess.run(["git","-c","user.name=Test","-c","user.email=test@localhost","commit","-qm","base"],cwd=root,check=True)
@@ -41,7 +42,7 @@ class PromotionFinishTests(unittest.TestCase):
             env = dict(os.environ,PROCESS_PROJECT_ROOT=str(root),GITHUB_EVENT_PATH=str(event),GITHUB_REPOSITORY="o/r",
                        GITHUB_SHA=base,GITHUB_REF="refs/heads/main")
             for branch,sha,expected in (("topic",base,0),("topic","a"*40,0),("release/test","a"*40,1)):
-                event.write_text(json.dumps(dict(pull_request=dict(base=dict(ref="main",sha=sha),head=dict(ref=branch)))))
+                event.write_text(json.dumps(dict(repository=dict(full_name="o/r",default_branch="main"),pull_request=dict(base=dict(ref="main",sha=sha),head=dict(ref=branch)))))
                 result = subprocess.run([sys.executable,"-IB","-c",check],cwd=root,env=env,capture_output=True,text=True)
                 self.assertEqual(result.returncode,expected,result.stderr)
                 if expected:

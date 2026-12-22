@@ -256,6 +256,8 @@ class ScheduledReview:
             if binding["slug"] != state["project"]:
                 raise Refused("scheduled reviewer checkout belongs to another project")
             try:
+                from .narrow_correction import measuring
+                observe = measuring(state,row["issue"],row["head"],observe)
                 result = self.prepare(binding,row,observe,inventory,lambda packet:exempt_recorded(packet,state,row["issue"],row["head"],self.cfg))
             except ReviewChecksPending as error:
                 result = self.waiting_checks(row,error)

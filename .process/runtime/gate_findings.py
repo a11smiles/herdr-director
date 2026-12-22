@@ -62,7 +62,7 @@ NOISE=re.compile(r"##\[error\]Process completed with exit code|ELIFECYCLE|\bPASS
 WRAPPER=re.compile(r"##\[error\]Process completed with exit code|ELIFECYCLE|##\[(?:group|endgroup)\]")
 NAMED=re.compile(r"(?:^|\s)(?:FAIL|FAILED|ERROR)[: ]|●|✕|✗|\bnot ok\b")
 THREADS="""
-query($id:ID!) { node(id:$id) { ... on PullRequestReviewThread { id isResolved isOutdated path line
+query($id:ID!) { node(id:$id) { ... on PullRequestReviewThread { id isResolved isOutdated diffSide path line
   comments(first:1) { nodes { author { login } body createdAt } } } } }
 """
 RESOLVE="mutation($id:ID!) { resolveReviewThread(input:{threadId:$id}) { thread { id isResolved } } }"
@@ -328,7 +328,8 @@ def thread_comments(binding,unresolved,*,read=None):
         from .tracker import query as read
     rows=[]
     for row in unresolved[:30]:
-        entry=dict(thread=row["thread"],path=row.get("path"),line=row.get("line"),author=None,body="")
+        entry=dict(thread=row["thread"],path=row.get("path"),line=row.get("line"),author=None,body="",
+                   **{name:row[name] for name in ("start","outdated","side") if row.get(name) is not None})
         if row.get("train"):
             entry["train"]=row["train"]
         try:
@@ -337,6 +338,7 @@ def thread_comments(binding,unresolved,*,read=None):
                 continue
             first=((node.get("comments") or {}).get("nodes") or [{}])[0]
             entry.update(author=(first.get("author") or {}).get("login"),body=(first.get("body") or "")[:2000])
+            entry.update(side=node.get("diffSide"),outdated=node.get("isOutdated"))
             if first.get("createdAt"):
                 entry["at"]=first["createdAt"]
         except (Refused,KeyError,TypeError,AttributeError):
@@ -480,7 +482,9 @@ def route(binding,state,issue,storage,result,*,measure=failed_checks,rerun=rerun
             and not (task.get("active") or task.get("gateCorrection") or task.get("correction")) and published.get("head")==head):
         # What the check faults is written in the description: its writer corrects it, and no developer is sent
         # after a text that no file of the checkout holds.
-        return description_returned(state,issue,storage,result)
+        from . import body_repair
+        mended=body_repair.repair(binding,state,issue,storage,result)
+        return mended if mended is not None else description_returned(state,issue,storage,result)
     if (not failed or task.get("active") or task.get("gateCorrection") or task.get("correction")
             or published.get("head")!=head
             or (artifact.get("head")!=head and not (failed==["threads"] and descends(state,issue,task,head)))):
@@ -573,7 +577,7 @@ def route(binding,state,issue,storage,result,*,measure=failed_checks,rerun=rerun
     before=comment_rounds.answered_before(binding,state,issue,task,storage,answers=answers) if threads else []
     packet=dict(gate="checks" if checks else "threads",issue=issue,pr=published.get("pr"),head=head,checks=checks,
                 threads=threads,instruction=instruction(checks,threads,binding["branch"]),
-                **({"numbered":True} if threads else {}),**({"answeredBefore":before} if before else {}))
+                **({"numbered":True,"mapped":True} if threads else {}),**({"answeredBefore":before} if before else {}))
     digest=save_bytes(storage,canonical(packet))
     if checks and not threads and not any(told(row) for row in checks):
         # Hosted checks that failed with no text anywhere, and that GitHub will not run again, give a developer nothing to
@@ -606,7 +610,7 @@ def route(binding,state,issue,storage,result,*,measure=failed_checks,rerun=rerun
             gate="checks",head=head,digest=digest,receipt=task.get("prReceipt"),exhausted=[],kit=release(),
             reason=f"delivery gates stayed failed: checks ({names} failed with no failure text; {why})"))
     earlier=list(task.get("gateFindings",[]))
-    asked=comment_rounds.owed(state,issue,task,packet,digest,storage)
+    asked=comment_rounds.owed(state,issue,task,packet,digest,storage,before=before)
     if asked:
         # From the third round the comments still open are one Governor case, before any developer is sent again.
         return asked

@@ -47,6 +47,23 @@ Submit with /run/process-grant/process-worker settle approved /tmp/assessment.js
 settle revision-required /tmp/assessment.json for Not Ready. The broker owns tracker writes."""
 
 
+SECURITY_BRIEF = """Read guidance/herdr.md, guidance/worker.md, packet.json and change.patch in /run/process-grant.
+Acknowledge with /run/process-grant/process-worker ack. Review the final-head changes and their callers for
+authorization, sensitive data, persistence, secrets, cryptography, supply chain and trust in client values.
+Record each finding with level (R0 through R3), repository-relative path, line at the head, and body explaining
+the problem and fix. Use the identity in assignment-evidence.json and add findings and verdict. If any finding
+meets blockAtLevel, use fail and revision-required. Otherwise use pass and approved. Submit the report with
+/run/process-grant/process-worker settle followed by the disposition and the JSON report path."""
+
+ANSWERED_NOTE = (" packet.answered lists points this Task already answered with a recorded reason: the path, the line number AS IT WAS "
+                  "at the commit measuredAt (not a line of the head you review), the comment, the answer and the head it was "
+                  "answered at. Find that code in the head you review. Do not report again a finding about the same code that is "
+                  "unchanged since measuredAt and whose answer holds; report it only when its body begins 'New evidence:' and "
+                  "states what the answer missed. A finding on changed code, or on any other code, is reported as usual. An answer that "
+                  "begins 'Governor ruling: ruled: not required' is the Governor's standing ruling that the finding is not required: "
+                  "it is reported again only with 'New evidence:'.")
+
+
 def carried_note(cfg,state,issue):
     """Tell the delivery reviewer which checks the Task carries as not run, so a missing run alone decides nothing."""
     from .carried_checks import carried
@@ -126,7 +143,10 @@ def launch_reviewer(cfg,store,capacity,enabled,slot,row,prepared,cause):
     binding,packet,patch = load_review_packet(cfg,prepared)
     issue,pr,head = row["issue"],row["pr"],row["head"]
     confirm_review_target(cfg,binding,packet,row)
-    command = launch_argv(spec["harness"],spec["role"],BRIEF+carried_note(cfg,state,issue),spec.get("model"))
+    said = answered_findings(binding,state,issue,Path(cfg["witness"]).with_suffix(".pr-evidence"))
+    if said:
+        packet = dict(packet,answered=said)
+    command = launch_argv(spec["harness"],spec["role"],BRIEF+carried_note(cfg,state,issue)+(ANSWERED_NOTE if said else ""),spec.get("model"))
     with review_checkout(binding) as source:
         if refresh_stale_attribution(cfg,store,enabled,epoch,source,packet,row) is False:
             return False
@@ -583,6 +603,9 @@ def run_task_security(cfg,store,capacity,enabled,binding,state,issue,storage,fen
         packet["rechecks"]=prior
     if packet["blockAtLevel"] not in LEVELS:
         raise Refused("unknown intermediate security blocking level")
+    said = answered_findings(binding,state,issue,storage) if coaching_slot is None and not adopted else []
+    if said:
+        packet["answered"] = said
     if moved:
         packet["baseMove"] = dict(passedOn=moved["base"],review=moved["review"])
     evidence = save_bytes(storage,canonical(packet))
@@ -596,13 +619,7 @@ def run_task_security(cfg,store,capacity,enabled,binding,state,issue,storage,fen
         return reserve_security(live,*arguments,packet=packet,evidence=evidence)
     files = {"packet.json":canonical(packet),"change.patch":read_plan(storage,patch["sha256"]),
              "assignment-evidence.json":canonical(dict(issue=issue,pr=pr,head=head,evidence=evidence))}
-    brief = """Read guidance/herdr.md, guidance/worker.md, packet.json and change.patch in /run/process-grant.
-Acknowledge with /run/process-grant/process-worker ack. Review the final-head changes and their callers for
-authorization, sensitive data, persistence, secrets, cryptography, supply chain and trust in client values.
-Record each finding with level (R0 through R3), repository-relative path, line at the head, and body explaining
-the problem and fix. Use the identity in assignment-evidence.json and add findings and verdict. If any finding
-meets blockAtLevel, use fail and revision-required. Otherwise use pass and approved. Submit the report with
-/run/process-grant/process-worker settle followed by the disposition and the JSON report path."""
+    brief = SECURITY_BRIEF
     if moved:
         files["base-changes.txt"] = changes.encode()
         brief += (" This head is unchanged since it passed this review on base %s (packet.baseMove). Only the default "
@@ -613,8 +630,25 @@ meets blockAtLevel, use fail and revision-required. Otherwise use pass and appro
         brief += (" Independently verify each prior blocking finding in packet.rechecks at the assigned head. "
                   "Return rechecks in order with id, fixed and concrete evidence. Include a current blocking "
                   "finding for any fix that still fails.")
+    if said:
+        brief += ANSWERED_NOTE
     deliver_train_review(cfg,store,capacity,enabled,binding,args,admit,spec,brief,files,head,fresh,pr=pr)
     return {}
+
+
+def answered_findings(binding,state,issue,storage,*,limit=12):
+    """The points this Task's earlier review comments (the code reviewer's and this review's own) were answered with a reason
+    for, so the review does not raise them again on the lines they point at. [] when none or when they cannot be read."""
+    from .comment_rounds import answered_before
+    from .review_threads import answer_case
+    try:
+        rows=answered_before(binding,state,issue,state["tasks"][str(issue)],storage)
+    except Exception:  # an unread record only leaves the review as it was; the review is then made as it was
+        return []
+    return [dict(path=row["path"],line=row["line"],measuredAt=str(row.get("measured") or "")[:40],
+                 comment=str(row.get("comment") or "")[:240],answer=str(row["answer"])[:300],head=row["head"])
+            for row in rows if row.get("path") and row.get("head") and row.get("measured")
+            and (answer_case(row.get("answer"))=="reasoned" or str(row.get("answer")).startswith("Governor ruling:"))][-limit:]
 
 
 def deliver_train_review(cfg,store,capacity,enabled,binding,args,admit,spec,brief,files,head,fresh,*,pr=None):

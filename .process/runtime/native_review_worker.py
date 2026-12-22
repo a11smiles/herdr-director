@@ -71,7 +71,8 @@ def _measure(cfg,state,request,read,native):
             native["refuse_decided"](latest,last,plan)
         version = len((record or {}).get("versions",[]))
         material = plan
-        prompt = native["build_prompt"](issue,criteria,plan)
+        from .review_contents import PLAN_CHECK,plan_applies
+        prompt = native["build_prompt"](issue,criteria,plan,"\n"+PLAN_CHECK+"\n" if plan_applies(state,issue) else "")
         stopped = native["exhausted"](record)
     else:
         approval = (record or {}).get("approved") or {}
@@ -98,6 +99,8 @@ def _measure(cfg,state,request,read,native):
         material = diff.text()
         prompt = native["CONFORM_PROMPT"] % dict(version=version,plan=plan,
             criteria="\n".join("%d. %s" % pair for pair in criteria),diff=material)
+        from .review_contents import push_brief
+        prompt += push_brief(cfg,state,task)
         stopped = native["conformance_stopped"](record,version)
     if subject["version"]!=version or hashlib.sha256(material.encode()).hexdigest()!=subject["candidate"]:
         raise Refused("candidate changed before isolated native review")

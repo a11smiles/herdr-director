@@ -147,7 +147,8 @@ def publish_locked(cfg,store,enabled,slot,row,action_id,measure,write):
     binding = project_binding(cfg["worktree"])
     if binding["slug"]!=cfg["project"]:
         raise Refused("review publisher belongs to another project")
-    current = exempt_recorded(measure(binding,action["issue"],action["pr"],action["head"],prior["previousHead"]),
+    from .narrow_correction import measuring
+    current = exempt_recorded(measuring(state,action["issue"],action["head"],measure)(binding,action["issue"],action["pr"],action["head"],prior["previousHead"]),
                               state,action["issue"],action["head"],cfg)
     if current["ownerReviewDependencies"] or current["trunk"].get("exit")==4:
         return False

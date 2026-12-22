@@ -130,7 +130,7 @@ Prints the new description, or with --json only the block's JSON. --write replac
 `gh pr edit --body-file` and prints one line; it refuses when the description changed since it was read (sha256).
 Exit codes: 0 done; 1 with --notes-only, a block that is missing or stale, or with --validate, an invalid block;
 2 bad arguments, project.json, findings file, or a description with a malformed or repeated block or no train PRs;
-3 a gh or git call failed, or the description changed since it was read; 4 with --security-findings, a PR to drop
+3 a gh or git call failed, or the description changed since it was read; 5 the signed journal could not be read (run the check again); 4 with --security-findings, a PR to drop
 (after the block is printed or written).
 """
 import fnmatch
@@ -150,6 +150,7 @@ import zipfile
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import agent_logs  # noqa: E402
+import narrow_check  # noqa: E402
 from train_project import effective_project, project_file, shared_argument  # noqa: E402
 
 USAGE = ("usage: pr-metadata <pr> [--notes-only] [--write] [--json] | pr-metadata <pr> --notes-only --check | "
@@ -239,6 +240,14 @@ class BadInput(Exception):
 
 class Failure(Exception):
     pass
+
+
+# The signed journal GitHub did not serve: its own exit code, which the hosted workflow reads from here to measure again.
+EXIT_JOURNAL_UNREADABLE = 5
+
+
+class JournalUnreadable(Failure):
+    """The signed journal could not be read, so a record in it can neither be proved nor refuted."""
 
 
 class Stale(Exception):
@@ -1200,11 +1209,62 @@ def qa_columns(header):
     return tuple(header.index(name) for name in QA_COLUMNS)
 
 
-def qa_rows(pr, head):
+def signed_narrow(slug, default_branch, number, head, base, digest=None, *, read=None):
+    """Whether the project's signed journal (signed_project_state: the process-state branch, its signature checked against
+    the allowed-signers file on the default branch) holds the narrow-correction record of PR #`number`: this head, from
+    `base`, with `digest` as the seal of its last entry, and the record still stands by the runtime's own validation
+    (narrow_check.valid: sealed chain, caps, and conformance and QA still approving `base`); a record the runtime would
+    drop proves nothing here. The block in a description is only a claim; this is the proof, and the same mechanism the
+    principal review's evidence uses. A journal that reads and does not hold the record, or does not verify, proves
+    nothing (False); one GitHub failed to serve three times is a Failure, so the check is run again, not failed."""
+    try:
+        _, state = (read or signed_project_state)(slug, default_branch)
+        for key, task in (state.get("tasks") or {}).items():
+            record, published = task.get("narrow"), task.get("publication") or {}
+            entries = record.get("entries") if isinstance(record, dict) else None
+            if (isinstance(entries, list) and entries and record.get("head") == head and record.get("base") == base
+                    and published.get("pr") == number
+                    and (digest is None or (isinstance(entries[-1], dict) and entries[-1].get("digest") == digest))
+                    and narrow_check.valid(state, key, task, head)):
+                return True
+    except BadInput as error:
+        if isinstance(error.__cause__, Failure):
+            raise JournalUnreadable("the signed journal could not be read to prove the narrow correction: %s" % error) from error
+        return False
+    except (AttributeError, TypeError, KeyError):
+        return False
+    return False
+
+
+def narrow_base(pr, head, slug=None, default_branch="main"):
+    """[the head whose QA rows stand for `head`] when `head` is recorded as a narrow correction of an ancestor. The
+    process's own --assess record (pr["narrowCorrection"], set from its sealed record) counts at once. A record read from
+    the description's block is a claim anyone who can edit the description can write, so it counts only when the signed
+    journal holds the same record (signed_narrow); a hand-written block gains nothing."""
+    record, proven = pr.get("narrowCorrection"), True
+    if record is None:
+        proven = False
+        try:
+            _, meta = blocks(pr.get("body") or "", PR_BLOCK, "pr-metadata")
+        except BadInput:
+            return []
+        record = (meta or {}).get("narrowCorrection")
+    if (not isinstance(record, dict) or record.get("head") != head or not isinstance(record.get("base"), str)
+            or not SHA.fullmatch(record["base"]) or record["base"] == head
+            or not is_ancestor(record["base"], head, pr.get("number") or 0)):
+        return []
+    if not proven and not (slug and signed_narrow(slug, default_branch, pr.get("number"), head, record["base"],
+                                                    record.get("digest"))):
+        return []
+    return [record["base"]]
+
+
+def qa_rows(pr, head, slug=None, default_branch="main"):
     """{row id: result} of the QA tables' rows at `head`, in the description, then the comments and reviews in time
     order (a comment's createdAt, a review's submittedAt); the newest wins. A row counts only with as many cells as
     its table's header."""
     rows = {}
+    heads = {head, *narrow_base(pr, head, slug, default_branch)}
     posted = [(str(node.get("createdAt") or ""), node) for node in nodes(pr, "comments")] + \
         [(str(node.get("submittedAt") or ""), node) for node in nodes(pr, "reviews")]
     texts = [pr.get("body") or ""] + [node.get("body") or "" for _, node in sorted(posted, key=lambda pair: pair[0])]
@@ -1220,7 +1280,7 @@ def qa_rows(pr, head):
             while index < len(lines) and cells(lines[index]) is not None:
                 row = cells(lines[index])
                 index += 1
-                if len(row) == len(header) and row[columns[1]].strip("`") == head:
+                if len(row) == len(header) and row[columns[1]].strip("`") in heads:
                     rows[row[columns[0]]] = outcome(row[columns[2]])
     return rows
 
@@ -1442,7 +1502,7 @@ def confidence_of(slug, pr, head, settings, paths, needs_review, covered=False):
                                                      head, pr["number"], workflow)
     no_token = runs is None and any(entry["source"] == "check-run" for entry in entries)
     found = {}  # entry index: [(name, result, exit code, the source it came from)]
-    for source, origin, results in (("check-run", "check-run", runs or {}), ("qa-row", "qa-row", qa_rows(pr, head)),
+    for source, origin, results in (("check-run", "check-run", runs or {}), ("qa-row", "qa-row", qa_rows(pr, head, slug, settings["repository"].get("defaultBranch", "main"))),
                                     ("qa-row", "train-record", train_rows(pr, head, settings))):
         for name, result in sorted(results.items()):
             first = next((i for i, e in enumerate(entries) if e["source"] == source and "workflow" not in e
@@ -1655,8 +1715,13 @@ def read_assessment(path):
     except (OSError, ValueError) as error:
         raise BadInput("the --assess file can't be read as JSON: %s" % error)
     shapes = (("risk", LEVELS, ("level", "rationale", "assessor")), ("confidence", CEILINGS, ("level", "assessor")))
-    if not isinstance(value, dict) or set(value) - {"risk", "confidence"}:
-        raise BadInput("the --assess file holds only risk and confidence")
+    if not isinstance(value, dict) or set(value) - {"risk", "confidence", "narrowCorrection"}:
+        raise BadInput("the --assess file holds only risk, confidence and narrowCorrection")
+    narrow = value.get("narrowCorrection")
+    if narrow is not None and (not isinstance(narrow, dict) or set(narrow) != {"base", "head", "digest"}
+                               or not all(isinstance(narrow[key], str) and SHA.fullmatch(narrow[key]) for key in ("base", "head"))
+                               or not isinstance(narrow["digest"], str) or not re.fullmatch("[0-9a-f]{64}", narrow["digest"])):
+        raise BadInput("the --assess file's narrowCorrection needs a base head, a head and a digest")
     for name, levels, keys in shapes:
         entry = value.get(name)
         if entry is None:
@@ -1734,6 +1799,10 @@ def raise_lane(body, risk, computed):
 def pr_description(slug, pr, default_branch, found, settings, notes_only=False, assess=None):
     match, value = blocks(pr["body"] or "", PR_BLOCK, "pr-metadata")
     meta = json.loads(json.dumps(PLACEHOLDER)) if value is None else value
+    if (assess or {}).get("narrowCorrection"):
+        # The process's record that conformance and QA approved the base head and this head is its narrow correction.
+        meta["narrowCorrection"] = assess["narrowCorrection"]
+        pr = dict(pr, narrowCorrection=assess["narrowCorrection"])
     computed = evaluate(slug, pr, default_branch, found, settings, notes_only)
     meta["agents"] = merge_agents(meta.get("agents"), computed["agents"], keep_recorded=notes_only)
     attribution = meta.get("attribution") if isinstance(meta.get("attribution"), dict) else {}
@@ -2204,6 +2273,11 @@ def recorded_contribution(pr, commits, found, settings, train_head, train_counts
     agents = {}
     for entry in value.get("agents") or []:
         if isinstance(entry, dict) and isinstance(entry.get("id"), str):
+            # An entry the notes don't measure carries no count: a negative or non-numeric one would be added to the train.
+            lines = entry.get("lines") if isinstance(entry.get("lines"), dict) else {}
+            if any(isinstance(n, bool) or not isinstance(n, int) or n < 0
+                   for n in (entry.get("commits", 0), lines.get("added", 0), lines.get("removed", 0))):
+                raise Stale("#%d's agents differ from the notes at the train head: %s counts" % (number, entry["id"]))
             agent = json.loads(json.dumps(entry))
             for key, default in (("sessions", []), ("commits", 0), ("wallSeconds", None), ("activeSeconds", None),
                                  ("tokens", None), ("lines", {"added": 0, "removed": 0})):
@@ -2283,6 +2357,8 @@ def train_description(slug, train, default_branch, found, settings, notes_only=F
                 agents[ident] = json.loads(json.dumps(agent))
                 continue
             into = agents[ident]
+            if any(into.get(key) != agent.get(key) for key in ("role", "harness", "model")):
+                raise Stale("#%d's agent %s is named with different identities by the train's members" % (number, ident))
             into["sessions"] = sorted(set(into["sessions"]) | set(agent["sessions"]))
             into["commits"] += agent["commits"]
             for key in ("wallSeconds", "activeSeconds"):
@@ -2382,6 +2458,9 @@ def main(argv):
     except BadInput as error:
         print("pr-metadata: %s" % error, file=sys.stderr)
         return 2
+    except JournalUnreadable as error:
+        print("pr-metadata: %s; this is not a fault of the description, and the check passes when it is run again" % error, file=sys.stderr)
+        return EXIT_JOURNAL_UNREADABLE
     except Failure as error:
         print("pr-metadata: %s" % error, file=sys.stderr)
         return 3

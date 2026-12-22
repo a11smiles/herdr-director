@@ -65,6 +65,40 @@ class NetworkFactsTests(unittest.TestCase):
         self.assertEqual(len(rows), 2)
         self.assertFalse((grant / "network" / "actions.md").stat().st_mode & 0o222)
 
+    def test_attach_also_lists_the_latest_release_of_each_action_a_new_workflow_will_need_but_names_no_tag_for(self):
+        network_facts._latest.clear()
+        grant = self.dir / "grant"
+        grant.mkdir()
+        flow = self.dir / "checkout" / ".github" / "workflows"
+        flow.mkdir(parents=True)
+        (flow / "ci.yml").write_text("steps:\n  - uses: org-a/setup\n")
+        table = {"v9.1.0": SHA, "v2.0.0": OTHER}
+        def run(argv, **kwargs):
+            if argv[2].endswith("/releases/latest"):
+                tag = {"org-a/setup": "v9.1.0", "org-new/tool": "v2.0.0"}.get(argv[2].split("/", 1)[1].removesuffix("/releases/latest"))
+                return SimpleNamespace(returncode=0 if tag else 1, stdout=(tag or "") + "\n")
+            sha = table.get(argv[2].split("/commits/")[1])
+            return SimpleNamespace(returncode=0 if sha else 1, stdout=(sha or "") + "\n")
+        plan = "Add a workflow.\n- pin the actions: `uses: org-new/tool` and `apps/web/src`, see `src/components`\n"
+        rows = network_facts.attach(grant, plan, self.dir / "checkout", run=run, sleep=lambda seconds: None)
+        text = (grant / "network" / "actions.md").read_text()
+        self.assertIn(network_facts.HEADING, text)
+        self.assertIn("org-a/setup@v9.1.0 -> " + SHA, text)
+        self.assertIn("org-new/tool@v2.0.0 -> " + OTHER, text)
+        self.assertNotIn("apps/web", text)
+        self.assertEqual(sorted(row[0] for row in rows), ["org-a/setup", "org-new/tool"])
+
+    def test_a_name_that_has_no_release_is_asked_once_not_on_every_dispatch_and_prose_names_are_never_asked(self):
+        network_facts._latest.clear()
+        asked = []
+        def run(argv, **kwargs):
+            asked.append(argv[2])
+            return SimpleNamespace(returncode=1, stdout="")
+        plan = "Pin the actions in `src/components` and `docs/action`.\n  uses: org-x/gone@v1\n"
+        for _ in range(3):
+            network_facts.catalog(network_facts.used(plan, []), set(), run=run, sleep=lambda seconds: None)
+        self.assertEqual(asked, ["repos/org-x/gone/releases/latest"])
+
     def test_requests_accept_only_the_action_sha_kind_and_list_the_rest_as_refused(self):
         area = self.dir / "area"
         (area / "outbox").mkdir(parents=True)

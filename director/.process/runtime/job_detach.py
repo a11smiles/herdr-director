@@ -127,6 +127,15 @@ def answer(rt, args, argv, *, wait=WAIT, spawn=spawn, sleep=time.sleep, clock=ti
         if isinstance(result, dict) and result.get("fault"):
             from .dispatch import Refused
             raise Refused(result["fault"])
+        if result is None and args.slot is None and args.since_ms is not None:
+            # The worker ended and left no answer (killed, or its code gone): the slot is not checked. The fault is on
+            # the slot and in the log, and the next tick collects the slot again.
+            from .dispatch import Refused
+            words = f"{args.job} worker ended without an answer (exit {process.poll()})"
+            print(f"Job fault: {args.job}", words, file=sys.stderr, flush=True)
+            with contextlib.suppress(Exception):
+                record_fault(rt.store, args.job, words)
+            raise Refused(words)
     return running_rows(rt.store.read()[1], args.job, args, datetime.datetime.now(datetime.timezone.utc), at)
 
 

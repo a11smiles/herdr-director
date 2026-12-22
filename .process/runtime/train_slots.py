@@ -54,7 +54,8 @@ def build_deferral(binding, state, slot):
         return None
     name, when = coming
     at = when.strftime("%H:%M UTC")
-    if name in (state.get("jobs") or {}):
+    if name in (state.get("jobs") or {}) and (state["jobs"][name] or {}).get("state") != "complete":
+        # A promotion that already ran (run ahead of its slot) reserves nothing.
         return f"the {at} promotion has reserved its slot"
     if when - instant < BUILD_LEAD:
         return f"it cannot be checked, published and reviewed before the {at} promotion"

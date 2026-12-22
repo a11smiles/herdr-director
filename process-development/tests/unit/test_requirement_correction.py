@@ -476,7 +476,7 @@ class ConflictQuestionTests(unittest.TestCase):
             waiting = rc.file_conflicts({}, store, {}, lambda: True, 123, 789, dict(receipt="r", gaps=[self.TIMED, self.COMMA]),
                                         raise_question=raised)
             self.assertEqual([gap for gap, number in waiting], [self.TIMED, self.COMMA])
-            self.assertEqual({issue for issue, _, _ in queued}, {789})
+            self.assertEqual({issue for issue, _, _ in queued}, {123}, "filed under what the gap names, not the Task under review")
             row = store.state["productQuestions"]["q" + rc.conflict_key(123, self.TIMED)[:6]]
             row.update(status="filed", number=456, applied=True)
             waiting = rc.file_conflicts({}, store, {}, lambda: True, 123, 789, dict(receipt="r", gaps=[self.TIMED, self.COMMA]),

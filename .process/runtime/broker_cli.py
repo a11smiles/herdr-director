@@ -9,6 +9,7 @@ import re
 import subprocess
 import sys
 from .launch_argv import argv_for
+from . import kit_root
 import threading
 import tempfile
 import time
@@ -63,6 +64,7 @@ from .monitor import DeliveryWatch
 from .refill import legacy_signal
 from .interrupted_work import deliver as deliver_interrupted_work,verify as verify_interrupted_work
 from .seat_yield import fault
+from .review_contents import DRAFT_NOTE as PLAN_DRAFT_NOTE,PLAN_CHECK,PLAN_MARK,PUSH_MARK,PUSH_NOTE,plan_applies,push_brief
 
 
 # What every developer needs before the first check: the worker's limits and that nobody is watching its terminal.
@@ -152,6 +154,26 @@ def earlier_turns(state,action):
             if row.get("status")=="settled" and row["id"]!=action["id"] and not unstarted(row)]
 
 
+def assignment_brief(stage_brief, action_id, criteria):
+    """The text every worker's brief starts with: its stage instruction, its action, the written criteria and the grant steps."""
+    return (stage_brief + "\nAssigned action: " + action_id + "\nWritten criteria:\n" +
+            "\n".join(criteria) + "\nAfter reading the assignment run /run/process-grant/process-worker ack. "
+            "Read /run/process-grant/guidance/herdr.md and worker.md in that directory. "
+            "The installed hc and herdr-app manuals are alongside them for on-demand reference. "
+            "Submit the disposition with /run/process-grant/process-worker settle <disposition>. "
+            "For a plan, conformance, or QA revision use settle revision-required <finding.json>. "
+            "Provide kind=criterion-gap with the exact criterion or kind=extra-step with the corresponding "
+            "entry from /run/process-grant/review-steps.json, "
+            "plus distinct expected and observed results. Incidental findings go to the architect separately.")
+
+
+PLAN_REVIEW_NOTE=("\nUse review-input.json to locate the written criterion, proposed work and shared checks in plan.md. "
+                  "Review every criterion in one pass. Report all blockers together as "
+                  "{kind:plan-findings,findings:[...]} using the scoped finding fields above. "
+                  "Identify the plan location, actual counterexample and smallest check that clears each blocker. "
+                  "Approve when all written criteria are satisfied within scope.")
+
+
 def destination(config,store,stage):
     spec=config["targets"][stage]
     def send(action):
@@ -163,15 +185,7 @@ def destination(config,store,stage):
         # Brief and harness are selected by the privileged project configuration.
         # Request text is not a terminal command and never selects an image or host.
         task = state["tasks"][str(action["issue"])]
-        brief = (spec["brief"] + "\nAssigned action: " + action["id"] + "\nWritten criteria:\n" +
-                 "\n".join(task["criteria"]) + "\nAfter reading the assignment run /run/process-grant/process-worker ack. "
-                 "Read /run/process-grant/guidance/herdr.md and worker.md in that directory. "
-                 "The installed hc and herdr-app manuals are alongside them for on-demand reference. "
-                 "Submit the disposition with /run/process-grant/process-worker settle <disposition>. "
-                 "For a plan, conformance, or QA revision use settle revision-required <finding.json>. "
-                 "Provide kind=criterion-gap with the exact criterion or kind=extra-step with the corresponding "
-                 "entry from /run/process-grant/review-steps.json, "
-                 "plus distinct expected and observed results. Incidental findings go to the architect separately.")
+        brief = assignment_brief(spec["brief"], action["id"], task["criteria"])
         if stage=="development":
             from .referral import TASK_NOTE
             brief+=DEVELOPER_NOTE+TASK_NOTE
@@ -190,6 +204,9 @@ def destination(config,store,stage):
             brief+=unshown_note(action["unverifiedChecks"])
         if stage=="conformance":
             brief+=CONFORMANCE_NOTE
+            brief+=push_brief(config,state,task)
+        if stage=="development" and action.get(PUSH_MARK):
+            brief+=PUSH_NOTE
         if stage in {"conformance","qa"} and action.get("dispute"):
             from .worker_receipts import dispute_response
             disputed=action["dispute"]
@@ -227,6 +244,8 @@ def destination(config,store,stage):
             if earlier:
                 brief += ("\nThe worker of the turn before yours was refused for: "+earlier[-1]["lastRefusal"]
                           +" Your first draft must already do what that names.")
+            if action.get(PLAN_MARK):
+                brief += PLAN_DRAFT_NOTE
             if task.get("resourceAssessment"):
                 brief += (" The resources field holds the boolean fields sql and heavy, based on the project's "
                           "actual test and implementation requirements. The broker takes file claims from ## Scope.")
@@ -242,13 +261,11 @@ def destination(config,store,stage):
             if refused:
                 brief += " Your earlier network request was refused: "+"; ".join(str(why)[:120] for why in refused)+"."
         if stage=="plan":
-            brief+=("\nUse review-input.json to locate the written criterion, proposed work and shared checks in plan.md. "
-                    "Review every criterion in one pass. Report all blockers together as "
-                    "{kind:plan-findings,findings:[...]} using the scoped finding fields above. "
-                    "Identify the plan location, actual counterexample and smallest check that clears each blocker. "
-                    "Approve when all written criteria are satisfied within scope.")
+            brief+=PLAN_REVIEW_NOTE
             from .operational import review_brief
             brief+=review_brief(config,task,action)
+            if plan_applies(state,action["issue"]):
+                brief+="\n"+PLAN_CHECK
         from .choice_ruling import brief as amended
         brief+=amended(task)
         review_history=[]
@@ -384,7 +401,7 @@ def destination(config,store,stage):
                 brief+="\n"+scope_note(state,action["issue"])
         if action.get("interruptedWork"):
             brief+="\nResume the previous developer's scoped work from /run/process-grant/interrupted-work.tar. Read its manifest and compare the files with the approved plan before committing. Keep the required tests, attribution and review gates."
-        source = source_for(config, state, action["issue"])
+        source = source_for(config, state, action["issue"], stage)
         if stage=="development" and isinstance(source,dict):
             from .base_refresh import brief as refresh_brief,missing_note
             if source.get("refreshedFrom"):
@@ -1320,7 +1337,7 @@ def _inventory_due(rt, args):
         job_detach.work(rt,args,lambda failed:_collect_inline(rt,args,at,failed,resume=True))
         return _PRINTED
     if job_detach.applies(args):
-        return job_detach.answer(rt,args,argv_for(Path(__file__).resolve().parents[1]/"bin/process-broker","inventory-due",
+        return job_detach.answer(rt,args,argv_for(kit_root()/"bin/process-broker","inventory-due",
                                  "--config",args.config,"--job",args.job,*(["--now"] if args.now else ["--since-ms",str(args.since_ms)])))
     return _collect_inline(rt,args,datetime.now(timezone.utc))
 

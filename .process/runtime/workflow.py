@@ -267,9 +267,11 @@ def owed_recheck(state,issue,task,stage):
     history=state["stages"].get(f"{issue}/{stage}",[])
     last=state["actions"][history[-1]] if history else {}
     delivered=state["actions"].get(task.get("artifact")) or {}
+    from .narrow_correction import reviewed_heads
     if (last.get("status")=="settled" and last.get("disposition")=="approved" and last.get("inputHead")
             and delivered.get("disposition")=="approved" and delivered.get("head")
-            and delivered["head"]!=last["inputHead"]):
+            and delivered["head"]!=last["inputHead"]
+            and not (stage in ("conformance","qa") and last["inputHead"] in reviewed_heads(state,issue,task,delivered["head"]))):
         return delivered["id"]
     return None
 
@@ -357,6 +359,9 @@ def held_receipt(state,issue,stage,task):
     if receipts and receipts[-1][0] in task.get("ownerReopened",()) and receipts[-1][1].get("inputHead")==head:
         return None
     held=None
+    from .narrow_correction import reviewed_heads
+    # A narrow correction (narrow_correction) keeps the approvals of the head it corrected.
+    heads=reviewed_heads(state,issue,task,head) if stage in ("conformance","qa") else {head}
     for prior,reviewed in receipts:
         if disputed.get("stage")==stage and disputed.get("head")==head:
             # The developer disputed the last finding without a change: this head is judged once more.
@@ -364,7 +369,7 @@ def held_receipt(state,issue,stage,task):
         if prior in task.get("ownerReopened",()):
             # A turn the owner resumed never closes its head to review.
             continue
-        if reviewed.get("inputHead") == head and reviewed.get("plan") == plan and reviewed.get("texts") == task.get("textDigest"):
+        if reviewed.get("inputHead") in heads and reviewed.get("plan") == plan and reviewed.get("texts") == task.get("textDigest"):
             # A check the developer could not show sends the same head to review once more, with the check named.
             if ((not proof or reviewed.get("proofEvidence")==proof)
                     and reviewed.get("unverifiedChecks",[])==unshown):
@@ -391,11 +396,15 @@ def void_recheck(state,task,stage):
                 and turn.get("head") and turn.get("head")==turn.get("inputHead") and not task.get("metadataCorrection"))
 
 
-def close_correction(task,action_id):
+def close_correction(task,action_id,narrow=None):
     """Record that development turn `action_id` answered the Task's correction: it is resolved, and the stages that
-    judge its head again (the completion check too when a gate or a publication stands behind it) are owed."""
+    judge its head again (the completion check too when a gate or a publication stands behind it) are owed. A narrow
+    correction (narrow_correction.accept) leaves conformance and QA with the approvals of the head it corrected: only the
+    completion check, and what follows it, judge the new head."""
     task["resolved"].append(task["correction"])
-    task["rechecks"]={stage:action_id for stage in ("conformance","qa")}
+    task["rechecks"]={} if narrow else {stage:action_id for stage in ("conformance","qa")}
+    if narrow:
+        task["narrow"]=narrow
     if task.pop("gateCorrection",None) or task.get("publication"):
         task["rechecks"]["completion"]=action_id
 
@@ -430,7 +439,8 @@ def settle_answered_gate(state,task):
     if not last:
         return False
     task["correction"]=task["gateCorrection"]["digest"]
-    close_correction(task,last["id"])
+    from .narrow_correction import accept
+    close_correction(task,last["id"],accept(state,last["issue"],task,last))
     task.update(stage=NEXT["development"],correction=None)
     return True
 
@@ -656,8 +666,10 @@ def referred_route(state,issue,task):
     if (not head or not last or last.get("status")!="settled" or last.get("disposition")!="referred-to-owner"
             or last.get("inputHead")!=head):
         return None
+    from .narrow_correction import reviewed_heads
+    heads=reviewed_heads(state,issue,task,head)
     for stage in ("conformance","qa"):
-        if not any(row.get("inputHead")==head and row.get("disposition")=="approved" for _,row in review_receipts(state,issue,stage)):
+        if not any(row.get("inputHead") in heads and row.get("disposition")=="approved" for _,row in review_receipts(state,issue,stage)):
             return stage
     return "verify-task-completion" if (task.get("publication") or {}).get("pr") else None
 
@@ -690,7 +702,8 @@ def finish_stage(state,issue,action_id,epoch,outcome):
         pass
     elif action["disposition"]=="approved":
         if task["correction"]:
-            close_correction(task,action_id)
+            from .narrow_correction import accept
+            close_correction(task,action_id,accept(state,issue,task,action) if action["stage"]=="development" else None)
         task.update(stage=NEXT[action["stage"]],correction=None)
         if action["stage"]=="development":
             from .convergence import stop_unchanged,unchanged_loop
