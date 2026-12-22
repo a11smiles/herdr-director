@@ -75,9 +75,12 @@ from .pr_locks import pr_lock
 # step is taken for hung: its Task gets a new worker (a step is idempotent and fenced by the journal) and the others are untouched.
 STEP_SCAN=0.5
 STEP_HANG=1200
+# A process step that took this many seconds is said on one line and kept on the Task's row (processLog, the last LOG_KEPT), so a long hand-off is named from data.
+STEP_NOTE=5
+LOG_KEPT=8
 # A Task's step is taken again no sooner than this after it was last begun (the pass interval it always had).
 STEP_GAP=15
-SEAT=("seatYields","slotWait","slotYielded","slotResumed","dispatchWait")
+SEAT=("seatYields","slotWait","slotYielded","slotResumed","dispatchWait","processLog")
 PUBLICATION_BOUND=1800
 # How old this pass's reading of the journal may be before a Task's step starts: the passes are long, and the record of a
 # Task that moves while an earlier Task is measured is read again, not refused against.
@@ -694,8 +697,12 @@ class TaskPublication:
             lock = nullcontext() if key in replaced else self._pr_lock(key,task)
             def work():
                 try:
+                    asked = time.monotonic()
                     with lock:
-                        future.set_result(serve(key,task))
+                        began = time.monotonic()
+                        result = serve(key,task)
+                    self._note_step(key,task,time.time()-(time.monotonic()-began),time.time(),began-asked)
+                    future.set_result(result)
                 except BaseException as error:
                     future.set_exception(error)
             threading.Thread(target=work,name="step-%s"%key,daemon=True).start()
@@ -743,6 +750,24 @@ class TaskPublication:
                     return
                 time.sleep(STEP_SCAN)
         finally:
+            pass
+
+    def _note_step(self,key,task,begun,ended,waited):
+        """One line and one row for a process step that took STEP_NOTE seconds or more: its stage, how long, and the seconds it
+        waited for its pull request's lock. It measures; a failure here changes nothing of the step."""
+        took = ended-begun
+        if took<STEP_NOTE:
+            return
+        try:
+            entry = dict(stage=task.get("stage"),begun=int(begun),ended=int(ended),waited=int(waited))
+            print(f"Process step of Task #{key} at {task.get('stage')} took {took:.1f} s "
+                  f"({waited:.0f} s waiting for the pull request's lock)",file=sys.stderr,flush=True)
+            def patch(live,k):
+                row = live["tasks"][k]
+                row["processLog"] = (list(row.get("processLog") or [])+[entry])[-LOG_KEPT:]
+            from .change_queue import queue_for
+            queue_for(self.store).submit(key,lambda live,k:None if k in live.get("tasks",{}) else (_ for _ in ()).throw(Refused("gone")),patch)
+        except Exception:
             pass
 
     def _pr_lock(self,key,task):

@@ -167,6 +167,23 @@ class ConcurrentLaneTests(unittest.TestCase):
         self.assertIn("waited", row[0])
         self.assertRegex(said.getvalue(), r"Process step of Task #1 at verify-task-completion took 0\.\d s")
 
+    def test_a_wait_fault_of_a_step_is_cleared_by_the_one_pass_that_runs_the_step(self):
+        # The re-drive of the monitor is the lane itself: a step past its one-minute bound is served in the next pass, and the
+        # fault (broker log and the panel's waitFaults only, never an Alert) is gone once the measurement is recorded.
+        from kit.runtime import foresee, wait_faults
+        store = store_with("601")
+        task = store.state["tasks"]["601"]
+        task.update(slotEpoch=3, slotWait=100, slotYielded=100, completionCheck=None,
+                    seatYields=[dict(kind="process", mark="old", at=100, reason="r")])
+        store.state.update(epoch=3, landedTasks={}, stages={}, slotLent={}, issueTeams={}, actions={})
+
+        def faults(now):
+            state = store.read()[1]
+            return wait_faults.faults(state, foresee.waiting(state, now, 3), now, 3, {})
+        self.assertEqual([f["kind"] for f in faults(300)], ["process-step"])
+        self.run_lane(store, lambda *args: dict(next="await-task-checks", head=HEAD, pr=801, checks=["pr-metadata"])).join(15)
+        self.assertEqual(faults(300), [])
+
 
 if __name__ == "__main__":
     unittest.main()
