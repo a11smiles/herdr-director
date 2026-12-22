@@ -189,6 +189,25 @@ def gap_exempt(state, parent, gap):
     return bool(gap) and rec.get("identity") == gap["identity"] and gap["criterion"] in (rec.get("gaps") or [])
 
 
+def coverage_exempt(cfg, state, parent, gap):
+    """Whether `gap` names the criterion a Task is proposed for by the Requirement's current settled review: the identity is that
+    review's receipt and its signed proposals cover the criterion. A criterion nobody owns is a coverage gap, and its Task is
+    the owner's exception to the agent Task limit exactly as an acceptance gap's is."""
+    if not gap:
+        return False
+    import json
+    from pathlib import Path
+    from .plans import read_plan
+    history = (state.get("stages") or {}).get(f"{parent}/requirement-review", [])
+    action = (state.get("actions") or {}).get(history[-1]) if history else None
+    if not action or history[-1] != gap["identity"] or action.get("status") != "settled" or action.get("disposition") != "approved" \
+            or action.get("issue") != parent or not action.get("assessment"):
+        return False
+    report = json.loads(read_plan(Path(cfg["witness"]).with_suffix(".requirement-evidence"), action["assessment"]))
+    return any(isinstance(ref, dict) and ref.get("criterion") == gap["criterion"]
+               for proposal in report.get("newTasks") or [] if isinstance(proposal, dict) for ref in proposal.get("covers") or [])
+
+
 def note_gap(store, tip, state, parent, gap, digest, why):
     """Record the exemption for this Task (once) in the journal state about to be written, and say it in one log line."""
     rows = state.setdefault("acceptanceGapTasks", {}).setdefault(str(parent), [])
@@ -228,8 +247,8 @@ def create_task(cfg, store, binding, parent, spec, enabled, *, measure=requireme
                 size=measure(binding,parent,adding="new")
                 if "expectedIteration" in spec and size["iteration"]!=spec["expectedIteration"]:
                     raise Refused("direct parent iteration changed before native Task placement")
-                if gap and not gap_exempt(state, parent, gap):
-                    raise Refused("the acceptance gap is not the one its review recorded for this Requirement")
+                if gap and not (gap_exempt(state, parent, gap) or coverage_exempt(cfg, state, parent, gap)):
+                    raise Refused("the gap is not the one its review recorded for this Requirement (an unsatisfied criterion, or one with no owning Task)")
                 if "currentParentCriteria" in size and not gap:
                     verify_current_task(cfg,state,binding["slug"],parent,spec,size["currentParentCriteria"])
             if released:

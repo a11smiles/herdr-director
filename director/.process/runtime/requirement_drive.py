@@ -2,9 +2,12 @@
 
 A correction (`requirementCorrections`) is advanced and its corrected text reviewed again only through `task_review`
 of one of the Requirement's Tasks, and that runs only when selection offers a Task. Selection is not run while the
-three team seats are taken, so a correction left at `written`, `dispatched`, `failed` or `stale` waited for a seat
-that did not come, while the Tasks that depend on it waited on the correction. This pass reviews the Requirement's
-anchor Task on its own, on a bound, every fifteen seconds the backlog service runs."""
+three team seats are taken, so a correction left at `written`, `dispatched`, `failed`, `stale` or `question` waited for a
+seat that did not come, while the Tasks that depend on it waited on the correction. This pass reviews the Requirement's
+anchor Task on its own, on a bound, every fifteen seconds the backlog service runs. Every state has its step here:
+`dispatched` (the analyst's turn is read), `written` (the corrected text is reviewed), `failed` and `stale` (a new turn),
+`question` (the owner's answer is read), and no row at all (a settled review that asks a correction nobody has started);
+`closed` is the end of a correction whose gaps are filed for the architect or asked as Questions."""
 import subprocess
 import sys
 import time
@@ -14,7 +17,7 @@ from .broker import CapacityFull
 from .dispatch import Refused
 from .journal import Conflict
 
-DRIVEN=("written","dispatched","failed","stale")
+DRIVEN=("written","dispatched","failed","stale","question")
 EVERY=120
 FAILURES=(Conflict,Refused,OSError,ValueError,KeyError,TypeError,RuntimeError,subprocess.SubprocessError)
 
@@ -23,6 +26,36 @@ def driven(state):
     """The Requirements whose correction is under way and the Task each is carried by, ordered by Requirement number."""
     return [(int(requirement),row["anchor"]) for requirement,row in sorted((state.get("requirementCorrections") or {}).items(),
             key=lambda item:int(item[0])) if isinstance(row,dict) and row.get("status") in DRIVEN and isinstance(row.get("anchor"),int)]
+
+
+def unrowed(cfg,state,memory):
+    """The Requirements whose last settled review asks a correction (`correct-requirement`) and holds a Task no team has
+    taken up, though no correction row carries them: nothing else moves such a Requirement unless selection happens to offer
+    one of its Tasks. Each review receipt is read once (memory), and the Task to carry it is the first one unstarted."""
+    from .requirement_correction import STAGE,standing,unheld,unstarted_tasks
+    import hashlib
+    from .authority import canonical
+    rows=[]
+    carried=state.get("requirementCorrections") or {}
+    for key,history in sorted((state.get("stages") or {}).items()):
+        number,_,stage=key.partition("/")
+        if stage!=STAGE or not number.isdigit() or not history:
+            continue
+        row=carried.get(number)
+        if isinstance(row,dict) and row.get("status") in (*DRIVEN,"closed"):
+            continue
+        if memory.get(("unrowed",number))==history[-1]:
+            continue
+        memory[("unrowed",number)]=history[-1]
+        found=standing(cfg,state,int(number))
+        if not found or found[1].get("ready") or found[1].get("next")!="correct-requirement":
+            continue
+        context,_=found
+        held=[n for n in unstarted_tasks(state,context)
+              if not unheld(cfg,state,int(number),n,hashlib.sha256(canonical(next(r["criteria"] for r in context["tasks"] if r["number"]==n))).hexdigest())]
+        if held:
+            rows.append((int(number),held[0]))
+    return rows
 
 
 def anchor_of(cfg,state,requirement):
@@ -85,7 +118,9 @@ def stalled(cfg,state,now):
             continue
         gap=" ".join(str(row.get("items") or next((g["reason"] for g in verdict.get("gaps",[])),"its review")).split())[:200]
         step=(f"correction stopped after {len(turns)} turns in a day; its gaps are filed for the architect and hold no Task"
-              if len(turns)>=ROUNDS else f"correction under way, turn {len(turns)} of {ROUNDS}; a Task no open gap names starts without it")
+              if len(turns)>=ROUNDS else
+              "waiting for the owner's answer to the Question the correction raised" if row.get("status")=="question" else
+              f"correction under way, turn {len(turns)} of {ROUNDS}; a Task no open gap names starts without it")
         lines.append(((number,len(turns),tuple(held)),
                       f"Requirement fault: Requirement #{number} has had its review or correction out for {int((now-since)//60)} min with "
                       f"{len(held)} Task(s) waiting ({', '.join(f'#{n}' for n in held)}): {gap}. Step: {step}"))
@@ -144,6 +179,13 @@ def drive(cfg,store,binding,enabled,capacity,*,memory,review=None,clock=time.tim
     done=[]
     rows=driven(state or {})
     try:
+        rows+=[row for row in unrowed(cfg,state or {},memory) if row[0] not in {n for n,_ in rows}]
+    except (*FAILURES,StopIteration) as error:
+        said=' '.join(str(error).split())[:200]
+        if memory.get(("unrowed","error"))!=said:
+            memory[("unrowed","error")]=said
+            print(f"Requirements with a correction nobody started not read: {said}",file=out,flush=True)
+    try:
         rows+=[row for row in faulted(cfg,state or {},clock) if row[0] not in {n for n,_ in rows}]
     except (OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError) as error:
         print(f"Ruling faults not read for their corrections: {' '.join(str(error).split())[:200]}",file=out,flush=True)
@@ -169,8 +211,11 @@ def drive(cfg,store,binding,enabled,capacity,*,memory,review=None,clock=time.tim
         memory[requirement]=clock()+EVERY
         try:
             result=review(cfg,store,binding,anchor,enabled,capacity)
-            if isinstance(result,dict) and not result.get("ready") and result.get("requirement") is None:
-                # The anchor Task was held on its own readiness before its Requirement was reached: the Requirement is carried here.
+            if isinstance(result,dict):
+                # task_review answers for the anchor Task, and its answer always names the Requirement (requirement_review.evaluate
+                # sets it), so the Requirement is carried here whatever the Task's own answer: a standing verdict that asks a
+                # correction the analyst can write nothing for ends here, its conflicts filed and its correction closed. A verdict
+                # that is ready, awaiting a review or carried by the analyst's turn is left alone by carry itself.
                 (step or carry)(cfg,store,binding,requirement,anchor,enabled,capacity)
             done.append(requirement)
         except (LaunchHeld,CapacityFull):

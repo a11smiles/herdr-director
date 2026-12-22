@@ -114,22 +114,27 @@ def verify_current_task(cfg,state,slug,parent,spec,criteria):
 
 
 def batch_scope(original,fresh,found,pending,repair=None,*,placed=False):
-    for key in ("repository","decisionOwner","feature","requirement","questions","filing"):
-        if original.get(key)!=fresh.get(key):
-            raise FilingScopeChanged("Requirement or its owner decisions changed before Task filing")
+    # What counts as a change is what the review itself counts as one (requirement_context.same_writing): the process's own
+    # comments, budget and size lines and a Task delivered since are no new writing, so they neither send a fresh review nor
+    # refuse the filing of a signed batch. A real change of the Requirement, its owner decisions or any Task's criteria does both.
+    from .requirement_context import same_writing
+    def judged(context,**change):
+        # Size, capacity and workload are measured and refused for below; only what people wrote is compared here.
+        context={key:value for key,value in dict(context,**change).items() if key not in ("capacity","workload")}
+        return dict(context,size=original["size"],**({"capacity":original["capacity"]} if "capacity" in original else {}))
+    now=judged(fresh,tasks=original["tasks"])
+    if any(original.get(key)!=fresh.get(key) for key in ("repository","decisionOwner","filing")) or not same_writing(original,now):
+        raise FilingScopeChanged("Requirement or its owner decisions changed before Task filing")
     baseline={t["number"]:t for t in original["tasks"]}
     live={t["number"]:t for t in fresh["tasks"]}
-    if any(live.get(n)!=task for n,task in baseline.items()) or set(live)-set(baseline)!=set(found):
+    kept=judged(original,tasks=[t for t in fresh["tasks"] if t["number"] not in found],delivered=fresh.get("delivered",[]))
+    if set(baseline)-set(live) or set(live)-set(baseline)!=set(found) or not same_writing(original,kept):
         raise FilingScopeChanged("native Task ownership changed outside the signed batch")
     size=fresh["size"]
     capacity=fresh.get("capacity")
     if placed:
-        # Tasks filed for criteria nobody owns are placed by the new-issue rules: one that the iteration has no room
-        # for goes to the backlog, so capacity refuses nothing here. The ten-Task limit on adding Tasks still holds.
-        # What is left to file is bounded by the caller to what fits; nothing left to file adds no Task, so a Requirement that
-        # already holds more than the limit is not refused for it: its unfiled coverage is recorded for the architect.
-        if pending and len(live)+pending>TASK_LIMIT:
-            raise Refused(f"Requirement #{fresh['requirement']['number']} would hold {len(live)+pending} Tasks: an agent files no more than {TASK_LIMIT}")
+        # A Task filed for a criterion nobody owns is a coverage gap: the owner's exception to the agent Task limit (task_create.
+        # coverage_exempt), as an acceptance gap's Task is, and it takes its Requirement's iteration whatever the room there.
         if (not size["iteration"] or original["size"]["iteration"]!=size["iteration"]
                 or set(size["otherIteration"])-{repair}-set(found) or fresh.get("workload",{}).get("cycle")):
             raise Refused("the Requirement's placement changed since its review: its iteration, a Task in another iteration, or a dependency cycle")
@@ -139,39 +144,6 @@ def batch_scope(original,fresh,found,pending,repair=None,*,placed=False):
             or (capacity and (capacity["availableSlots"]<len(capacity["additionalTasks"])+pending or
                 (fresh.get("workload",{}).get("longestKnownMinutes") or 0)>capacity["durationDays"]*1440))):
         raise Refused("proposed Tasks exceed the measured family or iteration capacity")
-
-
-def unfiled(cfg,store,binding,enabled,parent,rest,held,*,out=None):
-    """Record once, as an incidental finding for the architect, the coverage whose proposed Tasks the Task limit left unfiled.
-    The Requirement stays unfinished: the review still finds the criteria without a Task. Returns whether it was newly
-    recorded."""
-    import hashlib
-    import sys
-    from .authority import canonical
-    from .plans import save_bytes
-    pairs=sorted({(ref["criterion"],ref["role"]) for p in rest for ref in p["covers"]})
-    words=", ".join(f"criterion {c} {r}" for c,r in pairs)
-    line=f"Requirement #{parent}: {len(rest)} proposed Tasks are not filed, an agent files no more than {TASK_LIMIT}: {words}"
-    observation=dict(title=f"Requirement #{parent}: criteria have no Task and the Task limit is reached"[:200],
-                     observed=(f"Requirement #{parent} holds {held} Tasks and an agent files no more than {TASK_LIMIT}. Its review "
-                               f"finds no Task for: {words}. It is not complete until each has a Task. "
-                               +" ".join(p["title"] for p in rest))[:8000],
-                     outcome=f"Give each criterion named above a Task under Requirement #{parent}, or decide how it is delivered.")
-    digest=save_bytes(Path(cfg["witness"]).with_suffix(".incidental-evidence"),canonical(observation))
-    identity=hashlib.sha256(canonical([parent,digest])).hexdigest()
-    for _ in range(8):
-        tip,state=owned_state(cfg,store,binding,enabled)
-        if identity in state.setdefault("incidentalFindings",{}):
-            return False
-        state["incidentalFindings"][identity]=dict(issue=parent,source=f"requirement-task-limit/{parent}",
-                                                   status="awaiting-architect",digest=digest)
-        try:
-            store.append(tip,state)
-        except Conflict:
-            continue
-        print(line,file=out or sys.stderr,flush=True)
-        return True
-    return False
 
 
 def file_missing_tasks(cfg,store,binding,parent,receipt,enabled,**adapters):
@@ -193,23 +165,13 @@ def edit_issue(source,verb,issue,value=None,*,text=None,run=None):
         raise Refused(f"issue editor refused {verb} #{issue}: "+" ".join((result.stderr or "").split())[:300])
 
 
-def placement(context,count):
-    """Where Tasks filed for unowned criteria go: the Requirement's iteration while it has room for them all, else
-    the backlog. Returns (in the backlog, the words for it)."""
-    capacity=context.get("capacity")
-    if capacity and capacity["availableSlots"]<count:
-        return True,(f"the backlog (its Requirement's iteration has {capacity['availableSlots']} free Task slots: "
-                     f"{capacity['assigned']} assigned against a limit of {capacity['limit']})")
-    return False,"its Requirement's iteration"
-
-
 UNFILED={}
-RETRY=600
+RETRY=120
 
 
 def file_proposed(cfg,store,binding,parent,verdict,enabled,*,run=None,out=None,clock=None,**adapters):
     """File the Tasks a settled review proposes for criteria nobody owns, though the review found more than that.
-    The Tasks filed, or None while they cannot be: the reason is said once, and tried again ten minutes later."""
+    The Tasks filed, or None while they cannot be: the reason is said once, and tried again two minutes later."""
     import subprocess
     import sys
     import time
@@ -238,7 +200,7 @@ def file_proposed(cfg,store,binding,parent,verdict,enabled,*,run=None,out=None,c
 
 
 def run_task_batch(cfg,store,binding,parent,receipt,enabled,*,observe=None,find=None,write=None,checkout=None,ownership=check_ownership,
-                   placed=False,move=None,note=None,out=None):
+                   placed=False,out=None):
     from .debt_filing import filing_child,file_native
     from .requirement_context import requirement_context
     from .pull_review import review_checkout
@@ -268,10 +230,6 @@ def run_task_batch(cfg,store,binding,parent,receipt,enabled,*,observe=None,find=
         return []
     spec=context["filing"]
     whole=proposals
-    if placed:
-        # An agent files no more than the limit under one Requirement: those that fit are filed in the reviewer's order,
-        # and the rest is recorded once for the architect (see unfiled), never split, restructured or asked.
-        proposals=proposals[:max(0,TASK_LIMIT-len(context["tasks"]))]
     def record(status,numbers,writing=None):
         for _ in range(8):
             tip,live,_=current()
@@ -298,9 +256,7 @@ def run_task_batch(cfg,store,binding,parent,receipt,enabled,*,observe=None,find=
         ruling=evaluate(context,report,lambda ref:verify_source(source["root"],head,ref),split_sources=sources)
         if ruling.get("proposedTasks" if placed else "taskProposals")!=len(whole):
             raise Refused("settled assessment has unresolved scope outside the proposed Tasks")
-        backlog,where=placement(context,len(proposals)) if placed else (False,None)
-        move=move or (lambda number:edit_issue(source,"iteration",number,"none"))
-        note=note or (lambda text:edit_issue(source,"comment",parent,text=text))
+        where="its Requirement's iteration"
         _,state,_=current()
         prior=state.get("plannedTaskBatches",{}).get(str(parent),{})
         interrupted=prior.get("writing") if prior.get("receipt")==receipt else None
@@ -323,7 +279,8 @@ def run_task_batch(cfg,store,binding,parent,receipt,enabled,*,observe=None,find=
             if matches[i] is None or i==interrupted:
                 record("pending",found,i)
                 current()
-                number=write(source,receipt,spec,"Task",parent,p,planning=True,recover=i==interrupted)
+                gap=dict(identity=receipt,criterion=min(ref["criterion"] for ref in p["covers"])) if placed else None
+                number=write(source,receipt,spec,"Task",parent,p,planning=True,recover=i==interrupted,**(dict(gap=gap) if gap else {}))
                 if find(binding,parent,p["body"])!=number:
                     raise Refused("new Task has no matching native criterion and parent readback")
                 record("pending",sorted(set(found)|{number}))
@@ -332,12 +289,7 @@ def run_task_batch(cfg,store,binding,parent,receipt,enabled,*,observe=None,find=
         matches,found=inspect()
         if None in matches:
             raise Refused("missing native Task after filing the signed batch")
-        if placed and backlog:
-            for number in matches:
-                move(number)  # no room in the iteration: the new-issue rules send it to the backlog
         numbers=record("complete",found)["numbers"]
-        if placed and len(whole)>len(proposals):
-            unfiled(cfg,store,binding,enabled,parent,whole[len(proposals):],len(context["tasks"])+len(proposals),out=out)
         if placed:
             import sys
             lines=[]
@@ -347,8 +299,4 @@ def run_task_batch(cfg,store,binding,parent,receipt,enabled,*,observe=None,find=
                 lines.append(f"Requirement #{parent}: {words} has no owning Task; Task #{number} filed in {where}")
             for line in lines:
                 print(line,file=out or sys.stderr,flush=True)
-            if backlog:
-                note("Program manager: "+"; ".join(line.split(": ",1)[1] for line in lines)+". These Tasks have no iteration: "
-                     "assign one when there is room. The Requirement's other Tasks go on meanwhile, and the Requirement is "
-                     "complete only once these are delivered.")
         return numbers

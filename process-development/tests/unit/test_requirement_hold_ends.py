@@ -140,7 +140,7 @@ class BoundedCorrectionTests(base.CorrectionCase):
             self.assertEqual((len(self.sent), self.asked), (3, []))
             said = self.out.getvalue()
             self.assertEqual(said.count("had 3 correction turns in the last day"), 1)
-            self.assertIn("an agent files at most 3 and an existing Requirement is never split", said)
+            self.assertNotIn("never split", said)  # a missing owner is filed under the coverage-gap exception, no longer unmeetable
             self.assertIn(32, self.store.state["requirementCorrections"]["32"]["faultIssues"])
             self.now += rc.DAY + 1
             self.assertEqual(self.step(finding(10)), rc.CORRECTING)
@@ -148,12 +148,13 @@ class BoundedCorrectionTests(base.CorrectionCase):
 
 
 class UnfiledCoverageTests(unittest.TestCase):
-    def test_live_479_a_requirement_already_past_the_limit_is_not_refused_for_a_batch_with_nothing_left_to_file(self):
-        original = dict(repository="o/r", decisionOwner=None, feature=1, requirement=dict(number=2), questions=[], filing={},
+    def test_live_479_a_requirement_past_the_limit_is_not_refused_for_its_unowned_criteria_gap_tasks(self):
+        original = dict(repository="o/r", decisionOwner=None, feature=dict(number=1), requirement=dict(number=2), questions=[], filing={},
                         tasks=[dict(number=n) for n in range(13)], size=dict(iteration="i", otherIteration=[]))
         self.assertIsNone(planning_filing.batch_scope(original, dict(original), [], 0, placed=True))
-        with self.assertRaisesRegex(planning_filing.Refused, "would hold 14 Tasks"):
-            planning_filing.batch_scope(original, dict(original), [], 1, placed=True)
+        self.assertIsNone(planning_filing.batch_scope(original, dict(original), [], 1, placed=True))
+        with self.assertRaisesRegex(planning_filing.Refused, "capacity"):
+            planning_filing.batch_scope(original, dict(original), [], 1)
 
 
 if __name__ == "__main__":
