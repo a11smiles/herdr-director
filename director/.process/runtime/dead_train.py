@@ -327,11 +327,14 @@ class Carrier:
                         pulls[("files",pr)]=member_files(binding,pr)
                     files=pulls[("files",pr)]
                     others=also_changed(binding,pull,pr,row["path"],cache=pulls) if row["path"] in files else []
-                    self.write(dead,pr=pr,issue=int(key),train=train)
+                    # A comment carried because a reviewer wrote after the answer is not answered by it: review_threads does not
+                    # map the old packet onto it, so it is sent to the developer as a new comment.
+                    renewed=bool(answer and answer[3])
+                    self.write(dead,pr=pr,issue=int(key),train=train,renewed=renewed)
                     self.fence()
                     owed,where=post(binding,pr,head,row,original,files,others,train)
                     entry=self.write(dead,posted=owed or dict(row,resolved=True,train=None),where=where,fails=0,retryAt=0)
-                    if owed:
+                    if owed and not renewed:
                         self.repoint(key,dead,owed,original)
             if not entry.get("replied"):
                 link=entry["posted"].get("url")
@@ -364,11 +367,11 @@ class Carrier:
             return self.owes(key,entry,state) if entry.get("posted") else row
 
     def answer_of(self,binding,key,dead,state,head,original):
-        """(head, line, settled) of an approved turn of this Task's developer that answered the dead thread, or None. The line
+        """(head, line, settled, newer) of an approved turn of this Task's developer that answered the dead thread, or None. The line
         is the developer's own numbered answer, read as the closing path reads it. It is settled only where the closing path
         would have closed the real thread: the answering head is on the pull request (`head`), a reason is confirmed by a
         review of that head, and no reviewer wrote on the thread after the turn settled. Otherwise it is the first answer found,
-        for the carried text."""
+        for the carried text; `newer` says a reviewer wrote after that answer, which then answers what was said before it only."""
         if self.storage is None:
             return None
         import json
@@ -397,8 +400,8 @@ class Carrier:
                 newer=any(at>settled for at in original["times"]) if settled is not None else bool(original["times"])
                 ready=(case=="corrected" or confirmed_head(state,key,action["head"])) and not newer
                 if ready and contains(binding,action["head"],head):
-                    return action["head"],said,True
-                found=found or (action["head"],said,False)
+                    return action["head"],said,True,False
+                found=found or (action["head"],said,False,newer)
         return found
 
     def named(self,key,live,state):

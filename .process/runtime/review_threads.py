@@ -238,8 +238,10 @@ def own_heads(state,task):
 def carried_row(state,row):
     """The row of a comment a draft train carried to the member's own pull request (dead_train) in place of the row of the
     train's dead thread, which a developer sent after the dead thread is still answering. A row not carried is as it was."""
-    posted=((state.get("deadTrainCarry") or {}).get(row.get("thread")) or {}).get("posted")
-    if not row.get("train") or not posted or posted.get("resolved"):
+    entry=(state.get("deadTrainCarry") or {}).get(row.get("thread")) or {}
+    posted=entry.get("posted")
+    if not row.get("train") or not posted or posted.get("resolved") or entry.get("renewed"):
+        # A comment carried because a reviewer wrote after the developer's answer is a new comment: that answer is not its.
         return row
     return carried_into(row,posted)
 
