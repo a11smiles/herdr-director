@@ -47,7 +47,7 @@ class ReopenedCaseOrderTests(ReopenedCaseFixture):
 
 class TryAgainWhileAnotherCaseIsOpenTests(ReopenedCaseFixture):
     def test_a_pass_that_finds_another_case_of_the_task_unsettled_waits_for_it_and_neither_asks_nor_fails(self):
-        self.drive(99, 3, step=10 ** 5)
+        self.drive(99, 4, step=10 ** 5)
         reserve(self.store.state, 1, "governor", "unsettled", 1, new_governor_measurement=True)
         evaluate = Mock()
         _, state = self.store.read()
