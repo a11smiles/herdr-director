@@ -1448,6 +1448,20 @@ class TaskPublication:
             except Exception as error:
                 if not transient(error) or attempt==RECORD_TRIES-1:
                     raise
+        # Twelve readings moved under it: the minutes the step took are not thrown away for a pass that measures them
+        # again. The other writers of this host wait for one last reading and write.
+        hold = getattr(self.store,"hold",None)
+        if hold:
+            with hold():
+                try:
+                    tip,live = turn.fence()
+                except Refused:
+                    return
+                if turn.measured_tip is not None and tip!=turn.measured_tip:
+                    return
+                live["tasks"][key].update(changes)
+                self.store.append(tip,live)
+                return
         raise Conflict("PR publication readback needs journal reconciliation")
 
     def _follow_up(self,binding,state):
