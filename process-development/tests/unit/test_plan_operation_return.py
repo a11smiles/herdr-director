@@ -69,5 +69,27 @@ class OptionTests(unittest.TestCase):
             self.assertNotIn(RETURN, ruled(cfg, other, RESUME_TURNS)[0]["options"])
 
 
+class ReturnTests(unittest.TestCase):
+    def test_choosing_it_sends_the_plan_to_its_architect_with_the_finding_and_changes_nothing_else(self):
+        from kit.runtime.operational import draft_brief
+        from kit.runtime.workflow import owed_draft_cause
+        cfg, store = world(self)
+        stop(cfg, store)
+        before = store.read()[1]["tasks"][str(ISSUE)]
+        ruled(cfg, store, RETURN, closure="Operation O2 cannot exit 0 under the global coverage threshold; correct it.")
+        _, state = store.read()
+        task = state["tasks"][str(ISSUE)]
+        self.assertEqual((task["stage"], "ownerDecision" in task, task.get("active"), "approvedPlan" in task, task["candidatePlan"]),
+                         ("plan", False, None, False, PLAN))
+        self.assertEqual((task["criteria"], task["started"], task["publication"], task["artifact"]),
+                         (before["criteria"], before["started"], before["publication"], before["artifact"]))
+        self.assertEqual((task["planReturn"]["kind"], task["planOperation"]["head"]), ("operation", HEAD))
+        self.assertTrue(owed_draft_cause(state, ISSUE).startswith("return/"))
+        said, correction = draft_brief(cfg, dict(planReturn=task["planReturn"]))
+        self.assertEqual((correction["kind"], correction["findings"], correction["head"]), ("plan-operation", [FINDING], HEAD))
+        self.assertIn("Operation O2 cannot exit 0", json.dumps(correction))
+        self.assertIn("operation", said)
+
+
 if __name__ == "__main__":
     unittest.main()
