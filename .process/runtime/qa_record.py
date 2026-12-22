@@ -170,17 +170,22 @@ def changeable_rows(report,findings):
     return list(dict.fromkeys([*unsettled_rows(report),*(key for key,_,_,_ in keyed_rows(report) if key[0] in named)]))
 
 
-POST_PUBLICATION=("The pull request is published. For each row named below, record the measured result from correction.json: "
-                  "PASS or FAIL with the evidence named there. Do not write PENDING-PUBLICATION or BLOCKED for a row whose "
-                  "measurement is in the packet. Change no other row.")
+POST_PUBLICATION=("The pull request is published. The rows named below are the rows of the record that are not settled (their result "
+                  "cell is not PASS, FAIL, REVIEWER or EXEMPT) and the rows the delivery review's findings name; change only those rows. "
+                  "For each: record the result the process measured, PASS or FAIL with the evidence named in correction.json under "
+                  "measured; or REVIEWER when the row's own text says the delivery reviewer runs it; or, when the packet holds no "
+                  "measurement for the row, leave it as it is and name the row and the reason in an `unmeasured` list of your settle JSON "
+                  '([{"row":<id>,"reason":<why>}]). A row the packet measured is never left unsettled.')
 
 REVIEWER_ROW=("A row or gate that says the delivery reviewer runs it after publication is not yours to measure: record it as "
               "REVIEWER in the result cell (run by the delivery reviewer at review time).")
 
 
-def qa_instruction(rows,said):
+def qa_instruction(rows,said,measured=None):
     """What QA is told when the record comes back to it after publication: the post-publication text only."""
     text=POST_PUBLICATION+(" Rows: "+", ".join(rows)+"." if rows else "")
+    for row in (measured or {}).get("unmeasured",[]):
+        text+=f" {row} is not measured by the process: leave this row's result as it is and name it in your receipt."
     if said:
         text+=" The delivery review's findings, word for word:\n"+"\n".join("- "+str(entry) for entry in said)+"\n"
     return text+" "+REVIEWER_ROW+" The measured packet is /run/process-grant/correction.json under measured."

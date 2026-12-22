@@ -25,5 +25,5 @@ def refresh_finding(binding,issue,task,pull,qa,raise_now,changed=None,packet=Non
     from .qa_measured import measured_packet
     measured=measured_packet(head,pull,packet,task.get("securityReview"),risk,qa["report"],named)
     return dict(gate="qa-record",issue=issue,pr=pr,head=head,rows=named,unsettled=unsettled,changeable=changeable,reviewerFindings=said,
-                instruction=architect_instruction(pr,head,named),qaInstruction=qa_instruction(named,said),
+                instruction=architect_instruction(pr,head,named),qaInstruction=qa_instruction(named,said,measured),
                 measured=measured,report=qa["report"]),list(dict.fromkeys(name for name,_ in unsettled))

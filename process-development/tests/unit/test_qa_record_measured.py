@@ -7,7 +7,7 @@ import tempfile
 import unittest
 
 from kit.runtime.plans import read_plan
-from qa_record_support import HEAD,STALE,completion,finding_of,honest_refresh
+from qa_record_support import HEAD,STALE,finding_of,honest_refresh,unsettled_ids
 
 REAL = (Path(__file__).resolve().parents[1]/"fixtures/qa-record/published-body.md").read_text()
 
@@ -31,9 +31,7 @@ class OnlyMeasuredTests(unittest.TestCase):
             names = {gate["name"] for gate in finding["measured"]["gates"]}
             self.assertEqual(names&{"trunk"},set())
             self.assertIn("security",names)
-        with tempfile.TemporaryDirectory() as tmp:
-            _,finding,_ = finding_of(STALE,tmp)
-            self.assertNotIn("security",{gate["name"] for gate in finding["measured"]["gates"]})
+            self.assertEqual({gate["name"]:gate["evidence"] for gate in finding["measured"]["gates"]}["provenance"],"the provenance check exited 0")
 
     def test_a_row_that_waits_for_the_delivery_check_is_unmapped_and_the_brief_says_to_leave_it_and_name_it(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -50,4 +48,4 @@ class HonestRefreshTests(unittest.TestCase):
             _,finding,_ = finding_of(REAL,tmp)
         recorded,left = honest_refresh(REAL,finding["measured"])
         self.assertEqual(left,["G17"])
-        self.assertEqual([name for name,_ in __import__("kit.runtime.qa_record",fromlist=["x"]).unsettled_rows(recorded)],["G17"])
+        self.assertEqual(unsettled_ids(recorded),["G17"])

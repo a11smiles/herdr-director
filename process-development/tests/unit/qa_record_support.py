@@ -110,3 +110,8 @@ def honest_refresh(report,measured):
             column = None
         out.append(line)
     return "\n".join(out)+"\n",left
+
+
+def unsettled_ids(report):
+    from kit.runtime.qa_record import unsettled_rows
+    return [name for name,_ in unsettled_rows(report)]

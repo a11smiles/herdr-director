@@ -25,7 +25,7 @@ class MeasuredPacketTests(unittest.TestCase):
         self.assertEqual({key:measured[key] for key in ("head","mergeable","unresolvedThreads","security")},
                          dict(head=HEAD,mergeable="MERGEABLE",unresolvedThreads=0,security=dict(verdict="pass",head=HEAD)))
         self.assertEqual((measured["checks"]["rollup"],measured["checks"]["pending"]),("SUCCESS",[]))
-        self.assertIn("change no other row",found["qaInstruction"].lower())
+        self.assertIn("change only those rows",found["qaInstruction"].lower())
 
 
 class ChangedRowsTests(unittest.TestCase):

@@ -1,6 +1,7 @@
 """The facts the completion check measured on a published head, as the QA analyst is handed them to record a stale QA
-record: every completion gate with its name, result and evidence, and the rows of the record each one answers. A row the
-delivery reviewer owns (its text says the reviewer runs gates after publication) is the reviewer's gate, not QA's."""
+record: every gate the process really measured with its name, result and evidence, and the rows of the record each one
+answers (a hint: the analyst reads each row). A row the delivery reviewer owns (its text says the reviewer runs gates after
+publication) is the reviewer's gate, and a row waiting for something the process did not measure is left unmapped."""
 import re
 
 from .pull_review import hosted_checks_failed
@@ -31,17 +32,19 @@ def gates_for(text):
     return found or ([GENERIC[0]] if re.search(GENERIC[1],text,re.I) else [])
 
 
+NOT_MEASURED=(dict(name="delivery-check",reason="the project's delivery check runs only when the Complete status is written, and the "
+                                                 "process does not run it for this packet"),)
+
+
 def measured_gates(head,pull,packet,security,risk):
-    """Every gate failed_completion_gates measures, and the security review, as {name,result,evidence}."""
+    """Every gate the process measured on this head, and the security review, as {name,result,evidence}. A gate that was not
+    required or did not run is not listed: its absence is not a pass. The delivery check is not among them (NOT_MEASURED)."""
     def gate(name,passed,evidence):
         return dict(name=name,result="PASS" if passed else "FAIL",evidence=evidence)
     runs=[f'{run["name"]}: {run["conclusion"]}' for run in pull.get("checks") or []]
     metadata=packet["metadata"]
-    described=(not packet["qaGate"].get("required") or packet["qaGate"]["passed"]) and bool(metadata["current"] and metadata["valid"])
-    verdict=security.get("verdict") or risk
-    def required(key):
-        return not packet[key].get("required")
-    return [
+    current=bool(metadata["current"] and metadata["valid"])
+    gates=[
         gate("checks",not hosted_checks_failed(pull) and not pull["pendingChecks"],
              "; ".join([f'rollup {pull.get("checkRollup")}',*runs,"none pending" if not pull["pendingChecks"] else "pending: "+", ".join(pull["pendingChecks"])])),
         gate("head",pull.get("head",head)==head,f"the pull request head is {head}"),
@@ -49,15 +52,21 @@ def measured_gates(head,pull,packet,security,risk):
         gate("mergeable",pull["mergeable"]=="MERGEABLE",f'GitHub reports {pull["mergeable"]}'),
         gate("reviewed",bool(pull["reviewedHead"]),"the head has been reviewed" if pull["reviewedHead"] else "the head has not been reviewed"),
         gate("draft",not pull.get("draft"),"the pull request is "+("a draft" if pull.get("draft") else "ready for review")),
-        gate("metadata",bool(metadata["current"] and metadata["valid"]),
-             "the pr-metadata block is "+("current and valid" if metadata["current"] and metadata["valid"] else "not current or not valid")),
-        gate("delivery-check",described,"the description's QA gate check "+("passed" if described else "failed")+" with the metadata validator"),
+        gate("metadata",current,"the pr-metadata block is "+("current and valid" if current else "not current or not valid")),
         gate("criteria",not packet["task"]["criterionProblems"],f'{len(packet["task"]["criterionProblems"])} criterion problems'),
-        gate("qa",required("qaGate") or packet["qaGate"]["passed"],"the QA gate check "+("is not required" if required("qaGate") else "passed")),
-        gate("trunk",required("trunk") or packet["trunk"]["passed"],"the trunk check "+("is not required" if required("trunk") else "passed")),
-        gate("provenance",packet["provenance"].get("exit",0)==0,"the provenance check "+("is not required" if not packet["provenance"].get("required") else "passed")),
-        gate("security",verdict in (None,"pass","passed","not required"),f"security review {verdict or 'not required'}"+(f' at {security["head"]}' if security.get("head") else "")),
     ]
+    if packet["qaGate"].get("required"):
+        passed=bool(packet["qaGate"]["passed"])
+        gates.append(gate("qa",passed,"the QA gate check, run without the project's delivery check, "+("passed" if passed else "failed on this description")))
+    if packet["trunk"].get("required"):
+        gates.append(gate("trunk",bool(packet["trunk"]["passed"]),"the trunk check "+("passed" if packet["trunk"]["passed"] else "failed")))
+    provenance=packet["provenance"]
+    if "exit" in provenance or provenance.get("required"):
+        gates.append(gate("provenance",provenance.get("exit",0)==0,f'the provenance check exited {provenance.get("exit",0)}'))
+    verdict=security.get("verdict") or risk
+    if verdict:
+        gates.append(gate("security",verdict in ("pass","passed","not required"),f"security review {verdict}"+(f' at {security["head"]}' if security.get("head") else "")))
+    return gates
 
 
 def measured_packet(head,pull,packet,security,risk,report,rows):
@@ -66,14 +75,16 @@ def measured_packet(head,pull,packet,security,risk,report,rows):
     table={name:cells for name,_,cells in rows_of(report)}
     mine=[]
     unmeasured=[]
+    listed={gate["name"]:gate for gate in gates}
     for name in rows:
         cells=table.get(name,[name])
         if reviewer_owned(cells):
             mine.append(name)
             continue
         for gate_name in gates_for(row_text(cells)):
-            next(gate for gate in gates if gate["name"]==gate_name).setdefault("rows",[]).append(name)
-            break
+            if gate_name in listed:
+                listed[gate_name].setdefault("rows",[]).append(name)
+                break
         else:
             unmeasured.append(name)
     for gate in gates:
@@ -82,4 +93,4 @@ def measured_packet(head,pull,packet,security,risk,report,rows):
                                       runs=[dict(name=run["name"],conclusion=run["conclusion"]) for run in pull.get("checks") or []]),
                 mergeable=pull["mergeable"],unresolvedThreads=len(pull["unresolved"]),
                 security=dict(verdict=(security or {}).get("verdict"),head=(security or {}).get("head")),
-                gates=gates,reviewerRows=mine,unmeasured=unmeasured)
+                gates=gates,notMeasured=[dict(entry) for entry in NOT_MEASURED],reviewerRows=mine,unmeasured=unmeasured)
