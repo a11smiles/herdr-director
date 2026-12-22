@@ -65,7 +65,7 @@ class ScheduledReview:
         self.launch = launch
         self.publish = publish
 
-    def prepare(self,binding,row,observe,inventory,exempt=None):
+    def prepare(self,binding,row,observe,inventory,exempt=None,facts=None):
         archive = Path(self.cfg["witness"]).with_suffix(".review-evidence")
         history = None
         if row.get("historyEvidence"):
@@ -84,6 +84,10 @@ class ScheduledReview:
         packet = (exempt or (lambda packet:packet))(observe(binding,row["issue"],row["pr"],row["head"],history["last"],
                                              lambda data:save_bytes(archive,data)))
         packet["reviewHistory"] = history
+        if facts:
+            # Measured now, for this head, from this very packet: the review's inputs (and their digest) do not include it.
+            from .measured_facts import SECTION
+            packet[SECTION] = facts(packet)
         digest = save_bytes(archive,canonical(packet))
         return dict(next="review-evidence",pr=row["pr"],head=row["head"],evidence=digest,inputs=review_inputs(packet))
 
@@ -130,7 +134,7 @@ class ScheduledReview:
         issue = row["issue"]
         cause = review_cause(prepared)
         history = state["stages"].get(f"{issue}/delivery-review",[])
-        from .delivery_review import AGAIN,FACTS,RERUNS,facts_owed,rerun_owed,review_runs
+        from .delivery_review import AGAIN,RERUNS,rerun_owed,review_runs
         runs = review_runs(state,issue,cause)
         admitted = runs[-1] if runs else None
         if not admitted:
@@ -138,67 +142,23 @@ class ScheduledReview:
         from .delivery_review import review_holder
         from .stop_rulings import STOP
         stopped = review_holder(state,issue).get("ownerDecision") or {}
-        owed = facts_owed(state,issue,runs,self.criteria_passed)
         if stopped.get("governor")==STOP and stopped.get("stage")=="delivery-review":
-            # Stopped on this review for the Governor: its ruling moves it, not another hour. A stop made for the reruns being
-            # spent on a record that waited on measurements is released for the one review that is shown them.
-            return bool(owed and self.release_spent_stop(state,issue,row,admitted))
+            # Stopped on this review for the Governor: its ruling moves it, not another hour.
+            return False
         why = rerun_owed(state,issue,admitted,slot)
-        if why and owed:
-            self.say_once(admitted,f"Delivery review {admitted['id'][:12]} of Task #{issue} is run once more by the process: it is "
-                          "now shown what the process measured at this head")
-            return self.launch_review(state,slot,job,row,prepared,key,cause+AGAIN+FACTS,history)
         if why:
             if len(runs)<=RERUNS:
-                self.say_once(admitted,f"Delivery review {admitted['id'][:12]} of Task #{issue} is run again by the process: {why}")
+                said = self.__dict__.setdefault("rerunsSaid",set())
+                if admitted["id"] not in said:
+                    said.add(admitted["id"])
+                    print(f"Delivery review {admitted['id'][:12]} of Task #{issue} is run again by the process: {why}",
+                          file=sys.stderr,flush=True)
                 return self.launch_review(state,slot,job,row,prepared,key,cause+AGAIN+str(len(runs)),history)
             # The review was run again as often as the process runs it and would say the same: nothing more is
             # the process's or the team's to do, so the Governor rules. Said once; later hours find it stopped.
             return self.stop_spent(state,issue,row,admitted,len(runs),why)
         if self.publish and admitted["status"]=="settled" and str(issue) not in job.get("verdicts",{}):
             return self.publish_verdict(state,slot,job,row,prepared,key,admitted)
-        return False
-
-    def say_once(self,admitted,text):
-        said = self.__dict__.setdefault("rerunsSaid",set())
-        if admitted["id"] not in said:
-            said.add(admitted["id"])
-            print(text,file=sys.stderr,flush=True)
-
-    def criteria_passed(self,review):
-        """Whether the review's recorded assessment found every written criterion passed."""
-        try:
-            found = json.loads(read_plan(Path(self.cfg["witness"]).with_suffix(".review-evidence"),review["assessment"]))
-            return bool(found["criteria"]) and all(row.get("result")=="passed" for row in found["criteria"])
-        except (OSError,ValueError,KeyError,TypeError):
-            return False
-
-    def release_spent_stop(self,state,issue,row,admitted):
-        """Release a Task the Governor was given because this review was run again to its limit, so that the one review
-        shown the process's measurements is made; True when it was released. Any other stop, or a ruled one, is left."""
-        from .stop_rulings import STOP
-        for _ in range(8):
-            tip,live = self.store.read()
-            check_epoch(live,state["epoch"])
-            key = str(issue)
-            task = live.get("tasks",{}).get(key)
-            holder = task or live.get("migrationInventory",{}).get(key) or {}
-            own = holder.get("ownerDecision") or {}
-            ours = own.get("asked")==admitted["id"] if task else (own.get("pr"),own.get("head"))==(row["pr"],row["head"])
-            if (not holder or key in live.get("landedTasks",{}) or holder.get("active") or own.get("governor")!=STOP
-                    or own.get("stage")!="delivery-review" or not ours or own.get("productQuestion") or own.get("ownerChoice")):
-                return False
-            holder.pop("ownerDecision")
-            if task:
-                task["stage"] = "complete"
-            try:
-                self.store.append(tip,live)
-            except Conflict:
-                continue
-            print(f"Task #{issue} released from its Governor stop for one more delivery review: its reviewer judged a record "
-                  "written before publication, and the review is now shown what the process measured at this head",
-                  file=sys.stderr,flush=True)
-            return True
         return False
 
     def stop_spent(self,state,issue,row,admitted,count,why,*,clock=time.time):
@@ -302,7 +262,9 @@ class ScheduledReview:
             try:
                 from .narrow_correction import measuring
                 observe = measuring(state,row["issue"],row["head"],observe)
-                result = self.prepare(binding,row,observe,inventory,lambda packet:exempt_recorded(packet,state,row["issue"],row["head"],self.cfg))
+                from .measured_facts import prepared_section
+                result = self.prepare(binding,row,observe,inventory,lambda packet:exempt_recorded(packet,state,row["issue"],row["head"],self.cfg),
+                                      lambda packet:prepared_section(binding,state,row,packet))
             except ReviewChecksPending as error:
                 result = self.waiting_checks(row,error)
                 self.retry[key] = time.monotonic()+60

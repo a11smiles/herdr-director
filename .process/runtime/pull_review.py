@@ -476,6 +476,43 @@ def review_qa_gate(binding,pr,head,*,run=subprocess.run,approved=None):
     return dict(required=True,passed=result.returncode == 0,report=result.stdout)
 
 
+EXEMPTION_LINES = ("exempt (approved","unused exemption (","ignored exemption ","refused exemption ")
+
+
+def review_delivery_check(binding,pr,head,*,run=subprocess.run,checkout=review_checkout):
+    """Measure the project's delivery check for `head` now, READ-ONLY: in the disposable review clone, detached at the pull
+    request's head, run the kit's delivery-check script (which only reads GitHub and git) for the pull request. It is never
+    the status writer, so nothing on the board or the pull request is written. Returns {result,evidence}: passed only on the
+    script's own pass line for this head; failed with its problem lines on exit 2; not measured when it could not run, moved,
+    or printed something that is no report. It never raises for a command that fails."""
+    def unmeasured(why):
+        return dict(result="not measured",evidence=f"the project's delivery check was not run for this head: {why}")
+    try:
+        with checkout(binding) as source:
+            root = str(source["root"])
+            git = ["git","-c","core.hooksPath=/dev/null","-C",root]
+            quiet = dict(stdin=subprocess.DEVNULL,text=True,capture_output=True)
+            if run([*git,"fetch","--no-tags","origin",f"refs/pull/{pr}/head"],timeout=180,**quiet).returncode:
+                return unmeasured("the pull request head could not be fetched")
+            if run([*git,"rev-parse","FETCH_HEAD^{commit}"],timeout=30,**quiet).stdout.strip()!=head:
+                return unmeasured("the pull request head moved while it was fetched")
+            if run([*git,"checkout","--detach","--quiet",head],timeout=180,**quiet).returncode:
+                return unmeasured("the head could not be checked out")
+            script = Path(__file__).resolve().parents[1]/"scripts/delivery-check.sh"
+            done = run([*argv_for(script),str(pr)],cwd=root,timeout=600,
+                       env=dict(os.environ,PROCESS_PROJECT_ROOT=root,PROCESS_DELIVERY_RECORDS="tolerate"),**quiet)
+    except (OSError,subprocess.SubprocessError,Refused) as error:
+        from .seat_yield import fault
+        return unmeasured(fault(error))
+    lines = [line for line in done.stdout.splitlines() if line.strip()]
+    if done.returncode==0 and lines and not done.stderr.strip() and lines[-1]==f"PR #{pr}: no delivery problems found (head {head})":
+        return dict(result="passed",evidence=f"the project's delivery check, run read-only on this head, printed its pass line: {lines[-1]}")
+    problems = [line for line in lines if not line.startswith(EXEMPTION_LINES)]
+    if done.returncode==2 and problems and not done.stderr.strip():
+        return dict(result="failed",evidence="the project's delivery check, run read-only on this head, reported: "+"; ".join(problems[:5]))
+    return unmeasured(f"it exited {done.returncode} without a report for this head")
+
+
 def review_trunk(binding,issue,pr,head,*,run=subprocess.run):
     if "noStackSince" not in binding["project"].get("review",{}):
         return dict(required=False)

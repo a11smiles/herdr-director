@@ -143,9 +143,10 @@ def launch_reviewer(cfg,store,capacity,enabled,slot,row,prepared,cause):
     binding,packet,patch = load_review_packet(cfg,prepared)
     issue,pr,head = row["issue"],row["pr"],row["head"]
     confirm_review_target(cfg,binding,packet,row)
-    from .delivery_review import review_holder
-    from .measured_facts import SECTION,note,section
-    measured = section(review_holder(state,issue),head)
+    from .measured_facts import SECTION,derived_section,note
+    # The section was measured at preparation, for this head, from this packet; evidence prepared before it existed gets one
+    # derived from the packet itself (never from an earlier record), with what the packet cannot show listed as not measured.
+    measured = packet.get(SECTION) or derived_section(packet,head)
     said = answered_findings(binding,state,issue,Path(cfg["witness"]).with_suffix(".pr-evidence"))
     if said:
         packet = dict(packet,answered=said)
