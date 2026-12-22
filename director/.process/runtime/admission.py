@@ -354,6 +354,9 @@ def project_admission(cfg, state, issue):
     if gaps:
         # The lead is told which check holds the launch, so it can route the correction.
         raise LaunchHeld("the task failed its readiness checks: "+"; ".join(gaps)[:600])
+    held=unbegun_hold(binding,state,issue)
+    if held:
+        raise LaunchHeld("blocked by its ancestors: "+held[:500])
     script = Path(__file__).resolve().parents[1]/"scripts/launch-rules"
     args = [*argv_for(script),str(issue)]
     for flag in ("sql","heavy"):
@@ -371,6 +374,21 @@ def project_admission(cfg, state, issue):
     if observed.returncode or observed.stdout != "launch\n":
         raise LaunchHeld("launch resource measurement incomplete")
     return dict(hotFiles=wanted,writeFiles=files,policy="launch-rules")
+
+
+def unbegun_hold(binding,state,issue):
+    """Why a registered Task with no work of its own to keep may not launch: its Requirement or Feature is blocked, as the readiness
+    test selection runs says (the sweep then takes it back to the backlog). '' for a Task with work to keep, which is never stopped by it."""
+    from .backlog_structure import work_to_keep
+    if work_to_keep(state,str(issue),state["tasks"][str(issue)]):
+        return ""
+    return ancestors_hold(binding,issue)
+
+
+def ancestors_hold(binding,issue):
+    """Why the Task's Requirement or Feature blocks it from starting (the ancestor half of the readiness test selection runs), or ''."""
+    from .ancestor_blockers import current
+    return current(binding).reason(issue)
 
 
 def claimed_files(task):
