@@ -151,6 +151,10 @@ class ScheduledReview:
             forget_requests(self.store,state["epoch"])
             _,state = self.store.read()
         owed = owed_reviews(state)
+        if not owed:
+            # The cause is gone: what was said about it is said again if it recurs.
+            for name in ("refusalsSaid","requestsSaid","waitingSaid"):
+                self.__dict__.pop(name,None)
         if not owed or time.monotonic() < self.request_after:
             return None
         alive = lambda:collecting(self.cfg)
@@ -182,11 +186,13 @@ class ScheduledReview:
         if not started:
             refused = self.__dict__.setdefault("refusalsSaid",set())
             for row in rows or [dict(reason="the request answered no row")]:
-                if (row.get("slot"),row.get("reason")) not in refused:
-                    refused.add((row.get("slot"),row.get("reason")))
+                # Each request names a new slot, so the slot is no part of what was said.
+                if row.get("reason") not in refused:
+                    refused.add(row.get("reason"))
                     print(f"Delivery review on demand was refused: {row.get('reason')}",file=sys.stderr,flush=True)
             self.request_after = time.monotonic()+60
             return None
+        self.__dict__.pop("refusalsSaid",None)
         _,live = self.store.read()
         listed = set(((live.get("jobs") or {}).get(started[0]["slot"]) or {}).get("issues",()))
         entries = {issue:entry_for(live,issue,mark,int(issue) in listed) for issue,mark in owed.items()}
