@@ -201,6 +201,20 @@ def unread(state, slot, job, now, alive):
     return "reading", "its queue is still being read"
 
 
+SEATS = 3   # reviewers that may be out at once (delivery_review.admit)
+
+
+def reviewer_out(state, issue):
+    """Whether a reviewer is out for this Task: its last delivery review is admitted and not settled."""
+    names = state.get("stages", {}).get(f"{issue}/delivery-review", [])
+    return bool(names) and state["actions"][names[-1]]["status"] != "settled"
+
+
+def reviewers_out(state):
+    """How many delivery reviewers are out, which is what the three seats count."""
+    return sum(a.get("stage") == "delivery-review" and a["status"] != "settled" for a in state.get("actions", {}).values())
+
+
 def slot_blocks(state, slot, now, alive):
     """Why this review slot stops a request, as (kind, why), or None. ONE answer for the broker that asks and the worker that
     starts the slot: `kind` is "reading" (its worker is collecting), "gone" (no worker is: it blocks nothing and is cleared) or
@@ -212,7 +226,9 @@ def slot_blocks(state, slot, now, alive):
         return unread(state, slot, job, now, alive() if callable(alive) else alive)
     stuck = stuck_candidates(state, slot)
     live = [row for row, step in remaining(job) if str(row["issue"]) not in stuck and not waiting(job, row, step, now)]
-    if live:
+    if live and not (all(reviewer_out(state, row["issue"]) for row in live) and reviewers_out(state) < SEATS):
+        # A slot whose every live candidate has its reviewer out has none left to launch: its verdicts are published by that slot
+        # whatever else is requested, so a Task delivered meanwhile waits only while all three seats are taken.
         return "reviewing", "a reviewer can still be launched for it, or one is running"
     return None
 

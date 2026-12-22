@@ -95,12 +95,16 @@ class OneAnswerTests(unittest.TestCase):
         open_slot(waiting, NOW - timedelta(minutes=3), issues=(20,), prepared={"20": WAITING})
         running = MemoryStore()
         open_slot(running, NOW - timedelta(minutes=3), issues=(5,), prepared={"5": dict(EVIDENCE)})
-        out(running, 5, EVIDENCE)
+        for issue in (5, 6, 7):     # all three seats are taken
+            out(running, issue, EVIDENCE)
+        one_out = MemoryStore()
+        open_slot(one_out, NOW - timedelta(minutes=3), issues=(5,), prepared={"5": dict(EVIDENCE)})
+        out(one_out, 5, EVIDENCE)
         unprepared = MemoryStore()
         open_slot(unprepared, NOW - timedelta(minutes=3), issues=(5,))
         old = MemoryStore()
         open_slot(old, NOW - timedelta(hours=3), inventory=False)
-        return dict(waiting=(waiting, False), running=(running, True), unprepared=(unprepared, True), old=(old, False))
+        return dict(waiting=(waiting, False), running=(running, True), one_out=(one_out, False), unprepared=(unprepared, True), old=(old, False))
 
     def test_the_worker_refuses_exactly_the_slots_that_block_the_broker_and_no_others(self):
         for name, (db, blocks) in self.scenes().items():
@@ -235,7 +239,8 @@ class WaitingSlotTests(RepairBase):
 
     def test_a_task_that_completes_while_a_reviewer_is_out_waits_and_is_requested_in_the_pass_after_the_slot_closes(self):
         slot = open_slot(self.db, NOW - timedelta(minutes=7), issues=(5,), prepared={"5": dict(EVIDENCE)})
-        out(self.db, 5, EVIDENCE)
+        for issue in (5, 6, 7):     # all three seats are taken
+            out(self.db, issue, EVIDENCE)
         for _ in range(3):
             self.step()
         self.assertEqual(self.collected, [])
