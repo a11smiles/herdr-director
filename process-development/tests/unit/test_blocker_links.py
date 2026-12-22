@@ -134,6 +134,34 @@ class SweepTests(World):
         self.run_sweep()
         self.assertEqual((self.gh.writes(), self.said), ([], []))
 
+    def sweep_reading(self, change):
+        """Run the sweep with the kit's real GitHub read, but the answer to the open-issues page altered by `change`."""
+        def read(argv):
+            found = query(argv)
+            if any("issues(states:OPEN" in part for part in argv):
+                change(found)
+            return found
+        self.now += 400
+        return self.module.sweep(self.channel, clock=lambda: self.now, out=self.said.append, binding=dict(slug="o/r"), read=read)
+
+    def test_an_answer_with_no_repository_is_a_failed_read_that_removes_nothing_and_is_tried_again(self):
+        self.close(1)
+        self.assertEqual(self.sweep_reading(lambda found: found["data"].update(repository=None)), [])
+        self.assertEqual((self.blocked_by(2), self.blocked_by(3)), ([1], [1, 4]))
+        self.assertEqual(len(self.said), 1)
+        self.assertEqual(self.run_sweep(), [(2, 1), (3, 1)])
+
+    def test_a_null_node_beside_a_closed_blocker_is_skipped_and_the_valid_link_is_still_removed(self):
+        self.close(1)
+        def spoil(found):
+            nodes = found["data"]["repository"]["issues"]["nodes"]
+            nodes.insert(0, None)
+            for node in nodes:
+                if node and node["number"] == 2:
+                    node["blockedBy"]["nodes"].insert(0, None)
+        self.assertEqual(self.sweep_reading(spoil), [(2, 1), (3, 1)])
+        self.assertEqual((self.blocked_by(2), self.blocked_by(3)), ([], [4]))
+
 
 if __name__ == "__main__":
     unittest.main()
