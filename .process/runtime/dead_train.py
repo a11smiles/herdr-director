@@ -342,4 +342,5 @@ class Carrier:
             if owed:
                 rows.append(owed)
             state=self.store.read()[1]
-        return rows
+        seen=set()
+        return [row for row in rows if not (row["thread"] in seen or seen.add(row["thread"]))]
