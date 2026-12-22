@@ -153,6 +153,16 @@ class PipelineStubTests(unittest.TestCase):
             self.assertEqual(done.returncode, 1)
             self.assertIn("you must first push the current branch", done.stderr)
 
+    def test_a_pull_request_names_the_stubs_repository_as_its_head_and_base_repository_and_is_found_by_owner_head_filter(self):
+        got = self.get("pulls/%d" % self.pr)
+        for side in ("head", "base"):
+            self.assertEqual((got[side]["repo"]["full_name"], got[side]["repo"]["name"], got[side]["repo"]["owner"]["login"]), ("o/r", "r", "o"))
+        code, body, error = self.call("api", "--method", "GET", "repos/o/r/pulls", "-f", "state=all", "-f", "head=o:work", "-F", "per_page=2")
+        self.assertEqual(code, 0, error)
+        self.assertEqual([p["number"] for p in body], [self.pr])
+        code, body, error = self.call("api", "--method", "GET", "repos/o/r/pulls", "-f", "state=all", "-f", "head=o:other", "-F", "per_page=2")
+        self.assertEqual(body, [])
+
 
 if __name__ == "__main__":
     unittest.main()
