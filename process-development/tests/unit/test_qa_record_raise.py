@@ -28,3 +28,15 @@ class RaisedWhenTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             result,_,_ = completion(STALE,tmp,status="Complete",qa_record=True,task=dict(qaRecordRaised="b"*40))
             self.assertEqual(result["next"],"refresh-qa-record")
+
+
+class GateCheckTests(unittest.TestCase):
+    def test_a_description_the_qa_gate_check_fails_only_for_its_pending_rows_goes_to_qa_not_to_the_gates(self):
+        pending = STALE.replace("BLOCKED: hosted CI pending publication","PENDING-PUBLICATION")
+        with tempfile.TemporaryDirectory() as tmp:
+            result,write,_ = completion(pending,tmp,qa_gate_passed=False)
+            self.assertEqual((result["next"],result["rows"]),("refresh-qa-record",["typecheck","lint","G1"]))
+            write.assert_not_called()
+        with tempfile.TemporaryDirectory() as tmp:
+            result,_,_ = completion(STALE,tmp,qa_gate_passed=False,task=dict(qaRecordRaised=HEAD))
+            self.assertEqual((result["next"],result["failed"]),("resolve-task-gates",["qa"]))
