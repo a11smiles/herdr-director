@@ -147,11 +147,52 @@ def live_lead(state, key):
     return lead if lead.get("epoch") == state.get("epoch") and lead.get("status") in LIVE else None
 
 
-def returned_wait(state, issue):
-    """The Tasks a Task returned to the backlog still waits for (a blocker or the claimant of its files that is registered and
-    not delivered): selection does not start it again while any is. Said before any read of the tracker."""
+def returned_holds(state, issue):
+    """[(Task, kind)]: the Tasks that hold a Task returned to the backlog NOW, each registered and not delivered. The list the return
+    recorded (`waitsOn`) names candidates only. A Task the return recorded as a blocker ("blocked") holds it until it is delivered. Any other
+    ("files") holds it only while it still edits files the returned Task needs by the admission reading: it is not released (complete,
+    parked, held, awaiting its start or the train) and its claim meets the returned Task's recorded files (every claim, when the row
+    records none)."""
+    from .admission import claimed_files, releases
     row = (state.get("backlogReturns") or {}).get(str(issue)) or {}
-    return [n for n in row.get("waitsOn", []) if str(n) in (state.get("tasks") or {}) and str(n) not in (state.get("landedTasks") or {})]
+    tasks, landed = state.get("tasks") or {}, state.get("landedTasks") or {}
+    blockers = {str(n) for n in row.get("blockers") or []}
+    files = None if row.get("files") is None else set(row["files"])
+    found = []
+    for n in row.get("waitsOn", []):
+        task = tasks.get(str(n))
+        if not isinstance(task, dict) or str(n) in landed:
+            continue
+        if str(n) in blockers:
+            found.append((n, "blocked"))
+            continue
+        try:
+            if releases(task):
+                continue
+            claim = set(claimed_files(task, state, n))
+        except (KeyError, TypeError, ValueError, AttributeError):
+            found.append((n, "files"))
+            continue
+        if files is None or claim & files:
+            found.append((n, "files"))
+    return found
+
+
+def returned_wait(state, issue):
+    """The Tasks a Task returned to the backlog still waits for (a blocker not delivered, or a Task that still edits the files it needs):
+    selection does not start it again while any is. Said before any read of the tracker."""
+    return [n for n, _ in returned_holds(state, issue)]
+
+
+def returned_why(state, issue):
+    """Why a returned Task is passed over, naming only the Tasks that hold it and the kind of hold ('' when none does)."""
+    held = returned_holds(state, issue)
+    parts = []
+    for kind, text in (("blocked", "blocked by %s, not delivered"), ("files", "waits for files %s still edits")):
+        names = ", ".join(f"#{n}" for n, k in held if k == kind)
+        if names:
+            parts.append(text % names)
+    return "; ".join(parts)
 
 
 def returned_held(state, issue):
@@ -291,9 +332,17 @@ def sweep_state(state, held, now, passing=()):
             lead.update(status="settled", disposition="returned-to-backlog")
             changed = True
             continue
+        from .admission import claimed_files
+        from .seat_chain import edges
+        try:
+            files = claimed_files(state["tasks"][key], state, key)
+        except (KeyError, TypeError, ValueError, AttributeError):
+            files = None
+        parked = edges(state, False).get(int(key), set())
         task = withdraw(state, key)
         blocker = queued[0] if queued else own[0][0]
-        state.setdefault("backlogReturns", {})[key] = dict(waitsOn=queued, at=now,
+        state.setdefault("backlogReturns", {})[key] = dict(waitsOn=queued, at=now, blockers=[n for n in queued if n in parked],
+                                                           files=files,
                                                            held=[" ".join(str(r).split())[:200] for _, r in own])
         fault = note_return(state, key, task, now)
         if fault:
