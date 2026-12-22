@@ -569,7 +569,8 @@ def route(binding,state,issue,storage,result,*,measure=failed_checks,rerun=rerun
         threads=[dict(row,number=index) for index,row in enumerate(threads,1)]
         if elsewhere and not threads and not checks:
             # Every open comment asks for what this Task carries as not run and has filed: nothing is left to correct.
-            return {}
+            general=[row["thread"] for row in elsewhere if row.get("general")]
+            return dict(generalSettled=sorted(set(task.get("generalSettled") or [])|set(general))) if general else {}
     if not checks and not threads:
         return None
     from . import comment_rounds

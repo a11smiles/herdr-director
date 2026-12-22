@@ -336,6 +336,9 @@ def record(task,decision,result,count,now,*,closed=None):
         row["unruled"]=True
     if closed is not None:
         row["closed"]=closed
+        general=[name for name in closed if str(name).startswith("general-")]
+        if general:
+            task["generalSettled"]=sorted(set(task.get("generalSettled") or [])|set(general))
     task.setdefault("commentCases",[]).append(row)
     return row
 
