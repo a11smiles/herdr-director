@@ -7,6 +7,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 from .scheduler import due, latest_due
 from .config import broker_config, private_configuration, project_binding
 from .train_candidates import train_inventory
@@ -342,7 +343,20 @@ def collect_job(cfg,store,state,binding,job,slot,now,*,read_queue,read_reviews,r
                 return dict(items=[],scanned=0,deferred=why)
         return train_queue(state,binding,read_queue,read_riders if job == "train-build" else None,cfg,
                            slot if job == "train-build" else None)
-    record = collect_delivery_queue(store,cfg["machine"],state["epoch"],job,slot,load)
+    lock = Path(cfg["cache"])/"train-build.lock" if job == "train-build" and cfg.get("cache") else None
+    if job == "train-build":
+        from . import train_measure
+        train_measure.PHASES.clear()
+        train_measure.MEASURED_DIR = Path(cfg["cache"])/"train-measured" if cfg.get("cache") else None
+    began = time.monotonic()
+    try:
+        record = collect_delivery_queue(store,cfg["machine"],state["epoch"],job,slot,load,lock)
+    finally:
+        if job == "train-build":
+            train_measure.MEASURED_DIR = None
+    if job == "train-build" and isinstance(record,dict) and not record.get("running") and train_measure.PHASES:
+        train_measure.PHASES["assembly"] = max(0,time.monotonic()-began-sum(train_measure.PHASES.values()))
+        print(train_measure.report(slot,len(record.get("candidates") or ())),file=sys.stderr,flush=True)
     if (job == "train-build" and isinstance(record,dict) and record.get("state") == "complete"
             and record.get("result") == "empty-train"):
         if not keep_train_open(record):

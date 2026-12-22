@@ -4,6 +4,8 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
+import time
 
 from . import check_budget
 from .delivery import SHA
@@ -108,7 +110,7 @@ def open_comments(binding,pr,*,read=query):
 OWED_SAID = {}
 
 
-def security_owed(binding,rows,*,run=None,checkout=None):
+def security_owed(binding,rows,*,run=None,checkout=None,read=query):
     """{pull request: reason} for each candidate whose block does not validate on the default branch's head: its risk
     level needs a security review (a pass stands for its head whatever the default branch is when the train's principal
     review covers the PR, and only on the base it was made on otherwise), or the block is out of compliance in any other way the validator words (no block, a field that says unknown, lines nobody is named for). A train merges nothing out
@@ -118,38 +120,63 @@ def security_owed(binding,rows,*,run=None,checkout=None):
     from pathlib import Path
     from .metadata_assessment import SECURITY_OWED
     found = {}
+    from . import train_measure
+    keys = train_measure.fingerprints(binding,[number for number,_ in rows],read) if (train_measure.MEASURED_DIR and rows) else {}
+    stale = []
+    for number,head in rows:
+        held,answer = train_measure.remembered(number,keys.get(number)) if keys.get(number) else (False,None)
+        if held:
+            if answer:
+                found[number] = answer
+        else:
+            stale.append((number,head))
+    if not stale:
+        return found
     try:
         from .pull_review import review_checkout
         tool = Path(__file__).resolve().parents[1]/"scripts/pr-metadata"
+        began = time.monotonic()
         with (checkout or review_checkout)(binding) as source:
+            train_measure.PHASES["clone"] = train_measure.PHASES.get("clone",0)+time.monotonic()-began
             root = source["root"]
-            def validate(number,head):
-                if check_budget.expired(5):
-                    return number,check_budget.PENDING%"metadata"
-                try:
-                    reply = (run or subprocess.run)([*argv_for(tool),str(number),"--notes-only","--expected-head",head,"--validate"],cwd=root,
-                                                    env=dict(os.environ,PROCESS_PROJECT_ROOT=root),stdin=subprocess.DEVNULL,
-                                                    capture_output=True,text=True,timeout=check_budget.limit(180))
-                except subprocess.TimeoutExpired:
-                    if check_budget.remaining() is None:
-                        raise
-                    return number,check_budget.PENDING%"metadata"
-                lines = [row[2:] for row in (reply.stdout or "").splitlines() if row.startswith("- ")]
-                line = next((row for row in lines if SECURITY_OWED in row),lines[0] if lines else None)
-                return (number,line) if reply.returncode==1 and line else None
-            # Each member's validation is its own read of the hosted state: they run side by side (the gateway still
-            # spaces the requests), so a train of N members costs about the slowest few, not their sum.
-            from concurrent.futures import ThreadPoolExecutor
-            with ThreadPoolExecutor(max_workers=VALIDATORS) as pool:
-                for result in pool.map(lambda row:_quiet(validate,*row),rows):
-                    if result:
-                        found[result[0]] = result[1]
+            # Every validator of this build shares what is the same for all of them: the answers about the default
+            # branch and the signed state (one folder of its own, removed after), and the notes (fetched once).
+            with tempfile.TemporaryDirectory(prefix="process-reads-") as shared:
+                env = dict(os.environ,PROCESS_PROJECT_ROOT=root,PROCESS_GH_READ_CACHE=shared)
+                if run is None and train_measure.prefetch_notes(root):
+                    env["PROCESS_NOTES_PREFETCHED"] = "1"
+                def validate(number,head):
+                    if check_budget.expired(5):
+                        return number,check_budget.PENDING%"metadata",False
+                    try:
+                        reply = (run or subprocess.run)([*argv_for(tool),str(number),"--notes-only","--expected-head",head,"--validate"],cwd=root,
+                                                        env=env,stdin=subprocess.DEVNULL,
+                                                        capture_output=True,text=True,timeout=check_budget.limit(180))
+                    except subprocess.TimeoutExpired:
+                        if check_budget.remaining() is None:
+                            raise
+                        return number,check_budget.PENDING%"metadata",False
+                    lines = [row[2:] for row in (reply.stdout or "").splitlines() if row.startswith("- ")]
+                    line = next((row for row in lines if SECURITY_OWED in row),lines[0] if lines else None)
+                    # Only a decided answer is kept: 0 (valid) or 1 (invalid) with its report.
+                    decided = reply.returncode in (0,1)
+                    return number,(line if reply.returncode==1 and line else None),decided
+                # Each member's validation is its own read of the hosted state: they run side by side (the gateway still
+                # spaces the requests), so a train of N members costs about the slowest few, not their sum.
+                from concurrent.futures import ThreadPoolExecutor
+                with train_measure.timed("metadata"), ThreadPoolExecutor(max_workers=VALIDATORS) as pool:
+                    for result in pool.map(lambda row:_quiet(validate,*row),stale):
+                        if result:
+                            if result[1]:
+                                found[result[0]] = result[1]
+                            if result[2]:
+                                train_measure.remember(result[0],keys.get(result[0]),result[1])
     except (Refused,OSError,KeyError,TypeError,ValueError,subprocess.SubprocessError):
         pass
     return found
 
 
-VALIDATORS = 4
+VALIDATORS = 6
 
 
 def _quiet(validate,number,head):
@@ -228,7 +255,9 @@ def train_inventory(binding,ready,*,read=query,comments=open_comments,metadata=s
     try:
         if on_trains is None:
             from .train_threads import owed_on_trains as on_trains
-        held = on_trains(binding,set(prs),read=read) if prs else {}
+        from . import train_measure
+        with train_measure.timed("threads"):
+            held = on_trains(binding,set(prs),read=read) if prs else {}
     except (Refused,OSError,KeyError,TypeError,ValueError,subprocess.SubprocessError) as error:
         print(f"Draft train review comments not read for the inventory: {error}",file=sys.stderr,flush=True)
     for number,rows in sorted(held.items()):
