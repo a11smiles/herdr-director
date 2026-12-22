@@ -827,7 +827,7 @@ def add_tokens(into, more):
         return into
     into = dict(into or agent_logs.zero_tokens())
     for key in agent_logs.TOKEN_KEYS:
-        into[key] = (into.get(key) or 0) + (more.get(key) or 0)
+        into[key] = min(MAX_TOKENS, (into.get(key) or 0) + (more.get(key) or 0))
     return into
 
 
@@ -844,17 +844,27 @@ def add(a, b):
 
 
 def addable(row, ident):
-    """Whether a ledger row's times and tokens are numbers the writer can add. A row that is not is named and skipped:
-    one bad row never stops the block of the agent whose sessions it names."""
+    """The part of a ledger row the writer can add: its times and token counts that are numbers. A field that is not is
+    named and skipped, the row's other fields are kept, and a row with no field left is None: one bad field never
+    stops the block of the agent whose sessions the row names, nor drops the row's valid time or tokens."""
+    kept, bad = {}, []
+    for key in ("wallSeconds", "activeSeconds"):
+        if row.get(key) is not None:
+            (kept.__setitem__(key, row[key]) if seconds(row[key]) is not None else bad.append(key))
     tokens = row.get("tokens")
-    good = (all(row.get(key) is None or seconds(row.get(key)) is not None for key in ("wallSeconds", "activeSeconds"))
-            and (tokens is None or (isinstance(tokens, dict) and all(
-                tokens.get(key) is None or (isinstance(tokens.get(key), int) and not isinstance(tokens.get(key), bool)
-                                            and 0 <= tokens[key] <= MAX_TOKENS) for key in agent_logs.TOKEN_KEYS))))
-    if not good:
-        print("pr-metadata: a ledger row of %s session %s has times or tokens that are not numbers it can add; the row is skipped"
-              % (json.dumps(ident), json.dumps(str(row.get("session")))), file=sys.stderr)
-    return good
+    if isinstance(tokens, dict):
+        counts = {key: tokens[key] for key in agent_logs.TOKEN_KEYS if tokens.get(key) is not None
+                  and isinstance(tokens[key], int) and not isinstance(tokens[key], bool) and 0 <= tokens[key] <= MAX_TOKENS}
+        bad += ["tokens." + key for key in agent_logs.TOKEN_KEYS if tokens.get(key) is not None and key not in counts]
+        if counts:
+            kept["tokens"] = counts
+    elif tokens is not None:
+        bad.append("tokens")
+    if bad:
+        print("pr-metadata: a ledger row of %s session %s has %s that %s not a number it can add; %s skipped"
+              % (json.dumps(ident), json.dumps(str(row.get("session"))), ", ".join(bad), "is" if len(bad) == 1 else "are",
+                 "that field is" if len(bad) == 1 else "those fields are"), file=sys.stderr)
+    return None if bad and not kept else kept
 
 
 def agents_of(commits, found, ledger=True):
@@ -875,7 +885,7 @@ def agents_of(commits, found, ledger=True):
         rows = ledger_rows({(harness, s) for s in sessions}, min(starts)[:10], max(ends)[:10]) if ledger else []
         lines = {"added": sum(int((e.get("lines") or {}).get("added") or 0) for e in entries),
                  "removed": sum(int((e.get("lines") or {}).get("removed") or 0) for e in entries)}
-        rows = [row for row in rows if addable(row, ident)]
+        rows = [row for row in (addable(row, ident) for row in rows) if row is not None]
         if rows:
             wall = min(MAX_SECONDS, sum(r.get("wallSeconds") or 0 for r in rows))
             active = min(MAX_SECONDS, sum(r.get("activeSeconds") or 0 for r in rows))

@@ -19,6 +19,14 @@ class GovernorFailureEvidenceTests(unittest.TestCase):
             json.loads("private response")
         except json.JSONDecodeError as error:
             self.assertEqual(invocation_failure(error), {"kind": "invalid-response", "boundary": None})
+            # What the provider answered is kept as a digest: answers of different content leave different failures, the
+            # same content the same failure, and the text itself is never in the failure.
+            def failure(text):
+                error.answers = [text]
+                return invocation_failure(error)
+            self.assertNotEqual(failure("one"), failure("two"))
+            self.assertEqual(failure("one"), failure("one"))
+            self.assertNotIn("PRIVATE", json.dumps(failure("PRIVATE answer")))
 
     def test_a_refused_answer_is_told_apart_from_a_provider_that_did_not_answer(self):
         import contextlib
