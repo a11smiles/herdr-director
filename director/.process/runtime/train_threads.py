@@ -98,7 +98,7 @@ def assign(binding,train,members,*,read=query,files=changed_paths,others=(),fall
         if member is None:
             continue
         found.setdefault(member["pr"],[]).append(dict(
-            thread=row["thread"],path=row["path"],line=row["line"],author=row["author"],
+            thread=row["thread"],path=row["path"],line=row["line"],author=row["author"],url=row.get("url"),
             finding=bool(FINDING.search(row["body"] or "")),train=dict(pr=train)))
     return found
 

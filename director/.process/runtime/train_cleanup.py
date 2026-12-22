@@ -5,6 +5,7 @@ from datetime import datetime
 import json
 import re
 import subprocess
+import sys
 from zoneinfo import ZoneInfo
 
 from .dispatch import Refused
@@ -184,6 +185,89 @@ def without_riding(observed,held):
     dropped=[dict(issue=issue,pr=row["pr"],head=row["head"],reason="rides-train-%d"%held[row["pr"]])
              for row in observed["candidates"] if row["pr"] in held for issue in row["issues"]]
     return dict(observed,candidates=kept,excluded=[*observed.get("excluded",[]),*dropped])
+
+
+LOST_SAID={}
+
+
+def report_losses(binding,slot,observed,*,read=query,branch=None,log=None):
+    """One "Train fault:" line when the build ends with fewer members than this slot's open draft train carries: each
+    member that is gone and why, once for each state. A read that fails says nothing."""
+    say=log or (lambda line:print(line,file=sys.stderr,flush=True))
+    try:
+        wanted=branch or build_branch(binding,slot)
+        draft=next((node for node in open_trains(binding,read=read) if node["headRefName"]==wanted and node["isDraft"]),None)
+    except Exception:
+        return None
+    if draft is None or not isinstance(observed,dict):
+        return None
+    carried=[number for number in members(draft.get("body")) if type(number) is int]
+    staying={row["pr"] for row in observed.get("candidates",[])}
+    lost=[number for number in carried if number not in staying]
+    if not lost:
+        LOST_SAID.pop(draft["number"],None)
+        return None
+    why={row.get("pr"):str(row.get("detail") or row.get("reason") or "") for row in observed.get("excluded",[])}
+    parts=["PR #%d (%s)"%(number,why.get(number) or "it left the Ready inventory") for number in lost]
+    line="Train fault: train #%d ends this build with %d of %d members: %s"%(draft["number"],len(carried)-len(lost),
+                                                                          len(carried),"; ".join(parts))
+    if LOST_SAID.get(draft["number"])!=line:
+        LOST_SAID[draft["number"]]=line
+        say(line)
+    return line
+
+
+NOT_READY="not ready this build"
+KEPT=("Train fault: PR #%d stays on train #%d at %s: %s; its block was compliant when it joined and its head is "
+      "unchanged, so it is measured again at the next build and promotion measures it again before anything merges")
+
+
+def pending_rows(observed):
+    """The excluded rows of an inventory left out only for want of time to measure them ("not ready this build")."""
+    return [row for row in (observed or {}).get("excluded",[]) if str(row.get("detail") or "").startswith(NOT_READY)]
+
+
+def kept_members(state,binding,slot,observed,*,read=query,branch=None,log=None):
+    """An inventory in which a member of this slot's open draft train that was left out only because its measurement
+    ran out of time ("not ready this build") stays a candidate: the train it already rides is built as it was for
+    that member, on the unchanged head the previous build published. A pull request that is not already a member,
+    or whose head moved, or that was left out for any other reason stays out. Nothing merges on this: the assembler's
+    member checks, the hosted train validation and the promotion screen each measure every member again. One
+    "Train fault:" line names each kept member and why. A read that fails changes nothing."""
+    pending=pending_rows(observed)
+    if not pending:
+        return observed
+    say=log or (lambda line:print(line,file=sys.stderr,flush=True))
+    try:
+        wanted=branch or build_branch(binding,slot)
+        draft=next((node for node in open_trains(binding,read=read) if node["headRefName"]==wanted and node["isDraft"]),None)
+    except Exception:
+        return observed
+    if draft is None:
+        return observed
+    riding_now=set(members(draft.get("body")))
+    prior=None
+    for key,row in sorted((state or {}).get("jobs",{}).items()):
+        if (row.get("job")=="train-build" and key<slot and row.get("state")=="complete"
+                and (row.get("publication") or {}).get("branch")==wanted):
+            prior=row
+    if prior is None:
+        return observed
+    before={row["pr"]:row for row in prior.get("candidates",[])}
+    kept={}
+    for row in pending:
+        old=before.get(row.get("pr"))
+        if old and old["pr"] in riding_now and old["head"]==row.get("head"):
+            kept[old["pr"]]=(old,row["detail"])
+    if not kept:
+        return observed
+    for number,(old,detail) in sorted(kept.items()):
+        say(KEPT%(number,draft["number"],old["head"][:12],detail))
+    have={row["pr"] for row in observed.get("candidates",[])}
+    rows=[*observed.get("candidates",[]),*(dict(old) for number,(old,_) in kept.items() if number not in have)]
+    rows.sort(key=lambda row:(row["created"],row["pr"]))
+    return dict(observed,candidates=rows,
+                excluded=[row for row in observed.get("excluded",[]) if row not in pending or row.get("pr") not in kept])
 
 
 def close_empty_train(binding,number,*,run=subprocess.run):

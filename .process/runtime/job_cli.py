@@ -262,12 +262,17 @@ def riding_trains(binding,state):
         return {}
 
 
-def train_queue(state,binding,read_queue,read_riders=None,cfg=None):
+def train_queue(state,binding,read_queue,read_riders=None,cfg=None,slot=None):
     """The Ready inventory a train may carry. A Task that waits on a Question is never delivered, so its pull request
     stays out; for the hourly build, so does a pull request already on a train that may still merge."""
     from .question_hold import without_held
     from .train_cleanup import without_riding
-    observed = without_held(state,read_queue(binding, binding["project"]["train"]["readyStatus"]))
+    observed = read_queue(binding, binding["project"]["train"]["readyStatus"])
+    if slot and read_riders and isinstance(observed,dict):
+        # A member of this slot's train left out only because its measurement ran out of time stays on it.
+        from .train_cleanup import kept_members
+        observed = kept_members(state,binding,slot,observed)
+    observed = without_held(state,observed)
     if read_riders and observed.get("candidates"):
         observed = without_riding(observed,read_riders(binding,state))
     if cfg and isinstance(observed,dict) and observed.get("candidates"):
@@ -282,6 +287,10 @@ def train_queue(state,binding,read_queue,read_riders=None,cfg=None):
             observed = without_defects(observed,held(cfg))
         except (OSError,KeyError,TypeError,ValueError):
             pass
+    if slot and read_riders and isinstance(observed,dict):
+        from .train_cleanup import kept_members,report_losses
+        observed = kept_members(state,binding,slot,observed)
+        report_losses(binding,slot,observed)
     return observed
 
 
@@ -331,12 +340,25 @@ def collect_job(cfg,store,state,binding,job,slot,now,*,read_queue,read_reviews,r
                 print(f"Train build {slot.rsplit('/',1)[-1]} deferred: {why}; its Ready pull requests are for the next train",
                       file=sys.stderr,flush=True)
                 return dict(items=[],scanned=0,deferred=why)
-        return train_queue(state,binding,read_queue,read_riders if job == "train-build" else None,cfg)
+        return train_queue(state,binding,read_queue,read_riders if job == "train-build" else None,cfg,
+                           slot if job == "train-build" else None)
     record = collect_delivery_queue(store,cfg["machine"],state["epoch"],job,slot,load)
     if (job == "train-build" and isinstance(record,dict) and record.get("state") == "complete"
             and record.get("result") == "empty-train"):
-        close_emptied_draft_train(binding,slot)
+        if not keep_train_open(record):
+            close_emptied_draft_train(binding,slot)
     return record
+
+
+def keep_train_open(record):
+    """True, and a "Train fault:" line, when a build ended with no member only because their measurement ran out of
+    time ("not ready this build"): a transient state closes no train; it stays open and the next build measures again."""
+    from .train_cleanup import pending_rows
+    waiting = pending_rows(record)
+    if waiting:
+        print("Train fault: the build ended with no member and its train stays open: "
+              +"; ".join("PR #%s %s"%(row.get("pr"),row["detail"]) for row in waiting),file=sys.stderr,flush=True)
+    return bool(waiting)
 
 
 def close_emptied_draft_train(binding,slot):
