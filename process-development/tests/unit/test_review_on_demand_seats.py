@@ -132,3 +132,49 @@ class SeatsTests(unittest.TestCase):
         run = self.run_five()
         self.assertTrue(all(len(times) == 1 for times in run.launched.values()), run.launched)
         self.assertEqual(sorted(run.launched), [1, 2, 3, 4, 5])
+
+
+class RefusalMemoTests(unittest.TestCase):
+    """A refused request names a new slot every minute; it is said once for its cause, and again only after the cause cleared."""
+
+    def setUp(self):
+        self.db = MemoryStore()
+        self.db.state.update(project="o/r", owner=dict(machine="host", terminal="t1"))
+        self.db.state.setdefault("tasks", {})
+        self.said, self.asked, self.clock = [], [], Mock(return_value=1000.0)
+        for patcher in (patch("builtins.print", lambda *words, **_: self.said.append(" ".join(map(str, words)))),
+                        patch("kit.runtime.scheduled_review.time.monotonic", self.clock)):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        with patch("kit.runtime.scheduled_review.ThreadPoolExecutor", return_value=Inline()):
+            self.job = ScheduledReview(dict(machine="host", worktree="/nowhere", witness="/nowhere/w"), self.db, lambda: True)
+        self.job.collect = self.collect
+        self.job.prepare_row = Mock(return_value=False)
+        self.why = "not started: project Director is stopped"
+
+    def collect(self):
+        self.asked.append(1)
+        return [dict(job=JOB, slot=f"o/r/{JOB}/2026-12-22T12:{len(self.asked):02d}:00+00:00", started=False, reason=self.why)]
+
+    def passes(self, count):
+        for _ in range(count):
+            self.job.advance(Mock(), Mock())
+            self.clock.return_value += 61
+
+    def lines(self):
+        return [line for line in self.said if self.why in line]
+
+    def test_the_same_refusal_naming_a_new_slot_each_minute_is_said_once(self):
+        complete(self.db.state, 19)
+        self.passes(4)
+        self.assertEqual(len(self.asked), 4)
+        self.assertEqual(len(self.lines()), 1, self.said)
+
+    def test_a_refusal_that_recurs_after_its_cause_cleared_is_said_again(self):
+        complete(self.db.state, 19)
+        self.passes(4)
+        del self.db.state["tasks"]["19"]
+        self.passes(2)
+        complete(self.db.state, 20)
+        self.passes(3)
+        self.assertEqual(len(self.lines()), 2, self.said)
