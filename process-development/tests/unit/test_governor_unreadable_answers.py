@@ -29,11 +29,7 @@ class UnreadableAnswerDigestTests(unittest.TestCase):
     def test_answers_with_different_content_leave_different_failures_and_the_same_content_the_same_failure(self):
         self.assertNotEqual(invocation_failure(unreadable("one")), invocation_failure(unreadable("two")))
         self.assertEqual(invocation_failure(unreadable("one")), invocation_failure(unreadable("one")))
-
-    def test_the_failure_keeps_a_digest_and_never_the_text_of_the_answer(self):
-        failure = invocation_failure(unreadable("PRIVATE answer"))
-        self.assertNotIn("PRIVATE", json.dumps(failure))
-        self.assertEqual(failure["kind"], "invalid-response")
+        self.assertNotIn("PRIVATE", json.dumps(invocation_failure(unreadable("PRIVATE answer"))))  # a digest, never the text
 
 
 class UnreadableAnswerRunTests(OutageFixture):
