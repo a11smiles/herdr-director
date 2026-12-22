@@ -164,13 +164,15 @@ class ScheduledReview:
     def stop_spent(self,state,issue,row,admitted,count,why,*,clock=time.time):
         """Stop the Task, or the existing pull request, whose delivery review the process has run again to its limit
         without it moving: the Governor decides. True when the stop was written."""
-        from .stop_rulings import STOP,entry_stop,review_words,task_stop
+        from .stop_rulings import STOP,entry_stop,review_gates,review_words,task_stop
         reason = (f"the delivery review of PR #{row['pr']} at {str(row['head'])[:12]} was run {count} times and {why}; another "
                   "run would say the same, and no step is left to the team")
         correction = None
+        said = ""
         if admitted.get("assessment"):
             try:
                 found,correction = review_words(self.cfg,admitted)
+                said = found
                 reason += f". The review found: {found}" if found else ""
             except (OSError,ValueError,KeyError,TypeError,Refused):
                 correction = None
@@ -187,7 +189,8 @@ class ScheduledReview:
             now = int(clock())
             if task:
                 own = task_stop(live,issue,task,dict(stage="delivery-review",resume="development",receipt=admitted["id"],reason=reason,
-                                                     head=row["head"],**(dict(correction=correction) if correction else {})),now)
+                                                     head=row["head"],repeatedGate=dict(kind="deliveryGate",head=row["head"],gates=review_gates(self.cfg,admitted)),
+                                                     **(dict(correction=correction) if correction else {})),now)
                 task.update(stage="owner-decision",ownerDecision=own,active=None)
                 lead = live["actions"].get(live.get("issueTeams",{}).get(key))
                 if lead and lead["epoch"]==live["epoch"] and lead["status"]!="settled":

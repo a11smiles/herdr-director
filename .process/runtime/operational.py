@@ -124,6 +124,11 @@ def park(state,action,now):
     """Park the Task for its owner's verification when the plan that was just approved changes no repository file.
     It is never started: its lead is released, and it holds no seat and no file. True when parked."""
     task=state["tasks"][str(action["issue"])]
+    operation=task.get("planOperation") or {}
+    if (action.get("stage")=="plan" and action.get("disposition")=="approved" and action.get("plan") and operation.get("plan")
+            and (task.get("started") or {}).get("plan")==operation["plan"]):
+        # The plan returned for an operation is the plan of the same start: the Task stays started, the start is not run again.
+        task["started"]=dict(task["started"],plan=action["plan"])
     why=declared(task,action.get("plan"))
     if action.get("stage")!="plan" or action.get("disposition")!="approved" or why is None:
         return False
@@ -435,6 +440,14 @@ def draft_brief(cfg,action,*,read=None):
         return ("\nThe process held this Task on a draft that was referred, and returned it for this turn after a kit "
                 "release. Read the drafting rules above again before you refer it: a plan may now say what an earlier "
                 "release refused, such as a ## Scope that declares no repository change.",None)
+    if back.get("kind")=="operation":
+        found=json.loads((read or read_plan)(Path(cfg["witness"]).with_suffix(".pr-evidence"),back["answer"]))
+        return ("\nThe delivery review of this Task's published head found every written criterion passed and faulted an operation "
+                "the approved plan prescribed: that operation as the plan wrote it cannot pass on the head, and nothing in the "
+                "Task's scope changes that. The Governor returned the plan to you. Correct the operation in the plan so that it can "
+                "pass on the head as delivered, keeping the criteria and every file of its Scope exactly as they are. The review's "
+                "finding, verbatim, is in /run/process-grant/correction.json.",
+                dict(kind="plan-operation",**{key:found[key] for key in ("head","findings","statement")}))
     if back.get("kind")=="owner":
         words=(read or read_plan)(Path(cfg["witness"]).with_suffix(".alerts"),back["answer"]).decode("utf-8","replace")
         return ("\nThe product owner checked this Task by hand against the plan at /run/process-grant/plan.md and answered "
