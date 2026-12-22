@@ -435,11 +435,14 @@ def returned_gate(state,key,task):
 def stalled_record(state,key,task):
     """The finished Task whose last delivery verdict was Not Ready on its published head and whose gates were already
     measured again for it (before a stale record was raised), and whose head has not had its record raised. Never a Task
-    whose last verdict is Ready, or that has no verdict."""
+    whose last verdict is Ready, or that has no verdict. The lead keeps the last verdict it was told; a review of the
+    current head recorded since, that approved it, is the verdict that stands."""
     lead=state.get("actions",{}).get(state.get("issueTeams",{}).get(key)) or {}
     verdict=lead.get("reviewVerdict") or {}
     published=task.get("publication") or {}
-    return bool(verdict.get("action") and verdict.get("status") not in (None,"Ready") and published.get("pr")
+    approved=any(state["actions"].get(row,{}).get("disposition")=="approved" and state["actions"][row].get("head")==published.get("head")
+                 for row in state.get("stages",{}).get(f"{key}/delivery-review",[]))
+    return not approved and bool(verdict.get("action") and verdict.get("status") not in (None,"Ready") and published.get("pr")
                 and (verdict.get("pr"),verdict.get("head"))==(published["pr"],published.get("head"))
                 and verdict["action"]==task.get("gateRechecked") and task.get("qaRecordRaised")!=published.get("head"))
 
