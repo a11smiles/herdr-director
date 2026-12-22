@@ -56,6 +56,8 @@ def bounded(project,issue,step,wait,*,group=None,clock=time.monotonic):
         found=RUNNING.get(key)
         if found is None:
             lock=GROUPS.setdefault((project,group),threading.Lock()) if group is not None else None
+            from .pass_reads import carry
+            step=carry(step)
             def work(number):
                 with CAP:
                     if lock is None:

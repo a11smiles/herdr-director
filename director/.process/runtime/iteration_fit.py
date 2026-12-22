@@ -35,8 +35,8 @@ def page_arguments(tracker,project,after):
 def warm_board(binding,read):
     """Start reading the board's pages for the Requirements of this selection pass, beside whatever the first Requirement
     measures meanwhile; its pages are the ones iteration_capacity asks for, so it finds them in hand. Once for each pass."""
-    from .pass_reads import ACTIVE,once
-    if not ACTIVE[0] or read is not query:
+    from .pass_reads import active,once
+    if not active() or read is not query:
         return
     def scan():
         try:

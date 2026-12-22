@@ -1,67 +1,95 @@
-"""What the Requirement of several Tasks says is read once for the Tasks of one selection pass, not once for each."""
+"""What the Requirement of several Tasks says is read once for the Tasks of one selection pass, not once for each.
+
+A pass belongs to the thread that runs it and to the steps it carries beside it (carry): every other thread, the start gate of a
+Task included, reads afresh. What a pass keeps is dropped when the pass ends."""
+import contextlib
 import copy
-import shutil
-import tempfile
 import threading
 import time
+import uuid
 
-FOLDER_LOCK=threading.Lock()
-LOCKS={}  # (what, project, issue) -> the turn of whoever is reading it now: a second asker waits for that answer
-MEMO={}   # (what, project, issue) -> (when it was read, what was read)
-FRESH=45  
-
-
-ACTIVE=[0]  # selection passes under way; outside one nothing is shared
-FOLDER=[None]  # where the readiness checks of the pass keep what every Task of a parent asks for (scripts/ready-check.py)
-
-
-def share_folder():
-    """The folder the readiness checks of the pass in progress share, or None outside a pass. It is made on first use and
-    removed when the last pass ends."""
-    if not ACTIVE[0]:
-        return None
-    with FOLDER_LOCK:
-        if FOLDER[0] is None:
-            FOLDER[0]=tempfile.mkdtemp(prefix="process-pass-reads-")
-        return FOLDER[0]
+LOCKS={}  # (pass, what, project, issue) -> the turn of whoever is reading it now: a second asker waits for that answer
+MEMO={}   # (pass, what, project, issue) -> (when it was read, what was read)
+FRESH=45
+LIVE=set()          # the passes under way
+HERE=threading.local()
+GUARD=threading.Lock()
 
 
-def _forget_folder():
-    with FOLDER_LOCK:
-        found,FOLDER[0]=FOLDER[0],None
-    if found:
-        shutil.rmtree(found,ignore_errors=True)
+def active():
+    """The id of the selection pass this thread is in (or carries a step for), or None: outside one, and while the thread must
+    read afresh (fresh), nothing is shared."""
+    found=getattr(HERE,"pass_id",None)
+    return found if found in LIVE and not getattr(HERE,"fresh",False) else None
 
+
+@contextlib.contextmanager
+def fresh():
+    """Everything read inside is read afresh, whatever pass this thread is in: the start gate of a Task measures the Task itself."""
+    before=getattr(HERE,"fresh",False)
+    HERE.fresh=True
+    try:
+        yield
+    finally:
+        HERE.fresh=before
+
+
+def carry(function):
+    """`function`, to run on another thread as part of the pass this thread is in; it shares only while that pass is under way."""
+    found=active()
+    def run(*args,**kwargs):
+        before=getattr(HERE,"pass_id",None)
+        HERE.pass_id=found
+        try:
+            return function(*args,**kwargs)
+        finally:
+            HERE.pass_id=before
+    return run
 
 
 def during(function):
     """Run `function` as one selection pass: what it reads once is shared inside it, and nothing outlives it."""
     def run(*args,**kwargs):
-        if not ACTIVE[0]:
-            MEMO.clear()
-        ACTIVE[0]+=1
+        outer=getattr(HERE,"pass_id",None)
+        mine=outer if outer in LIVE else uuid.uuid4().hex
+        with GUARD:
+            LIVE.add(mine)
+        HERE.pass_id=mine
         try:
             return function(*args,**kwargs)
         finally:
-            ACTIVE[0]-=1
-            if not ACTIVE[0]:
-                MEMO.clear()
-                _forget_folder()
+            HERE.pass_id=outer
+            if mine!=outer:
+                with GUARD:
+                    LIVE.discard(mine)
+                    for table in (MEMO,LOCKS):
+                        for key in [key for key in table if key[0]==mine]:
+                            table.pop(key,None)
     run.__wrapped__=function
     return run
 
 
-def once(what,binding,issue,read,measure,*,clock=time.time):
-    """`measure()`, shared by the Tasks of one Requirement measured within FRESH seconds, when `read` is the process's own
-    reader of GitHub; any other reader (a test's, a rehearsal's) is asked every time. An answer that failed is not kept."""
+def remember(what,binding,issue,answer):
+    """Put `answer` in the pass's memo for what was just measured again."""
+    mine=active()
+    if mine:
+        MEMO[(mine,what,binding.get("slug"),issue)]=(time.time(),copy.deepcopy(answer))
+
+
+def once(what,binding,issue,read,measure,*,clock=time.time,keep=None):
+    """`measure()`, shared by the Tasks of one Requirement measured within FRESH seconds in one pass, when `read` is the process's
+    own reader of GitHub; any other reader (a test's, a rehearsal's) is asked every time, and so is any thread outside the pass. An
+    answer that failed (an exception, or `keep(answer)` false) is not kept."""
     from .tracker import query
-    if read is not query or not ACTIVE[0]:
+    mine=active()
+    if read is not query or not mine:
         return measure()
-    key=(what,binding.get("slug"),issue)
+    key=(mine,what,binding.get("slug"),issue)
     with LOCKS.setdefault(key,threading.Lock()):
         found=MEMO.get(key)
         if found and clock()-found[0]<FRESH:
             return copy.deepcopy(found[1])
         answer=measure()
-        MEMO[key]=(clock(),copy.deepcopy(answer))
+        if keep is None or keep(answer):
+            MEMO[key]=(clock(),copy.deepcopy(answer))
         return answer

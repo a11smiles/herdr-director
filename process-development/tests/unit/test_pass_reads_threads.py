@@ -65,7 +65,7 @@ class ThreadTests(unittest.TestCase):
     def test_the_start_gate_of_a_task_is_measured_without_the_pass(self):
         inside = []
         def measure(*args, **kwargs):
-            inside.append(pass_reads.active())
+            inside.append(bool(pass_reads.active()))
             return dict(issue=7, ready=True, next="ready")
         with patch.object(analyst, "measured_readiness", measure):
             pass_reads.during(lambda: analyst.require_task_review())()
@@ -74,9 +74,9 @@ class ThreadTests(unittest.TestCase):
     def test_the_pass_is_known_to_the_step_it_carries_beside_it_and_not_after_it_ended(self):
         seen, gate = [], threading.Event()
         def step(issue):
-            seen.append(pass_reads.active())
+            seen.append(bool(pass_reads.active()))
             gate.wait(5)
-            seen.append(pass_reads.active())
+            seen.append(bool(pass_reads.active()))
             return dict(issue=issue, ready=True, next="ready")
         self.addCleanup(coverage_wait.RUNNING.clear)
         pass_reads.during(lambda: coverage_wait.bounded("p", 7, step, 0.1))()

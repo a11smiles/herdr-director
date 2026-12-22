@@ -29,14 +29,12 @@ failed."); 2 bad input: bad arguments, an unreadable or invalid project.json, a 
 that doesn't exist included), or a task number that is a pull request. Nothing is changed.
 """
 import datetime
-import hashlib
 import json
 import os
 import re
 import runpy
 import subprocess
 import sys
-import time
 
 USAGE = "usage: ready-check <task> [--branch <name>] [--base <ref>]"
 OPTIONS = ("--branch", "--base")
@@ -107,47 +105,6 @@ def gh(*args, timeout=None):
     if result.returncode != 0:
         raise BadInput("gh %s failed: %s" % (" ".join(args[:2]), result.stderr.strip()))
     return json.loads(result.stdout)
-
-
-KEPT_FOR = 45   # seconds a list kept in the pass's folder stands
-
-
-def kept_listing(path):
-    """A list another check of the same selection pass read a moment ago, or None. The runtime names a folder for the
-    pass (PROCESS_PASS_READS); outside a pass there is none and every check reads. Whatever cannot be read back whole is
-    not used."""
-    folder = os.environ.get("PROCESS_PASS_READS")
-    if not folder:
-        return None, None
-    name = os.path.join(folder, hashlib.sha256(path.encode()).hexdigest())
-    try:
-        with open(name, encoding="utf-8") as f:
-            record = json.load(f)
-        if record["path"] == path and isinstance(record["items"], list) and 0 <= time.time() - record["at"] < KEPT_FOR:
-            return name, record["items"]
-    except (OSError, ValueError, KeyError, TypeError):
-        pass
-    return name, None
-
-
-def keep_listing(name, path, items):
-    if name:
-        try:
-            scratch = "%s.%d" % (name, os.getpid())
-            with open(scratch, "w", encoding="utf-8") as f:
-                json.dump(dict(path=path, at=time.time(), items=items), f)
-            os.replace(scratch, name)
-        except OSError:
-            pass
-
-
-def shared_listing(path):
-    """The list of a parent's sub-issues, which every Task of that parent asks for: read once for the pass."""
-    name, items = kept_listing(path)
-    if items is None:
-        items = listing(path)
-        keep_listing(name, path, items)
-    return items
 
 
 def listing(path):
@@ -305,7 +262,7 @@ def check(task_number, branch, base, slug, labels):
     questions = [sub for sub in subs if is_question(sub, labels)]
     if parent is not None:
         # A Question filed under the parent that names other Tasks as what it blocks is theirs, not this Task's.
-        questions += [sub for sub in shared_listing(parent[0] + "/sub_issues") if is_question(sub, labels)
+        questions += [sub for sub in listing(parent[0] + "/sub_issues") if is_question(sub, labels)
                       and (not question_targets(sub) or task_number in question_targets(sub))]
     waiting = [question for question in questions if is_open(question)]
     results.append((2, waiting and "open Questions: %s" % numbers(waiting)))

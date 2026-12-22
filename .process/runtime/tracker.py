@@ -433,21 +433,21 @@ def task_readiness(root,issue,*,assign=assign_default_lane,ancestors=False,ances
         from .step_clock import charge
         begun=time.monotonic()
         try:
-            from .pass_reads import share_folder
-            shared=share_folder()
             return subprocess.run([*argv_for(executable), str(issue)], cwd=root,
-                                  env=dict(os.environ, PROCESS_PROJECT_ROOT=str(root), **({"PROCESS_PASS_READS":shared} if shared else {})),
+                                  env=dict(os.environ, PROCESS_PROJECT_ROOT=str(root)),
                                   stdin=subprocess.DEVNULL, capture_output=True, timeout=180)
         finally:
             charge("programs",time.monotonic()-begun)
     # The check of one Task is shared by the steps of one selection pass that ask for it (ready, coverage): the same reads of
     # GitHub, a few seconds apart, are made once. A default lane written below changes the answer, so that one is measured anew.
-    from .pass_reads import once
-    result = once("ready-check",dict(slug=str(root)),int(issue),query,measure)
+    from .pass_reads import once,remember
+    # Only an answer of the check itself (ready or not ready) is kept: a measurement that failed is asked again.
+    result = once("ready-check",dict(slug=str(root)),int(issue),query,measure,keep=lambda found:found.returncode in (0,1))
     if (result.returncode==1 and any(re.match(rb"Condition 6 failed: .*found 0\.?$",line) for line in result.stdout.splitlines())
             and assign(root,issue)):
         # A missing lane never holds work back: the default is written and the program manager is told.
         result = measure()
+        remember("ready-check",dict(slug=str(root)),int(issue),result)
     lines = result.stdout.splitlines()
     sizing=None
     gaps=[]
