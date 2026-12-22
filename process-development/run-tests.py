@@ -361,8 +361,14 @@ def supervise():
     setup = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {"start_new_session": True}
     # Supervise the entire invocation, including checkout setup, Docker discovery and temporary-directory cleanup.
     # The signal handler lets a POSIX worker clean its test home while the supervisor retains its hard deadline.
-    entry = ("import runpy,signal,sys; path=sys.argv.pop(1); sys.argv[0]=path; "
-             "signal.signal(signal.SIGTERM, lambda *_: sys.exit(124)); runpy.run_path(path)['main']()")
+    # After that unwind the worker leaves with os._exit: a normal shutdown would block on the stdout lock a test's
+    # daemon thread holds, and the interpreter aborts ("Python quit unexpectedly").
+    entry = ("import os,runpy,signal,sys; path=sys.argv.pop(1); sys.argv[0]=path; stopped=[]\n"
+             "def stop(*_): stopped.append(1); sys.exit(124)\n"
+             "signal.signal(signal.SIGTERM, stop)\n"
+             "try: runpy.run_path(path)['main']()\n"
+             "finally:\n"
+             "    if stopped: os._exit(124)")
     guard = state = None
     if args.clean_home:
         guard = runpy.run_path(str(Path(__file__).resolve().parents[1]/"scripts/run-with-clean-home.py"))
