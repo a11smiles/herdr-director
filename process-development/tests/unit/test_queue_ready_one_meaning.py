@@ -32,7 +32,8 @@ def world(tasks):
 
 class OneMeaningTests(unittest.TestCase):
     def state(self):
-        # as recorded: leads ended (awaits-delivery-review), seats given up long ago, no slotWait, the next step owed to a team
+        # as recorded: leads stood down for a review (awaits-delivery-review), seats given up long ago, no slotWait; the
+        # security review of the head is what each Task waits for, and the process runs it
         state = world({345: task(345, "review-task-security"), 483: task(483, "review-task-security"),
                        433: task(433, "await-task-checks", stage="adjudicate-delivery-gate")})
         state["issueTeams"] = {str(issue): LEAD for issue in (345, 433, 483)}
@@ -42,23 +43,33 @@ class OneMeaningTests(unittest.TestCase):
         now = int(time.time())
         return {row["issue"]: row for row in queue_first.classify(state, foresee.waiting(state, now, cap), now)["queue"]}
 
-    def test_a_task_that_gave_its_seat_up_and_is_owed_a_team_step_stands_in_the_slot_queue_in_the_order_it_yielded(self):
-        self.assertEqual(director.slot_queue(self.state()), [345, 483])
+    def test_the_slot_queue_does_not_hold_a_task_that_waits_for_a_review(self):
+        self.assertEqual(director.slot_queue(self.state()), [])
 
     def test_every_entry_the_view_calls_ready_is_one_the_slot_queue_seats(self):
         state = self.state()
         queue = director.slot_queue(state)
-        rows = self.view(state)
-        self.assertEqual({issue for issue, row in rows.items() if row["ready"]}, set(queue))
-        self.assertEqual({issue: rows[issue]["waitsFor"] for issue in queue}, {345: "a free seat", 483: "a free seat"})
+        for issue, row in self.view(state).items():
+            self.assertEqual(row["ready"], issue in queue, (issue, row["waitsFor"]))
 
-    def test_a_task_whose_step_the_process_carries_is_not_ready_for_a_seat(self):
+    def test_a_task_that_waits_for_a_review_is_listed_with_that_wait_not_with_a_free_seat(self):
         rows = self.view(self.state())
-        self.assertFalse(rows[433]["ready"])
+        self.assertEqual({issue: row["waitsFor"].split(" of ")[0] for issue, row in rows.items()},
+                         {345: "the security review", 483: "the security review", 433: "hosted checks (CI)"})
 
-    def test_nothing_is_ready_and_unqueued_in_the_queue_the_net_new_decision_reads(self):
+    def test_an_entry_in_the_slot_queue_is_ready_and_waits_for_a_seat(self):
         state = self.state()
-        self.assertEqual(director.launchable_queue(state), [345, 483])
+        state["tasks"]["345"]["slotWait"] = 1500
+        rows = self.view(state)
+        self.assertEqual((director.slot_queue(state), rows[345]["ready"], rows[345]["waitsFor"]), ([345], True, "a free seat"))
+
+    def test_no_wait_fault_says_a_ready_entry_waited_while_a_seat_was_free_for_a_task_that_waits_for_a_review(self):
+        state = self.state()
+        now = int(time.time()) + 7200
+        rows = foresee.waiting(state, now, 8)
+        for row in rows:
+            row["since"] = now - 3600
+        self.assertEqual(queue_first.faults(state, rows, now, 8), [])
 
 
 if __name__ == "__main__":
