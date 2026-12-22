@@ -40,11 +40,13 @@ class PrMetadataTrainTests(unittest.TestCase):
         return pull(self.fixture, number=20, headRefName="train/t",
                     body="Train\n\n<!-- train-record v1\n%s\n-->" % json.dumps(record))
 
-    def invoke(self, records, *argv, project="project.json"):
+    def invoke(self, records, *argv, project="project.json", recorded=None):
         out, err = StringIO(), StringIO()
         github = FakeGitHub(records)
         replacements = {"gh": github, "project_config_path": lambda: str(self.root / project),
                         "effective_project": lambda value: value}
+        if recorded:
+            replacements["recorded_contribution"] = recorded
         with (chdir(self.fixture.work), redirect_stdout(out), redirect_stderr(err),
               patch.dict(os.environ, {"PROCESS_STATE_DIR": str(self.root / "state")}),
               patch.dict(META["main"].__globals__, replacements)):
@@ -150,6 +152,35 @@ class PrMetadataTrainTests(unittest.TestCase):
         self.assertEqual((retained["totalLines"], len(agents)), (0, 3))
         self.assertEqual(sorted(next(iter(agents.values()))), sorted(["id", "role", "harness", "model", "sessions", "commits",
                                                                       "wallSeconds", "activeSeconds", "tokens", "lines"]))
+
+    def test_a_train_member_names_no_unmeasured_agent_with_negative_counts(self):
+        code, out, _, _ = self.invoke({9: pull(self.fixture)}, "9", "--notes-only", "--json")
+        meta = json.loads(out)
+        meta["assessments"]["confidence"]["level"] = "C2"
+        block = lambda value: "Lane: Standard\n<!-- pr-metadata:\n%s\n-->" % json.dumps(value)  # noqa: E731
+        ghost = {"id": "ghost", "role": "developer", "harness": "codex", "model": "m1", "sessions": [], "commits": -5,
+                 "wallSeconds": None, "activeSeconds": None, "tokens": None, "lines": {"added": -3, "removed": 0}}
+        meta["agents"].append(ghost)
+        code, _, err, _ = self.invoke({9: pull(self.fixture, body=block(meta)), 20: self.train_pr()},
+                                      "--train", "20", "--notes-only")
+        self.assertEqual(code, 1)
+        self.assertIn("#9's agents differ from the notes at the train head: ghost counts", err)
+
+    def test_two_train_members_naming_one_agent_id_under_different_identities_are_refused(self):
+        record = {"train": "train/t", "head": self.fixture.head, "base": self.fixture.base,
+                  "included": [{"pr": 9, "head": self.fixture.head, "issue": 7},
+                               {"pr": 10, "head": self.fixture.head, "issue": 8}]}
+        train = pull(self.fixture, number=20, headRefName="train/t",
+                     body="Train\n\n<!-- train-record v1\n%s\n-->" % json.dumps(record))
+        agent = lambda model, commits: {"id": "ghost", "role": "developer", "harness": "codex", "model": model,  # noqa: E731
+                                        "sessions": [], "commits": commits, "wallSeconds": None, "activeSeconds": None,
+                                        "tokens": None, "lines": {"added": commits, "removed": 0}}
+        given = iter([({"ghost": agent("m1", 0)}, {"agentLines": 0, "humanLines": 0, "unattributedLines": 0, "totalLines": 0}),
+                      ({"ghost": agent("m2", 4)}, {"agentLines": 0, "humanLines": 0, "unattributedLines": 0, "totalLines": 0})])
+        code, _, err, _ = self.invoke({9: pull(self.fixture), 10: pull(self.fixture, number=10), 20: train},
+                                      "--train", "20", "--notes-only", recorded=lambda *a: next(given))
+        self.assertEqual(code, 1)
+        self.assertIn("ghost is named with different identities", err)
 
     def test_an_enforced_train_member_must_record_a_band_of_the_rubric(self):
         code, out, _, _ = self.invoke({9: pull(self.fixture)}, "9", "--notes-only", "--json")

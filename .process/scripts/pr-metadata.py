@@ -2273,6 +2273,11 @@ def recorded_contribution(pr, commits, found, settings, train_head, train_counts
     agents = {}
     for entry in value.get("agents") or []:
         if isinstance(entry, dict) and isinstance(entry.get("id"), str):
+            # An entry the notes don't measure carries no count: a negative or non-numeric one would be added to the train.
+            lines = entry.get("lines") if isinstance(entry.get("lines"), dict) else {}
+            if any(isinstance(n, bool) or not isinstance(n, int) or n < 0
+                   for n in (entry.get("commits", 0), lines.get("added", 0), lines.get("removed", 0))):
+                raise Stale("#%d's agents differ from the notes at the train head: %s counts" % (number, entry["id"]))
             agent = json.loads(json.dumps(entry))
             for key, default in (("sessions", []), ("commits", 0), ("wallSeconds", None), ("activeSeconds", None),
                                  ("tokens", None), ("lines", {"added": 0, "removed": 0})):
@@ -2352,6 +2357,8 @@ def train_description(slug, train, default_branch, found, settings, notes_only=F
                 agents[ident] = json.loads(json.dumps(agent))
                 continue
             into = agents[ident]
+            if any(into.get(key) != agent.get(key) for key in ("role", "harness", "model")):
+                raise Stale("#%d's agent %s is named with different identities by the train's members" % (number, ident))
             into["sessions"] = sorted(set(into["sessions"]) | set(agent["sessions"]))
             into["commits"] += agent["commits"]
             for key in ("wallSeconds", "activeSeconds"):
