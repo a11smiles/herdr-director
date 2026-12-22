@@ -408,6 +408,8 @@ def stale(state,rec,details):
 def resume(state,issue,task,*,grant=5):
     """Return a parked Task to the stage that stopped it, with `grant` more turns in each used-up stage."""
     own=task.pop("ownerDecision")
+    from . import spend_brake
+    spend_brake.grant(state,issue,int(time.time()),task)
     turns=dict(task.get("ownerTurns",{}))
     reopened=[]
     # The security review of the completion check is a stage with turns of its own; a ruling that grants turns grants it too.

@@ -257,6 +257,15 @@ def lift_held_defect(state,issue,record,now):
 
 
 def reexamine(state,issue,record,now,*,entry=False,declares=None):
+    """Examine a defect hold again (see examine); a Task a release lifts out of its stop is given the spend brake's further half bound."""
+    what=examine(state,issue,record,now,entry=entry,declares=declares)
+    if what and not entry:
+        from .spend_brake import grant
+        grant(state,issue,now,record)
+    return what
+
+
+def examine(state,issue,record,now,*,entry=False,declares=None):
     """Open a defect hold again when the kit release or the Task's state changed since it was judged. The stop gets
     a new name, so the Governor is asked afresh within the same bounds. Returns what changed, or None."""
     own=record.get("ownerDecision") or {}
