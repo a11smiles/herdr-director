@@ -550,6 +550,19 @@ class Reads(Developing):
                                                          numbered=True, instruction="Answer every comment, again.")))
 
 
+class Screen(General):
+    def test_the_train_screen_counts_a_carried_general_comment_after_more_than_a_hundred_later_comments_on_the_pull_request(self):
+        self.carry()
+        self.assertEqual(train_candidates.open_comments(self.binding, 456), 1)
+
+        def add(m):
+            rows = m["comments"].setdefault("456", [])
+            for index in range(101):
+                rows.append(dict(rows[0], id=900000 + index, body="a later note %d" % index))
+        self.gh.mutate(add)
+        self.assertEqual(train_candidates.open_comments(self.binding, 456), 1)
+
+
 class Ruled(World):
     """The Governor's closing paths reach a general carried comment as they reach a thread."""
     carry = General.carry
