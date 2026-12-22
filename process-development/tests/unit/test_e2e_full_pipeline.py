@@ -35,6 +35,14 @@ class Handoffs:
         counts = self.rh.passes(settled_at, at)
         self.rows.append((name, at - settled_at, counts.get("tick", 0), counts))
 
+    def until(self, name, since, condition, seconds=180):
+        """Wait for the journal to satisfy `condition` (a step the process owns); the row is its seconds and broker ticks since `since`."""
+        state = self.rh.wait(lambda s: condition(s) and s, name, seconds)
+        at = time.time()
+        counts = self.rh.passes(since, at)
+        self.rows.append((name, at - since, counts.get("tick", 0), counts))
+        return state
+
     def table(self):
         lines = ["%-34s %8s %7s  %s" % ("hand-off", "seconds", "ticks", "service polls")]
         for name, seconds, ticks, counts in self.rows:
@@ -85,6 +93,10 @@ class Pipeline(unittest.TestCase):
         settled = time.time()
         review = worker.plan_review(lead)
         self.hand.record("architect plan -> plan review", settled, review["id"])
-        gate = rh.wait(lambda s: s["tasks"][str(ISSUE)].get("started") or None, "the task start", 150)
+        self.hand.until("plan review -> task started", worker.settled_at, lambda s: s["tasks"][str(ISSUE)].get("started"))
         developer, head = worker.developer(lead)
+        self.hand.until("development -> conformance stage", worker.settled_at, lambda s: s["tasks"][str(ISSUE)]["stage"] == "conformance")
         conformance = worker.conformance(lead, head)
+        stage = lambda s: s["tasks"][str(ISSUE)]["stage"]
+        state = self.hand.until("conformance -> next stage", worker.settled_at, lambda s: stage(s) != "conformance")
+        print("stage after conformance:", stage(state), json.dumps({k: v for k, v in state["tasks"][str(ISSUE)].items() if k in ("stage", "artifact", "head")}))

@@ -3,6 +3,8 @@ grant, writes the role's result in the real format and settles through the grant
 by the rehearsal's test key, which is the journal's only allowed signer). Each role is scripted by what its grant shows."""
 import json
 import subprocess
+import time
+from pathlib import Path
 
 
 class StubWorker:
@@ -75,6 +77,7 @@ class StubWorker:
         return env
 
     def finish(self, row, env, verdict="approved", *files, cwd=None):
+        self.settled_at = time.time()
         done = self.rh.run([self.bin("process-worker"), "settle", verdict, *files], env, **({"cwd": cwd} if cwd else {}))
         if done.returncode:
             raise AssertionError("settle %s refused: %s %s" % (row["stage"], done.stdout, done.stderr))
