@@ -108,7 +108,7 @@ class GateAdjudicationTests(GateFixture):
             ("a spent stage goes forward: one correction turn carries its finding", dict(exhausted=["qa"]), None, None, "development", False),
             ("a Governor that returns no ruling is asked again later", {}, dict(route="owner", reason="governor invocation failed"),
              None, "adjudicate-delivery-gate", True),
-            ("an exhausted governor budget is asked again later", {}, None, BudgetExhausted("spent"), "adjudicate-delivery-gate", True),
+            ("an exhausted governor budget is not waited on: the correction goes ahead at once", {}, None, BudgetExhausted("spent"), "development", True),
             ("an awaited governor case changes nothing", {}, dict(route="await-evidence"), None, "adjudicate-delivery-gate", True),
         ]
         for name, decision, ruling, error, stage, governed in table:
