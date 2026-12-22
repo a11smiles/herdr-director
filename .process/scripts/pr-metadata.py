@@ -2357,9 +2357,8 @@ def recorded_contribution(pr, commits, found, settings, train_head, train_counts
     measured = agents_of(commits, found, ledger=False)
     for ident, agent in author_agents(commits, found, settings).items():
         measured.setdefault(ident, agent)
-    # An entry the notes do not credit, or one id listed twice, is the member's own refusal (--validate); the train takes
-    # no credit from such an entry and goes on with the rest.
-    wrong = [row for row in agent_differences(value, measured) if not row.startswith(("obsolete agent ", "duplicate agent "))]
+    # An entry the notes do not credit is the member's own refusal (--validate); the train takes no credit from it.
+    wrong = [row for row in agent_differences(value, measured) if not row.startswith("obsolete agent ")]
     if wrong:
         raise Stale("#%d's agents differ from the notes at the train head: %s" % (number, ", ".join(wrong)))
     agents = {}
