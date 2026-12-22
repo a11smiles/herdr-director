@@ -7,7 +7,7 @@ import re
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import nullcontext
+from contextlib import contextmanager,nullcontext
 from pathlib import Path
 import subprocess
 import tempfile
@@ -34,6 +34,7 @@ from .train_source import git
 from .worker_receipts import verify_pr_handoff,source_for
 from .seat_yield import fault
 from .launch_argv import argv_for
+from .pass_report import PassReport
 
 
 # How long the project may refuse the start of an approved plan for one reason before the Task is stopped.
@@ -481,6 +482,9 @@ class TaskPublication:
         # Whether the broker has a restart on a new release waiting: the pass ends after the step in hand, so that restart
         # leaves at once instead of after every remaining Task (the broker sets it).
         self.restarting = lambda:False
+        # The clock the pass is timed with, and the report of the pass in hand (the steps lane only).
+        self.clock = time.monotonic
+        self._report = None
 
     def advance(self,*,publish=publish_task,materialize=source_for,complete=complete_task,start=start_task):
         if not self.enabled():
@@ -600,9 +604,12 @@ class TaskPublication:
                         if task.get("processStep"):
                             changes["processStep"]=None
                     except RecordMoved:
+                        self._moved()
                         return None
                     except Exception as error:
                         # Native project commands can supply their own refusal types. One task cannot starve its peers.
+                        if self._report:
+                            self._report.ended("refused: "+fault(error))
                         detail = save_bytes(witness.with_suffix(".pr-evidence"),str(error).encode())
                         changes = dict(publicationError=dict(stage=task["stage"],error=fault(error),detail=detail))
                         if starting:
@@ -642,26 +649,64 @@ class TaskPublication:
             if self.lane=="steps":
                 # Nearest to the merge first: a published Task's completion check before a pull request to publish.
                 order.sort(key=step_order)
-            for key,task in order:
-                if self.restarting() and lane_of(task)==self.lane:
-                    # A restart on a new release waits for this pass: the steps are fenced by the journal and the Tasks not
-                    # yet served are the first the next pass serves. Nothing after this Task is started.
-                    return
-                try:
-                    with (PR_WRITES if self.lane=="steps" else nullcontext()):
-                        stop = serve(key,task) is STOP
-                    if stop:
+            report = self._report = PassReport("Steps",self.clock) if self.lane=="steps" else None
+            try:
+                for index,(key,task) in enumerate(order):
+                    if self.restarting() and lane_of(task)==self.lane:
+                        # A restart on a new release waits for this pass: the steps are fenced by the journal and the Tasks not
+                        # yet served are the first the next pass serves. Nothing after this Task is started.
+                        if report:
+                            report.not_reached(self._unserved(order[index:]),"restart pending")
                         return
-                    from .read_faults import clear
-                    clear(self,"Publication step",key)
-                except Exception as error:
-                    # One Task whose step fails (a read, a write of the journal, a host answer) is tried again next pass
-                    # and the Tasks after it are served as usual.
-                    self._task_fault(key,error)
+                    if report and lane_of(task)==self.lane:
+                        report.serving(key,task.get("stage"))
+                    try:
+                        with self._write_lock():
+                            stop = serve(key,task) is STOP
+                        if stop:
+                            if report:
+                                report.ended()
+                                report.not_reached(self._unserved(order[index+1:]),"the journal's owner changed")
+                            return
+                        from .read_faults import clear
+                        clear(self,"Publication step",key)
+                    except Exception as error:
+                        if report:
+                            report.ended("record-moved" if isinstance(error,RecordMoved) else "conflict" if isinstance(error,Conflict)
+                                         else "refused: "+fault(error) if isinstance(error,Refused) else "failed: "+fault(error))
+                        # One Task whose step fails (a read, a write of the journal, a host answer) is tried again next pass
+                        # and the Tasks after it are served as usual.
+                        self._task_fault(key,error)
+                    if report:
+                        report.ended()
+            finally:
+                self._report = None
+                if report:
+                    report.say()
             if self.lane in ("steps","starts"):
                 return
             self._host_refusal(binding,state)
             self._follow_up(binding,state)
+
+    def _unserved(self,rows):
+        return [(key,task.get("stage")) for key,task in rows if lane_of(task)==self.lane]
+
+    @contextmanager
+    def _write_lock(self):
+        """The pull request write lock the steps lane takes for each Task; the time spent waiting for it is reported apart
+        from the time spent working. The lock records no holder: another lane holds it."""
+        if self.lane!="steps":
+            yield
+            return
+        asked=self.clock()
+        with PR_WRITES:
+            if self._report:
+                self._report.locked(self.clock()-asked)
+            yield
+
+    def _moved(self):
+        if self._report:
+            self._report.record_moved()
 
     def _task_fault(self,key,error):
         """A step of one Task that raised: said once while its words stand, again every 30 minutes; a failed read
@@ -753,6 +798,7 @@ class TaskPublication:
                       file=sys.stderr,flush=True)
             self._record(turn,dict(checksReopening=None))
         except RecordMoved:
+            self._moved()
             pass
         except Exception as error:
             text=fault(error)+" "+" ".join(str(error).split())[:300]
@@ -815,6 +861,7 @@ class TaskPublication:
                           f"#{published['pr']} closed by the answering head {pushed[:12]}",file=sys.stderr,flush=True)
                     return self._record(turn,changes)
         except RecordMoved:
+            self._moved()
             return
         except Exception as error:
             text=fault(error)+" "+" ".join(str(error).split())[:300]
@@ -838,6 +885,7 @@ class TaskPublication:
         try:
             closed,left=train_answers.reuse(turn.binding,state,key,task,turn.witness.with_suffix(".pr-evidence"),turn.fence)
         except RecordMoved:
+            self._moved()
             return True
         except train_answers.FAILURES as error:
             text=fault(error)+" "+" ".join(str(error).split())[:300]
@@ -953,6 +1001,7 @@ class TaskPublication:
             except Refused:
                 return True
             except RecordMoved:
+                self._moved()
                 return True
             refreshed = base_refresh.record(live,int(key),dict(changes),now)
             try:
@@ -1429,8 +1478,12 @@ class TaskPublication:
             live["tasks"][key].update(changes)
             try:
                 self.store.append(tip,live)
+                if self._report:
+                    self._report.wrote()
                 return
             except Conflict:
+                if self._report:
+                    self._report.lost_append()
                 # Other writers moved the journal between this read and the write. A step that took minutes is not
                 # thrown away for them: the next reading waits a little longer, so it lands between their writes.
                 time.sleep(RECORD_PAUSE*(attempt+1))
