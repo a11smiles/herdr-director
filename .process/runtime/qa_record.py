@@ -18,54 +18,76 @@ SEPARATOR=re.compile(r"^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$")
 
 
 def cells_of(line):
+    """The cells of a table line, or None for any other line. An escaped pipe stays in its cell."""
     line=line.strip()
-    if not (line.startswith("|") and line.endswith("|")):
+    if not (line.startswith("|") and line.endswith("|")) or len(line)<2:
         return None
-    return [cell.strip() for cell in line.strip("|").split("|")]
+    return [cell.strip() for cell in re.split(r"(?<!\\)\|",line[1:-1])]
+
+
+FENCE=re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
+
+
+def uncommented(line,inside):
+    """(the text of `line` outside HTML comments, whether a comment is still open at its end)."""
+    kept,position=[],0
+    while True:
+        if inside:
+            end=line.find("-->",position)
+            if end<0:
+                return "".join(kept),True
+            position,inside=end+3,False
+        else:
+            start=line.find("<!--",position)
+            if start<0:
+                kept.append(line[position:])
+                return "".join(kept),False
+            kept.append(line[position:start])
+            position,inside=start+4,True
 
 
 def literal_lines(body):
-    """The (number, line) pairs of `body` that Markdown reads as text: not inside a ``` or ~~~ fence, an HTML comment or an
-    indented code block."""
+    """The (number, line) pairs of `body` that Markdown reads as text: not inside a fence (three or more backticks or
+    tildes, closed by as many or more), an HTML comment (wherever it opens and closes) or an indented code block."""
     fence,comment=None,False
     for number,line in enumerate(str(body or "").splitlines()):
-        stripped=line.strip()
         if fence:
-            if stripped.startswith(fence):
+            closing=FENCE.match(line)
+            if closing and closing.group(1)[0]==fence[0] and len(closing.group(1))>=len(fence) and not closing.group(2).strip():
                 fence=None
-            continue
-        if comment:
-            comment="-->" not in line
-            continue
-        if stripped.startswith(("```","~~~")):
-            fence=stripped[:3]
             yield number,None
             continue
-        if stripped.startswith("<!--"):
-            comment="-->" not in line
+        text,comment=uncommented(line,comment)
+        opening=FENCE.match(text)
+        if opening and not (opening.group(1)[0]=="`" and "`" in opening.group(2)):
+            fence=opening.group(1)
             yield number,None
-            continue
-        if line.startswith(("    ","\t")):
+        elif text.startswith(("    ","\t")) or (line.strip() and not text.strip()):
             yield number,None
-            continue
-        yield number,line
+        else:
+            yield number,text
+
+
+def plain(cell):
+    """A cell without its emphasis or code marks."""
+    return re.sub(r"[*_`]","",cell).strip()
 
 
 def rows_of(body):
     """(id, result cell, whole row) of every data row of every table of `body`, outside code and comments, in order. The
-    result cell is the column headed Result; a table without one has no rows here."""
+    result cell is the column headed Result (or Status); a table without one has no rows here."""
     found,header,column=[],None,None
-    lines=str(body or "").splitlines()
-    for number,line in literal_lines(body):
+    visible=list(literal_lines(body))
+    for number,line in visible:
         cells=cells_of(line) if line is not None else None
         if cells is None:
             header=None
             continue
         if header is None:
-            following=lines[number+1] if number+1<len(lines) else ""
-            if SEPARATOR.match(following) and cells_of(following) is not None:
+            following=visible[number+1][1] if number+1<len(visible) else None
+            if following is not None and SEPARATOR.match(following) and cells_of(following) is not None:
                 header=cells
-                column=next((i for i,cell in enumerate(cells) if cell.casefold()=="result"),None)
+                column=next((i for i,cell in enumerate(cells) if plain(cell).casefold() in ("result","status")),None)
             continue
         if SEPARATOR.match(line):
             continue
