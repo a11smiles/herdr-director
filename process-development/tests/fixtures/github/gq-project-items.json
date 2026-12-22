@@ -1,0 +1,53 @@
+{
+ "recorded": "2026-12-22",
+ "how": "read-only call through the rate-limited gateway; anonymised to key structure (strings become class tokens, lists keep two elements)",
+ "kind": "graphql",
+ "call": "tracker.ITEMS",
+ "answer": {
+  "data": {
+   "node": {
+    "items": {
+     "totalCount": 877,
+     "pageInfo": {
+      "hasNextPage": true,
+      "endCursor": "<node-id>"
+     },
+     "nodes": [
+      {
+       "id": "<node-id>",
+       "isArchived": false,
+       "content": {
+        "__typename": "<text>",
+        "id": "<node-id>",
+        "number": 1,
+        "repository": {
+         "nameWithOwner": "<text>"
+        }
+       },
+       "status": {
+        "name": "<text>",
+        "updatedAt": "<time>"
+       }
+      },
+      {
+       "id": "<node-id>",
+       "isArchived": false,
+       "content": {
+        "__typename": "<text>",
+        "id": "<node-id>",
+        "number": 26,
+        "repository": {
+         "nameWithOwner": "<text>"
+        }
+       },
+       "status": {
+        "name": "<text>",
+        "updatedAt": "<time>"
+       }
+      }
+     ]
+    }
+   }
+  }
+ }
+}

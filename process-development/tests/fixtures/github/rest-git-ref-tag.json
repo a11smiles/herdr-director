@@ -1,0 +1,16 @@
+{
+ "recorded": "2026-12-22",
+ "how": "read-only call through the rate-limited gateway; anonymised to key structure (strings become class tokens, lists keep two elements)",
+ "kind": "rest",
+ "call": "GET repos/{o}/{r}/git/ref/tags/{tag}",
+ "answer": {
+  "ref": "<text>",
+  "node_id": "<node-id>",
+  "url": "<url>",
+  "object": {
+   "sha": "<sha>",
+   "type": "<text>",
+   "url": "<url>"
+  }
+ }
+}

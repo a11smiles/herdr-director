@@ -1,0 +1,55 @@
+{
+ "recorded": "2026-12-22",
+ "how": "read-only call through the rate-limited gateway; anonymised to key structure (strings become class tokens, lists keep two elements)",
+ "kind": "rest",
+ "call": "GET repos/{o}/{r}/issues/{n}/comments",
+ "answer": [
+  {
+   "url": "<url>",
+   "html_url": "<url>",
+   "issue_url": "<url>",
+   "id": 1,
+   "node_id": "<node-id>",
+   "user": {
+    "login": "<text>",
+    "id": 1,
+    "node_id": "<node-id>",
+    "avatar_url": "<url>",
+    "gravatar_id": "<text>",
+    "url": "<url>",
+    "html_url": "<url>",
+    "followers_url": "<url>",
+    "following_url": "<url>",
+    "gists_url": "<url>",
+    "starred_url": "<url>",
+    "subscriptions_url": "<url>",
+    "organizations_url": "<url>",
+    "repos_url": "<url>",
+    "events_url": "<url>",
+    "received_events_url": "<url>",
+    "type": "<text>",
+    "user_view_type": "<text>",
+    "site_admin": true
+   },
+   "created_at": "<time>",
+   "updated_at": "<time>",
+   "body": "<text>",
+   "author_association": "OWNER",
+   "pin": null,
+   "reactions": {
+    "url": "<url>",
+    "total_count": 0,
+    "+1": 0,
+    "-1": 0,
+    "laugh": 0,
+    "hooray": 0,
+    "confused": 0,
+    "heart": 0,
+    "rocket": 0,
+    "eyes": 0
+   },
+   "performed_via_github_app": null,
+   "minimized": null
+  }
+ ]
+}

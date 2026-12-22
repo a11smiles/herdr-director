@@ -1,0 +1,136 @@
+{
+ "recorded": "2026-12-22",
+ "how": "read-only call through the rate-limited gateway; anonymised to key structure (strings become class tokens, lists keep two elements)",
+ "kind": "rest",
+ "call": "GET repos/{o}/{r}/branches/{branch}",
+ "answer": {
+  "name": "<text>",
+  "commit": {
+   "sha": "<sha>",
+   "node_id": "<node-id>",
+   "commit": {
+    "author": {
+     "name": "<text>",
+     "email": "<text>",
+     "date": "<time>"
+    },
+    "committer": {
+     "name": "<text>",
+     "email": "<text>",
+     "date": "<time>"
+    },
+    "message": "<text>",
+    "tree": {
+     "sha": "<sha>",
+     "url": "<url>"
+    },
+    "url": "<url>",
+    "comment_count": 0,
+    "verification": {
+     "verified": true,
+     "reason": "<text>",
+     "signature": "<text>",
+     "payload": "<text>",
+     "verified_at": "<time>"
+    },
+    "pusher": {
+     "name": "<text>",
+     "email": "<text>",
+     "date": "<time>"
+    }
+   },
+   "url": "<url>",
+   "html_url": "<url>",
+   "comments_url": "<url>",
+   "author": {
+    "login": "<text>",
+    "id": 1,
+    "node_id": "<node-id>",
+    "avatar_url": "<url>",
+    "gravatar_id": "<text>",
+    "url": "<url>",
+    "html_url": "<url>",
+    "followers_url": "<url>",
+    "following_url": "<url>",
+    "gists_url": "<url>",
+    "starred_url": "<url>",
+    "subscriptions_url": "<url>",
+    "organizations_url": "<url>",
+    "repos_url": "<url>",
+    "events_url": "<url>",
+    "received_events_url": "<url>",
+    "type": "<text>",
+    "user_view_type": "<text>",
+    "site_admin": true
+   },
+   "committer": {
+    "login": "<text>",
+    "id": 1,
+    "node_id": "<node-id>",
+    "avatar_url": "<url>",
+    "gravatar_id": "<text>",
+    "url": "<url>",
+    "html_url": "<url>",
+    "followers_url": "<url>",
+    "following_url": "<url>",
+    "gists_url": "<url>",
+    "starred_url": "<url>",
+    "subscriptions_url": "<url>",
+    "organizations_url": "<url>",
+    "repos_url": "<url>",
+    "events_url": "<url>",
+    "received_events_url": "<url>",
+    "type": "<text>",
+    "user_view_type": "<text>",
+    "site_admin": false
+   },
+   "parents": [
+    {
+     "sha": "<sha>",
+     "url": "<url>",
+     "html_url": "<url>"
+    },
+    {
+     "sha": "<sha>",
+     "url": "<url>",
+     "html_url": "<url>"
+    }
+   ],
+   "pusher": {
+    "login": "<text>",
+    "id": 1,
+    "node_id": "<node-id>",
+    "avatar_url": "<url>",
+    "gravatar_id": "<text>",
+    "url": "<url>",
+    "html_url": "<url>",
+    "followers_url": "<url>",
+    "following_url": "<url>",
+    "gists_url": "<url>",
+    "starred_url": "<url>",
+    "subscriptions_url": "<url>",
+    "organizations_url": "<url>",
+    "repos_url": "<url>",
+    "events_url": "<url>",
+    "received_events_url": "<url>",
+    "type": "<text>",
+    "user_view_type": "<text>",
+    "site_admin": true
+   }
+  },
+  "_links": {
+   "self": "<url>",
+   "html": "<url>"
+  },
+  "protected": true,
+  "protection": {
+   "enabled": false,
+   "required_status_checks": {
+    "enforcement_level": "<text>",
+    "contexts": [],
+    "checks": []
+   }
+  },
+  "protection_url": "<url>"
+ }
+}
