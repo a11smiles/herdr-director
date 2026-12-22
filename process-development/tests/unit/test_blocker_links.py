@@ -119,7 +119,7 @@ class SweepTests(World):
 
     def test_a_failed_write_is_not_raised_and_is_retried_on_the_next_sweep(self):
         self.close(1)
-        self.gh.fault("POST graphql .*removeBlockedBy", times=1)
+        self.gh.fault("(?s)POST graphql .*removeBlockedBy", times=1)
         self.run_sweep()
         self.assertEqual((self.blocked_by(2), self.blocked_by(3)), ([1], [4]))   # one failed, the other written
         self.run_sweep()
