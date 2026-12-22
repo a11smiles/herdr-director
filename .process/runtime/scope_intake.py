@@ -1009,9 +1009,12 @@ def _select_next(cfg,store,binding,queue,claimed,epoch,enabled,*,swept=None,obse
     if ctx.coverage:
         # The review of a Requirement is carried on beside the pass (coverage_wait): one candidate's review never holds the rest.
         from . import coverage_wait
-        coverage_wait.sweep_all()      # a step hung past its bound is abandoned at the start of every pass, whether or not its Task is asked about
-        carried=ctx.coverage
         parents={row["issue"]:row.get("parent") for field in ("issues","others","existing") for row in queue.get(field,[])}
+        # A step hung past its bound is abandoned at the start of every pass, whether or not its Task is asked about; the project's own
+        # pass (not one filtered to a few Tasks) also drops the record of hangs of a Task that left the queue.
+        coverage_wait.sweep_all(project=binding.get("slug"),present=set(parents) if (
+            blockers is not None and not queue.get("filtered") and refresh_pr is None and repair_issue is None) else None)
+        carried=ctx.coverage
         # A review still being prepared holds nothing: not even for a Task a held Task waits on (blocker), whose seat stays kept for it.
         spent=[COVERAGE_WAIT]    # the wait for reviews is paid once in a pass, by the first asks, not by each candidate
         ctx.coverage=lambda issue:coverage_wait.bounded(binding.get("slug"),issue,carried,COVERAGE_WAIT,
@@ -1098,7 +1101,9 @@ def _select_next(cfg,store,binding,queue,claimed,epoch,enabled,*,swept=None,obse
             # LEND_AFTER seconds lends the seat to the next Task: no seat sits empty for a step that does not end.
             ctx.preparing.add(number)
             running=coverage_wait.age(binding.get("slug"),number)
-            if running is not None and running>=coverage_wait.LEND_AFTER:
+            if review.get("held"):
+                lend_slot(ctx,number,"the review of its Requirement hung repeatedly and is tried again later")
+            elif running is not None and running>=coverage_wait.LEND_AFTER:
                 lend_slot(ctx,number,f"the review of its Requirement has been prepared for {int(running)} s")
             return None
         reason=next((why for issue,why in ctx.passed[passed:] if issue==number),None) or review.get("next") or "not ready"
@@ -1167,8 +1172,9 @@ def _select_next(cfg,store,binding,queue,claimed,epoch,enabled,*,swept=None,obse
         # Among the candidates already swept (every one, once the passes keep running out of time) the one measured longest ago goes first,
         # earliest iteration first: re-measuring from the front of the queue each time would never reach the ones behind it.
         last=MEASURED.setdefault(slug,{})
-        for gone in set(last)-{found["issue"] for found in queue["issues"]}:
-            last.pop(gone)
+        if own:         # a pass filtered to a few Tasks neither forgets nor stamps what the project's own passes measured
+            for gone in set(last)-{found["issue"] for found in queue["issues"]}:
+                last.pop(gone)
         place={}
         for index,found in enumerate(queue["issues"]):
             place.setdefault(found.get("iteration"),index)
@@ -1187,7 +1193,8 @@ def _select_next(cfg,store,binding,queue,claimed,epoch,enabled,*,swept=None,obse
                 if late():
                     return None
                 seen.add(row["issue"])
-                last[row["issue"]]=max(last.values(),default=0)+1
+                if own:
+                    last[row["issue"]]=max(last.values(),default=0)+1
                 result=measured(ctx,row["issue"],lambda:consider_row(ctx,row) or work_blockers(ctx,row,seen))
                 if result and not waiting(result):
                     return result

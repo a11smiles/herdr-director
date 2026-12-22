@@ -23,7 +23,8 @@ CAP=threading.BoundedSemaphore(8)   # steps at once; a step beyond it waits in i
 LEND_AFTER=60                       # seconds a step may be prepared before the seat kept for the blocker it judges is lent
 STUCK_AFTER=600                     # seconds a step may RUN (from when it starts, not from when it was asked): older is a wait fault
 MOST_ABANDONS=3                     # abandons of one Task's step after which no further thread is started for it until BACKOFF has passed
-BACKOFF=1800                        # seconds a step that hung MOST_ABANDONS times is left alone (each hung run leaves a thread behind)
+BACKOFF=1800                        # the longest a step that keeps hanging is left alone (each hung run leaves a thread behind)
+FIRST_BACKOFF=60                    # the wait after the MOST_ABANDONS-th abandon; each further abandon doubles it, up to BACKOFF
 HUNG={}                             # (project, Task) -> dict(count, at: when it was last abandoned, wall: the same on the wall clock, since: the first)
 KEPT_AFTER_END=900                  # seconds an answer nobody collected is kept before it is pruned
 HERE=threading.local()
@@ -159,27 +160,40 @@ def _abandon(project,key,found,clock):
     row=HUNG.setdefault(key,dict(count=0,since=time.time()))
     row.update(count=row["count"]+1,at=clock(),wall=time.time())
     print(f"Requirement review step for Task #{key[1]} ran {int(clock()-step.started)} s: abandoned"
-          +(f" ({row['count']} times; no new step is started for it for {BACKOFF // 60} min)" if row["count"]>=MOST_ABANDONS else " and started again"),file=sys.stderr,flush=True)
+          +(f" ({row['count']} times; no new step is started for it for {int(wait_after(row['count']))} s)" if row["count"]>=MOST_ABANDONS else " and started again"),file=sys.stderr,flush=True)
 
 
 def sweep(clock=time.monotonic):
     """Abandon every step that has run longer than STUCK_AFTER, whoever is asked about now: a Task that left the queue is never asked
-    about again, and its Requirement's other steps and its permit would be held for ever. Called with LOCK held."""
+    about again, and its Requirement's other steps and its permit would be held for ever. A record of hangs nobody asked about for
+    BACKOFF (and whose step is not running) is dropped. Called with LOCK held."""
     for key,found in list(RUNNING.items()):
         if not found[0].done() and found[4].started is not None and clock()-found[4].started>STUCK_AFTER:
             _abandon(key[0],key,found,clock)
+    for key,row in list(HUNG.items()):
+        if key not in RUNNING and clock()-row["at"]>BACKOFF:
+            HUNG.pop(key,None)
 
 
-def sweep_all(clock=time.monotonic):
-    """`sweep`, taking the lock: the start of a selection pass."""
+def sweep_all(clock=time.monotonic,*,project=None,present=None):
+    """`sweep`, taking the lock: the start of a selection pass. Given the Tasks of the project's own queue (`present`), the record of
+    a Task of that project that is no longer in it is dropped: its fault is over."""
     with LOCK:
         sweep(clock)
+        if present is not None:
+            for key in [key for key in HUNG if key[0]==project and key[1] not in present and key not in RUNNING]:
+                HUNG.pop(key,None)
+
+
+def wait_after(count):
+    """Seconds a step that hung `count` times is left alone: none before MOST_ABANDONS, then FIRST_BACKOFF, doubling, up to BACKOFF."""
+    return 0 if count<MOST_ABANDONS else min(FIRST_BACKOFF*2**min(count-MOST_ABANDONS,32),BACKOFF)
 
 
 def held_back(key,clock):
-    """Whether this Task's step has hung MOST_ABANDONS times and the backoff since the last has not passed. Called with LOCK held."""
+    """Whether this Task's step has hung MOST_ABANDONS times and the wait since the last has not passed. Called with LOCK held."""
     row=HUNG.get(key)
-    return bool(row and row["count"]>=MOST_ABANDONS and clock()-row["at"]<BACKOFF)
+    return bool(row and row["count"]>=MOST_ABANDONS and clock()-row["at"]<wait_after(row["count"]))
 
 
 def hung_faults(now):
@@ -189,8 +203,9 @@ def hung_faults(now):
     with LOCK:
         rows=[(key,dict(row)) for key,row in HUNG.items() if row["count"]>=MOST_ABANDONS]
     for (project,issue),row in sorted(rows):
-        text=(f"Requirement review step of Task #{issue} ({project}) hung {row['count']} times, each run ran over {STUCK_AFTER // 60} min and was "
-              f"abandoned; no further step is started for it until {BACKOFF // 60} min have passed since the last")
+        text=(f"Requirement review step of Task #{issue} ({project}) hung {row['count']} times, each run ran over {STUCK_AFTER / 60:g} min and was "
+              f"abandoned; the next step is tried at "
+              +time.strftime("%H:%M:%S UTC",time.gmtime(row.get("wall",now)+wait_after(row["count"]))))
         found.append(dict(key=f"{issue}|review-hung",issue=issue,kind="review-hung",place="coverage-step",stage=None,
                           minutes=int((now-row["since"])//60),bound=STUCK_AFTER//60,reason=text,text="Wait fault: "+text,
                           cleared="Wait fault cleared: "+text))
@@ -211,7 +226,7 @@ def bounded(project,issue,step,wait,*,group=None,clock=time.monotonic,budget=Non
         found=RUNNING.get(key)
         if found is None and held_back(key,clock):
             return dict(issue=issue,ready=False,next="await-requirement-review",preparing=True,gaps=[],
-                        waits=f"the review step of Task #{issue}'s Requirement hung {HUNG[key]['count']} times; it is tried again after the backoff")
+                        held=True,waits=f"the review step of Task #{issue}'s Requirement hung {HUNG[key]['count']} times; it is tried again after the backoff")
         if found is None:
             line=GROUPS.setdefault((project,group),Line()) if group is not None else None
             from .pass_reads import carry
