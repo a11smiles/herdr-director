@@ -21,7 +21,7 @@ APPROVED = '{"issue":1,"result":"approved","criteria":[{"number":1,"text":"Keep 
 
 
 class StartFromReadyTests(unittest.TestCase):
-    def start(self, status, returned=True, environment=""):
+    def start(self, status, returned=True, environment="", asked=None):
         """main(--start-task 1) with the board answering `status`; the exit code and the board writes made. `returned`
         is what the readiness broker's task-ready --for-start receipt says; `environment` is what the caller's own
         environment claims (PROCESS_RETURNED_TASKS), which nothing trusts."""
@@ -35,7 +35,10 @@ class StartFromReadyTests(unittest.TestCase):
             board["status"] = new
             return 0
         ready = json.dumps(dict(issue=1, ready=True, returned=returned))
-        gate = lambda args, **kwargs: subprocess.CompletedProcess(args, 0, ready if "task-ready" in args else APPROVED)
+        def gate(args, **kwargs):
+            if asked is not None and "--for-start" in args:
+                asked.append(args)
+            return subprocess.CompletedProcess(args, 0, ready if "task-ready" in args else APPROVED)
         with patch.dict(env, REPOSITORY="example/project", IN_PROGRESS="In Progress", PROJECT_ERROR=None, SKIPPED=None,
                         SETTABLE=("In Progress",), PROJECT_FILE="/p/.process/project.json", ISSUES={}, issue=lambda n: dict(record), cap_refusal=lambda n: None,
                         project_item=lambda *a: dict(board), coverage_refusal=lambda *a: None, set_status=write,
@@ -47,6 +50,11 @@ class StartFromReadyTests(unittest.TestCase):
 
     def test_a_task_the_journal_returned_leaves_ready_for_in_progress_with_one_write(self):
         self.assertEqual(self.start("Ready"), (0, [(1, "In Progress")]))
+
+    def test_a_ready_start_asks_the_broker_once_however_many_times_the_status_is_checked(self):
+        asked = []
+        self.start("Ready", asked=asked)
+        self.assertEqual(len(asked), 1)
 
     def test_a_ready_task_the_journal_did_not_return_is_still_refused_and_never_written(self):
         self.assertEqual(self.start("Ready", returned=False), (3, []))
@@ -63,20 +71,28 @@ class StartFromReadyTests(unittest.TestCase):
 
 class BrokerReceiptTests(unittest.TestCase):
     """task-ready --for-start carries `returned`, the journal's own fact, in the receipt the broker prints."""
-    def receipt(self, task):
+    def receipt(self, task, landed=()):
         from kit.runtime import broker_cli
         rt = SimpleNamespace(cfg=dict(worktree="/w"), store="s", dispatch_on=None, capacity=None)
-        state = dict(tasks={"3": task} if task is not None else {})
+        state = dict(tasks={"3": task} if task is not None else {}, landedTasks={"3": "m"} if landed else {})
         with patch.object(broker_cli, "project_binding", return_value={}), patch.object(broker_cli, "check_iteration"), \
                 patch("kit.runtime.analyst.task_review", return_value=dict(issue=3, ready=True)), \
                 patch("kit.runtime.journal.look", return_value=(None, state)):
             return broker_cli._assess_task(rt, SimpleNamespace(operation="task-ready", for_start=True, issue=3))
 
     def test_a_task_with_a_published_pull_request_or_a_correction_is_returned_and_a_fresh_one_is_not(self):
-        self.assertIs(self.receipt(dict(publication=dict(pr=9)))["returned"], True)
-        self.assertIs(self.receipt(dict(gateCorrection=dict(head="h", digest="d")))["returned"], True)
+        self.assertIs(self.receipt(dict(stage="development", publication=dict(pr=9)))["returned"], True)
+        self.assertIs(self.receipt(dict(stage="development", gateCorrection=dict(head="h", digest="d")))["returned"], True)
         self.assertIs(self.receipt({})["returned"], False)
         self.assertIs(self.receipt(None)["returned"], False)
+
+    def test_a_delivered_or_decision_stage_task_with_a_published_pull_request_is_not_returned(self):
+        for stage in ("complete", "owner-decision"):
+            with self.subTest(stage=stage):
+                self.assertIs(self.receipt(dict(stage=stage, publication=dict(pr=9)))["returned"], False)
+
+    def test_a_landed_task_is_not_returned_even_at_development_with_a_pull_request(self):
+        self.assertIs(self.receipt(dict(stage="development", publication=dict(pr=9)), landed=True)["returned"], False)
 
 
 class ReturnedNamedTests(unittest.TestCase):
