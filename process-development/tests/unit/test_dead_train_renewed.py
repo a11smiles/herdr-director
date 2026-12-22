@@ -164,3 +164,37 @@ class Long(Settled):
         self.long_thread(320)
         thread, = self.carried(456)
         self.assertEqual([row["thread"] for row in self.owed(456)], [thread["id"]])
+
+
+class Closing(Settled):
+    """A draft train the process itself closes: its members' owed comments are carried on the next pass, not after the
+    draft-train cache and the per-pull-request wait."""
+    def other_task(self):
+        self.gh.branch("m3")
+        head = self.gh.commit("m3", "member", files=[change("src/c.ts", A_PATCH)])
+        self.gh.pull("m3", title="member 777", number=777)
+        self.store.state["tasks"]["125"] = dict(stage="complete", active=None, correction=None, artifact="dev125", resolved=[], ownerTurns={},
+                                                publication=dict(pr=777, head=head, handoff="h"))
+        self.store.state["actions"]["dev125"] = dict(id="dev125", head=head)
+
+    def close_by_the_process(self):
+        from unittest.mock import patch
+        from kit.runtime import job_cli, train_cleanup
+        with patch.object(train_cleanup, "build_branch", return_value=TRAIN_NAME):
+            return job_cli.close_emptied(self.binding, "o/r/train-build/2026-12-22T01:00:00+00:00", self.store)
+
+    def reads_of(self, pr):
+        import re
+        return [r for r in self.gh.log() if re.search(r"(?<![0-9a-f])%d(?![0-9a-f])" % pr, str(r.get("path")) + str(r.get("body")))]
+
+    def test_a_train_the_process_closed_has_its_members_comments_carried_on_the_next_pass_and_no_other_task_is_read(self):
+        self.other_task()
+        self.remark("src/a.ts", 14, REMARK, hunk=HUNK)
+        self.observe(step=1000)
+        self.assertEqual(self.carried(456), [])
+        self.gh.clear_log()
+        self.assertEqual(self.close_by_the_process(), self.train)
+        self.observe(step=30)
+        thread, = self.carried(456)
+        self.assertEqual([row["thread"] for row in self.owed(456)], [thread["id"]])
+        self.assertEqual(self.reads_of(777), [], "a Task that is not a member of the train is not read before its turn")
