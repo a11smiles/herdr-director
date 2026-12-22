@@ -280,7 +280,7 @@ class ChainTests(unittest.TestCase):
         self.assertLess(admission.line_key(state, 345), admission.line_key(state, 794))
         rows = sorted(((director.wait_order(state["tasks"][str(n)], state["tasks"][str(n)]["slotWait"], n), n) for n in (345, 794)),
                       key=lambda row: director.seat_order(state, row))
-        self.assertEqual([n for _, n in rows], [345, 794])
+        self.assertEqual([n for _, n in rows], [794, 345])  # first in, first out
 
 
 def worked(state, key, turns=0, rulings=0, leads=0, approved_at=None):

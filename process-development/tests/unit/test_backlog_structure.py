@@ -55,6 +55,13 @@ class HeldTests(unittest.TestCase):
         self.assertEqual(bs.held_by(nodes, 100), {2: 1})
         self.assertEqual(bs.held_by(nodes, 100, features=False), {})
 
+    def test_under_planned_a_feature_edge_holds_only_while_the_blocker_has_a_requirement_that_is_not_debt(self):
+        nodes = backlog()
+        nodes[1]["blockers"] = [2]
+        self.assertEqual(bs.held_by(nodes, 100, "planned"), {2: 1})
+        nodes[20]["labels"] = ["debt"]
+        self.assertEqual(bs.held_by(nodes, 100, "planned"), {})
+
     def test_a_blocker_that_is_itself_blocked_is_named_with_what_it_waits_on(self):
         nodes = backlog()
         nodes[110]["blockers"] = [101]
@@ -129,7 +136,7 @@ class GraphTests(unittest.TestCase):
             asked.append(argv)
             return pages[len(asked) - 1]
         nodes = bs.read_graph(dict(slug="o/r"), read=read)
-        self.assertEqual(nodes, {843: node("Task", 131, [688]), 688: node("Task", 686)})
+        self.assertEqual(nodes, {843: dict(node("Task", 131, [688]), labels=[]), 688: dict(node("Task", 686), labels=[])})
         self.assertNotIn("cursor=c1", asked[0])
         self.assertIn("cursor=c1", asked[1])
 
@@ -171,27 +178,32 @@ class ReturnTests(unittest.TestCase):
         nodes[1]["blockers"] = [2]
         self.assertEqual(self.sweep(store.state, nodes)[1], ["110"])
 
-    def test_a_task_with_work_to_keep_or_waiting_for_work_under_way_stays(self):
+    def test_a_task_with_a_pull_request_a_delivered_head_or_a_gate_correction_stays_registered(self):
         nodes = backlog()
-        nodes[100]["blockers"] = [200]
-        nodes[101]["blockers"] = [200]
-        state = journal(**{"100": dict(publication=dict(pr=7)), "101": {}, "200": {}})
-        store, gone, _ = self.sweep(state, nodes)
-        self.assertEqual(gone, [])
-        state = journal(**{"100": dict(stage="development"), "101": dict(prReceipt="r")})
+        for number in (100, 101, 110):
+            nodes[number]["blockers"] = [200]
+        state = journal(**{"100": dict(publication=dict(pr=7)), "101": dict(prReceipt="r"), "110": dict(artifact="a")})
         self.assertEqual(self.sweep(state, nodes)[1], [])
-        state = journal(**{"100": dict(stage="owner-decision", ownerDecision=dict(waitsOnTasks=[200]))})
-        state["stages"]["100/development"] = ["d1"]
+        state = journal(**{"100": dict(gateCorrection=dict(digest="d"))})
         self.assertEqual(self.sweep(state, nodes)[1], [])
 
-    def test_a_blocker_under_a_requirement_with_a_registered_task_is_work_under_way(self):
+    def test_a_task_goes_back_whoever_works_on_its_blocker_and_is_not_started_while_a_claimant_is_registered(self):
+        from unittest.mock import patch
         nodes = backlog()
         nodes[110]["blockers"] = [20]
-        nodes[101]["blockers"] = [20]
-        state = journal(**{"110": {}, "200": {}})
-        self.assertEqual(self.sweep(state, nodes)[1], [])
-        self.assertTrue(bs.under_way(state, nodes, 20))
-        self.assertFalse(bs.under_way(state, nodes, 10))
+        state = journal(**{"110": dict(stage="development", started=dict(plan="p")), "200": {}})
+        store, gone, said = self.sweep(state, nodes)
+        self.assertEqual(gone, ["110"])
+        self.assertEqual(bs.returned_wait(store.state, 110), [])
+        state = journal(**{"110": dict(stage="development"), "200": {}})
+        with patch("kit.runtime.seat_chain.waiting", lambda s: {110: {200}}):
+            store, gone, said = self.sweep(state, nodes)
+        self.assertEqual((gone, bs.returned_wait(store.state, 110)), (["110"], [200]))
+        self.assertIn("returned to the backlog: blocked by #20", said)
+        store.state.setdefault("landedTasks", {})["200"] = {}
+        self.assertEqual(bs.returned_wait(store.state, 110), [])
+        later = self.sweep(store.state, nodes)[0]
+        self.assertNotIn("110", later.state["backlogReturns"])
 
     def test_a_live_lead_is_stood_down_first_and_the_task_goes_on_the_next_pass(self):
         nodes = backlog()
@@ -223,13 +235,17 @@ class ReturnTests(unittest.TestCase):
 
 
 class QueueTests(unittest.TestCase):
-    def test_a_parked_task_that_waits_for_a_blocking_task_is_reported_apart_from_the_queue(self):
+    def test_blocked_owner_and_process_fix_tasks_are_reported_apart_from_the_queue(self):
         state = journal(**{"843": dict(stage="owner-decision", ownerDecision=dict(waitsOnTasks=[688])),
-                           "844": dict(stage="owner-decision", ownerDecision=dict(waitsOn=[5]))})
-        rows = [dict(issue=843, place="parked"), dict(issue=844, place="parked"), dict(issue=900, place="seated")]
-        queue, blocked = apart(state, rows)
-        self.assertEqual([r["issue"] for r in queue], [844, 900])
-        self.assertEqual(blocked, [dict(issue=843, place="parked", blockedBy=[688])])
+                           "844": dict(stage="owner-decision", ownerDecision=dict(waitsOn=[5])),
+                           "845": dict(stage="owner-decision", ownerDecision=dict(governor=True))})
+        rows = [dict(issue=843, place="parked"), dict(issue=844, place="parked"), dict(issue=845, place="parked"),
+                dict(issue=846, place="claimant-wait"), dict(issue=847, place="held"), dict(issue=900, place="seated")]
+        view, classes = apart(state, rows)
+        self.assertEqual([r["issue"] for r in view], [900])
+        self.assertEqual({k: [r["issue"] for r in v] for k, v in classes.items()},
+                         dict(seated=[900], queue=[], blocked=[843, 846], owner=[844], fix=[845, 847]))
+        self.assertEqual(classes["blocked"][0]["blockedBy"], [688])
 
 
 class SweepTests(unittest.TestCase):

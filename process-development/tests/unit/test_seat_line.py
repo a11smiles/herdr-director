@@ -365,13 +365,13 @@ class NearestToMergeFirst(unittest.TestCase):
                             ownerDecision=dict(waitsOnTasks=[488, 759], reason="blocked"))
         return dict(project="o/r", epoch=1, landedTasks={}, issueTeams={}, actions={}, tasks=tasks, migrationInventory={})
 
-    def test_the_queue_is_served_train_first_then_by_nearness_to_merge_and_a_fresh_blocker_comes_last(self):
+    def test_the_queue_is_served_train_first_then_first_in_first_out(self):
         state = self.state()
         state["stages"] = {}
         with patch.object(director, "queue_rank", side_effect=lambda state, issue: 0 if issue == 345 else 1):
             rows = sorted(director.slot_rows(state), key=lambda row: director.seat_order(state, row))
-            self.assertEqual([issue for _, issue in rows], [345, 366, 361, 482, 433, 367, 483, 769])
+            self.assertEqual([issue for _, issue in rows], [345, 361, 366, 367, 433, 482, 483, 769])
             # one free seat: the train correction has it, and a fresh blocker is refused behind the queue
         with patch.object(director, "queue_rank", return_value=1):
-            self.assertEqual(director.launchable_queue(state)[0], 366)
+            self.assertEqual(director.launchable_queue(state)[0], 345)
 

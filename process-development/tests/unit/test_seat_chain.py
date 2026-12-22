@@ -44,20 +44,20 @@ class SeatChainTests(unittest.TestCase):
         self.assertNotIn(793, counts)
         self.assertNotIn(366, counts)
 
-    def test_the_queue_takes_the_longest_chain_first_and_says_why(self):
+    def test_the_queue_is_first_in_first_out_and_says_who_waits_on_each(self):
         state = glory()
-        self.assertEqual(line(state), [345, 366, 483, 433])
+        self.assertEqual(line(state), [366, 483, 433, 345])
         with patch.object(foresee, "seats_taken", return_value=3):
             rows = {row["issue"]: row for row in foresee.waiting(state, 5000, 3)}
-        self.assertIn("position 1: 6 Tasks wait on it", rows[345]["reason"])
+        self.assertIn("position 4: 6 Tasks wait on it", rows[345]["reason"])
         self.assertNotIn("wait on it", rows[366]["reason"])
 
-    def test_the_train_corrections_stay_first_and_an_earlier_iteration_stays_ahead_of_a_longer_chain(self):
+    def test_the_train_corrections_stay_first_and_an_earlier_iteration_stays_ahead_of_the_rest(self):
         state = glory()
         state["tasks"]["433"]["publication"] = dict(pr=7)
         state["tasks"]["483"]["iterationStart"] = "2026-11-01"
         with patch("kit.runtime.review_threads.recorded", lambda s, pr: [dict(train=True)] if pr == 7 else []):
-            self.assertEqual(line(state), [433, 483, 345, 366])
+            self.assertEqual(line(state), [433, 483, 366, 345])
 
     def test_a_cycle_ends_and_counts_each_waiter_once(self):
         state = glory()
@@ -137,7 +137,7 @@ class ClaimOrderTests(unittest.TestCase):
         state = self.live()
         counts = seat_chain.held_up(state)
         self.assertEqual(counts[345], 6)
-        self.assertEqual(line(state)[0], 345)
+        self.assertIn(345, line(state))
 
     def test_the_later_claimant_is_not_launched_into_a_wait_while_the_earlier_claimant_is_queued(self):
         state = self.live()
