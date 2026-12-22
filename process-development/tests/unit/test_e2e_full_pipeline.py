@@ -3,7 +3,9 @@ rehearsal's recording `hc`, each role by StubWorker). Each hand-off between a tu
 timed and counted in broker ticks; the table is printed at the end of the run."""
 import json
 import os
+import re
 import shutil
+import tempfile
 from unittest.mock import patch
 import time
 import unittest
@@ -61,6 +63,9 @@ class Pipeline(unittest.TestCase):
         self.temp = short_root()
         # last of all: a job the broker detached can still write its evidence after the root was removed (the runner fails a run that leaves it)
         self.addCleanup(lambda: (time.sleep(3), shutil.rmtree(self.temp.name, ignore_errors=True)))
+        # the review queue keeps its claims in <temporary folder>/<project digest>/process (a folder named by a 64-digit hash)
+        self.addCleanup(lambda: [shutil.rmtree(e.path, ignore_errors=True) for e in os.scandir(tempfile.gettempdir())
+                                 if re.fullmatch("[0-9a-f]{64}", e.name) and e.is_dir()])
         self.addCleanup(self.temp.cleanup)
         self.rh = rh = PipelineRehearsal(self.temp.name, SOURCE)
         self.addCleanup(rh.end_strays)
