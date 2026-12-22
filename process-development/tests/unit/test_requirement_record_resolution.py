@@ -62,5 +62,31 @@ class ResolutionTests(unittest.TestCase):
         self.assertEqual(out.getvalue(), said)
 
 
+class ArchitectRouteTests(unittest.TestCase):
+    def test_a_task_text_contradiction_whose_tasks_have_all_started_goes_to_the_architect_in_the_first_pass_and_the_hold_stays(self):
+        from kit.runtime.correction_release import holds_nothing
+        ctx = dict(requirement=dict(number=2), tasks=[], questions=[])
+        found = gaps("contradiction", [2, 7], "Task 7 says A, criterion 1 says B.")
+        record_resolution(found, 2, ctx)
+        verdict = dict(requirement=2, receipt="r", gaps=found)
+        started = {"tasks": {"7": dict(stage="development", approvedPlan="p")}}
+        routed = rc.architect_gaps(started, verdict)
+        self.assertEqual(len(routed), 2)
+        self.assertIn("started Task(s) #7", routed[0]["reason"])
+        self.assertIn("Requirement's written criteria win", routed[0]["reason"])
+        self.assertEqual(holds_nothing(started, 2, verdict), set(), "contradictions hold their Task until the text is corrected")
+        # a Task the analyst may still write is the analyst's, not the architect's
+        self.assertEqual(rc.architect_gaps({}, verdict), [])
+        dep = gaps("dependency-conflict", [7, 8])
+        self.assertEqual(rc.architect_gaps({}, dict(requirement=2, gaps=dep)), dep)
+        out = io.StringIO()
+        rc.OWNED.clear()
+        rc.say_owner(2, 7, verdict, verdict, None, out=out, routed={" ".join(r["origin"].split()) for r in routed})
+        self.assertIn("the architect, whose finding has the started Task's own lead correct its text", out.getvalue())
+
+    def test_the_backoff_for_unmet_items_is_ten_twenty_then_forty_minutes_at_most(self):
+        self.assertEqual([rc.backoff(n) for n in (3, 4, 5, 9, 500)], [600, 1200, 2400, 2400, 2400])
+
+
 if __name__ == "__main__":
     unittest.main()

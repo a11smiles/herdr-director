@@ -119,11 +119,13 @@ def task_review(cfg,store,binding,issue,enabled,capacity,*,ready=task_readiness,
         # gap the correction could not land is clerical: it is logged as a fault and holds no Task.
         step=correcting(verdict)
         from .requirement_correction import fault_pairs
-        from .correction_release import holds_nothing,release,unsupported
-        if unsupported(verdict):
+        from .correction_release import holds_nothing,release
+        from .requirement_correction import architect_gaps
+        owed_architect=architect_gaps(store.read()[1],verdict)
+        if owed_architect:
             # A dependency or duplicate-owner conflict no description settles: filed once for the architect, holding no Task.
             try:
-                release(cfg,store,binding,enabled,parent["requirement"],issue,[],unsupported(verdict),"a conflict between Tasks it could not support")
+                release(cfg,store,binding,enabled,parent["requirement"],issue,[],owed_architect,"a conflict between Tasks it could not support")
             except (Conflict,OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError) as error:
                 import sys
                 print(f"Requirement #{parent['requirement']} conflict not filed for the architect: {error}",file=sys.stderr,flush=True)
@@ -144,7 +146,7 @@ def task_review(cfg,store,binding,issue,enabled,capacity,*,ready=task_readiness,
         result=blocking(verdict,issue,digests,fault_pairs(live,parent["requirement"])|holds_nothing(live,parent["requirement"],verdict))
         if not result["ready"]:
             from .requirement_correction import say_owner
-            say_owner(parent["requirement"],issue,verdict,result,step)
+            say_owner(parent["requirement"],issue,verdict,result,step,routed={" ".join(g.get("origin",g["reason"]).split()) for g in owed_architect})
         if step and not result["ready"]:
             result=dict(result,next=step)
             from .requirement_correction import QUESTION,conflicts,file_conflicts
