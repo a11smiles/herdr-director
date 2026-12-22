@@ -40,6 +40,10 @@ def observe(previous, *, project, task, kind, evidence, owner, wake):
     return record, previous.get(key) != record
 
 
+# A project that sets no deadline has the one every assignment has: its worker's launch is read back from Herdr after it.
+ACK_DEADLINE=1800
+
+
 def reconcile_ack(cfg,store,action_id,enabled,send,*,find=find_launch,now=time.time):
     _,state=store.read()
     owner=(state or {}).get("owner") or {}
@@ -48,9 +52,7 @@ def reconcile_ack(cfg,store,action_id,enabled,send,*,find=find_launch,now=time.t
     row=state["actions"][action_id]
     if row["status"] not in {"reserved","launched"} or row["epoch"]!=state["epoch"]:
         return
-    deadline=cfg.get("acknowledgmentDeadlineSeconds")
-    if not deadline:
-        return
+    deadline=cfg.get("acknowledgmentDeadlineSeconds") or ACK_DEADLINE
     started=row.get("reservedAt",row.get("firstObservedAt"))
     if started is None:
         # A historical reservation has no trustworthy send time or retry right.
@@ -496,6 +498,11 @@ class DeliveryWatch:
             # Finished terminals are removed a few at a time; a pass that fails ends this step only.
             self.step("Finished terminals",lambda:remove_finished(self.cfg,self.store,self.__dict__.setdefault("terminals",{}),
                                                                   enabled=self.enabled))
+            from .lingering_sessions import sweep as close_lingering
+            # Sessions whose work is over are closed, and a turn whose receipt can never be accepted is ended.
+            self.step("Lingering sessions",lambda:close_lingering(self.cfg,self.store,self.__dict__.setdefault("lingering",{}),
+                                                                 enabled=self.enabled))
+            _,state=self.store.read()
         for key,row in state["actions"].items():
             try:
                 if row.get("rateHolds") and row["status"] == "acknowledged":
@@ -535,8 +542,8 @@ class DeliveryWatch:
                     except (ValueError,RuntimeError,OSError,subprocess.SubprocessError) as error:
                         print("Lost launch readback pending",key,fault(error),file=sys.stderr,flush=True)
                 started=row.get("reservedAt",row.get("firstObservedAt"))
-                if (self.cfg.get("acknowledgmentDeadlineSeconds") and row["epoch"]==state["epoch"] and row["stage"]!="governor" and row["status"] in {"reserved","launched"} and
-                        (started is None or time.time()>=started+self.cfg["acknowledgmentDeadlineSeconds"])):
+                if (row["epoch"]==state["epoch"] and row["stage"]!="governor" and row["status"] in {"reserved","launched"} and
+                        (started is None or time.time()>=started+(self.cfg.get("acknowledgmentDeadlineSeconds") or ACK_DEADLINE))):
                     try:
                         reconcile_ack(self.cfg,self.store,key,self.enabled,self.send)
                     except (ValueError,RuntimeError,OSError,subprocess.SubprocessError) as error:

@@ -103,3 +103,14 @@ class TerminalSweep(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SettledNextPass(unittest.TestCase):
+    def test_a_finished_terminal_of_an_open_action_is_read_again_the_next_pass_and_removed_once_it_settles(self):
+        state, hc, memory = journal(), Hc(worker("t1", OPEN), worker("t2", OTHER, age=60)), {}
+        store = Store(state)
+        terminal_sweep.sweep(CFG, store, memory, clock=lambda: NOW, run=hc, out=lambda text: None)
+        self.assertEqual(memory["skip"], {"t1": NOW + terminal_sweep.EVERY, "t2": NOW + terminal_sweep.RECHECK})
+        state["actions"][OPEN]["status"] = "settled"
+        removed = terminal_sweep.sweep(CFG, store, memory, clock=lambda: NOW + terminal_sweep.EVERY, run=hc, out=lambda text: None)
+        self.assertEqual(removed, ["t1 developer-488 (settled)"])

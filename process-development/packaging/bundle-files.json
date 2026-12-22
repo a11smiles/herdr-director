@@ -341,6 +341,7 @@
   "runtime/task_links.py",
   "runtime/container_watch.py",
   "runtime/machine_health.py",
+  "runtime/lingering_sessions.py",
   "runtime/terminal_sweep.py",
   "runtime/dispatch_wait.py",
   "runtime/foresee.py",
