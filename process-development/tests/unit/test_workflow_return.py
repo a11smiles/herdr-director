@@ -122,6 +122,7 @@ class ReregisteredTaskTests(unittest.TestCase):
         finish_stage(self.state, 31, review["id"], 1, "approved")
         task.update(approvedPlan="p2", stage="development")
         # What the broker records for a plan scope decision (broker.py: candidatePlan cleared, approvedPlan deleted).
+        task.setdefault("scopeDecisions", {})["d1"] = dict(approved="p2")
         task.update(scopeDecision="d1", stage="plan", candidatePlan=None, active=None)
         del task["approvedPlan"]
         self.assertEqual(self.cause(), "successor/d1")

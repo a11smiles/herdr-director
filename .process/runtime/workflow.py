@@ -30,7 +30,7 @@ def note_return(state,issue,task):
     and is registered again. Its row carries what it kept (`returnedPlan`) until its next step reads it (`resolve_return`):
     scope intake writes the Task's resources after this, so what the approved plan measured is put back only then."""
     turns=state["stages"].get(f"{issue}/refinement",[])
-    if turns and state["actions"][turns[-1]].get("epoch")==state.get("epoch") and not state["stages"].get(f"{issue}/development"):
+    if turns and not state["stages"].get(f"{issue}/development"):
         task["returnedPlan"]=dict(count=len(turns),kept=(state.get("withdrawnPlans") or {}).get(str(issue)))
     (state.get("withdrawnPlans") or {}).pop(str(issue),None)
 
@@ -40,7 +40,8 @@ KEPT_WITH_PLAN=("candidatePlan","approvedPlan","reviewContract","probeContracts"
 
 def keep_plan(state,key,task):
     """What a Task returned to the backlog with an approved plan keeps, so that registering it again unchanged is no new plan."""
-    if task.get("approvedPlan"):
+    if task.get("approvedPlan") and not task.get("planReturn"):
+        # A plan returned to the architect is owed its return draft: nothing of it is kept for registering again.
         import copy
         state.setdefault("withdrawnPlans",{})[key]=dict(
             epoch=state.get("epoch"),criteria=list(task["criteria"]),declaredFiles=task.get("declaredFiles"),
@@ -107,8 +108,8 @@ def owed_draft_cause(state,issue):
         # Returned to planning by its owner's check or by a kit release: that return is the cause of the next draft.
         return "return/"+task["planReturn"]["receipt"]
     if not plan:
-        if task.get("replanned"):return task["replanned"]
-        return "successor/"+task["scopeDecision"] if task.get("scopeDecision") else "initial"
+        if task.get("scopeDecision"):return "successor/"+task["scopeDecision"]
+        return task.get("replanned") or "initial"
     history=state["stages"].get(f"{issue}/plan",[])
     stop=task.get("reviewStop") or {}
     if stop.get("sourceIssue") and stop["stage"]=="plan" and (
@@ -765,6 +766,7 @@ def finish_stage(state,issue,action_id,epoch,outcome):
             from .narrow_correction import accept
             close_correction(task,action_id,accept(state,issue,task,action) if action["stage"]=="development" else None)
         task.update(stage=NEXT[action["stage"]],correction=None)
+        if action["stage"]=="plan":task.pop("replanned",None)
         if action["stage"]=="development":
             from .convergence import stop_unchanged,unchanged_loop
             review=unchanged_loop(state,issue,task)
