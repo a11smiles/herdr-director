@@ -142,7 +142,7 @@ def security_owed(binding,rows,*,run=None,checkout=None,read=query):
             # Every validator of this build shares what is the same for all of them: the answers about the default
             # branch and the signed state (one folder of its own, removed after), and the notes (fetched once).
             with tempfile.TemporaryDirectory(prefix="process-reads-") as shared:
-                env = dict(os.environ,PROCESS_PROJECT_ROOT=root,PROCESS_GH_READ_CACHE=shared)
+                env = dict(os.environ,PROCESS_PROJECT_ROOT=root,PROCESS_GH_READ_CACHE=shared,PROCESS_BROKER_BUILD="1")
                 if run is None and train_measure.prefetch_notes(root):
                     env["PROCESS_NOTES_PREFETCHED"] = "1"
                 def validate(number,head):

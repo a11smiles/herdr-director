@@ -466,34 +466,60 @@ def agent_author(author, patterns):
     return any(fnmatch.fnmatchcase(author.lower(), pattern.lower()) for pattern in patterns)
 
 
-# Reads that name the same thing for every pull request of one build (the default branch's files and refs, the signed
-# state's rulesets, a commit by sha): a build that validates several pull requests sets PROCESS_GH_READ_CACHE to a
-# folder of its own, and each is asked of GitHub once there. Nothing about one pull request (its body, checks, runs,
-# comments) is ever shared.
-SHARED_READS = re.compile(r"^repos/[^/]+/[^/]+/(?:contents/|git/ref/|git/commits/|rulesets/|rules/branches/|compare/)")
+# Reads whose answer can never change, so one build may ask GitHub once and let every validator reuse it: only data
+# addressed by a full commit sha (the commit, its tree or blob, a contents read pinned with `ref=<40 hex>`, a compare of
+# two shas). A branch ref, a ruleset, the effective rules, or a contents read by branch name is live data: it is asked
+# of GitHub on every call, because a verification that retries must see the state as it is now. A build opts in with
+# PROCESS_GH_READ_CACHE (a folder of its own) AND PROCESS_BROKER_BUILD (set only by the local broker's build), and never
+# inside GitHub Actions. Nothing about one pull request (its body, checks, runs, comments) is ever shared, and no
+# credential is ever written: `gh auth token` is not routed through here.
+_SHA = r"[0-9a-f]{40}"
+_REPO = r"repos/[^/?#]+/[^/?#]+"
+IMMUTABLE_READS = re.compile(r"^%s/(?:git/commits/%s|git/trees/%s|git/blobs/%s|compare/%s\.\.\.%s|contents/[^?#]*\?ref=%s)$"
+                             % (_REPO, _SHA, _SHA, _SHA, _SHA, _SHA, _SHA))
+
+
+def build_reads_enabled():
+    """The folder this build shares immutable reads in, or None: never inside GitHub Actions, never without the marker
+    only the local broker's build sets."""
+    folder = os.environ.get("PROCESS_GH_READ_CACHE")
+    if not folder or os.environ.get("GITHUB_ACTIONS") or os.environ.get("PROCESS_BROKER_BUILD") != "1":
+        return None
+    return folder
 
 
 def shared_read(args):
     """The key under which this call's answer is shared within one build, or None when it must be asked every time."""
-    if not os.environ.get("PROCESS_GH_READ_CACHE"):
+    if not build_reads_enabled():
         return None
-    if list(args) == ["auth", "token"]:
-        return "token"
-    words = [word for word in args[1:] if not word.startswith("-")]
-    flags = [word for word in args[1:] if word.startswith("-") and word not in ("-H", "--paginate", "--slurp")]
-    if args[:1] != ("api",) or flags or not words or not SHARED_READS.match(words[0]):
+    rest = list(args[1:])
+    if args[:1] != ("api",):
+        return None
+    while rest and rest[0] in ("--paginate", "--slurp"):
+        rest.pop(0)
+    if len(rest) != 1 or not IMMUTABLE_READS.match(rest[0]):
         return None
     return hashlib.sha256(json.dumps(list(args)).encode()).hexdigest()
+
+
+def shared_folder():
+    folder = Path(build_reads_enabled())
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chmod(folder, 0o700)
+    return folder
 
 
 def gh(*args, parse=True):
     """gh's parsed JSON output, or with parse=False its stdout; a failure is a Failure."""
     key = shared_read(args)
-    path = Path(os.environ["PROCESS_GH_READ_CACHE"]) / key if key else None
-    try:
-        data = path.read_bytes() if path else None
-    except OSError:
-        data = None
+    path = None
+    data = None
+    if key:
+        try:
+            path = shared_folder() / key
+            data = path.read_bytes()
+        except OSError:
+            data = None
     if data is None:
         try:
             done = subprocess.run(["gh", *args], capture_output=True)
@@ -503,10 +529,12 @@ def gh(*args, parse=True):
             raise Failure("gh %s failed (exit %d): %s" % (" ".join(args[:2]), done.returncode,
                                                           done.stderr.decode("utf-8", "replace").strip()))
         data = done.stdout
-        if path:
+        if path:  # only an answer gh gave with exit 0 is kept
             try:
                 scratch = path.with_name("%s.%d" % (key, os.getpid()))
-                scratch.write_bytes(data)
+                fd = os.open(scratch, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                with os.fdopen(fd, "wb") as handle:
+                    handle.write(data)
                 os.replace(scratch, path)
             except OSError:
                 pass
@@ -585,7 +613,8 @@ def has_commit(ref):
 def fetch_notes(strict=False):
     """Fetch origin's notes into refs/notes/agent-remote. Strict: a failure is a Failure, and with no notes on origin
     a stale local copy is deleted."""
-    if os.environ.get("PROCESS_NOTES_PREFETCHED") == "1":
+    if (os.environ.get("PROCESS_NOTES_PREFETCHED") == "1" and os.environ.get("PROCESS_BROKER_BUILD") == "1"
+            and not os.environ.get("GITHUB_ACTIONS")):
         return  # the caller fetched them into this checkout once, for every pull request it validates
     if not strict:
         git("fetch", "--no-tags", "--quiet", "origin", "+refs/notes/agent:refs/notes/agent-remote", check=False)

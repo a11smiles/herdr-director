@@ -102,7 +102,8 @@ def remember(number, key, answer, now=None):
         return
     try:
         folder = Path(MEASURED_DIR)
-        folder.mkdir(parents=True, exist_ok=True)
+        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        os.chmod(folder, 0o700)
         with tempfile.NamedTemporaryFile("w", dir=folder, prefix=".m-", delete=False) as handle:
             json.dump(dict(key=key, at=now or time.time(), answer=answer), handle)
         os.replace(handle.name, folder/("measured-%d.json" % number))
