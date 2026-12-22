@@ -61,7 +61,8 @@ def director_packet(slug, operation):
 
 def broker_request(slug, operation, raw=b"", *, flags=(), timeout=60):
     config = broker_config(slug)
-    program = Path(__file__).resolve().parents[1] / "bin/process-broker"
+    from . import kit_root
+    program = kit_root() / "bin/process-broker"  # never the caller's private snapshot: the broker's worker outlives it
     reply = subprocess.run(
         argv_for(program, operation, "--config", config, *flags), input=raw, capture_output=True, timeout=timeout
     )
