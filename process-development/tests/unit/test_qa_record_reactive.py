@@ -51,3 +51,24 @@ class RaisedTests(unittest.TestCase):
     def test_a_raised_head_and_a_diff_the_host_does_not_name_are_not_sent_to_qa(self):
         self.assertEqual(self.raised(FINDINGS,task=dict(qaRecordRaised=HEAD))[0]["next"],"complete")
         self.assertEqual(self.raised(FINDINGS,files=None)[0]["next"],"complete")
+
+
+class NamedRowsTests(unittest.TestCase):
+    def run_review(self,body,findings):
+        with tempfile.TemporaryDirectory() as tmp:
+            record = dict(reviewFindings=dict(head=HEAD,action="review",findings=findings))
+            result,write,storage = completion(body,tmp,status="Not Ready",task=record,changed=lambda *_:FILES)
+            found = json.loads(read_plan(storage,result["digest"])) if result["next"]=="refresh-qa-record" else None
+            return result,write,found
+
+    def test_the_rows_qa_may_change_are_those_the_findings_name_and_every_row_still_stale(self):
+        from qa_record_support import STALE
+        findings = ["Row infra-policy reports no output, and the other hosted rows still say BLOCKED."]
+        result,_,found = self.run_review(STALE,findings)
+        self.assertEqual(result["next"],"refresh-qa-record")
+        self.assertEqual((found["rows"],found["reviewerFindings"]),(["typecheck","lint","G1","infra-policy"],findings))
+
+    def test_findings_that_name_no_row_and_leave_no_row_stale_are_not_sent_to_qa(self):
+        result,write,_ = self.run_review(CLEAN,["The summary reads badly and the wording is unclear."])
+        self.assertEqual(result["next"],"complete")
+        write.assert_called_once()
