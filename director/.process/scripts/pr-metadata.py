@@ -1255,6 +1255,8 @@ def signed_narrow(slug, default_branch, number, head, base, digest=None, *, read
                     and (digest is None or (isinstance(entries[-1], dict) and entries[-1].get("digest") == digest))
                     and narrow_check.valid(state, key, task, head)):
                 return True
+    except JournalUnreadable as error:
+        raise JournalUnreadable("the signed journal could not be read to prove the narrow correction: %s" % error) from error
     except BadInput as error:
         if isinstance(error.__cause__, Failure):
             raise JournalUnreadable("the signed journal could not be read to prove the narrow correction: %s" % error) from error
@@ -1478,7 +1480,7 @@ def intermediate_review(pr, head, settings, covered=False):
                 if signed is None:
                     try:
                         _, signed = signed_project_state(repo["slug"], repo.get("defaultBranch", "main"))
-                    except BadInput:
+                    except (BadInput, JournalUnreadable):
                         if not human_approval(pr, settings):
                             raise
                         signed = {}
@@ -1530,7 +1532,10 @@ def confidence_of(slug, pr, head, settings, paths, needs_review, covered=False):
                                                      head, pr["number"], workflow)
     no_token = runs is None and any(entry["source"] == "check-run" for entry in entries)
     found = {}  # entry index: [(name, result, exit code, the source it came from)]
-    for source, origin, results in (("check-run", "check-run", runs or {}), ("qa-row", "qa-row", qa_rows(pr, head, slug, settings["repository"].get("defaultBranch", "main"))),
+    # The QA rows (and the narrow-correction proof they may read from the signed journal) matter only to a check that reads them.
+    rows = (qa_rows(pr, head, slug, settings["repository"].get("defaultBranch", "main"))
+            if any(e["source"] == "qa-row" and "workflow" not in e for e in entries) else {})
+    for source, origin, results in (("check-run", "check-run", runs or {}), ("qa-row", "qa-row", rows),
                                     ("qa-row", "train-record", train_rows(pr, head, settings))):
         for name, result in sorted(results.items()):
             first = next((i for i, e in enumerate(entries) if e["source"] == source and "workflow" not in e
@@ -2203,9 +2208,9 @@ def signed_project_state(slug, default_branch, *, wait=time.sleep):
         except Failure as error:
             failed += 1
             if failed >= 3:
-                raise BadInput("authenticated principal evidence unavailable or invalid: GitHub failed three reads of "
-                               f"the project journal ({cause(error)}); the evidence itself was not found wrong, and the "
-                               "same check reads it again") from error
+                raise JournalUnreadable("authenticated principal evidence unavailable or invalid: GitHub failed three reads "
+                                    f"of the project journal ({cause(error)}); the evidence itself was not found wrong, "
+                                    "and the same check reads it again") from error
         except (KeyError, TypeError, AttributeError, ValueError, OSError, subprocess.SubprocessError) as error:
             raise BadInput("authenticated principal evidence unavailable or invalid: the signed project journal "
                            f"does not verify ({cause(error)})") from error
@@ -2297,6 +2302,8 @@ def hosted_principal_matches(slug, pr, default_branch, record, metadata, princip
                     and action.get("pr") == pr["number"] and action.get("head") == pr["headRefOid"]
                     and action.get("assessment") and action["assessment"] == report.get("assessment")):
                 return True
+    except JournalUnreadable:
+        raise
     except (Failure, KeyError, TypeError, AttributeError, ValueError, OSError, subprocess.SubprocessError) as error:
         raise BadInput("authenticated principal evidence unavailable or invalid") from error
     return False
