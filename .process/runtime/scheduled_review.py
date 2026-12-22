@@ -141,6 +141,11 @@ class ScheduledReview:
         if stopped.get("governor")==STOP and stopped.get("stage")=="delivery-review":
             # Stopped on this review for the Governor: its ruling moves it, not another hour.
             return False
+        from .delivery_review import ruled_since
+        if ruled_since(state,issue,admitted):
+            # The Governor ruled on the stop these reviews grounded: only a new review of the Task's then-current
+            # state can stop it again, not these reviews counted a second time.
+            return False
         why = rerun_owed(state,issue,admitted,slot)
         if why:
             if len(runs)<=RERUNS:
