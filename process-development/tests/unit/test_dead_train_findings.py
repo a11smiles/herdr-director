@@ -333,8 +333,12 @@ class Repointed(Developing):
         self.store.state["actions"]["turn"].update(gateEvidence=task["correction"])
         return dead, task
 
-    def test_a_repointed_general_row_keeps_its_comment_and_its_answer_settles_it_in_one_round_and_resolves_the_dead_thread(self):
+    def rounds_of_task(self):
         from kit.runtime import comment_rounds
+        state = self.store.read()[1]
+        return comment_rounds.rounds(state, 123, state["tasks"]["123"], self.storage())
+
+    def test_a_repointed_general_row_keeps_its_comment_and_its_answer_settles_it_in_one_round_and_resolves_the_dead_thread(self):
         dead, task = self.repointed()
         row, = json.loads(read_plan(self.storage(), task["correction"]))["threads"]
         self.assertEqual((row["general"], row["thread"].startswith("general-"), row["thread"] != dead), (True, True, True))
@@ -349,8 +353,7 @@ class Repointed(Developing):
         self.observe()
         self.assertTrue(self.threads(self.train)[0]["isResolved"])
         self.assertIsNone(self.route(), "the finding is not sent to a developer a second time")
-        state = self.store.read()[1]
-        self.assertEqual(comment_rounds.rounds(state, 123, state["tasks"]["123"], self.storage()), 1)
+        self.assertEqual(self.rounds_of_task(), 1)
 
 
 class Unreadable(World):
