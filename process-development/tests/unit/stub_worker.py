@@ -181,7 +181,7 @@ def _qa(self, lead, head, *, report=None):
 StubWorker.qa = _qa
 
 
-def _completion(self, lead, head, *, title="[area] Add the feature", body="Adds the feature."):
+def _completion(self, lead, head, *, title="[area] Add the feature", body=None):
     """The architect's completion stage: the pull request's title and body over the QA digest, on the registered task branch."""
     row = self.ask(lead, "application-architect")
     assert row["stage"] == "completion", row
@@ -190,7 +190,8 @@ def _completion(self, lead, head, *, title="[area] Add the feature", body="Adds 
     task = state["tasks"][str(lead["issue"])]
     pr = self.rh.area(row["id"]) / "pr.json"
     pr.write_text(json.dumps(dict(issue=lead["issue"], head=head, qa=state["actions"][task["qaReceipt"]]["assessment"],
-                                  branch=task["started"]["branch"], title=title, body=body)))
+                                  branch=task["started"]["branch"], title=title,
+                                  body=body or "Adds the feature.\n\nCloses #%d\n" % lead["issue"])))
     self.finish(row, env, "approved", pr)
     return row
 
