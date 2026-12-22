@@ -51,11 +51,14 @@ class RefinementHandoffTests(unittest.TestCase):
         (area / "grant").mkdir(parents=True)
         (area / "outbox").mkdir()
         (area / "grant/key").write_text("k")
+        packet = dict(request=dict(operation="settle", cause=receipt, assessment="a" * 64), signature="s")
+        (area / "outbox/settle.json").write_text(json.dumps(packet))
         collector = ReceiptCollector(cfg, store, clock=lambda: 10)
         collector.project_prefix = ""
         area.rename(Path(tmp.name) / receipt)
         for _ in range(3):
             collector.retry_after.clear()
+            collector.next_scan = 0
             with patch.object(worker_receipts, "receive", side_effect=SettlementRefused("the revision omits 1 required probe: c1")), \
                     patch.object(worker_receipts, "return_settlement"):
                 collector.poll()
