@@ -582,9 +582,7 @@ def reserve(state, issue, stage, cause, epoch, *, approved_correction=False, new
     require_released(state,issue,stage)
     history = state["stages"].get(stage_key, [])
     if history:
-        previous = state["actions"][history[-1]]
-        if previous["status"] != "settled":
-            raise Refused("prior delivery needs reconciliation")
+        previous = require_reconciled(state, history)
         # Five turns bound the review of one written state of a Requirement. A review of an earlier state is no
         # attempt at this one: the process's own filing, correction and notes each write a state that needs a review.
         earlier=stage=="requirement-review" and not same_written(previous["cause"],cause)
@@ -638,6 +636,14 @@ def reserve(state, issue, stage, cause, epoch, *, approved_correction=False, new
     return action
 
 
+def require_reconciled(state, history):
+    """The newest delivery of a stage is settled before another is reserved or tried again; returns it."""
+    previous = state["actions"][history[-1]]
+    if previous["status"] != "settled":
+        raise Refused("prior delivery needs reconciliation")
+    return previous
+
+
 def reopen(state, action_id, epoch, *, repair_worker=None, process_case=False):
     """A Governor try again of a case whose provider did not answer is the one action put back as a reservation: the same
     checks and fields as `reserve` gives a new one (the current epoch, the stage's budget, the ordinal), and no turn is
@@ -650,6 +656,10 @@ def reopen(state, action_id, epoch, *, repair_worker=None, process_case=False):
     check_native_review(state, stage_key)
     from .directions import require_released
     require_released(state, issue, stage)
+    # Put again, the case is the newest of its stage as a reservation is: whatever settled meanwhile came before it.
+    later = [key for key in state["stages"].get(stage_key, []) if key != action_id]
+    if later:
+        require_reconciled(state, later)
     task = reservation_task(state, issue, stage, backlog=False, project_scope=False, existing_qa=False, train_repair=False,
                             repair_worker=repair_worker, process_case=process_case)
     available = stage_turns(state, stage, stage_key, task, existing_qa=False, train_repair=False, repair_worker=repair_worker)
@@ -660,6 +670,7 @@ def reopen(state, action_id, epoch, *, repair_worker=None, process_case=False):
     row.update(epoch=epoch, status="reserved", ordinal=5 - available + len(used) + 1)
     for field in ("disposition", "failure", "diagnostic", "settledAt", "terminal"):
         row.pop(field, None)
+    state["stages"][stage_key] = [*later, action_id]
     return row
 
 
