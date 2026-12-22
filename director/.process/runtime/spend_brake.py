@@ -5,8 +5,9 @@ median is 20 / 1 / 4, the 90th percentile of a whole life 76 / 12 / 20). Counted
 turn that delivered a head the review approved: the Task converges, so its count starts again) a Task is braked past
 TURNS worker turns, RULINGS Governor rulings or LEADS lead restarts. It is then parked as a defect of the process with the
 words of what repeats, on the process-fault route (the log, then the wait-fault line); no owner is asked and no Governor
-case is opened for it. The kit release or a change of the Task examines it again (stop_rulings.reexamine), and it is not
-braked again until it has spent a further half bound."""
+case is opened for it. The kit release or a change of the Task examines it again (stop_rulings.reexamine, owner_stop.resume, the
+release repairs), and grant() then records what it has spent so far under that release: it is not braked again until it
+has spent a further half bound, once for each release."""
 import hashlib
 import sys
 
@@ -30,6 +31,22 @@ def spent(state, key):
                and int(row.get("at") or 0) > start]
     return dict(turns=sum(1 for row in rows if row.get("stage") not in SKIP), rulings=len(rulings),
                 leads=sum(1 for row in rows if row.get("stage") == "issue-team"))
+
+
+def kit_release():
+    """The digest of the kit release that runs, or None in a checkout that has no release."""
+    from .stop_rulings import kit_release as release
+    return release()
+
+
+def grant(state, key, now, task=None):
+    """A release (or a change of the Task) has lifted a process-held stop: the Task is given a further half bound under the
+    release that runs. Its baseline is what it has spent so far; within one release the allowance is granted once."""
+    task, release = task if task is not None else state["tasks"].get(str(key)), kit_release()
+    if task is None or not release or (task.get("spendBrake") or {}).get("release") == release:
+        return False
+    task["spendBrake"] = dict(at=now, release=release, **spent(state, str(key)))
+    return True
 
 
 def cause(state, key):
@@ -60,7 +77,7 @@ def apply(state, key, now):
     """Park the Task as a defect of the process with the cause in words. Returns the line to say."""
     task, said = state["tasks"][key], cause(state, key)
     receipt = hashlib.sha256(("%s|%s|%s" % (state.get("project"), key, now)).encode()).hexdigest()
-    task["spendBrake"] = dict(at=now, **spent(state, key))
+    task["spendBrake"] = dict(at=now, release=kit_release(), **spent(state, key))
     task.update(ownerDecision=dict(stage=task.get("stage"), resume=task.get("stage"), receipt=receipt, at=now, ask=False, process=True,
                                    defect=True, governor="stop", reason="process defect: " + said, stopped="defect in the process: " + said),
                 stage="owner-decision", active=None)

@@ -57,6 +57,8 @@ def lift_no_file_stops(cfg, store, snapshot, enabled, *, write=None, out=None):
             if not no_file_stop(live):
                 return
             own = live.pop("ownerDecision")
+            from .spend_brake import grant
+            grant(state, key, int(time.time()), live)
             if live.get("correction"):
                 live.setdefault("resolved", []).append(live["correction"])
             live.pop("gateCorrection", None)
