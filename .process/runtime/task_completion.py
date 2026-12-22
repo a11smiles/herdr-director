@@ -359,16 +359,17 @@ def complete_task(binding,state,issue,storage,qa_storage,fence,*,inspect=inspect
                 finding=dict(issue=issue,pr=pr,head=head,gate="provenance",claims=claims,report=qa["report"])
                 return dict(next="correct-provenance-report",head=head,reportOwner="qa",
                             digest=save_bytes(storage,canonical(finding)))
-        if failed:
-            return dict(next="resolve-task-gates",head=head,failed=failed,evidence=save_bytes(storage,canonical(packet)))
         # Raised before the head's first completion, or after a delivery review answered Not Ready on it, and once for a
-        # head: a finished Task another caller measures again keeps its Complete, and a record QA answered stands.
+        # head: a finished Task another caller measures again keeps its Complete, and a record QA answered stands. The
+        # QA gate check faults a pending row too, so a record that fails only that gate goes to QA before the gates.
         from .qa_refresh import refresh_finding
         raise_now=(not already_written or qa_record) and task.get("qaRecordRaised")!=head
-        found=refresh_finding(binding,issue,task,pull,qa,raise_now,changed,packet,review["verdict"])
+        found=refresh_finding(binding,issue,task,pull,qa,raise_now,changed,packet,review["verdict"]) if failed in ([],["qa"]) else None
         if found:
             finding,stale=found
             return dict(next="refresh-qa-record",head=head,pr=pr,rows=stale,digest=save_bytes(storage,canonical(finding)))
+        if failed:
+            return dict(next="resolve-task-gates",head=head,failed=failed,evidence=save_bytes(storage,canonical(packet)))
         fence()
         if pull_facts(inspect(trusted,pr,head,include_body=True))!=pull_facts(pull) or current_status(trusted,issue)!=starting:
             raise Refused("task PR changed before its Complete write")
