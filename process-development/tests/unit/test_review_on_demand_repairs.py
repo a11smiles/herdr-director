@@ -9,6 +9,7 @@ from unittest.mock import Mock, patch
 from kit.runtime import broker_cli, check_budget, job_cli, job_detach
 from kit.runtime.dispatch import Refused
 from kit.runtime.job_cli import slot_rows
+from kit.runtime.jobs import collect_delivery_queue
 from kit.runtime.scheduled_review import ScheduledReview
 from test_effects import MemoryStore
 from test_review_on_demand import HEAD, JOB, Inline, complete
@@ -162,6 +163,71 @@ class WorkerTests(RepairBase):
     def test_a_refused_start_of_a_panel_run_now_is_left_for_the_tick_as_before(self):
         self.run_worker(Mock(side_effect=Refused("review queue unavailable (exit 1)")), on_demand=False)
         self.assertEqual(len(self.db.state["jobs"]), 1)
+
+
+class RequestJournalTests(RepairBase):
+    """The request is kept in the journal: its tries, and its end when the Task leaves Complete."""
+    LISTED = True
+
+    def service(self):
+        job = super().service()
+        def collect():
+            slot = f"o/r/{JOB}/2026-12-22T06:07:{len(self.collected):02d}+00:00"
+            rows = [row(int(k), t["publication"]["pr"], HEAD) for k, t in sorted(self.db.state["tasks"].items())
+                    if t["stage"] == "complete" and self.LISTED]
+            collect_delivery_queue(self.db, "host", 1, JOB, slot, lambda: dict(scanned=len(rows), items=rows, left=0))
+            self.collected.append(slot)
+            return [dict(job=JOB, slot=slot, started=True)]
+        job.collect = collect
+        return job
+
+    def close_all(self):
+        for record in self.db.state.get("jobs", {}).values():
+            record["state"] = "complete"
+
+    def test_the_tries_of_a_task_the_board_does_not_list_survive_a_restart_of_the_broker(self):
+        self.LISTED = False
+        complete(self.db.state, 19)
+        for _ in range(8):
+            self.job = self.service()                  # the broker restarts before every pass
+            self.step()
+            self.close_all()
+        self.assertEqual(len(self.collected), 3)
+
+    def test_the_entry_of_a_task_that_left_complete_is_dropped_and_that_of_one_still_complete_is_kept(self):
+        for issue in (19, 20, 22):
+            complete(self.db.state, issue)
+        self.step()
+        self.close_all()
+        self.assertEqual(sorted(self.db.state["reviewRequests"]), ["19", "20", "22"])
+        self.db.state["tasks"]["19"]["stage"] = "development"      # back to development
+        self.db.state["landedTasks"] = {"20": {}}                  # merged
+        self.step()
+        self.assertEqual(sorted(self.db.state["reviewRequests"]), ["22"])
+        del self.db.state["tasks"]["22"]                           # closed
+        self.step()
+        self.assertEqual(self.db.state["reviewRequests"], {})
+
+    def test_an_idle_pass_writes_nothing_to_the_journal(self):
+        complete(self.db.state, 19)
+        self.step()
+        self.close_all()
+        tip = self.db.tip
+        self.step()
+        self.assertEqual(self.db.tip, tip)
+
+    def test_the_follow_up_of_a_task_that_completed_during_a_review_starts_in_the_pass_after_it_closes(self):
+        clock = Mock(return_value=1000.0)
+        with patch("kit.runtime.scheduled_review.time.monotonic", clock):
+            complete(self.db.state, 19)
+            self.step()
+            complete(self.db.state, 20)
+            self.step()
+            self.assertEqual(len(self.collected), 1)             # never a second run beside the running one
+            self.close_all()                                     # the first review ends
+            self.step()                                          # the very next pass, the clock not moved
+        self.assertEqual(len(self.collected), 2)
+        self.assertEqual(self.db.state["jobs"][self.collected[1]]["issues"], [19, 20])
 
 
 if __name__ == "__main__":
