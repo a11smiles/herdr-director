@@ -68,8 +68,10 @@ class ClaimTests(unittest.TestCase):
     def live(self, comments):
         state = dict(project="o/r", epoch=1, landedTasks={}, actions={}, issueTeams={}, slotLent={}, migrationInventory={},
                      reviewThreads={"847": dict(head=PUBLISHED, threads=[train_row()])} if comments else {}, tasks={})
-        state["tasks"]["361"] = dict(stage="complete", iterationStart="2026-11-30", launchAdmission=dict(writeFiles=["ci.sh"]),
+        state["tasks"]["361"] = dict(stage="development", active=None, iterationStart="2026-11-30", launchAdmission=dict(writeFiles=["ci.sh"]),
                                      publication=dict(pr=707, head=PUBLISHED))
+        # a claim holds files only while a turn writes them: #361's correction turn is out
+        state["actions"]["w361"] = dict(id="w361", issue=361, stage="development", epoch=1, status="sent")
         state["tasks"]["481"] = dict(stage="development", active=None, iterationStart="2026-11-30", slotWait=5,
                                      launchAdmission=dict(writeFiles=["ci.sh"]), publication=dict(pr=847, head=PUBLISHED),
                                      gateCorrection=dict(head=PUBLISHED, digest="d"))

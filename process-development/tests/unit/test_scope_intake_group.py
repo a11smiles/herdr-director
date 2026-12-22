@@ -132,6 +132,7 @@ class RegisterCandidatesTests(GroupFixture):
         held, free = planned(41, 42)
         binding = dict(slug="r", root=self.root, project=dict(hotFiles=["hot.py"]))
         self.store.state["tasks"] = {"9": dict(launchAdmission=dict(hotFiles=["hot.py"]))}
+        self.store.state["actions"] = {"w": dict(issue=9, stage="development", status="sent")}
         self.assertIsNone(self.register([(held, dict(FRESH, body=scope), WRITTEN)], binding=binding))
         self.assertNotIn("41", self.store.state["tasks"])
         result = self.register([(held, dict(FRESH, body=scope), WRITTEN),

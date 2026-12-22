@@ -130,10 +130,12 @@ class TrainRepairHandoffTests(unittest.TestCase):
         state["migrationInventory"] = {"413":dict(next="resume-existing-pr",pr=440,head=self.head)}
         path = rejection["drop"]["files"][0]
         state.setdefault("tasks", {})["15"] = dict(launchAdmission=dict(writeFiles=[path]))
+        state["actions"]["w15"] = dict(id="w15", issue=15, stage="development", status="sent")   # #15 writes the file now
         with self.assertRaises(LaunchHeld):
             reserve_repair_files(binding,state,413,rejection,1)
-        self.assertFalse(state["actions"])
+        self.assertEqual(set(state["actions"]), {"w15"})
         del state["tasks"]["15"]
+        del state["actions"]["w15"]
         repair = reserve_repair_files(binding,state,413,rejection,1)
         with self.assertRaises(LaunchHeld):
             check_files(binding,state,15,[path])

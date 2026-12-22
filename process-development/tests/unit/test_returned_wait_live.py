@@ -58,6 +58,7 @@ class Returned(unittest.TestCase):
         self.assertIsNone(overlap_holder(self.store.state, 484))
 
     def test_a_claimant_still_in_development_on_its_files_holds_it_and_only_that_one_is_named(self):
+        self.store.state["actions"] = {"t": dict(issue=366, stage="development", status="sent")}
         self.put(dict(at=1, waitsOn=[361, 366, 367], files=MINE),
                  **{"361": task("complete", MINE), "366": task("development", ["src/b.py"], started=dict(plan="p"), approvedPlan="p"),
                     "367": task("development", ["src/other.py"], started=dict(plan="p"), approvedPlan="p")})
@@ -76,9 +77,11 @@ class Returned(unittest.TestCase):
         self.assertEqual(self.select()["next"], "dispatch")
 
     def test_the_record_ends_when_nothing_holds_it_any_more(self):
+        self.store.state["actions"] = {"t": dict(issue=366, stage="development", status="sent")}
         self.put(dict(at=1, waitsOn=[361, 366], files=MINE), **{"361": task("complete", MINE), "366": task("development", MINE)})
         self.assertEqual(self.sweep(), [])
         self.assertIn("484", self.store.state["backlogReturns"])
         self.store.state["tasks"]["366"]["stage"] = "complete"
+        self.store.state["actions"]["t"]["status"] = "settled"
         self.assertEqual(self.sweep(), [])
         self.assertEqual(self.store.state["backlogReturns"], {})

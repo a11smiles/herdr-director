@@ -37,7 +37,8 @@ def check(state, number=11, names=("x1.ts",)):
 class StaleClaimsRemoved(unittest.TestCase):
     def test_the_real_shape_frees_the_waiter_and_keeps_what_stayed_in_scope(self):
         state = world()
-        self.assertEqual((held_by(state, 11, ["x1.ts"]), held_by(state, 11, ["x2.ts"]), held_by(state, 13, ["s1.ts"])), (None, None, 12))
+        # Task 12 is at plan and writes nothing: it holds no file (admission.writes_now); what it still claims is what stayed in scope
+        self.assertEqual((held_by(state, 11, ["x1.ts"]), held_by(state, 11, ["x2.ts"]), held_by(state, 13, ["s1.ts"])), (None, None, None))
         self.assertEqual(check(state), (["x1.ts"], []))
 
     def test_a_plan_or_refinement_turn_out_does_not_keep_a_removed_claim(self):
@@ -55,7 +56,7 @@ class StaleClaimsRemoved(unittest.TestCase):
                     check(state)
 
     def test_a_claim_outside_the_scope_with_no_removal_record_is_kept(self):
-        state = world(removed=())
+        state = world(removed=(), turn=dict(stage="development"))
         self.assertEqual(held_by(state, 11, ["x1.ts"]), 12)
 
     def test_a_scope_decision_that_listed_the_file_is_a_record_of_its_removal(self):
