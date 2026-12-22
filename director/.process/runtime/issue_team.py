@@ -56,6 +56,10 @@ def admit_team(channel,state,issue,epoch):
     if state.get("taskIntakePaused") and (not previous or previous.get("readyReceipt")):
         raise Refused("new team assignment is paused")
     returned=None
+    if not previous:
+        # A Task sent back to the backlog lost its pointer but not its settled lead: it is selected again under a new key.
+        while (state["actions"].get(key) or {}).get("status")=="settled":
+            key=hashlib.sha256(canonical([key,"re-registered"])).hexdigest()
     if previous.get("epoch")==epoch:
         key=previous["id"]
         if previous.get("status")=="settled" and previous.get("disposition")=="not-delivered":
@@ -192,8 +196,12 @@ def assign(channel,issue,state):
         with granted_launch(area,cfg["project"],action["id"]):
             return send_herdr(helper(live["owner"]["terminal"],worker_name(spec["role"],issue,action["id"],"architect-"+action["id"][:20]),
                              cfg["worktree"],action["id"],worker,project=cfg["project"],issue=issue,role=spec["role"]))
-    return deliver(channel.store,issue,"issue-team","issue-assignment",state["epoch"],channel.team_transport or send,
+    action=deliver(channel.store,issue,"issue-team","issue-assignment",state["epoch"],channel.team_transport or send,
                    admit=lambda current,n,stage,cause,epoch:admit_team(channel,current,n,epoch))
+    if isinstance(action,dict) and action.get("status")=="settled":
+        from .queue_first import say as said_once
+        said_once(("settled-lead",issue,action["id"]),f"Task #{issue} was handed a settled lead ({action.get('disposition')}): no lead was launched for it.")
+    return action
 
 
 def member_request(channel,area,state,lead,packet):
