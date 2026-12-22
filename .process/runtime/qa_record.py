@@ -1,20 +1,60 @@
-"""The QA record a Task's pull request description carries: rows and gates the QA analyst could only mark BLOCKED
-before the pull request existed ("hosted CI pending publication", "awaits hosted CI"). Once the Task is published
-and its hosted checks have run, a row that still says so is a stale record, not a measurement."""
+"""The QA record a Task's pull request description carries: rows and gates the QA analyst could only mark before the
+pull request existed. The fixed token for such a row is PENDING-PUBLICATION in its result cell; wording an analyst used
+before the token ("BLOCKED: hosted CI pending publication") is read as well. Once the Task is published and its hosted
+checks have run, a row that still says so is a stale record, not a measurement."""
 import re
 
-PENDING=re.compile(r"(?i)\b(?:pending|awaits?|awaiting)\s+(?:publication|hosted)\b|\bhosted\b[^|]*\bpending\b")
+TOKEN="PENDING-PUBLICATION"
+OWN=re.compile(r"(?i)\b(?:pending|awaits?|awaiting|after)\s+(?:the\s+)?(?:publication|hosted)\b|\bhosted\b[^|]*\bpending\b")
+ELSEWHERE=re.compile(r"(?i)#\d+|\b(?:owner|decision|subscription|environment|credentials?)\b")
+SEPARATOR=re.compile(r"^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$")
+
+
+def cells_of(line):
+    line=line.strip()
+    if not (line.startswith("|") and line.endswith("|")):
+        return None
+    return [cell.strip() for cell in line.strip("|").split("|")]
+
+
+def rows_of(body):
+    """(id, result cell, whole row) of every data row of every table of `body`, outside code fences, in order. The
+    result cell is the column headed Result; a table without one has no rows here."""
+    found,fenced,header,column=[],False,None,None
+    lines=str(body or "").splitlines()
+    for number,line in enumerate(lines):
+        if line.strip().startswith("```"):
+            fenced=not fenced
+            header=None
+            continue
+        cells=None if fenced else cells_of(line)
+        if cells is None:
+            header=None
+            continue
+        if header is None:
+            following=lines[number+1] if number+1<len(lines) else ""
+            if SEPARATOR.match(following) and cells_of(following) is not None:
+                header=cells
+                column=next((i for i,cell in enumerate(cells) if cell.casefold()=="result"),None)
+            continue
+        if SEPARATOR.match(line):
+            continue
+        if column is not None and len(cells)>column and cells[0]:
+            found.append((cells[0],cells[column],cells))
+    return found
 
 
 def stale_rows(body):
-    """The ids (matrix row or gate) of the table rows of `body` whose result is BLOCKED for a publication or hosted
-    run that is pending, in the order they stand."""
+    """The ids (matrix row or gate) of the table rows of `body` whose result cell is PENDING-PUBLICATION, or BLOCKED for
+    this pull request's own publication or hosted run, in the order they stand. A row blocked for another Task, an
+    environment the project lacks or an owner decision is not stale."""
     found=[]
-    for line in str(body or "").splitlines():
-        line=line.strip()
-        if not (line.startswith("|") and line.endswith("|")):
-            continue
-        cells=[cell.strip() for cell in line.strip("|").split("|")]
-        if cells and cells[0] and any(cell.startswith("BLOCKED") for cell in cells[1:]) and PENDING.search(line):
-            found.append(cells[0])
+    for name,result,cells in rows_of(body):
+        plain=re.sub(r"[*_`]","",result).strip()
+        if plain.upper().startswith(TOKEN):
+            found.append(name)
+        elif plain.casefold().startswith("blocked"):
+            reason=" ".join(cells[1:])
+            if OWN.search(reason) and not ELSEWHERE.search(reason):
+                found.append(name)
     return found
