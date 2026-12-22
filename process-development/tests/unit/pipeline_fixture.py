@@ -31,6 +31,8 @@ class PipelineRehearsal(Rehearsal):
             self.gh.issue(row["number"], title=row["title"], body=row["body"], kind=row["type"], parent=row["parent"],
                           labels=row["labels"], status=row["status"])
             self.gh.mutate(lambda m, row=row: m["project"]["items"][str(row["number"])].update(iteration=row["iteration"]))
+        self.gh.attach_git(self.origin)                                            # the project's own origin: real commits, real pushes
+        self.gh.switch(live_git=True)
         (self.tools / "gh").unlink()
         (self.tools / "gh").symlink_to(self.gh.bin / "gh")
         self.env["GH_STUB_STATE"] = str(self.gh.state_path)
