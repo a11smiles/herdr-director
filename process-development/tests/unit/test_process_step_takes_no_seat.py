@@ -79,11 +79,14 @@ class ProcessStepTests(unittest.TestCase):
         waiting = task("development", slotWait=500, slotYielded=500, launchAdmission=dict(writeFiles=FILES),
                        seatYields=[dict(kind="files", blockers=[2], mark="m", reason="r")])
         state = world(**{"1": waiting, "2": held})
+        # The holder WRITES the files now (a development turn is out): only a writer holds files against another Task.
+        state["actions"]["w2"] = dict(id="w2", issue=2, stage="development", status="acknowledged", epoch=3)
         seated = set()
         self.assertEqual([lead_pass(state, 3, seated) for _ in range(10)], [[]] * 10)
         self.assertEqual((queue(state), state["tasks"]["1"]["slotWait"]), ([], 500))
         # The holder lets go of the files: the Task joins the queue with the wait it already had.
         state["tasks"]["2"]["stage"] = "complete"
+        state["actions"]["w2"]["status"] = "settled"
         self.assertEqual(queue(state), [1])
         self.assertEqual(state["tasks"]["1"]["slotWait"], 500)
         self.assertEqual(lead_pass(state, 3, seated), [1])

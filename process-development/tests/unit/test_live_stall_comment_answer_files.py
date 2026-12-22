@@ -64,11 +64,14 @@ class CommentAnswerFilesTests(unittest.TestCase):
         state = world()
         state["tasks"]["103"] = dict(stage="development", active=None, slotEpoch=1, iterationStart="2026-11-30",
                                      launchAdmission=dict(policy="launch-rules", hotFiles=[], writeFiles=["own.ts"]))
+        self.assertIsNone(refusal_of_claim(state, 103), "#102 holds its files only while a turn of its own writes them")
+        state["actions"]["w102"] = dict(id="w102", issue=102, stage="development", epoch=1, status="sent")
         self.assertIsNotNone(refusal_of_claim(state, 103))
 
     def test_a_new_file_it_writes_that_another_task_holds_still_waits(self):
         state = world()
         state["tasks"]["101"]["launchAdmission"] = dict(policy="launch-rules", hotFiles=[], writeFiles=["shared.json", "fresh.ts"])
+        state["actions"]["w101"] = dict(id="w101", issue=101, stage="development", epoch=1, status="sent")   # #101 writes now
         self.assertIsNotNone(refusal_of_files(state, 102, ["shared.json", "own.ts", "fresh.ts"]))
 
     def test_the_third_task_is_admitted_the_pass_after_the_holder_delivers(self):

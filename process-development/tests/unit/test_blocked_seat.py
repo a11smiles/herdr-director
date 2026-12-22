@@ -27,7 +27,9 @@ def live():
     state["tasks"]["480"] = dict(stage="owner-decision", iterationStart=SOON, ownerDecision=dict(waitsOnTasks=[488], stage="development", resume="development"),
                                  answerBlockers=[488])
     for number, first in ((433, 10), (488, 20)):
-        state["actions"]["a%d" % number] = dict(id="a%d" % number, issue=number, stage="development", status="settled", reservedAt=first)
+        # a claim holds files only while a turn of its Task writes: #488's recovery turn is out, #433's is settled
+        state["actions"]["a%d" % number] = dict(id="a%d" % number, issue=number, stage="development", reservedAt=first,
+                                                status="sent" if number == 488 else "settled")
     return state
 
 
@@ -250,23 +252,30 @@ def chain():
 
 
 class ChainTests(unittest.TestCase):
-    def test_a_later_task_never_develops_on_a_main_that_lacks_the_work_of_the_task_whose_files_it_shares(self):
+    def test_a_later_task_waits_for_the_files_of_an_earlier_task_only_while_that_task_writes_them(self):
         state = chain()
-        self.assertEqual(seat_chain.waiting(state), {345: {793}, 794: {793, 345}})
-        self.assertEqual(queued_line(state, 1000), [])
-        state["landedTasks"]["793"] = {}
+        # #793 is complete with its pull request open and #345 is queued for a seat: neither writes, so neither holds the files
+        self.assertEqual(seat_chain.waiting(state), {})
+        self.assertEqual(queued_line(state, 1000), [794, 345])
+        state["actions"]["a345"]["status"] = "sent"
         self.assertEqual(seat_chain.waiting(state), {794: {345}})
         self.assertEqual(queued_line(state, 1000), [345])
+        state["actions"]["a345"]["status"] = "settled"
+        self.assertEqual(seat_chain.waiting(state), {})
 
-    def test_the_task_nearest_to_merge_keeps_the_files_while_it_is_parked_for_the_governor_and_the_later_one_waits(self):
+    def test_the_task_parked_for_the_governor_holds_the_files_only_while_a_turn_of_its_own_writes_and_the_later_one_waits(self):
         state = chain()
         state["landedTasks"]["793"] = {}
         state["tasks"]["345"].update(stage="owner-decision", ownerDecision=dict(governor="stop", resume="development", stage="development"), slotWait=None)
+        self.assertEqual(seat_chain.waiting(state), {})   # parked, it writes nothing: it holds no file
+        files_for(state, 794)
+        state["actions"]["a345"]["status"] = "sent"   # its turn is out: it holds the files and the later one waits
         self.assertEqual(seat_chain.waiting(state), {794: {345}})
         with self.assertRaises(FilesHeld) as held:
             files_for(state, 794)
         self.assertIn("overlaps task #345", str(held.exception))
         self.assertEqual(queued_line(state, 1000), [])
+        state["actions"]["a345"]["status"] = "settled"
         # a Task parked for its owner's answer holds nothing
         state["tasks"]["345"]["ownerDecision"] = dict(waitsOn=[9], resume="development", stage="development")
         self.assertEqual(seat_chain.waiting(state), {})
@@ -363,6 +372,7 @@ class NearestToMergeTests(unittest.TestCase):
 
     def test_a_task_that_cannot_start_holds_no_files_and_having_dependents_is_no_rank(self):
         state = self.live()
+        state["actions"]["a345"]["status"] = "sent"   # #345 writes: a claim holds only while a turn writes
         self.assertEqual(seat_chain.waiting(state)[794], {345})
         self.assertNotIn(345, seat_chain.waiting(state))
         self.assertFalse(seat_chain.can_hold(state, 792))
@@ -382,7 +392,7 @@ class NearestToMergeTests(unittest.TestCase):
 
     def test_a_claimant_that_has_not_moved_for_half_an_hour_is_said_with_its_own_wait_and_the_files_pass_when_it_cannot_start(self):
         state = self.live()
-        state["actions"]["a345"]["settledAt"] = 100
+        state["actions"]["a345"].update(settledAt=100, status="sent")
         state["tasks"]["345"].update(stage="owner-decision", slotWait=None, ownerDecision=dict(governor="stop", stage="development", resume="development"))
         self.assertEqual(seat_chain.stalled_claims(state, 100 + 1900), [(794, 345, 31)])
         self.assertEqual(seat_chain.stalled_claims(state, 100 + 600), [])
@@ -390,4 +400,5 @@ class NearestToMergeTests(unittest.TestCase):
         self.assertEqual(len(found), 1)
         self.assertIn("Task #794 waits for the files of Task #345, which has not moved for 31 min", found[0]["text"])
         state["tasks"]["345"]["ownerDecision"] = dict(waitsOn=[9], stage="development", resume="development")
+        state["actions"]["a345"]["status"] = "settled"
         self.assertNotIn(794, seat_chain.waiting(state))

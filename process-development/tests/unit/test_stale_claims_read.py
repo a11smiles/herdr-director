@@ -21,6 +21,7 @@ def world(scope=("a.ts", "b.ts"), claimed=tuple(STALE), active=None, resources=T
                            launchAdmission=dict(policy="launch-rules", hotFiles=[], writeFiles=["z.ts"]))
     state = dict(project="o/r", epoch=1, landedTasks={}, actions={}, issueTeams={}, tasks={"11": waiting(), "12": row, "13": waiting()},
                  fileWaits={"11": dict(since=1, files=["d.ts"], lead="gone", role="developer")})
+    state["actions"]["w12"] = dict(id="w12", issue=12, stage="development", status="sent")   # a claim holds only while a turn writes
     if active:
         state["actions"][active] = dict(id=active, issue=12, stage="development", status="acknowledged")
     return state

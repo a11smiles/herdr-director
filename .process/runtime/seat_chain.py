@@ -96,16 +96,11 @@ def owner_held(task):
 
 
 def can_hold(state, number, graph=None):
-    """Whether this Task holds files against another: it has a head (a published pull request) and does not wait for its
-    owner, or it is in work now (a development, not parked, not waiting on an open Task). A Task that cannot itself start
-    (parked for its blockers, for its owner, still at its plan) holds nothing until it can."""
+    """Whether this Task holds files against another: it is writing them now (admission.writes_now, the one reading the
+    selection, the sweep and the dispatch share). A published pull request that no turn writes holds nothing."""
+    from .admission import writes_now
     task = (state.get("tasks") or {}).get(str(number)) or {}
-    if owner_held(task):
-        return False
-    if (task.get("publication") or {}).get("pr"):
-        return True
-    graph = edges(state, False) if graph is None else graph
-    return task.get("stage") in ("development", "recover-development") and not task.get("ownerDecision") and not graph.get(int(number))
+    return writes_now(state, number, task)
 
 
 def answers_comments(state, task):
@@ -129,8 +124,14 @@ def contested(state, waiter, files):
     names = set(files)
     task = (state.get("tasks") or {}).get(str(waiter))
     if isinstance(task, dict) and answers_comments(state, task):
-        from .admission import claimed_files
-        return names - set(claimed_files(task, state, waiter))
+        from .admission import claimed_files, writes_now
+        writing = set()
+        for number, other in (state.get("tasks") or {}).items():
+            if number != str(waiter) and number not in (state.get("landedTasks") or {}) and writes_now(state, number, other):
+                writing |= set(claimed_files(other, state, number))
+        # Its own claim was safe to carry only while the published pull request held the files; now a Task that writes a
+        # file of its scope holds it, and the answer waits for that writer like any other developer dispatch.
+        return (names - set(claimed_files(task, state, waiter))) | (names & writing)
     return names
 
 

@@ -378,6 +378,9 @@ class FileQueue(unittest.TestCase):
         from liveness_world import file_deadlocks, two_waiters
         with tempfile.TemporaryDirectory() as root:
             binding, state = dict(root=root, project={}), two_waiters()
+            # Both claimants WRITE their files now (a development turn is out for each): only a writer holds files.
+            for key, issue in (("w361", 361), ("w433", 433)):
+                state["actions"][key] = dict(id=key, issue=issue, stage="development", status="acknowledged", epoch=1)
             self.assertEqual(file_deadlocks(state, binding), [])
             # Without the rule that an idle claim behind an older waiter does not block it, the older one waits for
             # the newer one's claim. The newer one is still not refused for the older one's place: a place in the

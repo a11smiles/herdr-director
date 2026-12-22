@@ -169,6 +169,7 @@ class SeatYieldTests(unittest.TestCase):
         state = self.store.read()[1]
         lead = state["actions"]["lead"]
         state["tasks"]["8"] = dict(stage="development")
+        state["actions"]["w8"] = dict(id="w8", issue=8, stage="development", status="sent")   # #8 holds the files only while a turn writes
         held = FilesHeld("write scope overlaps task #8", ["a.py"])
         queued = []
         run = lambda live, now: seat_yield.yield_idle_seat(self.channel, self.area, live, live["actions"]["lead"], clock=lambda: now,
@@ -196,6 +197,7 @@ class SeatYieldTests(unittest.TestCase):
         self.assertEqual(seat_yield.give_up(again, dict(lead, status="acknowledged"), "its dispatch waits for files: task #8", NOW + 2, kind="files"),
                          "yielded", "a second such yield is no case for the Governor")
         after["tasks"]["8"]["stage"] = "complete"
+        after["actions"]["w8"]["status"] = "settled"
         self.assertFalse(seat_yield.holds_files(after, 8))
         self.assertFalse(seat_yield.resting(after, 7, NOW + 90000))
 

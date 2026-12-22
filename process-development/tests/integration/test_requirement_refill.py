@@ -62,6 +62,9 @@ class RequirementRefillTests(unittest.TestCase):
             begin_task(state,81,["Existing work"])
             if not signal:
                 state["tasks"]["81"]["launchAdmission"]=dict(hotFiles=[],writeFiles=["shared/existing.py"])
+                # Task 81 WRITES that file now (its development turn is out): only a writer holds files against a sibling.
+                state["actions"]["dev81"]=dict(id="dev81",issue=81,stage="development",status="acknowledged",epoch=1,terminal="t81")
+                state["tasks"]["81"]["active"]="dev81"
             if signal:
                 plan,_=save_plan(root/"head.plans","## Criterion 1\nExisting work\nCheck output.\n## Scope\n- `content`\n",["Existing work"])
                 state["tasks"]["80"].update(approvedPlan=plan,stage="development",scope_evidence="original",
@@ -300,11 +303,17 @@ class RequirementRefillTests(unittest.TestCase):
                 self.assertEqual(recovered,dict(start,wakeAt=recovered["wakeAt"]))
                 self.assertEqual(launches,[10])
                 runnable.update({11,12,13})
+                # Task 10 WRITES shared/first.py now (its development turn is out): only a writer holds a file against #12.
+                tip,writing=store.read()
+                writing["actions"]["dev10"]=dict(id="dev10",issue=10,stage="development",status="acknowledged",epoch=1,terminal="t10")
+                store.append(tip,writing)
                 launch(13)
                 launch(20)
                 self.assertEqual(run("next")["reason"],"project issue cap reached")
                 observed.remove("t80")
                 tip,updated=store.read()
+                updated["actions"]["dev81"]["status"]="settled"      # the holder's turn ended: it is idle, so its claim can be released
+                updated["tasks"]["81"]["active"]=None
                 release_claims(updated["tasks"]["81"],["shared/existing.py"],"reassigned","fixture-owner-reassignment")
                 store.append(tip,updated)
                 launch(11)

@@ -34,13 +34,13 @@ def claimed(state, number):
 class NarrowedClaims(unittest.TestCase):
     def test_a_narrowed_plan_stage_task_stops_claiming_the_removed_file_and_keeps_the_rest(self):
         state = world()
-        self.assertFalse(free(state))
+        self.assertEqual(claimed(state, 12), ["f.yml", "g.ts"])   # at plan it writes nothing now: the claim is recorded, it holds no one
         narrowed(state, ["g.ts"])
         self.assertEqual((free(state), claimed(state, 12)), (True, ["g.ts"]))
 
     def test_a_narrowing_that_leaves_the_file_in_scope_keeps_its_claim(self):
         state = narrowed(world(files=("f.yml", "g.ts", "k.ts")), ["f.yml", "g.ts"])
-        self.assertEqual((free(state), claimed(state, 12)), (False, ["f.yml", "g.ts"]))
+        self.assertEqual((free(state), claimed(state, 12)), (True, ["f.yml", "g.ts"]))
 
     def test_a_widened_scope_claims_nothing_until_development_asks(self):
         state = world(files=("g.ts",))

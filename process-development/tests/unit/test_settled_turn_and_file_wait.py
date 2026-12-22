@@ -93,12 +93,13 @@ class FileWaitTests(unittest.TestCase):
 
     def test_two_waiting_tasks_that_overlap_with_no_worker_out_are_ordered_and_the_earlier_goes_first(self):
         self.assertIsNone(admission.held_by(self.state, 456, ["shared.json"]), "the earlier waiter is held by nobody")
-        self.assertEqual(admission.held_by(self.state, 789, ["shared.json"]), 456, "the later waits for the earlier's turn")
+        self.assertIsNone(admission.held_by(self.state, 789, ["shared.json"]), "no worker is out: nobody writes the file, nobody holds it")
+        self.assertEqual(admission.waiting_ahead(self.state, 789, ["shared.json"]), 456, "the later still stands behind the earlier in the line")
 
     def test_a_claim_without_a_worker_never_holds_the_earlier_iteration_and_a_worker_out_always_holds(self):
         self.state["tasks"]["789"]["iterationStart"] = "2025-01-01"
         self.assertIsNone(admission.held_by(self.state, 789, ["shared.json"]))
-        self.assertEqual(admission.held_by(self.state, 456, ["shared.json"]), 789)
+        self.assertIsNone(admission.held_by(self.state, 456, ["shared.json"]))
         out = reserve(self.state, 456, "development", "correction/x", 1, approved_correction=True)
         out["status"] = "acknowledged"
         self.assertEqual(admission.held_by(self.state, 789, ["shared.json"]), 456, "a turn in flight holds the files")

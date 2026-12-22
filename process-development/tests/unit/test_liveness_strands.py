@@ -841,7 +841,9 @@ class FilesHeldByATaskThatEditsNothing(unittest.TestCase):
                     self.fail("Task #2 waits as long as #1 sits at %s: %s" % (stage, held))
         for holder in (dict(files, stage="verify-task-completion", active="turn"), dict(files, stage="development"),
                        dict(files, stage="recover-development")):
-            state = dict(tasks={"1": holder, "2": dict(files, stage="development")}, landedTasks={}, actions={}, fileWaits={},
+            # a claim holds only while a turn writes: the turn of a Task in (recovery of) development is out
+            turns = {"t": dict(issue=1, stage=holder["stage"], status="sent")} if holder["stage"] != "verify-task-completion" else {}
+            state = dict(tasks={"1": holder, "2": dict(files, stage="development")}, landedTasks={}, actions=turns, fileWaits={},
                          issueTeams={})
             with self.assertRaises(admission.FilesHeld, msg="a Task whose work is out or being recovered keeps its files"):
                 admission.claim_conflict(state, 2)
