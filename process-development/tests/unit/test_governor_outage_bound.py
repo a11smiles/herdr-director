@@ -2,8 +2,8 @@
 
 A provider outage is retried every 600 seconds, the wait doubling to 3600, and recovers by itself when the provider is
 back. After six failures running the process says once, as a process defect, which finding is waiting and how the last
-try failed, and keeps asking at the longest wait. A failure that is the same each time and is no transport fault (the
-command exits the same way, the answer is the same unreadable text) will not change by being asked again: three of them
+try failed, and keeps asking at the longest wait. A command that exits, a timeout and a failure of the operating system are
+outages, asked again for ever. An answer that is the same unreadable text each time will not change by being asked again: three of them
 running hold the gate as a settled non-ruling is held. A spent budget is held at once. However many tries, the journal
 holds the last try and its count, not a settled action for each."""
 import runtime_loaded  # noqa: F401
@@ -20,7 +20,7 @@ from test_comment_rounds import BINDING
 from test_standing_hold import SETTLED, StandingHoldFixture
 
 DOWN = dict(route="owner", reason="governor invocation failed", diagnostic=dict(kind="timeout", seconds=120))
-EXITS = dict(route="owner", reason="governor invocation failed", diagnostic=dict(kind="command-exit", code=7))
+UNREADABLE = dict(route="owner", reason="governor invocation failed", diagnostic=dict(kind="invalid-response", boundary="evaluate"))
 RULED = dict(route="implement", choice="answer-with-reason", criterion="AC1", closure="RULING")
 
 
@@ -88,8 +88,8 @@ class OutageDefectTests(OutageFixture):
 
 
 class DeterministicFailureTests(OutageFixture):
-    def test_the_same_command_exit_three_times_running_holds_the_gate_said_once(self):
-        asked, log = self.run_for([EXITS], 40, 10 ** 5)
+    def test_the_same_unreadable_answer_three_times_running_holds_the_gate_said_once(self):
+        asked, log = self.run_for([UNREADABLE], 40, 10 ** 5)
         self.assertEqual(asked, 3)
         self.assertNotEqual(self.task["stage"], "adjudicate-delivery-gate")
         self.assertEqual(log.count(adj.GATE_HELD[0]) + log.count("one correction turn"), 1, log)
@@ -99,8 +99,8 @@ class DeterministicFailureTests(OutageFixture):
         self.assertEqual(asked, 40)
 
     def test_failures_that_differ_are_not_the_same_failure(self):
-        other = dict(EXITS, diagnostic=dict(kind="command-exit", code=9))
-        asked, _ = self.run_for([EXITS, other, EXITS, other, EXITS, other, SETTLED], 40, 10 ** 5)
+        other = dict(UNREADABLE, diagnostic=dict(kind="invalid-response", boundary="other"))
+        asked, _ = self.run_for([UNREADABLE, other, UNREADABLE, other, UNREADABLE, other, SETTLED], 40, 10 ** 5)
         self.assertEqual(asked, 7)
 
 

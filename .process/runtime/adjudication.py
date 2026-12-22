@@ -86,8 +86,8 @@ GATE_CASES=3       # Governor cases for one delivery gate before the process tak
 GATE_RETRY=600     # seconds between them
 OUTAGE_LONGEST=3600  # the longest wait between asks of a Governor that cannot be reached
 OUTAGE_DEFECT=6      # failures running after which the wait is named a process defect
-OUTAGE_SAME=3        # the same failure, no transport fault, this many times running will not change by being asked again
-TRANSPORT=("timeout","operating-system")
+OUTAGE_SAME=3        # the same unusable answer this many times running will not change by being asked again
+UNUSABLE=("invalid-response",)  # the Governor answered and the answer cannot be read; any other failure is an outage
 GATE_HELD=("A required stage has spent its turns", "Independent remeasurement confirmed the same PR metadata finding",
            "The Governor kept the delivery hold")
 
@@ -110,10 +110,11 @@ def failure_text(result):
 
 
 def same_failure(decision,result):
-    """How many times running the Governor failed the same way that no fault of the transport explains."""
+    """How many times running the Governor answered with the same unreadable text. A command that exits, a timeout and a
+    failure of the operating system are outages: they say nothing about the next ask and are never counted."""
     text=failure_text(result)
     kind=(result.get("diagnostic") or {}).get("kind")
-    if result.get("reason")!=NO_ANSWER or not text or kind in TRANSPORT:
+    if result.get("reason")!=NO_ANSWER or not text or kind not in UNUSABLE:
         return 0
     return decision.get("sameFailure",0)+1 if decision.get("lastFailure")==text else 1
 
@@ -295,7 +296,7 @@ def adjudicate_gate(cfg,store,state,issue,authority,evaluate,*,repair=repair_pub
         if result.get("choice")=="retain-delivery-hold":
             result=dict(route="hold",reason=GATE_HELD[2]+": "+str(result.get("closure") or "no reason given"))
         elif result["route"]!="implement" and past_limit and not spent and stuck(decision,result):
-            # The same failure, no fault of the transport, three times running will be the same a fourth time.
+            # The same unreadable answer three times running will be the same a fourth time.
             result=dict(route="hold",reason=f"{GATE_HELD[0]}: the Governor gave no ruling on a standing review finding "
                                             f"({result.get('reason')} the same way {OUTAGE_SAME} times running: {failure_text(result)})")
         elif result["route"]!="implement" and not spent and (cases+1<GATE_CASES or (past_limit and result.get("reason")==NO_ANSWER)):
