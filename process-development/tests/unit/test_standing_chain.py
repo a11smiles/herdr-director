@@ -22,13 +22,13 @@ class ChainFixture(StandingFixture):
     def rows(self, names="FGH", author=BOT):
         return [dict(thread="T" + name, path=name + ".yml", line=3, author=author, body="finding " + name) for name in names]
 
-    def prior(self, rows, times=3):
+    def prior(self, rows, times=3, key="g"):
         for index in range(times):
             packet = save_bytes(self.storage, json.dumps(dict(gate="threads", pr=7, head=("%x" % (index + 1)) * 40, checks=[], numbered=True,
                                 threads=[dict(row, number=number) for number, row in enumerate(rows, 1)])).encode())
-            self.turn(f"g{index}", gateEvidence=packet, head=("%x" % (index + 5)) * 40,
+            self.turn(f"{key}{index}", gateEvidence=packet, head=("%x" % (index + 5)) * 40,
                       answersOnly={str(number): WHY for number in range(1, len(rows) + 1)})
-            self.state["actions"][f"g{index}"]["inputHead"] = ("%x" % (index + 1)) * 40
+            self.state["actions"][f"{key}{index}"]["inputHead"] = ("%x" % (index + 1)) * 40
 
     def decide(self, rows):
         evidence = save_bytes(self.storage, json.dumps(dict(pull=dict(unresolved=[
