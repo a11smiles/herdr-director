@@ -46,7 +46,10 @@ def invocation_failure(error):
     if getattr(error,"reasked",False):
         found["reasked"]=True
     answers=getattr(error,"answers",None)
-    if answers:
+    if hasattr(error,"answers") and not any(str(text).strip() for text in answers or []):
+        # An answer with no content in it is what a provider outage looks like, not a text that will read the same again.
+        found["empty"]=True
+    elif answers:
         # What the provider said, kept as a digest: an unreadable answer is the same as another only when its content is.
         found["digest"]=hashlib.sha256(json.dumps([str(text)[:ANSWER_LIMIT] for text in answers[:4]]).encode()).hexdigest()[:16]
     return found

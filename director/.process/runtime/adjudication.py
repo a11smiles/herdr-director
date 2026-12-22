@@ -114,7 +114,7 @@ def same_failure(decision,result):
     failure of the operating system are outages: they say nothing about the next ask and are never counted."""
     text=failure_text(result)
     kind=(result.get("diagnostic") or {}).get("kind")
-    if result.get("reason")!=NO_ANSWER or not text or kind not in UNUSABLE:
+    if result.get("reason")!=NO_ANSWER or not text or kind not in UNUSABLE or (result.get("diagnostic") or {}).get("empty"):
         return 0
     return decision.get("sameFailure",0)+1 if decision.get("lastFailure")==text else 1
 
