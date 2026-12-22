@@ -91,10 +91,67 @@ class HostedValidatorTests(unittest.TestCase):
                 with self.assertRaisesRegex(bad, text):
                     verify("o/r", {}, "main", {}, {})
 
-    def test_the_hosted_workflow_prints_why_the_validator_refused(self):
-        text = (self.KIT/"templates/trusted-train.yml").read_text()
-        self.assertIn('raise SystemExit("train metadata validation failed: " + "; ".join(messages))', text)
+    STUB = (
+        "import json, os\n"
+        "def project(): return 'o/r', 'main', {'trainPrefix': 'release/'}\n"
+        "def pulls(slug, numbers): return {numbers[0]: json.load(open(os.environ['STUB_PR']))}\n"
+        "def blocks(body, kind, name): return None, {'base': os.environ['GITHUB_SHA']}\n"
+        "RECORD_BLOCK, REMOTE_NOTES = 'record', 'notes'\n"
+        "def fetch_notes(strict=False): pass\n"
+        "def notes(ref): return {}\n"
+        "def validate_train(slug, pr, default, found, settings):\n"
+        "    mode = os.environ['STUB_MODE']\n"
+        "    if mode == 'raise': raise RuntimeError(os.environ['STUB_TEXT'])\n"
+        "    return (1, [os.environ['STUB_TEXT']]) if mode == 'refuse' else (0, ['valid'])\n")
 
+    def run_hosted_check(self, mode, text="", head="a" * 40, number=17):
+        import os, subprocess, sys, tempfile, textwrap
+        workflow = (self.KIT/"templates/trusted-train.yml").read_text()
+        check = textwrap.dedent(workflow.split("        run: |\n", 1)[1].split("\n  receipt:", 1)[0])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "init", "-q", root], check=True)
+            (root/".github/process-validator").mkdir(parents=True)
+            (root/".github/process-validator/pr-metadata.py").write_text(self.STUB)
+            subprocess.run(["git", "add", "."], cwd=root, check=True)
+            subprocess.run(["git", "-c", "user.name=T", "-c", "user.email=t@localhost", "commit", "-qm", "base"], cwd=root, check=True)
+            base = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
+            pull = dict(number=number, body="b", headRefOid=head, headRefName="release/x")
+            (root/"pr.json").write_text(json.dumps(pull))
+            (root/"event.json").write_text(json.dumps(dict(pull_request=dict(
+                number=number, body="b", base=dict(ref="main", sha=base), head=dict(ref="release/x", sha=head)))))
+            env = dict(os.environ, GITHUB_EVENT_PATH=str(root/"event.json"), GITHUB_REPOSITORY="o/r", GITHUB_SHA=base,
+                       GITHUB_REF="refs/heads/main", GITHUB_OUTPUT=str(root/"out"), STUB_PR=str(root/"pr.json"),
+                       STUB_MODE=mode, STUB_TEXT=text)
+            done = subprocess.run([sys.executable, "-IB", "-c", check], cwd=root, env=env, capture_output=True, text=True)
+            written = (root/"out").read_text() if (root/"out").exists() else ""
+        return done, written
+
+    def test_the_hosted_workflow_prints_why_the_validator_refused_once_with_runner_commands_stopped(self):
+        import re
+        hostile = '#17 records {"retained": "::error::forged\\n::add-mask::secret ::set-output name=x::y"} ::stop-commands::guess'
+        for mode in ("refuse", "raise"):
+            done, written = self.run_hosted_check(mode, hostile)
+            lines = done.stdout.splitlines()
+            opened = re.fullmatch("::stop-commands::([0-9a-f]{32})", lines[0])
+            self.assertTrue(opened, done.stdout)
+            self.assertEqual(lines[-1], "::" + opened[1] + "::")
+            inside = lines[1:-1]
+            self.assertEqual(len([line for line in inside if hostile in line]), 1, done.stdout)
+            self.assertEqual(sum(line.count("::error::forged") for line in lines), 1)
+            self.assertNotIn("forged", done.stderr)
+            self.assertEqual((done.returncode, done.stderr.strip(), written), (1, "train metadata validation failed", ""))
+        tokens = {re.match("::stop-commands::(.*)", self.run_hosted_check("refuse", "x")[0].stdout)[1] for _ in range(2)}
+        self.assertEqual(len(tokens), 2, "the token is fresh for every run")
+
+    def test_the_hosted_receipt_is_one_line_of_plain_identity_and_anything_else_is_refused(self):
+        done, written = self.run_hosted_check("pass")
+        self.assertEqual((done.returncode, written.count("\n")), (0, 1), done.stderr)
+        self.assertRegex(written, "^receipt=train-17-[0-9a-f]{40}-" + "a" * 40 + "-[0-9a-f]{64}\n$")
+        for head, number in (("a" * 39 + "\n", 17), ("A" * 40, 17), ("a" * 40, True)):
+            done, written = self.run_hosted_check("pass", head=head, number=number)
+            self.assertEqual((done.returncode, written), (1, ""))
+            self.assertIn("not a pull request number and commit ids", done.stderr)
 
 class TrainLogTests(unittest.TestCase):
     def test_a_train_build_failure_names_its_words_and_where_it_was_raised(self):
