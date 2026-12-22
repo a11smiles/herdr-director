@@ -1003,6 +1003,8 @@ def narrow_successor(state, issue, paths, now):
     task["scopeDecisions"][identity] = decision
     task.setdefault("scopeNarrowings", []).append(dict(decision=identity, removed=removed, replaces=task["scopeDecision"], at=now))
     task.update(scopeDecision=identity, resources=decision["resources"], recheckClaims=True)
+    from .admission import trim_claims
+    trim_claims(task)
     return identity
 
 

@@ -301,6 +301,8 @@ def record_successor(state,request,*,machine,read_plan_text,check_registration):
     task.setdefault("scopeDecisions",{})[identity]=decision
     task.update(scopeDecision=identity,stage="plan",criteria=list(request["criteria"]),candidatePlan=None,
                 resources=resources,recheckClaims=True,correction=None)
+    from .admission import trim_claims
+    trim_claims(task)
     del task["approvedPlan"]
     for key in ("started","reviewPermit","reviewStop","adjudicatedCandidate","reviewRoute"):
         task.pop(key,None)
@@ -713,6 +715,8 @@ class Broker:
                 task["probeContracts"]=verified["probeContracts"]
             if verified["resources"] is not None:
                 task.update(resources=verified["resources"],resourceAssessment=verified["plan"],recheckClaims=True)
+                from .admission import trim_claims
+                trim_claims(task)
             from .operational import record_draft
             record_draft(task,verified)
             if verified.get("narrow"):
