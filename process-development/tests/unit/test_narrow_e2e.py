@@ -56,7 +56,7 @@ class Narrow(qg.Fixture):
     def run_script(self, argv, journal):
         """The real qa-gate-check, GitHub answering at the script's own query boundary, the signed journal as `journal`."""
         reader = lambda slug, branch: ("c" * 40, journal)
-        verify = lambda slug, branch, number, head, named: self.meta["signed_narrow"](slug, branch, number, head, named)
+        verify = lambda slug, branch, number, head, named: self.meta["signed_narrow"](slug, branch, int(number), head, named)
         out = io.StringIO()
         with patch.dict(self.meta["signed_narrow"].__globals__, signed_project_state=reader), \
                 patch.dict(self.g, gh=lambda *args: self.pr if args[:2] == ("pr", "view") else [],
@@ -139,9 +139,7 @@ class PublishedNarrowHead(Narrow):
     def rebuild_prior(self, passed):
         """The review the reviewer signed saw the same gate result the record gives."""
         archive = Path(self.cfg["witness"]).with_suffix(".review-evidence")
-        packet = dict(self.packet, qaGate=dict(required=passed, passed=True) if passed else dict(required=False))
-        # the measured packet carries the gate's own report; the signed one is compared on what decides: required and passed
-        self.packet.update(qaGate=packet["qaGate"])
+        self.packet.update(qaGate=self.gate(self.journal(self.record), self.approved, passed))
         evidence = save_bytes(archive, json.dumps(self.packet).encode())
         self.answer.update(head=self.head, evidence=evidence)
         self.action["evidence"] = evidence
@@ -219,10 +217,10 @@ class CompletedNarrowHead(Narrow):
         with self.assertRaisesRegex(Refused, "QA report for this Task's published head"):
             self.advance()
 
-    def test_the_gate_fails_when_the_signed_journal_holds_no_record_for_the_head(self):
-        result, write = self.advance(journal_record=None)
-        self.assertEqual((result["next"], result["failed"]), ("resolve-task-gates", ["qa"]))
-        write.assert_not_called()
+    def test_a_head_the_signed_journal_does_not_record_is_not_measured_and_nothing_is_written(self):
+        # The gate script refuses to read the approved head's rows for a head the journal does not hold; the broker retries.
+        with self.assertRaisesRegex(Refused, "could not measure QA gates"):
+            self.advance(journal_record=None)
 
     def test_a_project_without_a_gate_completes_the_same_way(self):
         self.binding["project"].pop("gate")

@@ -60,6 +60,7 @@ import json
 import os
 import posixpath
 import re
+import runpy
 import select
 import shutil
 import signal
@@ -703,7 +704,14 @@ def check_runners(root, branch, head):
                 shutil.rmtree(tree, True)
 
 
-def approved_head(root, head):
+def narrow_verified(slug, branch, number, head, named):
+    """Whether the project's signed journal records `head` of PR #`number` as a narrow correction of `named`
+    (pr-metadata's signed_narrow: the same proof the hosted metadata check uses)."""
+    tools = runpy.run_path(os.path.join(os.path.dirname(os.path.realpath(__file__)), "pr-metadata.py"))
+    return tools["signed_narrow"](slug, branch, int(number), head, named)
+
+
+def approved_head(root, head, slug=None, branch="main", number=0):
     """The head whose QA rows the process names for this PR head (PROCESS_QA_APPROVED_HEAD), or None. The process sets it
     only for a head that carries its sealed narrow-correction record (narrow_correction.base_for); the rows of that head
     count for this one only when it is a full SHA that is an ancestor of the PR head."""
@@ -714,6 +722,10 @@ def approved_head(root, head):
         raise BadInput("PROCESS_QA_APPROVED_HEAD is not a full SHA")
     if subprocess.run(["git", "-C", root, "merge-base", "--is-ancestor", named, head], capture_output=True).returncode:
         raise BadInput("PROCESS_QA_APPROVED_HEAD is not an ancestor of the PR head")
+    if not (slug and narrow_verified(slug, branch, number, head, named)):
+        # The variable and ancestry are not proof: whoever can set the first and name an ancestor would otherwise
+        # have the rows of an old head accepted for new code.
+        raise BadInput("PROCESS_QA_APPROVED_HEAD names a head the signed journal does not record as approved for this PR head")
     return named
 
 
@@ -733,7 +745,7 @@ def check(number, red, root, delivery=True, expected=None):
                            "origin/%s:.process/project.json" % branch)
     text = need(pr.get("body"), str, "the PR body")
     lines = text.splitlines()
-    approved = approved_head(root, head)
+    approved = approved_head(root, head, slug, branch, number)
     problems, closed = check_lines(text, head, approved)
     problems += check_added_paths(root, branch, head)
     problems += check_tables(lines, head, qa_matrix_ids(project, closed, slug) + ids(project, "gate"), approved)

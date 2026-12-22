@@ -1200,12 +1200,33 @@ def qa_columns(header):
     return tuple(header.index(name) for name in QA_COLUMNS)
 
 
-def narrow_base(pr, head):
-    """[the head whose QA rows stand for `head`] when the block records `head` as a narrow correction of an ancestor
-    (the process writes it with --assess from its sealed record: narrow_correction), else []. The rows are the QA
-    analyst's own table in the description, so this takes no more on trust than they do."""
-    record = pr.get("narrowCorrection")
+def signed_narrow(slug, default_branch, number, head, base, digest=None, *, read=None):
+    """Whether the project's signed journal (signed_project_state: the process-state branch, its signature checked against
+    the allowed-signers file on the default branch) holds the narrow-correction record of PR #`number`: this head, from
+    `base`, with `digest` as the seal of its last entry. The block in a description is only a claim; this is the proof, and
+    the same mechanism the principal review's evidence uses. An unreadable journal proves nothing."""
+    try:
+        _, state = (read or signed_project_state)(slug, default_branch)
+        for task in (state.get("tasks") or {}).values():
+            record, published = task.get("narrow"), task.get("publication") or {}
+            entries = record.get("entries") if isinstance(record, dict) else None
+            if (isinstance(entries, list) and entries and record.get("head") == head and record.get("base") == base
+                    and published.get("pr") == number
+                    and (digest is None or (isinstance(entries[-1], dict) and entries[-1].get("digest") == digest))):
+                return True
+    except (BadInput, AttributeError, TypeError, KeyError):
+        return False
+    return False
+
+
+def narrow_base(pr, head, slug=None, default_branch="main"):
+    """[the head whose QA rows stand for `head`] when `head` is recorded as a narrow correction of an ancestor. The
+    process's own --assess record (pr["narrowCorrection"], set from its sealed record) counts at once. A record read from
+    the description's block is a claim anyone who can edit the description can write, so it counts only when the signed
+    journal holds the same record (signed_narrow); a hand-written block gains nothing."""
+    record, proven = pr.get("narrowCorrection"), True
     if record is None:
+        proven = False
         try:
             _, meta = blocks(pr.get("body") or "", PR_BLOCK, "pr-metadata")
         except BadInput:
@@ -1215,15 +1236,18 @@ def narrow_base(pr, head):
             or not SHA.fullmatch(record["base"]) or record["base"] == head
             or not is_ancestor(record["base"], head, pr.get("number") or 0)):
         return []
+    if not proven and not (slug and signed_narrow(slug, default_branch, pr.get("number"), head, record["base"],
+                                                    record.get("digest"))):
+        return []
     return [record["base"]]
 
 
-def qa_rows(pr, head):
+def qa_rows(pr, head, slug=None, default_branch="main"):
     """{row id: result} of the QA tables' rows at `head`, in the description, then the comments and reviews in time
     order (a comment's createdAt, a review's submittedAt); the newest wins. A row counts only with as many cells as
     its table's header."""
     rows = {}
-    heads = {head, *narrow_base(pr, head)}
+    heads = {head, *narrow_base(pr, head, slug, default_branch)}
     posted = [(str(node.get("createdAt") or ""), node) for node in nodes(pr, "comments")] + \
         [(str(node.get("submittedAt") or ""), node) for node in nodes(pr, "reviews")]
     texts = [pr.get("body") or ""] + [node.get("body") or "" for _, node in sorted(posted, key=lambda pair: pair[0])]
@@ -1461,7 +1485,7 @@ def confidence_of(slug, pr, head, settings, paths, needs_review, covered=False):
                                                      head, pr["number"], workflow)
     no_token = runs is None and any(entry["source"] == "check-run" for entry in entries)
     found = {}  # entry index: [(name, result, exit code, the source it came from)]
-    for source, origin, results in (("check-run", "check-run", runs or {}), ("qa-row", "qa-row", qa_rows(pr, head)),
+    for source, origin, results in (("check-run", "check-run", runs or {}), ("qa-row", "qa-row", qa_rows(pr, head, slug, settings["repository"].get("defaultBranch", "main"))),
                                     ("qa-row", "train-record", train_rows(pr, head, settings))):
         for name, result in sorted(results.items()):
             first = next((i for i, e in enumerate(entries) if e["source"] == source and "workflow" not in e

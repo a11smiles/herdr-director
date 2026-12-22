@@ -461,7 +461,8 @@ def review_qa_gate(binding,pr,head,*,run=subprocess.run,approved=None):
     root = binding["root"]
     command = Path(__file__).resolve().parents[1]/"scripts/qa-gate-check"
     result = run([*argv_for(command),"--expected-head",head,str(pr),"--no-delivery-check"],cwd=root,
-                 env=dict(os.environ,PROCESS_PROJECT_ROOT=root,**({"PROCESS_QA_APPROVED_HEAD":approved} if approved else {})),
+                 env=dict({k:v for k,v in os.environ.items() if k!="PROCESS_QA_APPROVED_HEAD"},PROCESS_PROJECT_ROOT=root,
+                  **({"PROCESS_QA_APPROVED_HEAD":approved} if approved else {})),
                  stdin=subprocess.DEVNULL,text=True,capture_output=True,timeout=300)
     if result.returncode not in (0,1):
         raise Refused(f"could not measure QA gates (exit {result.returncode})")
