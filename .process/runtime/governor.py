@@ -1,6 +1,6 @@
 """Validate a signed, attributable implementation ruling against its original packet."""
 
-from .dispatch import Refused, acknowledge, check_epoch, reserve, settle, turns_used
+from .dispatch import Refused, acknowledge, check_epoch, reopen, reserve, settle, turns_used
 from .authority import canonical
 from .journal import Conflict
 import hashlib
@@ -549,26 +549,26 @@ def settle_case(store,machine,epoch,packet,authority,artifact,evaluate,target,*,
                 break
         if packet["action"].startswith("implementation/") and packet["action"]!="implementation/"+str(task.get("active")):
             raise Refused("implementation case no longer belongs to the assigned worker")
+        repair_worker = worker if state["actions"].get(worker, {}).get("repairPr") else None
         if reopened:
-            row=state["actions"][action_id]
-            row.update(status="reserved",attempts=row.get("attempts",1)+1,lastDiagnostic=row.get("diagnostic"))
-            for field in ("disposition","failure","diagnostic","settledAt"):
-                row.pop(field,None)
+            before=dict(state["actions"][action_id])
+            action=reopen(state,action_id,epoch,repair_worker=repair_worker,process_case=bool(adopted))
+            action.update(attempts=before.get("attempts",1)+1,lastDiagnostic=before.get("diagnostic"))
         else:
             measurement_key = str(packet["issue"]) + "/" + packet["measurement"]
             measurements = state.setdefault("governorMeasurements", {})
             if measurement_key in measurements:
                 raise Refused("existing governor case already owns this measurement")
-            repair_worker = worker if state["actions"].get(worker, {}).get("repairPr") else None
             action = reserve(state, packet["issue"], "governor", digest, epoch, new_governor_measurement=True,
                              repair_worker=repair_worker, process_case=bool(adopted))
-            action["assignedAgent"]={key:target[key] for key in ("harness","model")}
-            if packet["action"].startswith("implementation/"):
-                action["workerReceipt"]=task["active"]
-            if packet.get("conditional"):
-                stage=task["stage"]
-                action["conditionalTask"]=dict(stage=stage,active=task["active"],plan=task.get("approvedPlan"),
-                    artifact=task.get("artifact"),turns=turns_used(state,f"{packet['issue']}/{stage}"))
+        action["assignedAgent"]={key:target[key] for key in ("harness","model")}
+        if packet["action"].startswith("implementation/"):
+            action["workerReceipt"]=task["active"]
+        if packet.get("conditional"):
+            stage=task["stage"]
+            action["conditionalTask"]=dict(stage=stage,active=task["active"],plan=task.get("approvedPlan"),
+                artifact=task.get("artifact"),turns=turns_used(state,f"{packet['issue']}/{stage}"))
+        if not reopened:
             action_id = action["id"]
             cases[digest] = action_id
             measurements[measurement_key] = action_id
