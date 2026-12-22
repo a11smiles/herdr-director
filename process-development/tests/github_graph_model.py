@@ -31,7 +31,24 @@ class Model:
         if op == "mutation":
             return self.mutations()
         return {"repository": self.repository, "node": self.node, "viewer": lambda a: login("bot"),
-                "repositoryOwner": self.owner, "organization": self.owner, "user": self.owner, "rateLimit": self.rate_limit()}
+                "repositoryOwner": self.owner, "search": self.search, "organization": self.owner, "user": self.owner, "rateLimit": self.rate_limit()}
+
+    def search(self, args):
+        """search(query:, type: ISSUE, first:): the pull requests and issues of the repository the qualifiers name
+        (`repo:R`, `is:pr`/`is:issue`, `head:PREFIX`); nodes are the same objects the repository's own fields give."""
+        m = self.m
+        words = (args.get("query") or "").split()
+        qualifiers = [w.partition(":")[::2] for w in words if ":" in w]
+        want = dict(qualifiers)
+        if want.get("repo") not in (None, m["slug"]):
+            return Conn()
+        rows = []
+        if want.get("is") != "issue":
+            rows += [self.pull(p["number"]) for p in sorted(m["pulls"].values(), key=lambda p: -p["number"])
+                     if p["head"].startswith(want.get("head", ""))]
+        if want.get("is") != "pr" and "head" not in want:
+            rows += [self.issue(i["number"]) for i in sorted(m["issues"].values(), key=lambda i: -i["number"])]
+        return Conn(rows)
 
     def rate_limit(self):
         """rateLimit as recorded (fixtures/github/gq-rate-limit.json): a full hourly budget, one point per request."""
@@ -123,14 +140,15 @@ class Model:
                 "repository": {"__typename": "Repository", "nameWithOwner": m["slug"]},
                 "commits": lambda a: Conn([{"__typename": "PullRequestCommit", "commit": self.status_commit(head)}]),
                 "reviews": lambda a: Conn(({"__typename": "PullRequestReview", "id": r["id"], "state": r["state"], "body": r["body"],
-                                           "submittedAt": r["submittedAt"], "author": login(r["author"]), "authorAssociation": "MEMBER",
+                                           "submittedAt": r["submittedAt"], "author": login(r["author"]), "databaseId": 900000 + i, "authorAssociation": "MEMBER",
                                            "url": "https://github.example/%s/pull/%d#pullrequestreview-%d" % (m["slug"], number, i),
                                            "commit": {"__typename": "Commit", "oid": r["commit"] or head}}
                                           for i, r in enumerate(m["reviews"].get(str(number), []), 1)
                                           if not a.get("author") or r["author"] == a["author"])),
                 "reviewThreads": lambda a: Conn(self.thread(t) for t in m["threads"].get(str(number), [])),
                 "closingIssuesReferences": lambda a: Conn(self.issue(i["number"]) for i in self.closing(p)),
-                "comments": Conn({"__typename": "IssueComment", "body": c["body"], "author": login(c["user"])}
+                "comments": Conn({"__typename": "IssueComment", "body": c["body"], "author": login(c["user"]),
+                                   "createdAt": c.get("created", "2026-01-01T00:00:00Z")}
                                  for c in m["comments"].get(str(number), []))}
 
     def status_commit(self, sha):

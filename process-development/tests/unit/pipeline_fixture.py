@@ -43,6 +43,15 @@ class PipelineRehearsal(Rehearsal):
         self.env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(Path(__file__).parent / "pass_probe"), self.env.get("PYTHONPATH")]))
         return self
 
+    def stop(self):
+        """Stop the broker; the scratch folders a stopped step of it had open are removed (the broker sweeps them later when it runs on)."""
+        pid = self.server.pid if self.server else None
+        super().stop()
+        import shutil, tempfile
+        if pid:
+            for entry in Path(tempfile.gettempdir()).glob("process-*-p%d-*" % pid):
+                shutil.rmtree(entry, ignore_errors=True)
+
     # -- what the broker did, and when ----------------------------------------------------------------------------
     def watch(self, every=.25):
         """Record when each action first appeared in the journal and when it first showed each status."""
