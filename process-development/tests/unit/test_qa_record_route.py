@@ -49,12 +49,12 @@ class HandoffTests(unittest.TestCase):
 
 
 class CallerTests(unittest.TestCase):
-    def run_pass(self,complete,verdict=None,stage="complete"):
+    def run_pass(self,complete,verdict=None,stage="complete",extra=None):
         with tempfile.TemporaryDirectory() as tmp:
             lead = dict(reviewVerdict=verdict) if verdict else {}
             state = dict(project="o/r",epoch=1,owner=dict(machine="m"),actions=dict(lead=lead),stages={},issueTeams={"7":"lead"},
                          tasks={"7":dict(stage=stage,active=None,publication=dict(pr=77,head=HEAD),prReceipt="old",qaReceipt="q",
-                                         historyBaseline=dict(remaining=dict(qa=3,completion=3)))})
+                                         historyBaseline=dict(remaining=dict(qa=3,completion=3)),**(extra or {}))})
             store = Mock()
             store.read.side_effect = lambda:("tip",deepcopy(state))
             store.append.side_effect = lambda tip,live:state.update(live)
@@ -76,3 +76,23 @@ class CallerTests(unittest.TestCase):
         complete = Mock(return_value=dict(next="complete",pr=77,head=HEAD,status="Complete"))
         self.run_pass(complete,None,stage="verify-task-completion")
         self.assertFalse(complete.call_args.kwargs.get("qa_record"))
+
+    def test_a_task_the_review_already_returned_to_complete_gets_the_record_once_after_install(self):
+        answer = dict(next="refresh-qa-record",pr=77,head=HEAD,rows=["lint"],digest="d"*64)
+        verdict = dict(action="rv",status="Not Ready",pr=77,head=HEAD)
+        complete = Mock(return_value=answer)
+        task = self.run_pass(complete,verdict,extra=dict(gateRechecked="rv"))
+        self.assertEqual(complete.call_args.kwargs.get("qa_record"),True)
+        self.assertEqual((task["stage"],task["qaRecordRaised"]),("qa",HEAD))
+        complete = Mock(return_value=dict(next="complete",pr=77,head=HEAD,status="Complete"))
+        task = self.run_pass(complete,verdict,extra=dict(gateRechecked="rv"))
+        self.assertEqual(task["qaRecordRaised"],HEAD)
+
+    def test_a_ready_task_a_task_with_no_verdict_and_a_head_already_raised_are_never_pulled_back(self):
+        complete = Mock(return_value=dict(next="complete",pr=77,head=HEAD,status="Complete"))
+        for name,verdict,extra in (("ready",dict(action="rv",status="Ready",pr=77,head=HEAD),dict(gateRechecked="rv")),
+                                   ("no verdict",None,{}),
+                                   ("raised",dict(action="rv",status="Not Ready",pr=77,head=HEAD),dict(gateRechecked="rv",qaRecordRaised=HEAD))):
+            with self.subTest(name):
+                self.run_pass(complete,verdict,extra=extra)
+                self.assertFalse(complete.called)
