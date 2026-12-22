@@ -47,9 +47,9 @@ def _file_edges(cfg,store,binding,enabled,requirement,edges):
             live.append(gap)
     try:
         file_edges(cfg,store,binding,enabled,requirement,live)
-        note_filing(cfg,store,binding,enabled,requirement,None)
+        note_filing(cfg,store,binding,enabled,requirement,"edges",None)
     except (Conflict,OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError) as error:
-        note_filing(cfg,store,binding,enabled,requirement,error)
+        note_filing(cfg,store,binding,enabled,requirement,"edges",error)
 
 
 def _file_texts(cfg,store,binding,enabled,requirement,texts):
@@ -58,9 +58,9 @@ def _file_texts(cfg,store,binding,enabled,requirement,texts):
     from .requirement_correction import note_filing
     try:
         file_texts(cfg,store,binding,enabled,requirement,texts)
-        note_filing(cfg,store,binding,enabled,requirement,None)
+        note_filing(cfg,store,binding,enabled,requirement,"texts",None)
     except (Conflict,OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError) as error:
-        note_filing(cfg,store,binding,enabled,requirement,error)
+        note_filing(cfg,store,binding,enabled,requirement,"texts",error)
 
 
 def task_review(cfg,store,binding,issue,enabled,capacity,*,ready=task_readiness,review=None,correct=None,file=None,conflict=None,observe=None,clock=time.time):
