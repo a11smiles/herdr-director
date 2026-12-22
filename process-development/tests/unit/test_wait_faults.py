@@ -52,7 +52,7 @@ class WaitFaultTests(unittest.TestCase):
 
     def test_each_bound_fires_once_and_again_every_half_hour(self):
         kinds = [
-            ("process", 30, row(), {}),
+            ("process", 1, row(), {}),   # the owner's bound: no process-owned step waits over a minute unsaid
             ("repair", 30, row(place="held", reason="the Governor held it for process repair"), {}),
             ("hosted", 45, row(place="held", reason="the train's hosted checks are still running"), {}),
             ("owner", 5, row(who="owner", place="parked", reason="waits for the owner: x"), {}),
@@ -116,8 +116,7 @@ class WaitFaultTests(unittest.TestCase):
         world = self.world([row(since=None)], tasks={"123": {}})
         service = world.check()
         self.assertEqual(self.at(world, service, 0), [])
-        self.assertEqual(self.at(world, service, 29), [])
-        self.assertEqual(len(self.at(world, service, 30)), 1)
+        self.assertEqual(len(self.at(world, service, 1)), 1)
 
     def test_a_failed_check_is_contained_and_said_once(self):
         world = self.world([row()], tasks={"123": {}})
@@ -143,7 +142,7 @@ class WaitFaultTests(unittest.TestCase):
         with patch.object(foresee, "waiting", return_value=rows):
             found = foresee.under_work(foresee.Copy(state), now=45 * MIN)
         self.assertEqual((found["rows"] + found["ownerWait"], [f["issue"] for f in found["waitFaults"]]), (rows, [123]))
-        self.assertEqual(found["waitFaults"][0]["bound"], 30)
+        self.assertEqual(found["waitFaults"][0]["bound"], 1)
         self.assertNotIn("text", found["waitFaults"][0])
         with patch.object(foresee, "waiting", return_value=rows), patch.object(wait_faults, "faults", side_effect=ValueError):
             self.assertEqual(foresee.under_work(foresee.Copy(state), now=45 * MIN)["waitFaults"], [])
