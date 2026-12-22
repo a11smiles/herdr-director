@@ -138,6 +138,7 @@ from datetime import datetime
 import hashlib
 import io
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -1666,9 +1667,70 @@ def unwhole(entry):
 
 
 def attributed(entry):
-    """Whether an agent entry records commits or lines."""
+    """Whether an agent entry records commits or lines (a count that is not a whole number is no count)."""
     lines = entry.get("lines") if isinstance(entry.get("lines"), dict) else {}
-    return count(entry.get("commits")) > 0 or count(lines.get("added")) > 0 or count(lines.get("removed")) > 0
+    return whole(entry.get("commits")) > 0 or whole(lines.get("added")) > 0 or whole(lines.get("removed")) > 0
+
+
+def seconds(value):
+    """A recorded time as a number: None when it is missing, negative, not finite or not a number."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return value if (isinstance(value, int) or math.isfinite(value)) and value >= 0 else None
+
+
+def token_counts(value):
+    """A recorded token record as the writer makes it (whole, nonnegative counts under its own keys), or None."""
+    if not isinstance(value, dict) or not value or set(value) - set(agent_logs.TOKEN_KEYS):
+        return None
+    counts = {key: whole(value.get(key)) for key in agent_logs.TOKEN_KEYS}
+    return counts if all(value.get(key) is None or value.get(key) == counts[key] for key in agent_logs.TOKEN_KEYS) else None
+
+
+def odd_fields(entry):
+    """The fields of an agent entry that are not what the writer makes: a time, tokens or sessions of the wrong type,
+    shape or sign (a null time or tokens is no measure), and, for an entry no commit or line is credited to, any."""
+    odd = [key for key in ("wallSeconds", "activeSeconds") if entry.get(key) is not None and seconds(entry.get(key)) is None]
+    if entry.get("tokens") is not None and token_counts(entry.get("tokens")) is None:
+        odd.append("tokens")
+    if entry.get("sessions") is not None and not (isinstance(entry.get("sessions"), list)
+                                                  and all(isinstance(item, str) for item in entry["sessions"])):
+        odd.append("sessions")
+    if entry.get("lines") is not None and not (isinstance(entry.get("lines"), dict) and set(entry["lines"]) <= {"added", "removed"}):
+        odd.append("lines")
+    return odd
+
+
+def unearned(entry):
+    """The fields of an agent entry that credits no commit or line and still carries time, tokens or sessions."""
+    if attributed(entry):
+        return []
+    held = [key for key in ("wallSeconds", "activeSeconds") if seconds(entry.get(key)) not in (None, 0)]
+    tokens = token_counts(entry.get("tokens"))
+    if entry.get("tokens") is not None and (tokens is None or any(tokens.values())):
+        held.append("tokens")
+    if entry.get("sessions"):
+        held.append("sessions")
+    return held
+
+
+def sound(entry):
+    """A copy of an agent entry from a member's description that holds only what it can be credited with: counts that are
+    whole, times and tokens that are valid, sessions that are text, and nothing of time, tokens or sessions when no commit
+    or line is credited to it. Whatever its values, no train arithmetic can fail on it."""
+    agent = dict(entry)
+    lines = agent.get("lines") if isinstance(agent.get("lines"), dict) else {}
+    agent["commits"] = whole(agent.get("commits"))
+    agent["lines"] = {key: whole(lines.get(key)) for key in ("added", "removed")}
+    credited = attributed(agent)
+    for key in ("wallSeconds", "activeSeconds"):
+        value = seconds(agent.get(key))
+        agent[key] = value if credited or value == 0 else None
+    tokens = token_counts(agent.get("tokens"))
+    agent["tokens"] = tokens if credited or (tokens and not any(tokens.values())) else None
+    sessions = agent.get("sessions")
+    agent["sessions"] = sorted({item for item in sessions if isinstance(item, str)}) if credited and isinstance(sessions, list) else []
+    return agent
 
 
 def merge_agents(existing, computed, keep_recorded=False):
@@ -1687,7 +1749,8 @@ def merge_agents(existing, computed, keep_recorded=False):
             kept.append(merged)
             seen.add(ident)
         elif keep_recorded and isinstance(entry, dict) and attributed(entry):
-            kept.append(dict(entry, sessions=[], commits=0, lines={"added": 0, "removed": 0}))
+            kept.append(dict(entry, sessions=[], commits=0, lines={"added": 0, "removed": 0},
+                             wallSeconds=None, activeSeconds=None, tokens=None))
         else:
             kept.append(entry)
     kept += [computed[ident] for ident in sorted(computed) if ident not in seen]
@@ -1984,6 +2047,12 @@ def block_failures(value, computed, settings):
     failures += ["agent %s has a count that is negative or not a whole number (commits, lines.added, lines.removed)"
                  % json.dumps(a["id"]) for a in value.get("agents") or []
                  if isinstance(a, dict) and isinstance(a.get("id"), str) and unwhole(a)]
+    failures += ["agent %s has a count that is negative or not a whole number (%s)" % (json.dumps(a["id"]), ", ".join(odd))
+                 for a in value.get("agents") or [] if isinstance(a, dict) and isinstance(a.get("id"), str)
+                 for odd in [odd_fields(a)] if odd]
+    failures += ["agent %s carries time, tokens or sessions but no commits or lines (%s)" % (json.dumps(a["id"]), ", ".join(held))
+                 for a in value.get("agents") or [] if isinstance(a, dict) and isinstance(a.get("id"), str)
+                 for held in [unearned(a)] if held]
     ids = set(listed)
     for name in ("assessments.confidence.assessor", "assessments.risk.assessor"):
         assessor = get(name)
@@ -2290,14 +2359,10 @@ def recorded_contribution(pr, commits, found, settings, train_head, train_counts
         if isinstance(entry, dict) and isinstance(entry.get("id"), str):
             # An entry the notes don't measure carries no credit: a count that is not a whole number is no count (the
             # member's own --validate refuses it, and a train never stops for it).
-            lines = entry.get("lines") if isinstance(entry.get("lines"), dict) else {}
-            agent = json.loads(json.dumps(entry))
+            agent = sound(json.loads(json.dumps(entry)))
             for key, default in (("sessions", []), ("commits", 0), ("wallSeconds", None), ("activeSeconds", None),
                                  ("tokens", None), ("lines", {"added": 0, "removed": 0})):
                 agent.setdefault(key, default)
-            agent["commits"] = whole(agent["commits"])
-            agent["lines"] = {key: whole((agent["lines"] if isinstance(agent["lines"], dict) else {}).get(key))
-                              for key in ("added", "removed")}
             agents[agent["id"]] = agent
     return agents, actual
 
@@ -2369,6 +2434,7 @@ def train_description(slug, train, default_branch, found, settings, notes_only=F
         for key in total:
             total[key] += retained[key]
         for ident, agent in computed.items():
+            agent = sound(agent)
             if ident not in agents:
                 agents[ident] = json.loads(json.dumps(agent))
                 continue
