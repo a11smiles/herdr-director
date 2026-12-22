@@ -109,5 +109,12 @@ class NeverWaitsTests(unittest.TestCase):
         self.assertEqual((result["issue"], self.calls), (30, []))
 
 
+def tearDownModule():
+    """The selection passes here leave the board they read in the process's memory; the next test file starts without it."""
+    from kit.runtime import director
+    for memory in (director.WORKING, director.BOARD, director.OFFERED, director.ASKED):
+        memory.clear()
+
+
 if __name__ == "__main__":
     unittest.main()

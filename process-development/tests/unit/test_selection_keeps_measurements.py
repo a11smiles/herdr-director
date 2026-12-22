@@ -135,3 +135,10 @@ class SweepRecordTests(unittest.TestCase):
         self.assertEqual(scope_intake.SWEPT["r"], {30})
         self.select(blockers=lambda *_: [])    # the project's own pass measures every candidate
         self.assertNotIn("r", scope_intake.SWEPT)
+
+
+def tearDownModule():
+    """The selection passes here leave the board they read in the process's memory; the next test file starts without it."""
+    from kit.runtime import director
+    for memory in (director.WORKING, director.BOARD, director.OFFERED, director.ASKED):
+        memory.clear()

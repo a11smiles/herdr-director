@@ -23,8 +23,9 @@ class RecoveryRoutingTests(unittest.TestCase):
         self.channel.dispatch.assert_not_called()
 
     def setUp(self):
-        director.HEADS_REFUSED.clear()
-        self.addCleanup(director.HEADS_REFUSED.clear)   # a refused launch is remembered in memory for the process
+        for memory in (director.HEADS_REFUSED, director.WORKING, director.BOARD, director.OFFERED, director.ASKED):
+            memory.clear()      # a selection pass of another test leaves the board it read in memory for the process
+            self.addCleanup(memory.clear)   # a refused launch is remembered in memory for the process too
         self.store = MemoryStore()
         state = self.store.state
         owner = dict(machine="host", terminal="director")
@@ -113,6 +114,16 @@ class RecoveryRoutingTests(unittest.TestCase):
         reconcile_task_actions(self.channel, clock=lambda: 1810, locate=lambda *_: "director", send=remind)
         self.channel.recover_development.assert_not_called()
         self.assertEqual(self.store.state["taskRecovery"]["44"].get("escalation"), {"state": "claimed", "at": 1810})
+
+    def test_the_queue_head_is_launched_whatever_board_memory_an_earlier_test_left(self):
+        director.WORKING["r"] = "2026-12-01"    # what a selection pass in the same process leaves behind
+        self.setUp()                            # a test starts from a process that remembers no board
+        state = self.store.state
+        state["tasks"]["41"]["slotWait"] = 200
+        state["tasks"]["42"]["slotWait"] = 100
+        self.channel.dispatch.return_value = {"terminal": "worker"}
+        reconcile_task_actions(self.channel, clock=lambda: 10, locate=lambda *_: "director")
+        self.assertEqual([call.args[1]["issue"] for call in self.channel.dispatch.call_args_list], [42, 41])
 
     def test_the_queue_head_is_launched_before_a_task_that_waits_behind_it(self):
         state = self.store.state
