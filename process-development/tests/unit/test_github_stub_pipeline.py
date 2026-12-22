@@ -299,6 +299,22 @@ class PipelineStubTests(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual([r["number"] for r in json.loads(done.stdout)["closingIssuesReferences"]], [7])
 
+    def test_requesting_a_reviewer_is_recorded_answers_the_pull_request_and_refuses_a_missing_one(self):
+        # https://docs.github.com/rest/pulls/review-requests#request-reviewers-for-a-pull-request : 201 with the pull request
+        code, body, error = self.call("api", "--method", "POST", "repos/o/r/pulls/%d/requested_reviewers" % self.pr,
+                                      "-f", "reviewers[]=copilot-pull-request-reviewer[bot]", "--silent")
+        self.assertEqual(code, 0, error)
+        self.assertIsNone(body)                                                 # --silent: nothing printed
+        self.assertEqual(self.gh.model()["pulls"][str(self.pr)]["requested_reviewers"], ["copilot-pull-request-reviewer[bot]"])
+        self.assertTrue([w for w in self.gh.writes() if w[1].endswith("/requested_reviewers")])
+        code, body, error = self.call("api", "--method", "POST", "repos/o/r/pulls/%d/requested_reviewers" % self.pr, "-f", "reviewers[]=someone")
+        self.assertEqual(code, 0, error)
+        base.same_structure(self, body, self.recorded("rest-pull"))
+        self.assertEqual([r["login"] for r in body["requested_reviewers"]], ["copilot-pull-request-reviewer[bot]", "someone"])
+        code, body, error = self.call("api", "--method", "POST", "repos/o/r/pulls/9999/requested_reviewers", "-f", "reviewers[]=someone")
+        self.assertEqual(code, 1)
+        self.assertIn("Not Found", error)
+
 
 if __name__ == "__main__":
     unittest.main()
