@@ -120,10 +120,40 @@ def answers_comments(state, task):
                 and seen.get("head") == published.get("head"))
 
 
+def repairs_base(task):
+    """Whether this Task's development is the repair of a conflict between its own published pull request and the moved
+    default branch: the process prepared the merge (base_merge.pending) and every file it leaves in conflict is a file the
+    Task's recorded claim already carries. Those files are on its own branch; a Task that merely wants them does not come
+    before it."""
+    from .admission import claimed_files
+    from .base_merge import pending
+    published = task.get("publication") or {}
+    merge = pending(task)
+    return bool(merge and merge.get("files") and published.get("pr") and not published.get("merged")
+                and task.get("stage") == "development" and set(merge["files"]) <= set(claimed_files(task)))
+
+
+def edited_now(state, waiter):
+    """{Task: its files} for every other Task that has a worker or dispatch of its own out now (admission.turn_out), and the
+    files of a repair of a pull request still out: the files someone is editing this moment."""
+    from .admission import claimed_files, turn_out
+    found = {}
+    for key, task in (state.get("tasks") or {}).items():
+        if isinstance(task, dict) and key != str(waiter) and str(key).isdigit() and unlanded(state, key) and turn_out(state, key):
+            found[int(key)] = set(claimed_files(task) if task.get("launchAdmission") else task.get("declaredFiles") or [])
+    for action in (state.get("actions") or {}).values():
+        if (action.get("repairPr") and action.get("status") != "settled" and action.get("issue") != waiter
+                and unlanded(state, action.get("issue"))):
+            found.setdefault(action["issue"], set()).update(action.get("repairFiles") or [])
+    return found
+
+
 def contested(state, waiter, files):
     """The files of `files` that `waiter` waits for other Tasks' claims over: all of them, except that a Task which answers
     review comments on its own published branch (answers_comments) does not wait over what its claim already carries
-    (a new file it writes still waits). The one place that says whether a Task waits for another's files: the seat order
+    (a new file it writes still waits), and a Task that repairs its own published pull request's conflict with the moved
+    base (repairs_base) waits over what its claim carries only while another Task has a turn out on a file the merge leaves in conflict (edited_now). The
+    one place that says whether a Task waits for another's files: the seat order
     (claim_edges), the admission of its dispatch (admission.claim_conflict, admission.check_files) and the wait text and
     queue view built on them all ask it."""
     names = set(files)
@@ -131,6 +161,11 @@ def contested(state, waiter, files):
     if isinstance(task, dict) and answers_comments(state, task):
         from .admission import claimed_files
         return names - set(claimed_files(task))
+    if isinstance(task, dict) and repairs_base(task):
+        from .admission import claimed_files
+        busy = set().union(*edited_now(state, waiter).values())
+        # The repair writes only the files left in conflict: only a turn out on one of those is a second writer.
+        return (names - set(claimed_files(task))) | (names & busy & set(task["baseMerge"]["files"]))
     return names
 
 
@@ -160,11 +195,15 @@ def claim_edges(state, strict=False):
         names = contested(state, waiter, names)
         if not names:
             continue
+        busy = edited_now(state, waiter) if repairs_base(task) else {}
+        if busy:
+            busy = {number: held for number, held in busy.items() if held & set(task["baseMerge"]["files"])}
         earlier = set()
         for other in holders:
             if other != waiter and names & claims[other]:
                 first, decided = goes_first(state, other, waiter, graph, order)
-                if first and (decided or not strict):
+                # A Task that repairs its own base conflict comes after whoever is editing its files now.
+                if (first and (decided or not strict)) or other in busy:
                     earlier.add(other)
         if earlier:
             out[waiter] = earlier
