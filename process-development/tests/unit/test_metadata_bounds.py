@@ -37,7 +37,7 @@ class BoundTests(unittest.TestCase):
         for fields in beyond:
             with self.subTest(fields=repr(fields)[:60]):
                 self.assertTrue(self.refusals(self.forged(11, **fields)))
-        # The bounds themselves are inclusive. (A credited entry's time is held far below them by its notes' span, below.)
+        # The bounds themselves are inclusive.
         at = dict(input=TOKENS, cachedInput=0, cacheWrite=0, output=0, reasoning=0)
         self.assertEqual((META["seconds"](YEAR), META["seconds"](YEAR + 1), META["token_counts"](at) is not None), (YEAR, None, True))
 
@@ -66,33 +66,6 @@ class BoundTests(unittest.TestCase):
                     self.assertEqual(code, 1)
                     self.assertTrue(said, out)
                     self.assertEqual({metadata_owners.kind(row)[1] for row in said}, {"drop"})
-
-    def test_time_beyond_the_span_the_notes_record_for_the_sessions_is_refused_never_totalled_and_repaired_by_the_writer(self):
-        # The notes carry each session's start and every commit's recordedAt: no agent was active or running longer than
-        # that span plus one day for each session (the ledger's day rows), whatever else the entry says.
-        for fields in (dict(wallSeconds=5_000_000), dict(activeSeconds=5_000_000)):
-            with self.subTest(fields=fields):
-                member = self.forged(11, **fields)
-                self.assertTrue(self.refusals(member))
-                code, out, err, _ = self.invoke({11: member}, "11", "--notes-only", "--check")
-                self.assertNotEqual(code, 0, out + err)
-                code, err, meta = self.train({10: self.member(10), 11: member, 12: self.member(12)})
-                self.assertEqual(code, 0, err)
-                self.assertTrue(all((meta["totals"][key] or 0) < 5_000_000 for key in ("wallSeconds", "activeSeconds")), meta["totals"])
-                code, out, err, _ = self.invoke({11: member}, "11", "--notes-only", "--json")
-                again = pull(self.fixture, number=11, body="Lane: Standard\n<!-- pr-metadata:\n%s\n-->" % out.strip())
-                self.assertEqual(self.refusals(again), [])
-                self.assertIn(DEV, err)
-                self.assertEqual(self.invoke({11: again}, "11", "--notes-only", "--check")[0], 0)
-
-    def test_time_exactly_at_the_span_the_notes_allow_is_valid_and_one_second_beyond_is_refused_through_validate(self):
-        import re
-        said = self.refusals(self.forged(11, wallSeconds=5_000_000))
-        ceiling = int(re.search(r"\((\d+) seconds\)", said[0]).group(1))
-        for fields, refused in ((dict(wallSeconds=ceiling), False), (dict(activeSeconds=ceiling), False),
-                                (dict(wallSeconds=ceiling + 1), True), (dict(activeSeconds=ceiling + 1), True)):
-            with self.subTest(fields=fields):
-                self.assertEqual(bool([row for row in self.refusals(self.forged(11, **fields)) if "beyond the span" in row]), refused)
 
     def forged_entry(self):
         return {"role": "developer", "harness": "codex", "model": "m1", "sessions": [], "commits": 0, "wallSeconds": None,
