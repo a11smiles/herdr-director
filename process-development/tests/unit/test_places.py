@@ -167,6 +167,13 @@ class ReadyTests(unittest.TestCase):
                        jobs={self.BUILD % hour: dict(dict(job="train-build", state="complete"), **job)
                              for hour, job in dict({"12": {}}, **jobs).items()})
 
+    def setUp(self):
+        from datetime import datetime, timezone
+        from unittest.mock import patch
+        patcher = patch.object(places, "now", lambda: datetime(2026, 12, 18, 12, 40, tzinfo=timezone.utc))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_an_approved_pull_request_waits_for_the_next_train_build(self):
         self.assertEqual(places.task_place(self.state(), 412),
                          ("ready", "Ready: waits for the next train build (13:17 UTC)", None))
@@ -197,6 +204,21 @@ class ReadyTests(unittest.TestCase):
         self.assertEqual(detail, "Ready, and the 13:17 UTC train build neither took it nor recorded why it was left out")
         tracked = dict(missed, tasks={"412": dict(stage="complete", publication=dict(pr=442, head="h"))}, migrationInventory={})
         self.assertEqual(places.task_place(tracked, 412)[0], "none")
+
+    def test_the_next_build_is_the_one_the_scheduler_runs_under_the_owners_schedule_and_after_a_manual_build(self):
+        train = dict(branchPrefix="train/", promotions=["01:30", "13:30"], timeZone="UTC")
+        binding = lambda minutes: dict(BINDING, root="/nonexistent", project=dict(  # noqa: E731
+            train=train, schedules=dict(jobs={"train-build": dict(minutes=minutes)})))
+        row = pull(442, closes=[412])
+        said = lambda state, minutes: places.places(binding(minutes), state, [row])[0]["detail"]  # noqa: E731
+        # The owner set the build to minute 42: the last build (12:17) is no clock for the next one.
+        self.assertEqual(said(self.state(), [42]), "Ready: waits for the next train build (12:42 UTC)")
+        # The default schedule is minute 17 of every hour.
+        self.assertEqual(said(self.state(), [17]), "Ready: waits for the next train build (13:17 UTC)")
+        # A manual build at an odd minute does not move the schedule.
+        manual = self.state()
+        manual["jobs"]["o/r/train-build/2026-12-18T12:35:00+00:00"] = dict(job="train-build", state="complete")
+        self.assertEqual(said(manual, [17]), "Ready: waits for the next train build (13:17 UTC)")
 
 
 class LaneTests(unittest.TestCase):

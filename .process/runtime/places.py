@@ -67,7 +67,12 @@ def queue_reason(state,route,cap=None,seated=()):
     return "its turn in the repair queue has not come"
 
 
-def ready_place(state,issue,pr,head):
+def now():
+    from datetime import datetime,timezone
+    return datetime.now(timezone.utc)
+
+
+def ready_place(state,issue,pr,head,*,coming=None):
     """The place of a delivered pull request whose delivery review approved this head, or None when no review has.
     It waits for the next hourly train build. Once a build that began after the approval has ended, it must be on a
     train (said elsewhere), taken by that build, or left out of it with a recorded reason: anything else is a defect."""
@@ -88,8 +93,24 @@ def ready_place(state,issue,pr,head):
     builds.sort(key=lambda pair:pair[0])
     later=[(at,job) for at,job in builds if at.timestamp()>=since]
     if not later:
-        due=(builds[-1][0]+timedelta(hours=1)).strftime(" (%H:%M UTC)") if builds else ""
-        return "ready","Ready: waits for the next train build"+due,None
+        if not builds:
+            return "ready","Ready: waits for the next train build",None
+        last,job=builds[-1]
+        # The next build is the scheduler's own next slot; with no schedule to read, an hour after the last recorded one.
+        following=coming(now()) if coming else None
+        if following is None:
+            following=last+timedelta(hours=1)
+            while following<=now():
+                following+=timedelta(hours=1)
+        said="Ready: waits for the next train build"+following.strftime(" (%H:%M UTC)")
+        clock=last.strftime("%H:%M UTC")
+        if job.get("fault"):
+            said+="; the %s build failed (%s)"%(clock,str(job["fault"])[:120])
+        elif job.get("state")!="complete" and last+timedelta(minutes=30)<now():
+            said+="; the %s build did not finish"%clock
+        elif now()-last>timedelta(hours=2):
+            said+="; the last recorded build, %s, is hours old"%clock
+        return "ready",said,None
     at,job=later[-1]
     clock=at.strftime("%H:%M UTC")
     left=[row for row in job.get("excluded",[]) if row.get("pr")==pr or row.get("issue")==issue]
@@ -128,7 +149,7 @@ def replacing(state,issue,now):
     return since if 0<=since<REPLACE_WITHIN else None
 
 
-def task_place(state,issue,*,cap=None,seated=None):
+def task_place(state,issue,*,cap=None,seated=None,coming=None):
     """(place, detail, position) of one Task's open pull request, or ("none", why, None)."""
     from .director import teamed_issues
     from .owner_park import parked
@@ -168,7 +189,7 @@ def task_place(state,issue,*,cap=None,seated=None):
             return "queued","waits its turn for a team slot"+place_note(task),None
         if stage in {"complete","done"}:
             sent=task.get("publication") if isinstance(task.get("publication"),dict) else {}
-            return ready_place(state,issue,sent.get("pr"),sent.get("head")) or (
+            return ready_place(state,issue,sent.get("pr"),sent.get("head"),coming=coming) or (
                 "delivered","Task complete: waits for its delivery review",None)
         if stage in PROCESS_STAGES:
             return "process","the process is at "+stage,None
@@ -197,7 +218,7 @@ def task_place(state,issue,*,cap=None,seated=None):
     done=(entry or {}).get("completionCheck") or {}
     # Ready is the status a delivery review gave this head: such an existing pull request is as delivered as a Complete one.
     if entry and done.get("status") in ("Complete","Ready") and (done.get("pr"),done.get("head"))==(entry.get("pr"),entry.get("head")):
-        return ready_place(state,issue,entry.get("pr"),entry.get("head")) or (
+        return ready_place(state,issue,entry.get("pr"),entry.get("head"),coming=coming) or (
             "delivered","existing pull request complete at this head: waits for its delivery review",None)
     for route in waiting_routes(state):
         if route["issue"]==issue:
@@ -265,6 +286,27 @@ def train_wait(binding,state,row,now):
     return "its slot, %s, has passed and %s"%(named,said),minutes>=TRAIN_OVERDUE
 
 
+def next_build(binding):
+    """A function from an instant to the next train build the scheduler runs after it, read from the schedule the project
+    holds (the owner's included), or None when that schedule cannot be read. One reading serves the whole pass."""
+    held={}
+    def coming(after):
+        if "plan" not in held:
+            try:
+                from .job_cli import schedules
+                held["plan"]=schedules(binding)
+            except Exception:  # an unreadable schedule leaves the place to its own estimate
+                held["plan"]=None
+        if held["plan"] is None:
+            return None
+        from .scheduler import next_due
+        try:
+            return next_due(binding["slug"],"train-build",after,schedules=held["plan"],train_enabled=True)
+        except (KeyError,TypeError,ValueError):
+            return None
+    return coming
+
+
 def places(binding,state,rows,*,cap=None,now=None):
     """One row per open pull request: dict(pr, issue, place, detail, position, defect)."""
     from .director import teamed_issues
@@ -274,6 +316,7 @@ def places(binding,state,rows,*,cap=None,now=None):
     riding={number:train for train,included in trains.items() for number in included}
     seated=teamed_issues(state)
     found=[]
+    coming=next_build(binding)
     for row in sorted(rows,key=lambda item:item["number"]):
         number=row["number"]
         if number in trains:
@@ -289,7 +332,7 @@ def places(binding,state,rows,*,cap=None,now=None):
             found.append(dict(pr=number,issue=None,place="outside",position=None,defect=False,
                               detail="belongs to no Task: the process does not own it"))
             continue
-        place,detail,position=task_place(state,issue,cap=cap,seated=seated)
+        place,detail,position=task_place(state,issue,cap=cap,seated=seated,coming=coming)
         if number in riding:
             owed=owes(state,issue)
             place,detail,position="train member",("held off train #%d, which lists it: %s; the train is assembled "
@@ -305,14 +348,14 @@ def places(binding,state,rows,*,cap=None,now=None):
     for key in sorted({*state.get("tasks",{}),*state.get("migrationInventory",{})},key=int):
         # A Task whose dispatch is held before it has a pull request is said as well: a hold is never silent.
         if int(key) not in shown and unseated(state,int(key)):
-            place,detail,position=task_place(state,int(key),cap=cap,seated=seated)
+            place,detail,position=task_place(state,int(key),cap=cap,seated=seated,coming=coming)
             if place=="held":
                 found.append(dict(pr=None,issue=int(key),place=place,detail=detail,position=position,
                                   defect=held_long(state,int(key),now)))
     for key in sorted({*state.get("tasks",{}),*state.get("migrationInventory",{})},key=int):
         # An open case the Governor has not answered for an hour is said for a Task without a pull request as well.
         if int(key) not in shown and governor_out(state,int(key),now):
-            place,detail,position=task_place(state,int(key),cap=cap,seated=seated)
+            place,detail,position=task_place(state,int(key),cap=cap,seated=seated,coming=coming)
             if place=="parked":
                 found.append(dict(pr=None,issue=int(key),place=place,detail=detail,position=position,defect=True))
     return found

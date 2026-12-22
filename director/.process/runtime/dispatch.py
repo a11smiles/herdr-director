@@ -631,6 +631,8 @@ def reserve(state, issue, stage, cause, epoch, *, approved_correction=False, new
         # One review for each base the default branch moves to under a head that passed: the caller admits one
         # assignment for a head and base, and this turn is counted against no stage.
         action["baseMove"] = base_move
+    from .review_contents import mark
+    mark(action)
     state["actions"][action_id] = action
     state["stages"].setdefault(stage_key, []).append(action_id)
     return action

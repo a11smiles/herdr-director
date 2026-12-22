@@ -130,7 +130,7 @@ Prints the new description, or with --json only the block's JSON. --write replac
 `gh pr edit --body-file` and prints one line; it refuses when the description changed since it was read (sha256).
 Exit codes: 0 done; 1 with --notes-only, a block that is missing or stale, or with --validate, an invalid block;
 2 bad arguments, project.json, findings file, or a description with a malformed or repeated block or no train PRs;
-3 a gh or git call failed, or the description changed since it was read; 4 with --security-findings, a PR to drop
+3 a gh or git call failed, or the description changed since it was read; 5 the signed journal could not be read (run the check again); 4 with --security-findings, a PR to drop
 (after the block is printed or written).
 """
 import fnmatch
@@ -138,6 +138,7 @@ from datetime import datetime
 import hashlib
 import io
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -150,6 +151,7 @@ import zipfile
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import agent_logs  # noqa: E402
+import narrow_check  # noqa: E402
 from train_project import effective_project, project_file, shared_argument  # noqa: E402
 
 USAGE = ("usage: pr-metadata <pr> [--notes-only] [--write] [--json] | pr-metadata <pr> --notes-only --check | "
@@ -239,6 +241,14 @@ class BadInput(Exception):
 
 class Failure(Exception):
     pass
+
+
+# The signed journal GitHub did not serve: its own exit code, which the hosted workflow reads from here to measure again.
+EXIT_JOURNAL_UNREADABLE = 5
+
+
+class JournalUnreadable(Failure):
+    """The signed journal could not be read, so a record in it can neither be proved nor refuted."""
 
 
 class Stale(Exception):
@@ -1200,11 +1210,62 @@ def qa_columns(header):
     return tuple(header.index(name) for name in QA_COLUMNS)
 
 
-def qa_rows(pr, head):
+def signed_narrow(slug, default_branch, number, head, base, digest=None, *, read=None):
+    """Whether the project's signed journal (signed_project_state: the process-state branch, its signature checked against
+    the allowed-signers file on the default branch) holds the narrow-correction record of PR #`number`: this head, from
+    `base`, with `digest` as the seal of its last entry, and the record still stands by the runtime's own validation
+    (narrow_check.valid: sealed chain, caps, and conformance and QA still approving `base`); a record the runtime would
+    drop proves nothing here. The block in a description is only a claim; this is the proof, and the same mechanism the
+    principal review's evidence uses. A journal that reads and does not hold the record, or does not verify, proves
+    nothing (False); one GitHub failed to serve three times is a Failure, so the check is run again, not failed."""
+    try:
+        _, state = (read or signed_project_state)(slug, default_branch)
+        for key, task in (state.get("tasks") or {}).items():
+            record, published = task.get("narrow"), task.get("publication") or {}
+            entries = record.get("entries") if isinstance(record, dict) else None
+            if (isinstance(entries, list) and entries and record.get("head") == head and record.get("base") == base
+                    and published.get("pr") == number
+                    and (digest is None or (isinstance(entries[-1], dict) and entries[-1].get("digest") == digest))
+                    and narrow_check.valid(state, key, task, head)):
+                return True
+    except BadInput as error:
+        if isinstance(error.__cause__, Failure):
+            raise JournalUnreadable("the signed journal could not be read to prove the narrow correction: %s" % error) from error
+        return False
+    except (AttributeError, TypeError, KeyError):
+        return False
+    return False
+
+
+def narrow_base(pr, head, slug=None, default_branch="main"):
+    """[the head whose QA rows stand for `head`] when `head` is recorded as a narrow correction of an ancestor. The
+    process's own --assess record (pr["narrowCorrection"], set from its sealed record) counts at once. A record read from
+    the description's block is a claim anyone who can edit the description can write, so it counts only when the signed
+    journal holds the same record (signed_narrow); a hand-written block gains nothing."""
+    record, proven = pr.get("narrowCorrection"), True
+    if record is None:
+        proven = False
+        try:
+            _, meta = blocks(pr.get("body") or "", PR_BLOCK, "pr-metadata")
+        except BadInput:
+            return []
+        record = (meta or {}).get("narrowCorrection")
+    if (not isinstance(record, dict) or record.get("head") != head or not isinstance(record.get("base"), str)
+            or not SHA.fullmatch(record["base"]) or record["base"] == head
+            or not is_ancestor(record["base"], head, pr.get("number") or 0)):
+        return []
+    if not proven and not (slug and signed_narrow(slug, default_branch, pr.get("number"), head, record["base"],
+                                                    record.get("digest"))):
+        return []
+    return [record["base"]]
+
+
+def qa_rows(pr, head, slug=None, default_branch="main"):
     """{row id: result} of the QA tables' rows at `head`, in the description, then the comments and reviews in time
     order (a comment's createdAt, a review's submittedAt); the newest wins. A row counts only with as many cells as
     its table's header."""
     rows = {}
+    heads = {head, *narrow_base(pr, head, slug, default_branch)}
     posted = [(str(node.get("createdAt") or ""), node) for node in nodes(pr, "comments")] + \
         [(str(node.get("submittedAt") or ""), node) for node in nodes(pr, "reviews")]
     texts = [pr.get("body") or ""] + [node.get("body") or "" for _, node in sorted(posted, key=lambda pair: pair[0])]
@@ -1220,7 +1281,7 @@ def qa_rows(pr, head):
             while index < len(lines) and cells(lines[index]) is not None:
                 row = cells(lines[index])
                 index += 1
-                if len(row) == len(header) and row[columns[1]].strip("`") == head:
+                if len(row) == len(header) and row[columns[1]].strip("`") in heads:
                     rows[row[columns[0]]] = outcome(row[columns[2]])
     return rows
 
@@ -1442,7 +1503,7 @@ def confidence_of(slug, pr, head, settings, paths, needs_review, covered=False):
                                                      head, pr["number"], workflow)
     no_token = runs is None and any(entry["source"] == "check-run" for entry in entries)
     found = {}  # entry index: [(name, result, exit code, the source it came from)]
-    for source, origin, results in (("check-run", "check-run", runs or {}), ("qa-row", "qa-row", qa_rows(pr, head)),
+    for source, origin, results in (("check-run", "check-run", runs or {}), ("qa-row", "qa-row", qa_rows(pr, head, slug, settings["repository"].get("defaultBranch", "main"))),
                                     ("qa-row", "train-record", train_rows(pr, head, settings))):
         for name, result in sorted(results.items()):
             first = next((i for i, e in enumerate(entries) if e["source"] == source and "workflow" not in e
@@ -1593,10 +1654,89 @@ def count(value):
     return value if isinstance(value, (int, float)) and not isinstance(value, bool) else 0
 
 
-def attributed(entry):
-    """Whether an agent entry records commits or lines."""
+def whole(value):
+    """A recorded count as a whole number: a missing or null one is zero (the writer's own entries carry zeros)."""
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else 0
+
+
+def unwhole(entry):
+    """Whether an agent entry has a count that is negative, fractional or not a number (a null one is zero)."""
     lines = entry.get("lines") if isinstance(entry.get("lines"), dict) else {}
-    return count(entry.get("commits")) > 0 or count(lines.get("added")) > 0 or count(lines.get("removed")) > 0
+    return any(n is not None and (isinstance(n, bool) or not isinstance(n, int) or n < 0)
+               for n in (entry.get("commits"), lines.get("added"), lines.get("removed")))
+
+
+def agent_list(meta):
+    """The agents a block lists: its list, or none when it is anything else (the member's own --validate refuses that)."""
+    value = meta.get("agents") if isinstance(meta, dict) else None
+    return value if isinstance(value, list) else []
+
+
+def attributed(entry):
+    """Whether an agent entry records commits or lines (a count that is not a whole number is no count)."""
+    lines = entry.get("lines") if isinstance(entry.get("lines"), dict) else {}
+    return whole(entry.get("commits")) > 0 or whole(lines.get("added")) > 0 or whole(lines.get("removed")) > 0
+
+
+def seconds(value):
+    """A recorded time as a number: None when it is missing, negative, not finite or not a number."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return value if (isinstance(value, int) or math.isfinite(value)) and value >= 0 else None
+
+
+def token_counts(value):
+    """A recorded token record as the writer makes it (whole, nonnegative counts under its own keys), or None."""
+    if not isinstance(value, dict) or not value or set(value) - set(agent_logs.TOKEN_KEYS):
+        return None
+    counts = {key: whole(value.get(key)) for key in agent_logs.TOKEN_KEYS}
+    return counts if all(value.get(key) is None or value.get(key) == counts[key] for key in agent_logs.TOKEN_KEYS) else None
+
+
+def odd_fields(entry):
+    """The fields of an agent entry that are not what the writer makes: a time, tokens or sessions of the wrong type,
+    shape or sign (a null time or tokens is no measure), and, for an entry no commit or line is credited to, any."""
+    odd = [key for key in ("wallSeconds", "activeSeconds") if entry.get(key) is not None and seconds(entry.get(key)) is None]
+    if entry.get("tokens") is not None and token_counts(entry.get("tokens")) is None:
+        odd.append("tokens")
+    if entry.get("sessions") is not None and not (isinstance(entry.get("sessions"), list)
+                                                  and all(isinstance(item, str) for item in entry["sessions"])):
+        odd.append("sessions")
+    if entry.get("lines") is not None and not (isinstance(entry.get("lines"), dict) and set(entry["lines"]) <= {"added", "removed"}):
+        odd.append("lines")
+    return odd
+
+
+def unearned(entry):
+    """The fields of an agent entry that credits no commit or line and still carries time, tokens or sessions."""
+    if attributed(entry):
+        return []
+    held = [key for key in ("wallSeconds", "activeSeconds") if seconds(entry.get(key)) not in (None, 0)]
+    tokens = token_counts(entry.get("tokens"))
+    if entry.get("tokens") is not None and (tokens is None or any(tokens.values())):
+        held.append("tokens")
+    if entry.get("sessions"):
+        held.append("sessions")
+    return held
+
+
+def sound(entry):
+    """A copy of an agent entry from a member's description that holds only what it can be credited with: counts that are
+    whole, times and tokens that are valid, sessions that are text, and nothing of time, tokens or sessions when no commit
+    or line is credited to it. Whatever its values, no train arithmetic can fail on it."""
+    agent = dict(entry)
+    lines = agent.get("lines") if isinstance(agent.get("lines"), dict) else {}
+    agent["commits"] = whole(agent.get("commits"))
+    agent["lines"] = {key: whole(lines.get(key)) for key in ("added", "removed")}
+    credited = attributed(agent)
+    for key in ("wallSeconds", "activeSeconds"):
+        value = seconds(agent.get(key))
+        agent[key] = value if credited or value == 0 else None
+    tokens = token_counts(agent.get("tokens"))
+    agent["tokens"] = tokens if credited or (tokens and not any(tokens.values())) else None
+    sessions = agent.get("sessions")
+    agent["sessions"] = sorted({item for item in sessions if isinstance(item, str)}) if credited and isinstance(sessions, list) else []
+    return agent
 
 
 def merge_agents(existing, computed, keep_recorded=False):
@@ -1615,7 +1755,10 @@ def merge_agents(existing, computed, keep_recorded=False):
             kept.append(merged)
             seen.add(ident)
         elif keep_recorded and isinstance(entry, dict) and attributed(entry):
-            kept.append(dict(entry, sessions=[], commits=0, lines={"added": 0, "removed": 0}))
+            # The time and tokens it recorded were for work the notes no longer credit to it: an entry no commit or line is
+            # credited to carries none (the member's own --validate refuses it otherwise).
+            kept.append(dict(entry, sessions=[], commits=0, lines={"added": 0, "removed": 0},
+                             **{key: None for key in RECORDED if key in entry}))
         else:
             kept.append(entry)
     kept += [computed[ident] for ident in sorted(computed) if ident not in seen]
@@ -1655,8 +1798,13 @@ def read_assessment(path):
     except (OSError, ValueError) as error:
         raise BadInput("the --assess file can't be read as JSON: %s" % error)
     shapes = (("risk", LEVELS, ("level", "rationale", "assessor")), ("confidence", CEILINGS, ("level", "assessor")))
-    if not isinstance(value, dict) or set(value) - {"risk", "confidence"}:
-        raise BadInput("the --assess file holds only risk and confidence")
+    if not isinstance(value, dict) or set(value) - {"risk", "confidence", "narrowCorrection"}:
+        raise BadInput("the --assess file holds only risk, confidence and narrowCorrection")
+    narrow = value.get("narrowCorrection")
+    if narrow is not None and (not isinstance(narrow, dict) or set(narrow) != {"base", "head", "digest"}
+                               or not all(isinstance(narrow[key], str) and SHA.fullmatch(narrow[key]) for key in ("base", "head"))
+                               or not isinstance(narrow["digest"], str) or not re.fullmatch("[0-9a-f]{64}", narrow["digest"])):
+        raise BadInput("the --assess file's narrowCorrection needs a base head, a head and a digest")
     for name, levels, keys in shapes:
         entry = value.get(name)
         if entry is None:
@@ -1734,6 +1882,10 @@ def raise_lane(body, risk, computed):
 def pr_description(slug, pr, default_branch, found, settings, notes_only=False, assess=None):
     match, value = blocks(pr["body"] or "", PR_BLOCK, "pr-metadata")
     meta = json.loads(json.dumps(PLACEHOLDER)) if value is None else value
+    if (assess or {}).get("narrowCorrection"):
+        # The process's record that conformance and QA approved the base head and this head is its narrow correction.
+        meta["narrowCorrection"] = assess["narrowCorrection"]
+        pr = dict(pr, narrowCorrection=assess["narrowCorrection"])
     computed = evaluate(slug, pr, default_branch, found, settings, notes_only)
     meta["agents"] = merge_agents(meta.get("agents"), computed["agents"], keep_recorded=notes_only)
     attribution = meta.get("attribution") if isinstance(meta.get("attribution"), dict) else {}
@@ -1758,9 +1910,9 @@ def pr_description(slug, pr, default_branch, found, settings, notes_only=False, 
 def agent_differences(meta, agents):
     """What in a block's agents differs from the notes: a repeated id, a missing or obsolete attributed agent, and an
     attributed agent's notes-derived fields."""
-    listed = [e["id"] for e in meta.get("agents") or [] if isinstance(e, dict) and isinstance(e.get("id"), str)]
+    listed = [e["id"] for e in agent_list(meta) if isinstance(e, dict) and isinstance(e.get("id"), str)]
     found = ["duplicate agent " + ident for ident in sorted({i for i in listed if listed.count(i) > 1})]
-    entries = {e["id"]: e for e in meta.get("agents") or [] if isinstance(e, dict) and isinstance(e.get("id"), str)}
+    entries = {e["id"]: e for e in agent_list(meta) if isinstance(e, dict) and isinstance(e.get("id"), str)}
     held = {ident for ident, entry in entries.items() if attributed(entry)}
     found += ["missing agent " + ident for ident in sorted(set(agents) - held)]
     found += ["obsolete agent " + ident for ident in sorted(held - set(agents))]
@@ -1897,9 +2049,24 @@ def block_failures(value, computed, settings):
                             % (effective, review))
         elif computed["lane"] == "High":
             failures.append("the High lane needs a completed security review; securityReview is %s" % review)
-    listed = [a.get("id") for a in value.get("agents") or [] if isinstance(a, dict)]
+    listed = [a.get("id") for a in agent_list(value) if isinstance(a, dict)]
     failures += ["agents has %d entries with the id %s; an id names one agent" % (listed.count(i), json.dumps(i))
                  for i in sorted({i for i in listed if listed.count(i) > 1}, key=str)]
+    failures += ["agent %s has a count that is negative or not a whole number (commits, lines.added, lines.removed)"
+                 % json.dumps(a["id"]) for a in agent_list(value)
+                 if isinstance(a, dict) and isinstance(a.get("id"), str) and unwhole(a)]
+    failures += ["agent %s has a count that is negative or not a whole number (%s)" % (json.dumps(a["id"]), ", ".join(odd))
+                 for a in agent_list(value) if isinstance(a, dict) and isinstance(a.get("id"), str)
+                 for odd in [odd_fields(a)] if odd]
+    failures += ["agent %s carries time, tokens or sessions but no commits or lines (%s)" % (json.dumps(a["id"]), ", ".join(held))
+                 for a in agent_list(value) if isinstance(a, dict) and isinstance(a.get("id"), str)
+                 for held in [unearned(a)] if held]
+    if value.get("agents") is not None and not isinstance(value.get("agents"), list):
+        failures.append("agents is not a list of agent entries")
+    credited = (computed.get("agents") or {}) if isinstance(computed, dict) else {}
+    failures += ["agent %s carries commits or lines the notes do not credit to it" % json.dumps(a["id"])
+                 for a in agent_list(value) if isinstance(a, dict) and isinstance(a.get("id"), str)
+                 and attributed(a) and a["id"] not in credited]
     ids = set(listed)
     for name in ("assessments.confidence.assessor", "assessments.risk.assessor"):
         assessor = get(name)
@@ -2198,13 +2365,19 @@ def recorded_contribution(pr, commits, found, settings, train_head, train_counts
     measured = agents_of(commits, found, ledger=False)
     for ident, agent in author_agents(commits, found, settings).items():
         measured.setdefault(ident, agent)
-    wrong = agent_differences(value, measured)
+    # An entry the notes do not credit is the member's own refusal (--validate); the train takes no credit from it.
+    wrong = [row for row in agent_differences(value, measured) if not row.startswith("obsolete agent ")]
     if wrong:
         raise Stale("#%d's agents differ from the notes at the train head: %s" % (number, ", ".join(wrong)))
     agents = {}
-    for entry in value.get("agents") or []:
+    for entry in agent_list(value):
         if isinstance(entry, dict) and isinstance(entry.get("id"), str):
+            # An entry the notes don't measure carries no credit: a count that is not a whole number is no count (the
+            # member's own --validate refuses it, and a train never stops for it).
             agent = json.loads(json.dumps(entry))
+            if attributed(agent) and agent["id"] not in measured:
+                agent.update(commits=0, lines={"added": 0, "removed": 0})
+            agent = sound(agent)
             for key, default in (("sessions", []), ("commits", 0), ("wallSeconds", None), ("activeSeconds", None),
                                  ("tokens", None), ("lines", {"added": 0, "removed": 0})):
                 agent.setdefault(key, default)
@@ -2279,10 +2452,15 @@ def train_description(slug, train, default_branch, found, settings, notes_only=F
         for key in total:
             total[key] += retained[key]
         for ident, agent in computed.items():
+            agent = sound(agent)
             if ident not in agents:
                 agents[ident] = json.loads(json.dumps(agent))
                 continue
             into = agents[ident]
+            if any(into.get(key) != agent.get(key) for key in ("role", "harness", "model")) and attributed(agent) \
+                    and not attributed(into):
+                # An id with no credit so far is the identity of whoever is credited with it; neither stops the train.
+                into.update({key: agent[key] for key in ("role", "harness", "model")})
             into["sessions"] = sorted(set(into["sessions"]) | set(agent["sessions"]))
             into["commits"] += agent["commits"]
             for key in ("wallSeconds", "activeSeconds"):
@@ -2382,6 +2560,9 @@ def main(argv):
     except BadInput as error:
         print("pr-metadata: %s" % error, file=sys.stderr)
         return 2
+    except JournalUnreadable as error:
+        print("pr-metadata: %s; this is not a fault of the description, and the check passes when it is run again" % error, file=sys.stderr)
+        return EXIT_JOURNAL_UNREADABLE
     except Failure as error:
         print("pr-metadata: %s" % error, file=sys.stderr)
         return 3

@@ -276,6 +276,14 @@ def adjudicate_gate(cfg,store,state,issue,authority,evaluate,*,repair=repair_pub
             print(f"Task #{issue} review comments wait: a comment of the round is not on PR head {decision['head'][:12]} "
                   "any more, so the reason is posted once the pull request is read again",file=sys.stderr,flush=True)
             return
+    left=comment_rounds.unclosed(cfg,decision,closed) if closed is not None else None
+    more=[]
+    if left and decision.get("standing"):
+        # One ruling is about one finding: another finding of the round that stands is put to the Governor as its own case.
+        asked={found["key"] for found in decision["standing"]}
+        more=[found for found in comment_rounds.standing(
+            comment_rounds.answered_before((binding or comment_rounds.binding_of)(cfg),state,issue,task,storage),
+            comment_rounds._packet(storage,left).get("threads",[]),task) if found["key"] not in asked][:1]
     for _ in range(8):
         said=None
         tip,fresh=store.read()
@@ -286,6 +294,20 @@ def adjudicate_gate(cfg,store,state,issue,authority,evaluate,*,repair=repair_pub
             return
         if again:
             current["gateDecision"]=again
+        elif closed is not None and left and more:
+            current["gateDecision"]=dict(gate="threads",head=decision["head"],digest=left,receipt=current.get("prReceipt"),exhausted=[],
+                                         reason=comment_rounds.STANDING,round=count+1,standing=more)
+            said=comment_rounds.record(current,decision,result,count,int(clock()),closed=closed)
+        elif closed is not None and left:
+            # The ruling closed only the findings it was asked about: the other comments of the round are open and go the
+            # ordinary way, to the developer for a correction or a reason.
+            from .gate_findings import STAGES
+            current.pop("gateDecision")
+            current.update(stage="development",gateCorrection=dict(head=decision["head"],digest=left),correction=left)
+            current["gateFindings"]=[*current.get("gateFindings",[]),left]
+            current["ownerTurns"]={**current.get("ownerTurns",{}),
+                                   **{stage:current.get("ownerTurns",{}).get(stage,0)+1 for stage in STAGES}}
+            said=comment_rounds.record(current,decision,result,count,int(clock()),closed=closed)
         elif closed is not None:
             # Every comment of the round has its reason and is resolved; the head did not change, so the completion
             # check goes on from where it stood and no review is made again.
