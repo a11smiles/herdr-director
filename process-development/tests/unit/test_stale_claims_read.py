@@ -64,6 +64,12 @@ class StaleClaimsRead(unittest.TestCase):
         self.assertEqual(len(logged.records), 1)
         self.assertEqual(held_by(state, 11, ["d.ts"]), 12)
 
+    def test_a_claim_is_kept_while_a_scope_entry_has_no_equal_claim_for_it_may_be_that_entry_under_another_name(self):
+        """A symlinked scope entry is claimed under its resolved name: with no root to resolve it, an unmatched claim
+        is dropped only when every scope entry already has an equal claim."""
+        state = world(scope=("link/a.ts", "b.ts"), claimed=("real/a.ts", "b.ts", "d.ts"))
+        self.assertEqual([held_by(state, 11, [name]) for name in ("real/a.ts", "d.ts")], [12, 12])
+
     def test_reading_never_writes_the_row(self):
         state = world()
         before = deepcopy(state)
