@@ -329,6 +329,8 @@ def train_queue(state,binding,read_queue,read_riders=None,cfg=None,slot=None):
         from .train_cleanup import kept_members
         observed = kept_members(state,binding,slot,observed)
     observed = without_held(state,observed)
+    from .train_delivered import without_undelivered
+    observed = without_undelivered(state,observed)
     if read_riders and observed.get("candidates"):
         observed = without_riding(observed,read_riders(binding,state))
     if cfg and isinstance(observed,dict) and observed.get("candidates"):

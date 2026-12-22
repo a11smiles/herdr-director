@@ -487,7 +487,7 @@ class PromotionService:
         try:
             if candidate["next"] in promotion_rebuild.STEPS:
                 run.observation,run.preparation = promotion_rebuild.rebuild(run.binding,run.slot,run.observation,candidate,
-                    storage,self.cfg["workerImage"],run.lock.fileno(),seam.screen,seam.observe,fence,record=read_record)
+                    storage,self.cfg["workerImage"],run.lock.fileno(),self.screen_for(run),seam.observe,fence,record=read_record)
             else:
                 if candidate["next"]=="merge-verified-train" and self.hold_for_threads(run,candidate):
                     return True
@@ -500,12 +500,23 @@ class PromotionService:
             run.preparation = seam.prepare(run.binding,run.observation)
         return True
 
+    def screen_for(self,run):
+        """The screen. The kit's own reads only the pull requests whose Task the journal has delivered: a member whose
+        Task owes a correction is no candidate, so the train that carries it no longer matches and is rebuilt without
+        it, the same way as when its head moves or it loses Ready."""
+        if run.seam.screen is not promotion_screen:
+            return run.seam.screen
+        from .train_delivered import without_undelivered
+        return lambda binding,branch,included,lock,storage:promotion_screen(
+            binding,branch,included,lock,storage,
+            queue=lambda project,ready:without_undelivered(run.state,train_inventory(project,ready)))
+
     def screen_inventory(self,run,candidate):
         if self.confirm_unchanged(run) is None:
             return False
         stage = candidate["next"]
-        result = run.seam.screen(run.binding,run.observation["branch"],candidate["included"],run.lock.fileno(),
-                                 self.evidence_storage())
+        result = self.screen_for(run)(run.binding,run.observation["branch"],candidate["included"],run.lock.fileno(),
+                                      self.evidence_storage())
         following = "verify-train-matrix" if stage=="screen-promotion-inventory" else "verify-promotion-provenance"
         run.preparation = dict(candidate,screening=result["evidence"],
                                next=following if result["matched"] else "refresh-train-assembly")
