@@ -161,15 +161,37 @@ BEFORE_PUSH = "\n".join(["1. Linters: `python3 -m py_compile` exit 0; the affect
                          "6. Guards: no guards in this diff."]) + "\n"
 
 
-def _qa(self, lead, head):
+def _qa(self, lead, head, *, report=None):
+    """QA's approval: one {criterion, evidence} per written criterion, in order, and the report (the project's QA table) in Markdown."""
     row = self.ask(lead, "codex-qa-analyst")
     assert row["stage"] == "qa", row
     assert row["inputHead"] == head
     env = self.begin(row)
-    grant = Path(env["PROCESS_WORKER_GRANT"])
-    print("QA grant:", sorted(p.name for p in grant.iterdir()))
-    self.finish(row, env, "approved")
+    state = self.rh.journal()
+    criteria = state["tasks"][str(lead["issue"])]["criteria"]
+    sheet = self.rh.area(row["id"]) / "qa-assessment.json"
+    sheet.write_text(json.dumps(dict(issue=lead["issue"], head=head, plan=state["actions"][row["id"]]["plan"],
+                                     criteria=[dict(criterion=c, evidence="Ran the check on the head: it passed.") for c in criteria],
+                                     report=report or "| Row | Result |\n| --- | --- |\n| unit | passed |\n")))
+    self.finish(row, env, "approved", sheet)
     return row
 
 
 StubWorker.qa = _qa
+
+
+def _completion(self, lead, head, *, title="[area] Add the feature", body="Adds the feature."):
+    """The architect's completion stage: the pull request's title and body over the QA digest, on the registered task branch."""
+    row = self.ask(lead, "application-architect")
+    assert row["stage"] == "completion", row
+    env = self.begin(row)
+    state = self.rh.journal()
+    task = state["tasks"][str(lead["issue"])]
+    pr = self.rh.area(row["id"]) / "pr.json"
+    pr.write_text(json.dumps(dict(issue=lead["issue"], head=head, qa=state["actions"][task["qaReceipt"]]["assessment"],
+                                  branch=task["started"]["branch"], title=title, body=body)))
+    self.finish(row, env, "approved", pr)
+    return row
+
+
+StubWorker.completion = _completion

@@ -100,4 +100,9 @@ class Pipeline(unittest.TestCase):
         stage = lambda s: s["tasks"][str(ISSUE)]["stage"]
         state = self.hand.until("conformance -> next stage", worker.settled_at, lambda s: stage(s) != "conformance")
         qa = worker.qa(lead, head)
-        print("stage after conformance:", stage(state), json.dumps({k: v for k, v in state["tasks"][str(ISSUE)].items() if k in ("stage", "artifact", "head")}))
+        self.hand.until("QA -> completion stage", worker.settled_at, lambda s: stage(s) == "completion")
+        completion = worker.completion(lead, head)
+        state = self.hand.until("completion -> publish", worker.settled_at, lambda s: stage(s) != "completion")
+        print("stage after completion:", stage(state))
+        state = self.hand.until("publish -> next", time.time(), lambda s: stage(s) != "publish-task-pr", 200)
+        print("stage after publish:", stage(state), [w[:2] for w in rh.gh.writes() if w[0] != "ISSUE EDIT"])
