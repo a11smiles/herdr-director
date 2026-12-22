@@ -65,8 +65,8 @@ class HourlyTrainInputsTests(unittest.TestCase):
                 assembly_inputs(self.binding, slot, [], read=read)
         read.assert_not_called()
         promoted = self.binding["slug"] + "/train-promotion/"
-        for slot, branch in ((promoted + "2026-11-20T18:31:00+00:00", "train/2026-11-20-1331"),
+        for slot, branch in ((promoted + "2026-11-20T18:31:07+00:00", "train/2026-11-20-1331"),
                              (promoted + "2026-11-20T18:30:00+00:00", "train/2026-11-20-1430")):
-            with self.subTest(slot=slot), self.assertRaisesRegex(Refused, "its own scheduled train"):
+            with self.subTest(slot=slot), self.assertRaisesRegex(Refused, "its own train"):
                 assembly_inputs(self.binding, slot, [], read=read, promotion=dict(branch=branch))
         read.assert_not_called()

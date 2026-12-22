@@ -13,6 +13,12 @@ UNPUBLISHED = {"screen-train", "assemble-train", "report-member-failures", "veri
                "reconcile-existing-build-failure", "publish-train"}
 
 
+def on_a_slot(instant):
+    """True when the instant is a whole minute: a promotion slot is a scheduled time or the minute of a promotion run
+    ahead of its schedule, and a train is named to the minute for it."""
+    return instant.second == 0 and instant.microsecond == 0
+
+
 def next_promotion(binding, instant):
     """The first promotion slot at or after the instant, as its job slot name and its UTC time, or None."""
     config = (binding.get("project") or {}).get("train") or {}

@@ -51,7 +51,7 @@ class ObserveTrainTests(unittest.TestCase):
             "other project": (SLUG.replace("example", "other") + "/train-promotion/2026-12-02T14:00:00+00:00",
                               page([]), "another project"),
             "naive instant": (SLUG + "/train-promotion/2026-12-02T14:00:00", page([]), "identify an instant"),
-            "off schedule": (SLUG + "/train-promotion/2026-12-02T15:00:00+00:00", page([]), "schedule disagree"),
+            "not a whole minute": (SLUG + "/train-promotion/2026-12-02T15:00:07+00:00", page([]), "whole minute"),
             "api errors": (SLOT, page([], errors=[1]), "partial promotion"),
             "other repository": (SLOT, page([], slug="other/repo"), "another repository"),
             "duplicate": (SLOT, page([pr(), pr(18, id="PR17")]), "duplicate or missing"),

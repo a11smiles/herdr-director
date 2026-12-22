@@ -154,13 +154,13 @@ def _collect_due(cfg, store, now, read_queue, read_reviews, *, job_name, since, 
 
 def collect_now(cfg, store, now, job_name, *, read_queue=train_inventory, read_reviews=None, observe=observe_train,
                 read_questions=None, read_progress=progress_inventory, director_window=automation_window,
-                read_riders=None, budget=300, on_fault=None):
+                read_riders=None, budget=300, on_fault=None, bring=None):
     """Start one managed job on demand: the receipt rows (one) of the manual slot, or of the refusal in words."""
     from . import check_budget
     check_budget.start(budget)
     try:
         return _collect_now(cfg,store,now,job_name,read_queue,read_reviews,observe,read_questions,read_progress,
-                            director_window,read_riders,on_fault)
+                            director_window,read_riders,on_fault,bring)
     finally:
         check_budget.clear()
 
@@ -190,7 +190,7 @@ def _manual_target(binding,state,job,now):
 
 
 def _collect_now(cfg, store, now, job, read_queue, read_reviews, observe, read_questions, read_progress, director_window,
-                 read_riders, on_fault=None):
+                 read_riders, on_fault=None, bring=None):
     from .manual_job import mark, receipt, refusal
     group = {"train":cfg.get("trainEnabled") is True,"session-timers":cfg.get("sessionTimersEnabled") is True}
     window = director_window(cfg,store.read()[1])
@@ -215,6 +215,15 @@ def _collect_now(cfg, store, now, job, read_queue, read_reviews, observe, read_q
         # Only a train that is open can be promoted: the promotion of an empty slot would end the slot before its train.
         if observe(binding,slot)["train"] is None:
             return [refusal(job,slot,None,f"not started: no train is open for the {slot.rsplit('/',1)[-1][11:16]} promotion")]
+        # A promotion run ahead of its slot renames the train to the minute it merges, and takes that minute's own slot.
+        from .train_naming import bring_forward
+        coming = slot
+        try:
+            slot = (bring or bring_forward)(binding,state,coming,now)
+            if slot != coming and observe(binding,slot)["train"] is None:
+                raise Refused("the renamed train is not yet readable under its new name")
+        except Refused as error:
+            return [refusal(job,coming,None,f"not started: {error}")]
     try:
         record = collect_job(cfg,store,state,binding,job,slot,now,read_queue=read_queue,read_reviews=read_reviews,
                              read_questions=read_questions,read_progress=read_progress,observe=observe,
@@ -327,6 +336,10 @@ def collect_job(cfg,store,state,binding,job,slot,now,*,read_queue,read_reviews,r
             record = stamp_promotion(store,cfg["machine"],state["epoch"],slot,observation,None)
         return record
     def load():
+        if job=="train-build" and read_riders:
+            # A train named for a promotion it cannot merge at is renamed before this build reads the inventory.
+            from .train_naming import correct_names
+            correct_names(binding,state,slot)
         if job=="question-sweep":
             if read_questions:
                 return read_questions(binding)

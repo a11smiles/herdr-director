@@ -34,6 +34,7 @@ from .promotion_matrix import matrix_image, snapshot_matrix
 from .promotion_baseline import baseline_bugs,compare_baseline,file_baseline_bugs,isolate_matrix_failure
 from .tracker import query
 from .train_source import git,train_source
+from .train_slots import on_a_slot
 from .seat_yield import fault
 from .launch_argv import argv_for
 
@@ -57,8 +58,8 @@ def observe_train(binding, slot, *, read=query):
         raise Refused("promotion slot must identify an instant")
     config = binding["project"]["train"]
     local = instant.astimezone(ZoneInfo(config["timeZone"]))
-    if local.strftime("%H:%M") not in config["promotions"]:
-        raise Refused("promotion slot and project train schedule disagree")
+    if not on_a_slot(instant):
+        raise Refused("promotion slot must be a whole minute")
     branch = config["branchPrefix"]+local.strftime("%Y-%m-%d-%H%M")
     owner, repo = slug.split("/")
     args = ["api","graphql","-f","query="+TRAINS,"-f","owner="+owner,"-f","repo="+repo,

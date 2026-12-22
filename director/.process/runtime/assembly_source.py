@@ -9,6 +9,7 @@ from .delivery import SHA
 from .dispatch import Refused
 from .train_source import git
 from .tracker import query
+from .train_slots import on_a_slot
 
 
 def assembly_script():
@@ -36,8 +37,8 @@ def assembly_inputs(binding,slot,candidates,*,read=query,promotion=None):
     if promotion:
         local = at.astimezone(cfg.zone)
         branch = cfg.prefix+local.strftime("%Y-%m-%d-%H%M")
-        if local.strftime("%H:%M") not in cfg.promotions or promotion["branch"]!=branch:
-            raise Refused("promotion rebuild must use its own scheduled train")
+        if not on_a_slot(at) or promotion["branch"]!=branch:
+            raise Refused("promotion rebuild must use its own train")
     else:
         branch = kit["train_name"](at,cfg)
     pages,cursors = [],set()

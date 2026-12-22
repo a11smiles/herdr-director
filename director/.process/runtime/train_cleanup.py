@@ -29,7 +29,8 @@ NOTE=("Promotion slot %s %s, and a later slot has followed it, so this draft tra
 
 
 def slot_instant(config,branch):
-    """The instant of the promotion slot a train branch was built for, or None for any other branch."""
+    """The instant of the promotion slot a train branch was built for, or None for any other branch. A train a promotion
+    run ahead of its schedule renamed is named for that run's minute, so the minute need not be a scheduled one."""
     prefix=config["branchPrefix"]
     if not branch.startswith(prefix):
         return None
@@ -37,7 +38,7 @@ def slot_instant(config,branch):
         local=datetime.strptime(branch[len(prefix):],"%Y-%m-%d-%H%M").replace(tzinfo=ZoneInfo(config["timeZone"]))
     except ValueError:
         return None
-    return local if local.strftime("%H:%M") in config["promotions"] else None
+    return local
 
 
 def members(body):
