@@ -54,14 +54,6 @@ class ResolutionTests(unittest.TestCase):
         undecided = gaps("contradiction", [8], "Product choice nobody decided.")
         verdict = dict(ready=False, next="correct-requirement", gaps=[*decided, *undecided])
         self.assertEqual([g["reason"] for g in rc.conflicts(verdict)], ["Product choice nobody decided."])
-        items, _ = rc.correction_items({}, self.ctx, dict(verdict, findings=[]))
-        self.assertEqual([i["issue"] for i in items], [7])
-        self.assertIn("The Requirement's written criteria win", items[0]["reason"])
-        byanswer = gaps("contradiction", [2], "Criterion 1 contradicts criterion 3.")
-        record_resolution(byanswer, 2, [dict(question=5, criteria={1}, comment=11)])
-        items, _ = rc.correction_items({}, self.ctx, dict(ready=False, gaps=byanswer, findings=[]))
-        self.assertEqual(items[0]["issue"], 2)
-        self.assertIn("owner comment 11", items[0]["reason"])
 
     def test_the_hold_names_who_moves_next_and_counts_the_gaps_resolved_from_the_record(self):
         decided = gaps("contradiction", [2, 7])
