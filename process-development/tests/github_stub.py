@@ -397,6 +397,11 @@ def api(state, argv):
     if endpoint == "graphql":
         return graphql(state, fields)
     path = endpoint.lstrip("/")
+    if method == "GET" and fields:
+        # gh turns the fields of a GET into query parameters
+        from urllib.parse import quote
+        path += ("&" if "?" in path else "?") + "&".join("%s=%s" % (k, quote(str(v), safe=":")) for k, v in fields.items())
+        body = {}
     service = Service(state)
     row = dict(method=method, path=path, body=body if method != "GET" else None, status=200, write=method != "GET")
     try:
@@ -480,6 +485,12 @@ def user(login):
     return {"login": login}
 
 
+def repo_answer(m):
+    """The repository a pull request's head and base live in: the stub's own (no forks)."""
+    owner, name = m["slug"].split("/")
+    return dict(name=name, full_name=m["slug"], owner=dict(login=owner))
+
+
 def pr_answer(m, p, full=True):
     base_sha = m["branches"].get(p["base"], {}).get("sha", sha_for("none"))
     head_sha = m["branches"].get(p["head"], {}).get("sha") or p.get("head_sha") or sha_for("none")
@@ -489,7 +500,7 @@ def pr_answer(m, p, full=True):
     over = dict(number=p["number"], title=p["title"], body=p["body"], draft=p["draft"], state=p["state"],
                 url="https://api.github.com/repos/%s/pulls/%d" % (m["slug"], p["number"]),
                 html_url="https://github.com/%s/pull/%d" % (m["slug"], p["number"]),
-                head=dict(ref=p["head"], sha=head_sha), base=dict(ref=p["base"], sha=base_sha),
+                head=dict(ref=p["head"], sha=head_sha, repo=repo_answer(m)), base=dict(ref=p["base"], sha=base_sha, repo=repo_answer(m)),
                 user=dict(login=p.get("user", "bot")), labels=[dict(name=name) for name in p["labels"]],
                 merged_at="2026-01-01T00:00:00Z" if p.get("merged") else None)
     if full:
