@@ -153,9 +153,10 @@ def answering_turns(state,issue,storage,*,load=read_plan):
 
 def rounds(state,issue,task,storage,*,load=read_plan):
     """How many rounds of review comments this Task has had: the development turns that were sent comments, and the
-    Governor cases that answered a round without a turn."""
+    Governor cases that answered a round without a turn. The cases of one chain of standing findings are one round: the
+    case that started the chain counts, the cases chained after it (each its own finding's ruling) do not."""
     return (len(answering_turns(state,issue,storage,load=load))
-            +len([row for row in task.get("commentCases",[]) if row.get("choice")==ANSWER]))
+            +len([row for row in task.get("commentCases",[]) if row.get("choice")==ANSWER and not row.get("chained")]))
 
 
 def answered_before(binding,state,issue,task,storage,*,answers=None,load=read_plan):
@@ -387,7 +388,9 @@ def unclosed(cfg,decision,closed,*,load=read_plan):
 def record(task,decision,result,count,now,*,closed=None):
     """Keep what was decided for this round on the Task."""
     ruled=result.get("route")=="implement" and result.get("choice") in (ANSWER,CORRECT) and bool(result.get("closure"))
-    row=dict(digest=decision["digest"],head=decision["head"],round=count,at=now)
+    row=dict(digest=decision["digest"],head=decision["head"],round=(decision["round"] if decision.get("chained") and decision.get("round") else count),at=now)
+    if decision.get("chained"):
+        row["chained"]=True
     if ruled:
         row.update(choice=result["choice"],statement=" ".join(str(result["closure"]).split()),
                    **{name:True for name in ("bound","final") if result.get(name)})
