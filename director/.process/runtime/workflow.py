@@ -21,7 +21,51 @@ def begin_task(state,issue,criteria):
     if state.get("taskIntakePaused"):
         raise Refused("new task assignments are paused")
     tasks[str(issue)]={"stage":"plan","criteria":list(criteria),"resolved":[],"active":None,"correction":None}
+    note_return(state,issue,tasks[str(issue)])
     restore_inherited_stop(state,issue)
+
+
+def note_return(state,issue,task):
+    """A Task that has turns of this epoch's planning but no row was returned to the backlog (backlog_structure.withdraw)
+    and is registered again. Its row carries what it kept (`returnedPlan`) until its next step reads it (`resolve_return`):
+    scope intake writes the Task's resources after this, so what the approved plan measured is put back only then."""
+    turns=state["stages"].get(f"{issue}/refinement",[])
+    if turns and state["actions"][turns[-1]].get("epoch")==state.get("epoch") and not state["stages"].get(f"{issue}/development"):
+        task["returnedPlan"]=dict(count=len(turns),kept=(state.get("withdrawnPlans") or {}).get(str(issue)))
+    (state.get("withdrawnPlans") or {}).pop(str(issue),None)
+
+
+KEPT_WITH_PLAN=("candidatePlan","approvedPlan","reviewContract","probeContracts","resources","resourceAssessment","noRepositoryChange")
+
+
+def keep_plan(state,key,task):
+    """What a Task returned to the backlog with an approved plan keeps, so that registering it again unchanged is no new plan."""
+    if task.get("approvedPlan"):
+        import copy
+        state.setdefault("withdrawnPlans",{})[key]=dict(
+            epoch=state.get("epoch"),criteria=list(task["criteria"]),declaredFiles=task.get("declaredFiles"),
+            task={name:copy.deepcopy(task[name]) for name in KEPT_WITH_PLAN if name in task})
+
+
+def resolve_return(state,issue,task):
+    """The step after a registration that follows a return. A plan the Task kept, still approved and for the same criteria
+    and declared files, is the Task's plan again and the Task stands at the stage after plan approval, as finish_stage
+    leaves it; anything else is owed a new draft under a cause this Task's history has not used."""
+    back=task.pop("returnedPlan")
+    if task["stage"]!="plan" or task.get("approvedPlan") or task.get("candidatePlan") or task.get("active"):
+        return
+    kept=back.get("kept") or {}
+    history=state["stages"].get(f"{issue}/plan",[])
+    review=state["actions"][history[-1]] if history else {}
+    plan=(kept.get("task") or {}).get("approvedPlan")
+    if (plan and kept.get("epoch")==state.get("epoch") and kept["criteria"]==task["criteria"]
+            and kept.get("declaredFiles")==task.get("declaredFiles")
+            and review.get("disposition")=="approved" and review.get("plan")==plan):
+        import copy
+        task.update({name:copy.deepcopy(value) for name,value in kept["task"].items()})
+        task["stage"]=NEXT["plan"]
+    else:
+        task["replanned"]=f"reregistered/{back['count']}"
 
 
 def restore_inherited_stop(state,issue):
@@ -35,7 +79,22 @@ def restore_inherited_stop(state,issue):
 def current(state,issue):
     task=state.get("tasks",{}).get(str(issue))
     if task is None:raise Refused("unregistered task")
+    if not task.get("returnedPlan") and delivered_without_plan(state,issue,task):
+        # A Task registered again before the kit kept what a return took away: its history says it, its row does not.
+        task["returnedPlan"]=dict(count=len(state["stages"][f"{issue}/refinement"]),kept=None)
+    if task.get("returnedPlan"):resolve_return(state,issue,task)
     return task
+
+
+def delivered_without_plan(state,issue,task):
+    """Whether this row is at its first plan step although the architect's draft of this epoch was delivered and reviewed:
+    no row of a Task that took that draft lacks its plan, so the row was made again after the Task was returned."""
+    turns=state["stages"].get(f"{issue}/refinement",[])
+    last=state["actions"][turns[-1]] if turns else {}
+    return bool(last and state["stages"].get(f"{issue}/plan") and task["stage"]=="plan" and not task.get("active") and not task.get("candidatePlan")
+                and not task.get("approvedPlan") and not task.get("replanned") and not task.get("scopeDecision")
+                and not task.get("planReturn") and last.get("epoch")==state.get("epoch")
+                and last.get("status")=="settled" and last.get("disposition")=="approved")
 
 
 def owed_draft_cause(state,issue):
@@ -48,6 +107,7 @@ def owed_draft_cause(state,issue):
         # Returned to planning by its owner's check or by a kit release: that return is the cause of the next draft.
         return "return/"+task["planReturn"]["receipt"]
     if not plan:
+        if task.get("replanned"):return task["replanned"]
         return "successor/"+task["scopeDecision"] if task.get("scopeDecision") else "initial"
     history=state["stages"].get(f"{issue}/plan",[])
     stop=task.get("reviewStop") or {}

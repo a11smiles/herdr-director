@@ -356,6 +356,8 @@ def withdraw(state, key):
     """Take the Task out of the journal's registered Tasks and free what it holds. Its turns stay in `actions` and `stages`
     as history, which is what keeps any verdict it already has from being asked for again."""
     task = state["tasks"].pop(key)
+    from .workflow import keep_plan
+    keep_plan(state, key, task)
     for field in ("taskRecovery", "issueTeams", "fileWaits", "slotLent"):
         (state.get(field) or {}).pop(key, None)
     receipt = (task.get("ownerDecision") or {}).get("receipt")
