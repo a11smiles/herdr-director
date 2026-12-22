@@ -324,6 +324,9 @@ def train_queue(state,binding,read_queue,read_riders=None,cfg=None,slot=None):
     from .question_hold import without_held
     from .train_cleanup import without_riding
     observed = read_queue(binding, binding["project"]["train"]["readyStatus"])
+    if not isinstance(state,dict):
+        from .train_delivered import without_undelivered
+        return without_undelivered(state,observed)
     if slot and read_riders and isinstance(observed,dict):
         # A member of this slot's train left out only because its measurement ran out of time stays on it.
         from .train_cleanup import kept_members

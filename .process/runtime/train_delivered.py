@@ -5,10 +5,12 @@ import sys
 CORRECTION_OWED = "correction-owed"
 TASK_HELD = "task-held"
 NOT_DELIVERED = "not-delivered-in-journal"
+UNREADABLE = "journal-unreadable"
 SAID = set()
 WORDS = {CORRECTION_OWED: "a correction is owed on it in the journal",
          TASK_HELD: "the journal holds it (an owner decision, a review stop or a process step)",
-         NOT_DELIVERED: "the journal does not have it delivered at this head"}
+         NOT_DELIVERED: "the journal does not have it delivered at this head",
+         UNREADABLE: "the journal could not be read, so nothing is proven delivered"}
 
 
 def ready_recorded(state, issue, pr, head, check):
@@ -25,6 +27,8 @@ def ready_recorded(state, issue, pr, head, check):
 def undelivered(state, issue, pr, head):
     """Why the journal does not have this Task's pull request delivered, or None: no registered Task, or delivered
     at this head with nothing owed, stopped or held."""
+    if not isinstance(state, dict):
+        return UNREADABLE
     task = (state.get("tasks") or {}).get(str(issue))
     if not isinstance(task, dict):
         return None
