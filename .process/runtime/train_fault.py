@@ -10,6 +10,7 @@ import sys
 GRACE=600
 SAID={}
 IDLE={}
+SEATED={}
 
 
 def standing_fault(state,issue,now):
@@ -47,6 +48,13 @@ def where(pr,rows):
                                                   " "+row["url"] if row.get("url") else "") for row in rows)
 
 
+def placed(state,issue,now):
+    """Whether the Task holds a seat, stands in the slot queue or has a turn out: its comments have someone to work them."""
+    from .dispatch_wait import seated_lead
+    from .director import slot_queue
+    return bool(seated_lead(state,issue) or issue in slot_queue(state,now) or (state.get("tasks",{}).get(str(issue)) or {}).get("active"))
+
+
 def say(state,now,*,out=None):
     """One line for each Task that owes comments and waits with nobody working it, once for each state it is in."""
     from .review_threads import owned
@@ -62,6 +70,14 @@ def say(state,now,*,out=None):
         if why is None:
             SAID.pop(key,None)
             IDLE.pop(key,None)
+            trains=sorted({row["train"]["pr"] for row in rows if row.get("train")})
+            if trains and placed(state,int(key),now) and SEATED.get(key)!=(pr,tuple(trains),tuple(sorted(row["thread"] for row in rows))):
+                SEATED[key]=(pr,tuple(trains),tuple(sorted(row["thread"] for row in rows)))
+                for train in trains:
+                    print(f"Train comment on #{train} for PR #{pr}: Task #{key} is seated to answer it",
+                          file=out or sys.stderr,flush=True)
+            elif not trains:
+                SEATED.pop(key,None)
             continue
         if now-IDLE.setdefault(key,now)<GRACE:
             continue

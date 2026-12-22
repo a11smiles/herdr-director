@@ -430,6 +430,32 @@ def summary(packet):
     return "; ".join(said)[:400]
 
 
+def descends(state,issue,task,head):
+    """Whether the Task's newest development head stands on `head`, the head its pull request is published on: a chain of its
+    development turns, each started on the one before, reaches `head` or the merge of the default branch the process
+    prepared on it. A finished Task has such a head when a later round (a base merge, a refused change) moved its work
+    on without publishing it; its developer then starts there, and the comments on the published head are answered on it."""
+    artifact=state["actions"].get(task.get("artifact")) or {}
+    starts={head}
+    for name in ("baseRefreshed","baseConflict"):
+        found=task.get(name) or {}
+        if found.get("head")==head and found.get("merge"):
+            starts.add(found["merge"])
+    made={}
+    for receipt in state.get("stages",{}).get(f"{issue}/development",[]):
+        row=state["actions"].get(receipt) or {}
+        if row.get("head"):
+            made[row["head"]]=row
+    current=artifact
+    for _ in range(40):
+        if current.get("inputHead") in starts:
+            return True
+        current=made.get(current.get("inputHead"))
+        if current is None:
+            return False
+    return False
+
+
 def route(binding,state,issue,storage,result,*,measure=failed_checks,rerun=rerun_failed,comments=thread_comments,
           reran=None,files=changed_files,find=debt_tasks,ready=None,answers=None,reopen=None,now=None,member=False):
     """The journal changes for a Task whose completion check failed on hosted checks or review threads: wait on a
@@ -456,7 +482,8 @@ def route(binding,state,issue,storage,result,*,measure=failed_checks,rerun=rerun
         # after a text that no file of the checkout holds.
         return description_returned(state,issue,storage,result)
     if (not failed or task.get("active") or task.get("gateCorrection") or task.get("correction")
-            or published.get("head")!=head or artifact.get("head")!=head):
+            or published.get("head")!=head
+            or (artifact.get("head")!=head and not (failed==["threads"] and descends(state,issue,task,head)))):
         return None
     checks=[]
     if "checks" in failed:
@@ -592,8 +619,9 @@ def route(binding,state,issue,storage,result,*,measure=failed_checks,rerun=rerun
     for stage in STAGES:
         # The correction and its re-review are extra turns the gate asks for, beyond the Task's own.
         turns[stage]=turns.get(stage,0)+1
-    return dict(stage="development",correction=digest,gateCorrection=dict(head=head,digest=digest),ownerTurns=turns,
-                gateFindings=earlier+[digest],publicationError=None)
+    # The correction is bound to the head the developer starts on (the Task's newest, which stands on the published one).
+    return dict(stage="development",correction=digest,gateCorrection=dict(head=artifact.get("head") or head,digest=digest),
+                ownerTurns=turns,gateFindings=earlier+[digest],publicationError=None)
 
 
 def threads_failed(result):

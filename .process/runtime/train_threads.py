@@ -88,6 +88,11 @@ def owning_member(binding,members,path,cache,*,files=changed_paths,others=(),fal
     return members[0] if members and fallback else None
 
 
+def comment_digest(body):
+    from .train_answers import digest
+    return digest(body)
+
+
 def assign(binding,train,members,*,read=query,files=changed_paths,others=(),fallback=True):
     """{member pull request: [the train's open threads it owes]}. A row carries the train's number, where the answer
     and the resolution are posted."""
@@ -99,7 +104,7 @@ def assign(binding,train,members,*,read=query,files=changed_paths,others=(),fall
             continue
         found.setdefault(member["pr"],[]).append(dict(
             thread=row["thread"],path=row["path"],line=row["line"],author=row["author"],url=row.get("url"),
-            finding=bool(FINDING.search(row["body"] or "")),train=dict(pr=train)))
+            finding=bool(FINDING.search(row["body"] or "")),digest=comment_digest(row["body"]),train=dict(pr=train)))
     return found
 
 

@@ -469,6 +469,7 @@ class TaskPublication:
         self.reruns,self.stalled = set(),{}
         self.retriggers = RETRIGGERS
         self.threads_at = {}
+        self.reused = {}
         from .train_threads import DraftThreads
         self.draft_threads = DraftThreads()
         self.open_pulls,self.pull_open = {},pull_open
@@ -782,6 +783,8 @@ class TaskPublication:
         key,task,state=turn.key,turn.task,turn.state
         storage=turn.witness.with_suffix(".pr-evidence")
         published=task.get("publication") or {}
+        if self._reuse_train_answers(turn,storage):
+            return
         try:
             changes=(review_threads.route_registered(turn.binding,state,key,task,storage)
                      or review_threads.ride(state,key,task,storage,binding=turn.binding))
@@ -817,6 +820,38 @@ class TaskPublication:
             if not said or said[0]!=text or time.monotonic()-said[1]>=1800:
                 self.held["comments/"+key]=(text,time.monotonic())
                 print(f"Task #{key} review comments pending",text,file=sys.stderr,flush=True)
+
+    def _reuse_train_answers(self,turn,storage):
+        """Answer a draft train's comment with the reason this Task already gave for the same comment on the same file, and
+        resolve it (train_answers): no turn is spent on it. True when no comment is left to answer."""
+        from . import train_answers
+        key,task,state=turn.key,turn.task,turn.state
+        published=task.get("publication") or {}
+        if not published.get("pr"):
+            return False
+        rows=review_threads.recorded(state,published["pr"],published.get("head"))
+        seen=tuple(sorted(row["thread"] for row in rows if row.get("train") and row.get("digest")))
+        if not seen or self.reused.get(key)==seen:
+            return False
+        try:
+            closed,left=train_answers.reuse(turn.binding,state,key,task,turn.witness.with_suffix(".pr-evidence"),turn.fence)
+        except RecordMoved:
+            return True
+        except train_answers.FAILURES as error:
+            text=fault(error)+" "+" ".join(str(error).split())[:300]
+            if self.held.get("reuse/"+key,(None,))[0]!=text:
+                self.held["reuse/"+key]=(text,time.monotonic())
+                print(f"Task #{key} earlier answers to the draft train comments not applied: {text}",file=sys.stderr,flush=True)
+            return False
+        if not closed:
+            self.reused[key]=seen
+            return False
+        self.draft_threads.at=None
+        for row in rows:
+            if row["thread"] in closed:
+                print(f"Train comment on #{row['train']['pr']} for PR #{published['pr']}: Task #{key} answers it with the "
+                      "reason it gave for the same comment on the same file, and it is resolved",file=sys.stderr,flush=True)
+        return not left
 
     def _train_dropped(self,state,key,task):
         """Whether the newest train that tried this finished Task's published head left it out for a conflict."""
