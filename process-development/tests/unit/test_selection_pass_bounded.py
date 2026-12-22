@@ -159,5 +159,23 @@ class PassEndTests(unittest.TestCase):
                          ([], [], 0))
 
 
+    def test_a_step_that_outlives_its_pass_and_then_fails_leaves_no_turn_behind(self):
+        gate = threading.Event()
+        self.addCleanup(gate.set)
+        self.addCleanup(coverage_wait.RUNNING.clear)
+        def boom():
+            gate.wait(5)
+            raise ValueError("late failure")
+        def step(issue):
+            return pass_reads.once("y", dict(slug="p"), issue, tracker.query, boom)
+        passing(lambda: ask("p", 12, step, 0.1))
+        gate.set()
+        deadline = time.monotonic() + 5
+        while not coverage_wait.settled(("p", 12)) and time.monotonic() < deadline:
+            time.sleep(0.01)
+        time.sleep(0.1)
+        self.assertEqual([key for key in pass_reads.LOCKS if key[1] == "y"], [])
+
+
 if __name__ == "__main__":
     unittest.main()
