@@ -322,6 +322,9 @@ class PrMetadataValidationTests(unittest.TestCase):
                      "lacks the computed domain api-contract", 'has the extra domain "ci-cd"',
                      'assessments.confidence.assessor "nobody" is neither an agents[].id nor human:@<handle>'):
             self.assertTrue(any(text in item for item in found), text)
+        twice = self.value(agents=[{"id": "dev-1"}, {"id": "dev-1", "role": "other"}])
+        self.assertEqual(failures(twice, self.computed(), BASE_SETTINGS)[0],
+                         ['agents has 2 entries with the id "dev-1"; an id names one agent'])
 
     def test_risk_confidence_attribution_and_review_are_checked_against_the_computed_evidence(self):
         failures = META["block_failures"]

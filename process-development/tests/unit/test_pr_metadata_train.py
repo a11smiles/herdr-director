@@ -122,7 +122,27 @@ class PrMetadataTrainTests(unittest.TestCase):
                                           "--train", "20", "--notes-only")
             self.assertEqual(code, 1)
             self.assertIn("#9's block is out of compliance: assessments.confidence.level is", err)
+        with self.subTest("a member's own edit of its agents is not carried into the train"):
+            for edit, said in (("forged", "obsolete agent qa-forged"), ("inflated", "agent developer-claude-code-opus commits"),
+                               ("dropped", "missing agent developer-claude-code-opus"),
+                               ("repeated", "duplicate agent developer-claude-code-opus")):
+                forged = json.loads(json.dumps(meta))
+                if edit == "forged":
+                    forged["agents"].append(dict(forged["agents"][0], id="qa-forged", role="qa", commits=40))
+                elif edit == "inflated":
+                    forged["agents"][0]["commits"] += 40
+                elif edit == "dropped":
+                    forged["agents"] = [a for a in forged["agents"] if a["id"] != "developer-claude-code-opus"]
+                else:
+                    forged["agents"].append(dict(forged["agents"][0]))
+                code, _, err, _ = self.invoke({9: pull(self.fixture, body=block(forged)), 20: self.train_pr()},
+                                              "--train", "20", "--notes-only")
+                self.assertEqual(code, 1, edit)
+                self.assertIn("#9's agents differ from the notes at the train head", err)
+                self.assertIn(said, err)
         meta["attribution"]["retained"] = dict.fromkeys(meta["attribution"]["retained"], 0)
+        for entry in meta["agents"]:  # nothing attributed, so no note is owed for it
+            entry.update(commits=0, lines={"added": 0, "removed": 0})
         merged = dict(pull(self.fixture, body=block(meta)))
         merged["body"] = merged["body"].replace('"agents": [', '"agents": ["skip", {"noid": 1}, ', 1)
         agents, retained = META["recorded_contribution"](merged, {self.fixture.head: "x"}, {}, META["settings_of"](PROJECT),

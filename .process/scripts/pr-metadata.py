@@ -1676,9 +1676,19 @@ def read_assessment(path):
 
 
 def assessor_id(meta, assessor):
-    """The assessor's agents[].id, adding its entry (no commits or lines) when the block lacks it."""
+    """The assessor's agents[].id. An entry is reused only when it is the one entry with that id and has the assessor's
+    role, harness and model; with none, the entry (no commits or lines) is added. A conflicting or duplicated identity
+    is a BadInput, so a description is never written that credits a verdict to someone else's entry."""
     agents = meta.get("agents") if isinstance(meta.get("agents"), list) else []
-    if not any(isinstance(entry, dict) and entry.get("id") == assessor["id"] for entry in agents):
+    same = [entry for entry in agents if isinstance(entry, dict) and entry.get("id") == assessor["id"]]
+    if len(same) > 1:
+        raise BadInput("the agents list has %d entries with the id %s; an id names one agent" % (len(same), assessor["id"]))
+    if same and any(same[0].get(key) != assessor[key] for key in ASSESSOR_KEYS):
+        raise BadInput("the agents entry %s is %s, not the assessor %s; an id names one role, harness and model"
+                       % (assessor["id"], ", ".join("%s %s" % (key, json.dumps(same[0].get(key)))
+                                                    for key in ASSESSOR_KEYS[1:]),
+                          ", ".join("%s %s" % (key, json.dumps(assessor[key])) for key in ASSESSOR_KEYS[1:])))
+    if not same:
         agents.append(dict({key: assessor[key] for key in ASSESSOR_KEYS}, sessions=[], commits=0, wallSeconds=None,
                            activeSeconds=None, tokens=None, lines={"added": 0, "removed": 0}))
     meta["agents"] = agents
@@ -1745,11 +1755,11 @@ def pr_description(slug, pr, default_branch, found, settings, notes_only=False, 
     return meta, body
 
 
-def differences(meta, agents, attribution):
-    """What in a block differs from the notes: attribution keys and agents' notes-derived fields."""
-    found = []
-    old = meta.get("attribution") if isinstance(meta.get("attribution"), dict) else {}
-    found += ["attribution " + key for key in ATTRIBUTION_KEYS if old.get(key) != attribution[key]]
+def agent_differences(meta, agents):
+    """What in a block's agents differs from the notes: a repeated id, a missing or obsolete attributed agent, and an
+    attributed agent's notes-derived fields."""
+    listed = [e["id"] for e in meta.get("agents") or [] if isinstance(e, dict) and isinstance(e.get("id"), str)]
+    found = ["duplicate agent " + ident for ident in sorted({i for i in listed if listed.count(i) > 1})]
     entries = {e["id"]: e for e in meta.get("agents") or [] if isinstance(e, dict) and isinstance(e.get("id"), str)}
     held = {ident for ident, entry in entries.items() if attributed(entry)}
     found += ["missing agent " + ident for ident in sorted(set(agents) - held)]
@@ -1757,6 +1767,13 @@ def differences(meta, agents, attribution):
     for ident in sorted(held & set(agents)):
         found += ["agent %s %s" % (ident, key) for key in DERIVED if entries[ident].get(key) != agents[ident][key]]
     return found
+
+
+def differences(meta, agents, attribution):
+    """What in a block differs from the notes: attribution keys and agents' notes-derived fields."""
+    old = meta.get("attribution") if isinstance(meta.get("attribution"), dict) else {}
+    return ["attribution " + key for key in ATTRIBUTION_KEYS if old.get(key) != attribution[key]] \
+        + agent_differences(meta, agents)
 
 
 def check_description(pr, default_branch, found, settings):
@@ -1880,7 +1897,10 @@ def block_failures(value, computed, settings):
                             % (effective, review))
         elif computed["lane"] == "High":
             failures.append("the High lane needs a completed security review; securityReview is %s" % review)
-    ids = {a.get("id") for a in value.get("agents") or [] if isinstance(a, dict)}
+    listed = [a.get("id") for a in value.get("agents") or [] if isinstance(a, dict)]
+    failures += ["agents has %d entries with the id %s; an id names one agent" % (listed.count(i), json.dumps(i))
+                 for i in sorted({i for i in listed if listed.count(i) > 1}, key=str)]
+    ids = set(listed)
     for name in ("assessments.confidence.assessor", "assessments.risk.assessor"):
         assessor = get(name)
         if assessor is not MISSING and not (assessor in ids or (isinstance(assessor, str) and HUMAN.fullmatch(assessor))):
@@ -2173,6 +2193,14 @@ def recorded_contribution(pr, commits, found, settings, train_head, train_counts
     unmet = compliance_failures(lambda name: field(value, name), measured, settings, train=True)
     if unmet:
         raise Stale("#%d's block is out of compliance: %s" % (number, "; ".join(unmet)))
+    # The agents a member's description names are its own to edit: an attributed one is credited only as the notes at
+    # this head say, and no id is named twice, before the train carries them as its own.
+    measured = agents_of(commits, found, ledger=False)
+    for ident, agent in author_agents(commits, found, settings).items():
+        measured.setdefault(ident, agent)
+    wrong = agent_differences(value, measured)
+    if wrong:
+        raise Stale("#%d's agents differ from the notes at the train head: %s" % (number, ", ".join(wrong)))
     agents = {}
     for entry in value.get("agents") or []:
         if isinstance(entry, dict) and isinstance(entry.get("id"), str):
