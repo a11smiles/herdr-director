@@ -24,10 +24,14 @@ def settled(state,issue):
     return sorted(found,key=lambda row:(row.get("settledAt") or 0,row.get("ordinal") or 0))
 
 
+DELIVERED="approved"
+
+
 def latest(state,issue,record):
-    """The last settled turn when the process refused it and no ruling has yet held that turn, else None."""
+    """The last settled turn when the process refused it and the turn ended on that refusal (it did not deliver: a turn the
+    worker corrected and had approved is no refusal), and no ruling has yet held that turn, else None."""
     last=(settled(state,issue) or [{}])[-1]
-    if not last.get("lastRefusal") or any(row.get("refusalTurn")==last["id"] for row in rows(record)):
+    if not last.get("lastRefusal") or last.get("disposition")==DELIVERED or any(row.get("refusalTurn")==last["id"] for row in rows(record)):
         return None
     return last
 
@@ -40,7 +44,7 @@ def repeated(state,issue,record):
         return None
     before=[row for row in settled(state,issue) if row.get("stage")==last["stage"]]
     before=before[before.index(last)-1] if before.index(last) else {}
-    if (before.get("lastRefusal") and normal(before["lastRefusal"])==normal(last["lastRefusal"])
+    if (before.get("lastRefusal") and before.get("disposition")!=DELIVERED and normal(before["lastRefusal"])==normal(last["lastRefusal"])
             and (before.get("inputHead"),before.get("previousPlan"))==(last.get("inputHead"),last.get("previousPlan"))):
         return last,last["lastRefusal"]
     return None
