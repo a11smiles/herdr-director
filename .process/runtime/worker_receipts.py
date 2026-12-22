@@ -1062,6 +1062,9 @@ def remember_refusal(store, action_id, reason):
                           and not (action.get("stage") == "development" and action.get("gateEvidence"))):
             return
         action["lastRefusal"] = " ".join(reason.split())[:600]
+        # What the process refused is compared whole (repeated_refusal), not as the brief's cut text.
+        from .repeated_refusal import digest
+        action["refusalDigests"] = [*[one for one in action.get("refusalDigests") or [] if one != digest(reason)], digest(reason)][-10:]
         try:
             store.append(tip, state)
             return
