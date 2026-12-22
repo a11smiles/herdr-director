@@ -538,9 +538,9 @@ def assess(cfg,store,binding,number,enabled,capacity,*,observe=requirement_conte
     tried=delivered(state,history,context["digest"])
     if last and len(tried)>=5:
         return spent(last)
-    again=any(lost(state["actions"][key]) and state["actions"][key].get("contextDigest")==context["digest"] for key in history)
-    if last and lost(last) and last.get("contextDigest")==context["digest"]:
-        found=run(state,history,context["digest"])
+    again=bool(last and lost(last)) or any(lost(state["actions"][key]) and state["actions"][key].get("contextDigest")==context["digest"] for key in history)
+    if last and lost(last):
+        found=run(state,history)
         if clock()<due(found):
             return pending(last,"await-requirement-review")
     # A Requirement's review is the analyst's work beside the teams (director.BESIDE_TEAMS): it takes no team seat, and

@@ -8,14 +8,16 @@ fault names the Requirement, the count and the next attempt from the third turn 
 delivers ends the run and the fault. A turn that delivered and was refused is not undelivered: it counts against the bounds
 of the review or the correction exactly as any delivered turn does.
 
-Only a Requirement's plain review and its correction turns are given this way out; every other planning review (a Task's prior
-work, an iteration's conflicts, a Feature's coverage, a Task's description or text) is resolved by its first ended turn."""
+The turns in a row are counted for the Requirement (or the Task, for its description), whatever its text was in each: a text that
+changes after every stopped turn waits and faults like one that does not. A Task's description rewrite is given the same way
+out as a correction; no turn that no worker delivered counts as a rewrite. Every other planning review (a Task's prior work,
+an iteration's conflicts, a Feature's coverage, a Task's text) is resolved by its first ended turn."""
 import time
 
 from .dispatch import unstarted
 
 STAGE="requirement-review"
-OWN=(None,"correction")   # planningSubject of a Requirement's plain review (none) and of its correction turn
+OWN=(None,"correction","description")   # planningSubject of a Requirement's plain review (none), its correction turn and a Task's description rewrite
 FIRST=60
 CAP=1800
 FAULT_AT=3
@@ -23,7 +25,7 @@ FRESH=7200
 
 
 def renewed(row):
-    """Whether this row is a Requirement's own review or correction turn."""
+    """Whether this row is a Requirement's own review or correction turn, or a Task's description rewrite turn."""
     return bool(row) and row.get("stage")==STAGE and row.get("planningSubject") in OWN
 
 
@@ -34,7 +36,8 @@ def parks(row):
 
 def lost(row):
     """Whether this settled turn ended with no receipt at all, accepted or refused."""
-    if not renewed(row) or row.get("status")!="settled" or row.get("assessment") or row.get("receiptRefusal") or unstarted(row):
+    if (not renewed(row) or row.get("status")!="settled" or row.get("assessment") or row.get("receiptRefusal") or unstarted(row)
+            or row.get("moot")):
         return False
     if row.get("disposition")=="not-delivered":
         return True
@@ -46,18 +49,16 @@ def wait(count):
     return 0 if count<=1 else min(FIRST*2**(count-2),CAP)
 
 
-def run(state,history,digest=None):
-    """The turns at the end of `history` that were not delivered, for one text of the Requirement (the latest, or `digest`).
-    A turn still out is not one of them yet."""
+def run(state,history):
+    """The turns at the end of `history` that were not delivered, whatever the text was in each. A turn still out is not one
+    of them yet."""
     actions=state.get("actions",{})
     rows=[actions[key] for key in history if key in actions]
-    if digest is None and rows:
-        digest=rows[-1].get("contextDigest")
     if rows and rows[-1].get("status")!="settled":
         rows=rows[:-1]
     found=[]
     for row in reversed(rows):
-        if not lost(row) or row.get("contextDigest")!=digest:
+        if not lost(row):
             break
         found.append(row)
     return found
@@ -72,21 +73,36 @@ def delivered(state,history,digest):
     """The turns of this text that reached a worker and were delivered or refused: the ones the five-turn bound counts."""
     actions=state.get("actions",{})
     return [key for key in history if key in actions and actions[key].get("contextDigest")==digest
-            and not unstarted(actions[key]) and not lost(actions[key])]
+            and not unstarted(actions[key]) and not lost(actions[key]) and not actions[key].get("moot")]
+
+
+def paired(row):
+    """[(time, turn id)] of the correction row's dispatches; the id is None for a dispatch recorded before turns were named."""
+    at=list(row.get("dispatches",[]))
+    ids=list(row.get("dispatchActions",[]))[-len(at):] if at else []
+    return list(zip(at,[None]*(len(at)-len(ids))+ids))
+
+
+def kept(row):
+    """[(time, turn id)] of the dispatches that were delivered turns: a lost one is known by its turn, never by its second (a
+    dispatch recorded before turns were named is known by its second, as it was)."""
+    skipped=list(row.get("lost",[]))
+    gone=set(row.get("lostActions",[]))
+    found=[]
+    for at,key in paired(row):
+        if key is None:
+            if at in skipped:
+                skipped.remove(at)
+                continue
+        elif key in gone:
+            continue
+        found.append((at,key))
+    return found
 
 
 def counted(row,now,span):
     """The correction row's dispatch times within `span` that were delivered turns: the bounds count those alone."""
-    skipped=list(row.get("lost",[]))
-    found=[]
-    for at in row.get("dispatches",[]):
-        if now-at>=span:
-            continue
-        if at in skipped:
-            skipped.remove(at)
-            continue
-        found.append(at)
-    return found
+    return [at for at,_ in kept(row) if now-at<span]
 
 
 def standing(state):
@@ -121,26 +137,41 @@ def pending(state):
     return found
 
 
+def described(state):
+    """[(Task, history key)] of every Task whose latest description rewrite turn is on the journal."""
+    found=[]
+    actions=state.get("actions",{})
+    for key,history in sorted((state.get("stages") or {}).items()):
+        number,_,stage=key.partition("/")
+        last=actions.get(history[-1]) if history else None
+        if stage==STAGE and number.isdigit() and last and renewed(last) and last.get("planningSubject")=="description":
+            found.append((number,key))
+    return found
+
+
 def faults(state,now):
-    """The wait faults for Requirements with FAULT_AT turns or more in a row that no worker delivered: one per Requirement,
-    naming the count and the next attempt, said on every reading while the run stands and gone when a turn delivers."""
+    """The wait faults for Requirements (and Tasks, for a description rewrite) with FAULT_AT turns or more in a row that no
+    worker delivered: one for each, naming the count and the next attempt, said on every reading while the run stands and
+    gone when a turn delivers or nothing is left to review."""
     found={}
     actions=state.get("actions",{})
-    for requirement,key in standing(state):
+    for number,key in [*standing(state),*described(state)]:
         history=state["stages"][key]
         latest=actions[history[-1]]
         out=run(state,history)
         stamp=max(int(latest.get("settledAt") or 0),int(latest.get("reservedAt") or 0))
         if len(out)<FAULT_AT or now-stamp>FRESH:
             continue
-        kind="correction" if latest.get("planningSubject")=="correction" else "review"
+        subject=latest.get("planningSubject")
+        kind="correction" if subject=="correction" else "description" if subject=="description" else "review"
         first=int(out[-1].get("reservedAt") or out[-1].get("settledAt") or now)
         again=("a fresh turn is out" if latest.get("status")!="settled" else
                "next attempt at %s UTC"%time.strftime("%H:%M:%S",time.gmtime(due(out))))
-        reason=("Requirement #%s: its %s turn ended with no worker delivering %d turns in a row; its Tasks stay held, "
-                "nobody is asked, %s"%(requirement,kind,len(out),again))
-        found["%s|undelivered|%s"%(requirement,kind)]=dict(
-            key="%s|undelivered|%s"%(requirement,kind),issue=int(requirement),kind="undelivered-turns",place=kind,stage=STAGE,
+        who="Task #%s: its description rewrite"%number if kind=="description" else "Requirement #%s: its %s"%(number,kind)
+        reason=("%s turn ended with no worker delivering %d turns in a row; %s, nobody is asked, %s"
+                %(who,len(out),"it is not filed for the architect" if kind=="description" else "its Tasks stay held",again))
+        name="%s|undelivered|%s"%(number,kind)
+        found[name]=dict(key=name,issue=int(number),kind="undelivered-turns",place=kind,stage=STAGE,
             minutes=int(max(now-first,0)//60),bound=0,reason=reason,text="Wait fault: "+reason,
-            cleared="Wait fault cleared: Requirement #%s: its %s turn was delivered"%(requirement,kind))
+            cleared="Wait fault cleared: %s turn no longer waits on a worker (a worker delivered it, or nothing is left for it to review)"%who)
     return list(found.values())
