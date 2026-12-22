@@ -572,7 +572,7 @@ def advance(cfg,store,binding,requirement,enabled,result=None,*,read=query,revie
         if action.get("disposition")=="approved" and action.get("assessment"):
             return apply(packet,json.loads(read_plan(archive,action["assessment"])),action["id"])
         from .undelivered import lost,run
-        count=len(run(state,state["stages"].get(f"{action['issue']}/{STAGE}",[]),action.get("contextDigest")))
+        count=len(run(state,state["stages"].get(f"{action['issue']}/{STAGE}",[])))
         def failed(r):
             r.update(status="failed")
             if lost(action) and r.get("action")==action["id"]:
@@ -582,9 +582,10 @@ def advance(cfg,store,binding,requirement,enabled,result=None,*,read=query,revie
                 tries=dict(r.get("rulingTries") or {})
                 for question in r.get("rulingTried",[]):
                     tries[question]=max(tries.get(question,0)-1,0)
-                delivered_at=[at for at in r.get("dispatches",[])[:-1] if at not in r.get("lost",[])]
+                from .undelivered import kept
+                delivered_at=[at for at,_ in kept(r)[:-1]]
                 r.update(turns=max(r.get("turns",0)-1,0),undelivered=count,rulingTries=tries,rulingTried=[],
-                         lost=[*r.get("lost",[]),*r.get("dispatches",[])[-1:]],at=max(delivered_at,default=0))
+                         lostActions=[*r.get("lostActions",[]),action["id"]],at=max(delivered_at,default=0))
             else:
                 r.update(undelivered=0)
         update(cfg,store,binding,enabled,requirement,failed)
@@ -697,10 +698,14 @@ def advance(cfg,store,binding,requirement,enabled,result=None,*,read=query,revie
             tries=dict(r.get("rulingTries") or {})
             for a in answers:
                 tries[str(a["question"])]=tries.get(str(a["question"]),0)+1
+            from .undelivered import paired
+            recent=[(at,turn) for at,turn in paired(r) if clock()-at<DAY]
             r.update(status="dispatched",action=receipt,review=result["receipt"],anchor=anchor,items=problem,
                      turns=(0 if r.get("turnsFor")!=key else r.get("turns",0))+1,turnsFor=key,at=int(clock()),rulingTries=tries,
-                     dispatches=[*(at for at in r.get("dispatches",[]) if clock()-at<DAY),int(clock())],
-                     lost=[at for at in r.get("lost",[]) if clock()-at<DAY],rulingTried=[str(a["question"]) for a in answers])
+                     dispatches=[*(at for at,_ in recent),int(clock())],dispatchActions=[*(turn for _,turn in recent),receipt],
+                     lost=[at for at in r.get("lost",[]) if clock()-at<DAY],
+                     lostActions=[turn for turn in r.get("lostActions",[]) if turn in {t for _,t in recent}],
+                     rulingTried=[str(a["question"]) for a in answers])
         update(cfg,store,binding,enabled,requirement,dispatched)
         print(f"Requirement #{requirement} correction dispatched: {problem}",file=out,flush=True)
     return CORRECTING

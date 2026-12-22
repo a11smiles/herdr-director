@@ -29,7 +29,7 @@ class AttendTests(unittest.TestCase):
                 self.assertEqual(self.idle_out(subject, 5), "interrupted")
 
     def test_the_fifth_idle_turn_of_any_other_requirement_review_or_one_after_a_refused_settle_closes_as_it_did(self):
-        for subject, refusal in (("text", None), ("description", None), ("feature", None), ("correction", dict(reason="x", count=1, at=1))):
+        for subject, refusal in (("text", None), ("feature", None), ("correction", dict(reason="x", count=1, at=1))):
             with self.subTest(subject=subject, refusal=refusal):
                 self.setUp()
                 self.assertEqual(self.idle_out(subject, 5, refusal), "exhausted")

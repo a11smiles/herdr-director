@@ -64,6 +64,12 @@ def unrowed(cfg,state,memory):
 def anchor_of(cfg,state,requirement):
     """An open Task of the Requirement as its last review read it, for a Requirement with no correction row to carry it:
     one no team has taken up first, as the correction itself would choose."""
+    options=anchors_of(cfg,state,requirement)
+    return options[0] if options else None
+
+
+def anchors_of(cfg,state,requirement):
+    """The open Tasks of the Requirement as its last review read them, those no team has taken up first."""
     import json
     from pathlib import Path
     from .plans import read_plan
@@ -73,8 +79,45 @@ def anchor_of(cfg,state,requirement):
     if not action.get("evidence"):
         return None
     context=json.loads(read_plan(Path(cfg["witness"]).with_suffix(".requirement-evidence"),action["evidence"]))["context"]
-    options=unstarted_tasks(state,context) or sorted(row["number"] for row in context["tasks"] if row["state"]=="open")
-    return options[0] if options else None
+    first=unstarted_tasks(state,context)
+    return [*first,*sorted(row["number"] for row in context["tasks"] if row["state"]=="open" and row["number"] not in first)]
+
+
+def live_anchor(cfg,state,binding,requirement,read=None):
+    """The Task to carry a Requirement's owed turn, or None when the Requirement is closed or none of its Tasks is open now: the
+    review's own reading is a record of what was open then. A tracker that cannot be read leaves the review's own choice."""
+    options=anchors_of(cfg,state,requirement)
+    if not options:
+        return None
+    if read is None:
+        from .tracker import query as read
+    try:
+        if read(["api",f"repos/{binding['slug']}/issues/{requirement}"]).get("state")=="closed":
+            return None
+        for number in options:
+            if read(["api",f"repos/{binding['slug']}/issues/{number}"]).get("state")!="closed":
+                return number
+        return None
+    except (*FAILURES,AttributeError):
+        return options[0]
+
+
+def drop(cfg,store,binding,enabled,key):
+    """End the standing of a turn nobody will take again: its Requirement is closed or holds no open Task. The turn stays on the
+    journal, marked, and is no longer undelivered, so nothing drives it and its wait fault clears."""
+    from .task_links import owned_state
+    for _ in range(4):
+        tip,live=owned_state(cfg,store,binding,enabled)
+        history=live["stages"].get(key,[])
+        row=live["actions"].get(history[-1]) if history else None
+        if not row or row.get("moot"):
+            return
+        row["moot"]="its Requirement is closed or holds no open Task"
+        try:
+            store.append(tip,live)
+            return
+        except Conflict:
+            continue
 
 
 def faulted(cfg,state,clock):
@@ -194,11 +237,21 @@ def drive(cfg,store,binding,enabled,capacity,*,memory,review=None,clock=time.tim
             print(f"Requirements with a correction nobody started not read: {said}",file=out,flush=True)
     owed={}
     try:
-        from .undelivered import pending
+        from .undelivered import pending,standing
         owed=pending(state or {})
+        keys=dict(standing(state or {}))
         for number in sorted(set(owed)-{n for n,_ in rows}):
             try:
-                anchor=anchor_of(cfg,state or {},number)
+                # One reading for each attempt: the Requirement's evidence and its Tasks are read when its latest turn changes.
+                last=(state or {})["stages"][keys[str(number)]][-1]
+                if memory.get(("anchor",number,"at"))!=last:
+                    memory[("anchor",number)]=live_anchor(cfg,state or {},binding,number)
+                    memory[("anchor",number,"at")]=last
+                anchor=memory[("anchor",number)]
+                if anchor is None:
+                    drop(cfg,store,binding,enabled,keys[str(number)])
+                    owed.pop(number,None)
+                    continue
             except (*FAILURES,StopIteration) as error:
                 said=' '.join(str(error).split())[:200]
                 if memory.get(("undelivered",number))!=said:

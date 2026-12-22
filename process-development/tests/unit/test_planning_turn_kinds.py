@@ -1,5 +1,6 @@
-"""Only a Requirement's own review and correction turns are given to a fresh worker when no worker delivered. Every other planning
-review (a Task's prior work, an iteration's conflicts, a Feature's coverage, a Task's description or text) is settled by its
+"""Only a Requirement's own review and correction turns and a Task's description rewrite (test_description_undelivered) are given to a
+fresh worker when no worker delivered. Every other planning review (a Task's prior work, an iteration's conflicts, a Feature's
+coverage, a Task's text) is settled by its
 first ended turn exactly as the installed kit settles it: it is resolved, never sent again, and its stage never closes."""
 import runtime_loaded  # noqa: F401
 from contextlib import contextmanager
@@ -13,7 +14,7 @@ from test_effects import MemoryStore
 
 HEAD = "a" * 40
 KINDS = (("task", "prior-work-review", "prior-work"), ("anchor", "iteration-conflict-review", "iteration-conflicts"),
-         ("feature", "requirement-review", "feature-coverage"), ("description", "requirement-review", "task-description"),
+         ("feature", "requirement-review", "feature-coverage"),
          ("text", "requirement-review", "task-text"))
 
 

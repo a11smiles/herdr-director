@@ -91,16 +91,18 @@ def planning_review(cfg,store,binding,packet,enabled,capacity,*,subject,stage,ar
     if last and last["contextDigest"]==packet["digest"] and last.get("assessment"):
         report=json.loads(read_plan(archive,last["assessment"]))
         return result("reviewed",last,digest=packet["digest"],**{k:report[k] for k in report_fields if k in report})
-    again=False
-    if subject=="correction" and lost(last):
-        # No worker delivered the last correction turn: nothing was said, so nothing is released. A fresh turn follows the wait
-        # for the turns in a row of this text that were not delivered (the first at once); a changed text is sent at once.
-        if last["contextDigest"]==packet["digest"]:
-            found=run(state,history,packet["digest"])
-            if clock()<due(found):
-                return result("await-"+kind+"-review",last,undelivered=len(found),next_at=due(found))
+    own=subject in ("correction","description")
+    # The turns no worker delivered are no turns of the stage's five: they never bound it and never spend its budget.
+    kept=sum(1 for key in history if not lost(state["actions"][key]) and not unstarted(state["actions"][key]))
+    again=own and any(lost(state["actions"][key]) for key in history)
+    if own and lost(last):
+        # No worker delivered the last turn: nothing was said, so nothing is released, filed or counted as a try. A fresh turn
+        # follows the wait for the turns in a row that were not delivered (the first at once), whatever the text was in each.
+        found=run(state,history)
+        if clock()<due(found):
+            return result("await-"+kind+"-review",last,undelivered=len(found),next_at=due(found))
         again=True
-    elif last and ((last["ordinal"]>=5 and not unstarted(last)) or (last["contextDigest"]==packet["digest"] and last["disposition"]!="not-delivered")):
+    elif last and (((kept if own else last["ordinal"])>=5 and not unstarted(last)) or (last["contextDigest"]==packet["digest"] and last["disposition"]!="not-delivered")):
         return result("resolve-"+kind+"-review",last)
     require_capacity(state,capacity,issue)
     proof=save_bytes(archive,canonical(packet))
