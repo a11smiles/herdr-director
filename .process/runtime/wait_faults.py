@@ -149,6 +149,22 @@ def faults(state,rows,now,cap=None,seen=None,free=None):
     found+=queue_faults(state,rows,now,cap)
     from .coverage_wait import hung_faults
     found+=hung_faults(now)
+    found+=assessment_faults(state)
+    return found
+
+
+def assessment_faults(state):
+    """A project job whose architect turns, round after round, ended without an assessment (metadataFault on the job): said
+    on every reading until a turn delivers. The job tries again after its own growing wait; nothing here recovers it."""
+    found=[]
+    for slot,job in (state.get("jobs") or {}).items():
+        held=job.get("metadataFault") if isinstance(job,dict) and job.get("state")=="checking-publication" else None
+        if not isinstance(held,dict):
+            continue
+        text="%s: %s assessment turns ended without an assessment (round %s): %s; the next round starts at %s"%(
+            held.get("label") or slot,held.get("count"),held.get("round"),held.get("dispositions"),held.get("at"))
+        found.append(dict(key="%s|assessment-undelivered"%slot,issue=None,kind="assessment-undelivered",place="job",stage="metadata",
+                          minutes=0,bound=0,reason=text,text="Wait fault: "+text,cleared="Wait fault cleared: "+text))
     return found
 
 

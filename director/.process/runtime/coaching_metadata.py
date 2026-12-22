@@ -1,6 +1,8 @@
 """Collect the registered architect's assessment for a published coaching PR."""
 import hashlib
 import json
+import sys
+import time
 from pathlib import Path
 
 from .authority import canonical
@@ -63,6 +65,56 @@ def verify_metadata(packet,action,report,outcome):
             (packet["head"],packet["pr"],packet["slot"])):
         raise Refused("architect assessment differs from its signed assignment")
     return assessed_body(packet,report)
+
+
+def delivered_assessment(archive,action):
+    """(packet, report) of a settled architect turn that delivered a readable assessment, else None: a turn that was
+    interrupted, ended idle, was refused or exhausted settles with a disposition and no assessment."""
+    if action.get("disposition")!="approved" or not action.get("evidence") or not action.get("assessment"):
+        return None
+    try:
+        packet = json.loads(read_plan(archive,action["evidence"]))
+        report = json.loads(read_plan(archive,action["assessment"]))
+    except (ValueError,OSError,Refused):
+        return None
+    return (packet,report) if isinstance(packet,dict) and isinstance(report,dict) else None
+
+
+BACKOFF = 60
+BACKOFF_LIMIT = 1800
+
+
+def turn_limit(job,tries):
+    """How many assessment turns the job may have used so far: `tries` more with each round that was given up."""
+    return tries*(job.get("metadataRounds",0)+1)
+
+
+def clear_undelivered(record,job,action):
+    """A settled turn delivered no assessment: forget it (its disposition is kept for the fault line), so the next pass
+    assigns a fresh turn, and zero a failure count an older version of the job left behind for the metadata step."""
+    changes = dict(metadataAction=None,undelivered=[*(job.get("undelivered") or []),str(action.get("disposition"))])
+    if (job.get("tries") or {}).get("metadata"):
+        changes["tries"] = dict(job["tries"],metadata=0)
+    record(**changes)
+
+
+def round_spent(state,slot,job,tries,clock,record,say,label):
+    """Whether the turns of this round are all used. If so the round is given up: the fault is recorded on the job (it
+    stays until a turn delivers, and is read by the place audit and the wait faults), said once when it is recorded, and
+    the next round waits BACKOFF seconds, doubling to BACKOFF_LIMIT."""
+    rounds = job.get("metadataRounds",0)
+    used = len((state.get("stages") or {}).get(slot+"/metadata",[]))
+    if used<tries*(rounds+1):
+        return False
+    wait = min(BACKOFF_LIMIT,BACKOFF*2**rounds)
+    at = int(clock())+wait
+    count = used-tries*rounds
+    why = ", ".join(job.get("undelivered") or ["unknown"])
+    if record(metadataRounds=rounds+1,undelivered=[],retryAt=at,
+              metadataFault=dict(label=label,round=rounds+1,count=count,dispositions=why,at=at)):
+        say(f"Process fault: {label}: {count} assessment turns ended without an assessment: {why}; "
+            f"a new round of turns follows in {wait} s")
+    return True
 
 
 def launch_metadata(director,binding,slot,state,pull,measurement,archive,patch,fence,enabled,*,kind="coaching",limit=5):
@@ -139,7 +191,8 @@ def correction_from_security(state,slot,review,storage,archive):
               for i,row in enumerate(findings)]
     return dict(state="correction-required",correctionEvidence=digest,securityReview=None,
                 securityRechecks=[*job.get("securityRechecks",[]),*checks],publicationIntent=None,
-                correctedTree=None,metadataAction=None,appliedMetadata=None)
+                correctedTree=None,metadataAction=None,appliedMetadata=None,metadataFault=None,metadataRounds=0,
+                undelivered=[],retryAt=0)
 
 
 def check_publication(director,slot,enabled):
@@ -152,8 +205,10 @@ def check_publication(director,slot,enabled):
     tip,state = store.read()
     job = state["jobs"][slot]
     owner = state["owner"]
-    if owner["machine"]!=cfg["machine"] or state["project"]!=cfg["project"] or job["state"]!="checking-publication" or not enabled():
+    if (owner["machine"]!=cfg["machine"] or state["project"]!=cfg["project"] or job["state"]!="checking-publication"
+            or not enabled() or job.get("retryAt",0)>time.time()):
         return
+    say = lambda text: print(text,file=sys.stderr,flush=True)
     published = job["published"]
     pr,head = published["pr"],published["head"]
     def fence():
@@ -167,7 +222,8 @@ def check_publication(director,slot,enabled):
         try:
             store.append(tip,state)
         except Conflict:
-            return
+            return False
+        return True
     binding = project_binding(cfg["worktree"])
     if binding["slug"]!=cfg["project"]:
         raise Refused("published coaching checks require the registered repository")
@@ -228,14 +284,23 @@ def check_publication(director,slot,enabled):
             pull = read_pull()
         receipt = job.get("metadataAction")
         if not receipt:
+            if round_spent(state,slot,job,5,time.time,record,say,f"coaching PR #{pr}"):
+                return
             report = json.loads(read_plan(archive,job["assessment"]))
-            launch_metadata(director,binding,slot,state,pull,observed,archive,report["delivery"]["patch"],fence,enabled)
+            launch_metadata(director,binding,slot,state,pull,observed,archive,report["delivery"]["patch"],fence,enabled,
+                            limit=turn_limit(job,5))
             return
         action = state["actions"][receipt]
         if action["status"]!="settled":
             return
-        packet = json.loads(read_plan(archive,action["evidence"]))
-        report = json.loads(read_plan(archive,action["assessment"]))
+        delivered = delivered_assessment(archive,action)
+        if delivered is None:
+            clear_undelivered(record,job,action)
+            return
+        packet,report = delivered
+        if job.get("metadataFault"):
+            record(metadataFault=None,undelivered=[])
+            return
         proposed = verify_metadata(packet,action,report,action["disposition"])
         if not job.get("appliedMetadata"):
             current = read_pull()
