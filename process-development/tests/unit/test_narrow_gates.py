@@ -118,10 +118,11 @@ class GateOnNarrowHead(qg.Fixture):
         self.pr = {"headRefOid": self.head, "body": qg.body(self.approved).replace("Head: " + self.approved, "Head: " + self.head),
                    "mergeable": "MERGEABLE", "baseRefName": "main", "closingIssuesReferences": [{"number": 12}]}
 
-    def run_gate(self, env=None):
+    def run_gate(self, env=None, verified=True):
         scanning = lambda number, slug, head, billing: []
         values = dict(gh=lambda *args: self.pr if args[:2] == ("pr", "view") else [], check_queue=lambda root, number, head: [],
-                      check_scanning=scanning, check_blockers=lambda closed, slug, statuses: [])
+                      check_scanning=scanning, check_blockers=lambda closed, slug, statuses: [],
+                      narrow_verified=lambda slug, branch, number, head, named: verified)
         with self.patched(**values), patch.dict(os.environ, env or {}):
             os.environ.pop("PROCESS_QA_APPROVED_HEAD", None) if not env else None
             return self.m["check"]("5", [], self.root, delivery=False)
@@ -130,6 +131,12 @@ class GateOnNarrowHead(qg.Fixture):
         _, problems = self.run_gate()
         self.assertTrue(any(line.startswith("G2: row") for line in problems), problems)
         self.assertEqual(self.run_gate(dict(PROCESS_QA_APPROVED_HEAD=self.approved))[1], [])
+
+    def test_a_named_head_needs_the_signed_journal_not_only_the_variable_and_ancestry(self):
+        # A contributor who can set the variable gains nothing: the script asks the signed journal for the record.
+        with self.assertRaises(self.m["BadInput"]) as caught:
+            self.run_gate(dict(PROCESS_QA_APPROVED_HEAD=self.approved), verified=False)
+        self.assertIn("signed journal", str(caught.exception))
 
     def test_a_named_head_that_is_not_an_ancestor_or_not_a_sha_is_refused(self):
         for named in ("b" * 40, "short"):
@@ -141,10 +148,15 @@ class GateOnNarrowHead(qg.Fixture):
             out = io.StringIO()
             with patch.dict(os.environ, {k: v for k, v in env.items() if k == "PROCESS_QA_APPROVED_HEAD"}), patch.object(sys, "stdout", out), \
                     self.patched(gh=lambda *args: self.pr if args[:2] == ("pr", "view") else [], check_queue=lambda r, n, h: [],
-                                 check_scanning=lambda number, slug, head, billing: [], check_blockers=lambda c, s, f: []):
+                                 check_scanning=lambda number, slug, head, billing: [], check_blockers=lambda c, s, f: [], narrow_verified=lambda *a: True):
                 code = self.m["checked"](argv[-4:], self.root)
             return subprocess.CompletedProcess(argv, code, out.getvalue(), "")
         binding = dict(project={"gate": [1]}, root=self.root)
+        seen = []
+        getattr(pull_review, "review_qa_gate")(binding, 5, self.head, run=lambda argv, **kw: seen.append(kw["env"]) or subprocess.CompletedProcess(argv, 0, "", ""))
+        with patch.dict(os.environ, {"PROCESS_QA_APPROVED_HEAD": self.approved}):
+            getattr(pull_review, "review_qa_gate")(binding, 5, self.head, run=lambda argv, **kw: seen.append(kw["env"]) or subprocess.CompletedProcess(argv, 0, "", ""))
+        self.assertNotIn("PROCESS_QA_APPROVED_HEAD", seen[1], "the broker's own environment never names an approved head")
         plain = getattr(pull_review, "review_qa_gate")(binding, 5, self.head, run=run)
         named = getattr(pull_review, "review_qa_gate")(binding, 5, self.head, run=run, approved=self.approved)
         self.assertFalse(plain["passed"])
@@ -201,28 +213,57 @@ METADATA = SCRIPTS / "pr-metadata.py"
 
 
 class MetadataRows(unittest.TestCase):
-    """pr-metadata's QA-row evidence for a head the process recorded as a narrow correction."""
+    """pr-metadata's QA-row evidence for a head the process recorded as a narrow correction: the block is a claim; the
+    project's signed journal is the proof."""
     A, B = "a" * 40, "b" * 40
 
     def setUp(self):
         self.m = runpy.run_path(str(METADATA))
         self.g = self.m["qa_rows"].__globals__
 
-    def pr(self, head, record=None):
+    def pr(self, record=None, number=5):
         rows = ["| Row | Command | Head | Exit | Summary | Result |", "|---|---|---|---|---|---|",
                 f"| unit | run | {self.A} | 0 | ok | PASS |"]
         block = {"narrowCorrection": record} if record else {}
         body = "\n".join(rows) + "\n<!-- pr-metadata:\n" + json.dumps(block) + "\n-->\n"
-        return dict(number=5, body=body, comments=dict(nodes=[]), reviews=dict(nodes=[]))
+        return dict(number=number, body=body, comments=dict(nodes=[]), reviews=dict(nodes=[]))
 
-    def test_a_recorded_head_reads_the_approved_heads_rows_and_nothing_else_does(self):
+    def journal(self, **change):
+        record = dict(base=self.A, head=self.B, rounds=1, lines=2, entries=[dict(digest="d" * 64)])
+        record.update(change)
+        return dict(tasks={"7": dict(narrow=record, publication=dict(pr=5, head=self.A))})
+
+    def rows(self, pr, journal, head=None):
+        def reader(slug, branch):
+            if journal is None:
+                raise self.m["BadInput"]("journal unreadable")
+            return "c" * 40, journal
+        with patch.dict(self.g, is_ancestor=lambda commit, descendant, number: True, signed_project_state=reader):
+            return self.m["qa_rows"](pr, head or self.B, "o/r", "main")
+
+    def test_a_hand_written_block_gains_nothing_without_the_signed_journals_record(self):
+        record = dict(base=self.A, head=self.B, digest="d" * 64)
+        self.assertEqual(self.rows(self.pr(record), self.journal()), {"unit": "passed"})
+        for name, journal in (("no journal record", dict(tasks={})), ("unreadable journal", None),
+                              ("another head", self.journal(head="c" * 40)), ("another base", self.journal(base="c" * 40)),
+                              ("another digest", self.journal(entries=[dict(digest="e" * 64)])),
+                              ("another pull request", dict(tasks={"7": dict(narrow=self.journal()["tasks"]["7"]["narrow"],
+                                                                              publication=dict(pr=9))}))):
+            with self.subTest(name):
+                self.assertEqual(self.rows(self.pr(record), journal), {})
+        self.assertEqual(self.rows(self.pr(), self.journal()), {})
+
+    def test_a_hand_written_block_on_a_wide_head_gains_the_old_rows_today(self):
+        # The hole: an author writes the block by hand, naming any ancestor that once had QA rows.
         record = dict(base=self.A, head=self.B, digest="d" * 64)
         with patch.dict(self.g, is_ancestor=lambda commit, descendant, number: True):
-            self.assertEqual(self.m["qa_rows"](self.pr(self.B, record), self.B), {"unit": "passed"})
-            self.assertEqual(self.m["qa_rows"](self.pr(self.B), self.B), {})
-            self.assertEqual(self.m["qa_rows"](self.pr(self.B, dict(record, head="c" * 40)), self.B), {})
-        with patch.dict(self.g, is_ancestor=lambda commit, descendant, number: False):
-            self.assertEqual(self.m["qa_rows"](self.pr(self.B, record), self.B), {})
+            self.assertEqual(self.m["qa_rows"](self.pr(record), self.B), {})
+
+    def test_the_process_written_assessment_is_trusted_at_once_and_a_stale_one_is_not(self):
+        record = dict(base=self.A, head=self.B, digest="d" * 64)
+        pr = dict(self.pr(), narrowCorrection=record)
+        self.assertEqual(self.rows(pr, None), {"unit": "passed"})
+        self.assertEqual(self.rows(pr, None, head="c" * 40), {})
 
     def test_the_assessment_file_accepts_a_well_formed_record_only(self):
         good = dict(base=self.A, head=self.B, digest="d" * 64)
