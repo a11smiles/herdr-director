@@ -463,10 +463,11 @@ def provenance_handoff(state,task,issue,result,gate="provenance"):
     repeated=any(state["actions"][entry].get("gateEvidence")==digest for entry in history)
     closed=exhausted_stages(state,task,issue,("qa","completion"))
     if gate=="qa-record":
-        # Raised once for a head. QA's answer, or a spent stage, ends it: the Task completes with the record as written.
+        # Raised once for a head. QA's accepted answer marks the head raised (worker_receipts.assess_qa); a spent stage ends
+        # it here: the Task completes with the record as written.
         if repeated or closed:
             return dict(stage="verify-task-completion",qaRecordRaised=result["head"])
-        return dict(stage="qa",qaRecordRaised=result["head"],rechecks=dict(task.get("rechecks",{}),qa=digest,completion=digest))
+        return dict(stage="qa",rechecks=dict(task.get("rechecks",{}),qa=digest,completion=digest))
     if repeated or closed:
         return dict(stage="adjudicate-delivery-gate",gateDecision=dict(
             gate=gate,head=result["head"],digest=digest,receipt=task["qaReceipt"],exhausted=closed,

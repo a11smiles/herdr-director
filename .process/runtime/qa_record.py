@@ -170,6 +170,37 @@ def changeable_rows(report,findings):
     return list(dict.fromkeys([*unsettled_rows(report),*(key for key,_,_,_ in keyed_rows(report) if key[0] in named)]))
 
 
+def refresh_problems(finding,new,notes):
+    """What is wrong with the record QA wrote back for a stale-record finding, or None: it changed a row it was not asked to,
+    left a row unsettled that the packet measured or without a reason, or named a reason for a row it did not leave. QA
+    names why it could not measure a row in `notes`, a list of {"row","reason"}."""
+    other=changed_rows(finding["report"],new,finding.get("changeable") or [])
+    if other:
+        return ("the refreshed QA record changed rows it was not asked to update: "+", ".join(other)
+                +". Update only "+", ".join(finding["rows"])+" and leave every other row as it was.")
+    if notes is None:
+        notes=[]
+    if not isinstance(notes,list) or any(not isinstance(note,dict) or set(note)!={"row","reason"} or not isinstance(note["row"],str)
+                                         or not isinstance(note["reason"],str) or not note["reason"].strip() for note in notes):
+        return 'unmeasured must be a list of {"row": <id>, "reason": <why the process measured nothing for it>}'
+    asked={tuple(key) for key in finding.get("unsettled") or []}
+    left=[key[0] for key in unsettled_rows(new) if key in asked]
+    named=[note["row"] for note in notes]
+    measured={row for gate in (finding.get("measured") or {}).get("gates",[]) for row in gate.get("rows",[])}
+    stray=[row for row in named if row not in left]
+    if stray:
+        return "unmeasured names "+", ".join(stray)+", not left unsettled in the record"
+    answered=[row for row in dict.fromkeys(named) if row in measured]
+    if answered:
+        return ("the record leaves "+", ".join(answered)+" unsettled, but the packet measured it: record its PASS or FAIL "
+                "with the evidence from correction.json")
+    silent=[row for row in dict.fromkeys(left) if row not in named]
+    if silent:
+        return ("the record leaves "+", ".join(silent)+" unsettled without a reason: record the packet's result, REVIEWER, or "
+                'name the row and why nothing was measured for it in unmeasured')
+    return None
+
+
 POST_PUBLICATION=("The pull request is published. The rows named below are the rows of the record that are not settled (their result "
                   "cell is not PASS, FAIL, REVIEWER or EXEMPT) and the rows the delivery review's findings name; change only those rows. "
                   "For each: record the result the process measured, PASS or FAIL with the evidence named in correction.json under "

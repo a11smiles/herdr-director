@@ -117,7 +117,7 @@ def unsettled_ids(report):
     return [name for name,_ in unsettled_rows(report)]
 
 
-def refresh_answer(tmp,finding,report,unmeasured=None,*,record=True):
+def refresh_answer(tmp,finding,report,unmeasured=None,*,record=True,task=None):
     """QA's settle JSON for a stale-record turn, taken through the real receipt assessment (worker_receipts.assess_qa): returns
     the Task as it stands after the receipt was accepted; a refusal is raised."""
     import hashlib
@@ -126,10 +126,11 @@ def refresh_answer(tmp,finding,report,unmeasured=None,*,record=True):
     from kit.runtime.worker_receipts import Assessment,assess_qa
     from test_worker_grants import CRITERIA
     area = Path(tmp)/"area"
-    (area/"grant").mkdir(parents=True)
-    (area/"outbox").mkdir()
+    (area/"grant").mkdir(parents=True,exist_ok=True)
+    (area/"outbox").mkdir(exist_ok=True)
     cfg = dict(witness=str(Path(tmp)/"head"))
-    task = dict(artifact="art",approvedPlan="p"*64,criteria=CRITERIA,publication=dict(pr=77,head=HEAD))
+    task = task if task is not None else {}
+    task.update(artifact="art",approvedPlan="p"*64,criteria=CRITERIA,publication=dict(pr=77,head=HEAD))
     state = dict(tasks={"7":task},actions=dict(art=dict(head=HEAD)))
     action = dict(issue=7,stage="qa",inputHead=HEAD,plan="p"*64)
     if record:

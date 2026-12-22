@@ -42,7 +42,8 @@ class AnswerTests(unittest.TestCase):
             self.assertEqual(refresh_answer(tmp,finding,only,WHY)["qaRecordRaised"],HEAD)
         with tempfile.TemporaryDirectory() as tmp:
             _,finding,_ = finding_of(only,tmp)
-            with self.assertRaises(Refused):
-                refresh_answer(tmp,finding,only,[])
-            with self.assertRaises(Refused):
-                refresh_answer(tmp,finding,only,[dict(row="G17",reason="")])
+            task = {}
+            for notes in ([],[dict(row="G17",reason="")]):
+                with self.assertRaises(Refused):
+                    refresh_answer(tmp,finding,only,notes,task=task)
+            self.assertNotIn("qaRecordRaised",task)
