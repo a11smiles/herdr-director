@@ -460,6 +460,51 @@ class Answered(Developing):
         self.assertTrue(self.threads(self.train)[0]["isResolved"])
 
 
+class Adopted(General):
+    """Member 456 is an adopted existing pull request: a migration entry, no registered Task."""
+    def setUp(self):
+        super().setUp()
+        state = self.store.state
+        state["tasks"].pop("123")
+        state["actions"].pop("dev123")
+        state.setdefault("migrationInventory", {})["123"] = dict(next="resume-existing-pr", pr=456, head=self.heads[456])
+        self.witness = Path(self.tmp) / "evidence"
+
+    def rider(self):
+        from kit.runtime import review_repair
+        state = self.store.read()[1]
+        return review_repair.thread_rider(dict(witness=str(self.witness)), self.binding, state, 123, state["migrationInventory"]["123"],
+                                          inspect=lambda binding, pr, head: dict(unresolved=[]))
+
+    def test_a_general_comment_carried_to_an_adopted_pull_request_is_sent_to_its_developer_and_its_answer_closes_it(self):
+        from kit.runtime import migration_completion
+        from kit.runtime.plans import read_plan
+        dead = self.carry()
+        self.assertEqual(len(self.owed(456)), 1)
+        digest, numbered, _ = self.rider()
+        row, = numbered
+        self.assertEqual((row["general"], row["thread"] != dead), (True, True))
+        self.assertIn(TRAIN_ONLY[2], row["body"])
+        base = self.heads[456]
+        head = self.gh.commit("m1", "Thread 1: corrected - removed the note", files=[change("src/a.ts", A_PATCH)])
+        self.heads[456] = head
+        state = self.store.state
+        state["actions"]["fix"] = dict(id="fix", issue=123, stage="development", status="settled", disposition="approved", head=head,
+                                       inputHead=base, threadRejection=digest, repairPr=456, repairPublication="published")
+        state["stages"]["123/development"] = ["fix"]
+        state["actions"]["qa"] = dict(id="qa", issue=123, stage="qa", status="settled", disposition="approved", existingPr=456, inputHead=head)
+        state["stages"]["123/qa"] = ["qa"]
+        state["migrationInventory"]["123"]["head"] = head
+        self.assertTrue(migration_completion.close_answered(dict(witness=str(self.witness)), self.store, self.binding, self.store.read()[1],
+                                                            lambda: True, "123", state["migrationInventory"]["123"]))
+        self.observe()
+        self.observe()
+        self.assertEqual(self.owed(456), [])
+        self.assertTrue(self.threads(self.train)[0]["isResolved"])
+        self.assertIsNone(self.rider())
+        self.assertEqual(len(self.general(456)), 1, "nothing more is posted for it")
+
+
 class Ruled(World):
     """The Governor's closing paths reach a general carried comment as they reach a thread."""
     carry = General.carry
