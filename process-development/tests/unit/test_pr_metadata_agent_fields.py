@@ -50,11 +50,15 @@ class AgentFieldTests(unittest.TestCase):
             with self.subTest(forged=forged):
                 code, said = self.refused(self.member(11, self.ghost(**forged)))
                 self.assertEqual(code, 1)
-                self.assertEqual([metadata_owners.kind(row) for row in said if "ghost" in row],
-                                 [("agent-count-invalid", "drop")] * len([row for row in said if "ghost" in row]))
-                self.assertTrue([row for row in said if "ghost" in row])
+                named = [row for row in said if "ghost" in row]
+                self.assertTrue(named)
+                # Time the notes do not back on an entry that is otherwise well formed is the process's to clear; any value
+                # the writer never makes (a negative or fractional count, a list for tokens) is the author's.
+                self.assertEqual(metadata_owners.owner(named), "process" if forged == forgeries[3] else "drop")
                 held = self.train({10: self.member(10), 11: self.member(11, self.ghost(**forged)), 12: self.member(12)})
-                self.assertEqual(held[:2], (0, ""))
+                # A value beyond what the writer makes is counted as zero and the member is named on the train's stderr.
+                self.assertEqual(held[0], 0)
+                self.assertTrue(held[1] == "" or "#11's agent \"ghost\" records" in held[1], held[1])
                 self.assertEqual(held[2]["totals"], clean[2]["totals"])
                 self.assertEqual(held[2]["agents"], clean[2]["agents"])
 
@@ -123,7 +127,7 @@ class AgentFieldTests(unittest.TestCase):
                 code, said = self.refused(member)
                 named = [row for row in said if "ghost" in row]
                 self.assertEqual((code, [metadata_owners.kind(row) for row in named]),
-                                 (1, [("agent-count-invalid", "drop")] * len(named)))
+                                 (1, [("notes-do-not-credit", "process")] * len(named)))
                 self.assertTrue(named)
                 held = self.train({10: self.member(10), 11: member, 12: self.member(12)})
                 self.assertEqual(held[:2], (0, ""))

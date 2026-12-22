@@ -194,8 +194,9 @@ def adjudicate_gate(cfg,store,state,issue,authority,evaluate,*,repair=repair_pub
     ended=None
     if comments:
         # A round the Task's limit or an unchanged head has already answered is closed here, with no Governor turn.
-        ended=comment_rounds.ending(task,decision,comment_rounds._packet(storage,decision["digest"]).get("threads",[]),
-                                    decision.get("round") or count+1)
+        # A finding that stands is ruled by the Governor whatever the limit: the limit closes comments nobody has ruled on.
+        ended=None if decision.get("standing") else comment_rounds.ending(
+            task,decision,comment_rounds._packet(storage,decision["digest"]).get("threads",[]),decision.get("round") or count+1)
     cases=decision.get("cases",0)
     if cases:
         # A case the Governor returned without a ruling is followed by a new one, never by a question to the owner.
@@ -296,7 +297,7 @@ def adjudicate_gate(cfg,store,state,issue,authority,evaluate,*,repair=repair_pub
             current["gateDecision"]=again
         elif closed is not None and left and more:
             current["gateDecision"]=dict(gate="threads",head=decision["head"],digest=left,receipt=current.get("prReceipt"),exhausted=[],
-                                         reason=comment_rounds.STANDING,round=count+1,standing=more)
+                                         reason=comment_rounds.STANDING,round=decision.get("round") or count+1,standing=more,chained=True)
             said=comment_rounds.record(current,decision,result,count,int(clock()),closed=closed)
         elif closed is not None and left:
             # The ruling closed only the findings it was asked about: the other comments of the round are open and go the

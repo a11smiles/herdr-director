@@ -26,8 +26,13 @@ KINDS = (
     ("not-json", r"the \S+ block isn't JSON", DROP),
     ("not-an-object", r"the \S+ block isn't a JSON object", DROP),
     ("several-lanes", r"the PR body has \d+ Lane: lines ", DROP),
+    ("agent-id-invalid", r"agents has an entry whose id is not text", DROP),
     ("agent-id-repeated", r"agents has \d+ entries with the id ", DROP),
-    ("agent-count-invalid", r"agent \S+ (?:has a count that is negative or not a whole number|carries time, tokens or sessions but no commits or lines|carries commits or lines the notes do not credit to it)", DROP),
+    ("agent-count-invalid", r"agent \S+ (?:has a count that is negative or not a whole number)", DROP),
+    # What the notes do not back is the process's to clear first (the writer does); one the rewrite leaves is the author's (ONCE).
+    ("unearned", r"agent \S+ carries time, tokens or sessions but no commits or lines", PROCESS),
+    ("time-beyond-notes", r"agent \S+ records \S+ beyond the span the notes give its sessions", PROCESS),
+    ("notes-do-not-credit", r"agent \S+ carries commits or lines the notes do not credit to it", PROCESS),
     ("agents-not-list", r"agents is not a list of agent entries", DROP),
     ("no-block", r"(?:the description has|#\d+ has) no pr-metadata block", PROCESS),
     ("stale-block", r"pr-metadata block is stale at ", PROCESS),
@@ -57,6 +62,8 @@ JOURNALED = (("attribution-unrecorded", r"attribution not yet recorded for \d+ d
 STAGES = {"confidence-unknown": "qa", "band-unknown": "development", "attribution-unrecorded": "development", "attribution-pending": "development", "value-not-allowed": "conformance",
           "assessor-unnamed": "conformance"}
 ROLES = {"security-review-owed": "security"}
+# Process-owned kinds the process rewrites once: a block still refused for one after that rewrite is its author's.
+ONCE = ("unearned", "notes-do-not-credit", "time-beyond-notes")
 BOUND = 3
 SAID = {}
 
@@ -161,6 +168,8 @@ def settle(cfg, state, binding, preparation, previous, *, fence=lambda: None, re
     returned, held = {}, {}
     for member in members:
         lines, whose = member["reasons"], owner(member["reasons"])
+        if whose == PROCESS and passes > 1 and any((kind(line) or ("",))[0] in ONCE for line in lines):
+            whose = DROP  # the process rewrote the block on an earlier pass and these are still refused
         if whose == DROP:
             returned[str(member["pr"])] = dict(
                 pr=member["pr"], issue=member["issue"], head=member["head"], owner=AUTHOR,
