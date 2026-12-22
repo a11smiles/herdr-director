@@ -124,8 +124,14 @@ def contested(state, waiter, files):
     names = set(files)
     task = (state.get("tasks") or {}).get(str(waiter))
     if isinstance(task, dict) and answers_comments(state, task):
-        from .admission import claimed_files
-        return names - set(claimed_files(task, state, waiter))
+        from .admission import claimed_files, writes_now
+        writing = set()
+        for number, other in (state.get("tasks") or {}).items():
+            if number != str(waiter) and number not in (state.get("landedTasks") or {}) and writes_now(state, number, other):
+                writing |= set(claimed_files(other, state, number))
+        # Its own claim was safe to carry only while the published pull request held the files; now a Task that writes a
+        # file of its scope holds it, and the answer waits for that writer like any other developer dispatch.
+        return (names - set(claimed_files(task, state, waiter))) | (names & writing)
     return names
 
 
