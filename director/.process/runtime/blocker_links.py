@@ -46,12 +46,15 @@ def read_ended(slug, read):
     found, cursor = [], None
     for _ in range(PAGES):
         argv = ["api", "graphql", "-f", "query=" + QUERY, "-f", "o=" + owner, "-f", "r=" + name]
-        page = ((read(argv + (["-f", "cursor=" + cursor] if cursor else [])) or {}).get("data") or {}).get("repository", {}).get("issues")
+        answer = read(argv + (["-f", "cursor=" + cursor] if cursor else []))
+        page = (((answer or {}).get("data") or {}).get("repository") or {}).get("issues")
         if not isinstance(page, dict):
             raise Refused("the tracker returned no issue page")
         for node in page.get("nodes") or []:
+            if not isinstance(node, dict):
+                continue
             for blocker in (node.get("blockedBy") or {}).get("nodes") or []:
-                if blocker.get("state") == "CLOSED":
+                if isinstance(blocker, dict) and blocker.get("state") == "CLOSED":
                     found.append((node["number"], node["id"], blocker["number"], blocker["id"], blocker.get("stateReason")))
         if not page["pageInfo"]["hasNextPage"]:
             return found
@@ -75,8 +78,12 @@ def sweep(channel, *, clock=time.time, out=None, binding=None, read=None):
     say = out or (lambda text: print(text, file=sys.stderr, flush=True))
     try:
         stale = read_ended(slug, read)
-    except ERRORS:
+    except ERRORS + (AttributeError,):
+        if slug not in SAID:
+            SAID.add(slug)
+            say(f"The blocked-by sweep could not read the open issues of {slug}; it tries again next time.")
         return []
+    SAID.discard(slug)
     tracker, removed = kit_tracker(read), []
     for number, node, blocker, blocker_node, reason in stale:
         try:
