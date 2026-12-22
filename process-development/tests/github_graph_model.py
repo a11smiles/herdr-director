@@ -30,7 +30,17 @@ class Model:
     def root(self, op):
         if op == "mutation":
             return self.mutations()
-        return {"repository": self.repository, "node": self.node, "viewer": lambda a: login("bot")}
+        return {"repository": self.repository, "node": self.node, "viewer": lambda a: login("bot"),
+                "repositoryOwner": self.owner}
+
+    def owner(self, args):
+        m = self.m
+        if args.get("login") not in (m["project"]["owner"], m["slug"].split("/")[0]):
+            return None
+        out = login(args["login"])
+        out["__implements__"] = ["ProjectV2Owner", "RepositoryOwner"]
+        out["projectV2"] = lambda a: self.project() if a.get("number") == m["project"]["number"] else None
+        return out
 
     def repository(self, args):
         m = self.m
@@ -106,8 +116,8 @@ class Model:
                 "mergeCommit": {"__typename": "Commit", "oid": p["merge_commit"]} if p.get("merge_commit") else None,
                 "labels": Conn({"name": n} for n in p["labels"]),
                 "repository": {"__typename": "Repository", "nameWithOwner": m["slug"]},
-                "reviewThreads": Conn(self.thread(t) for t in m["threads"].get(str(number), [])),
-                "closingIssuesReferences": Conn(self.issue(i["number"]) for i in self.closing(p)),
+                "reviewThreads": lambda a: Conn(self.thread(t) for t in m["threads"].get(str(number), [])),
+                "closingIssuesReferences": lambda a: Conn(self.issue(i["number"]) for i in self.closing(p)),
                 "comments": Conn({"__typename": "IssueComment", "body": c["body"], "author": login(c["user"])}
                                  for c in m["comments"].get(str(number), []))}
 
@@ -124,16 +134,18 @@ class Model:
     def issue(self, number):
         m = self.m
         i = m["issues"][str(number)]
-        pulls = [self.pull(p["number"]) for p in m["pulls"].values() if number in p.get("closes", [])]
+        pulls = lambda: [self.pull(p["number"]) for p in m["pulls"].values() if number in p.get("closes", [])]
         out = {"__typename": "Issue", "id": i["node"], "number": number, "title": i["title"], "body": i["body"],
                "state": i["state"].upper(), "createdAt": i["created"], "updatedAt": i["created"], "closedAt": None,
                "url": "https://github.example/%s/issues/%d" % (m["slug"], number),
                "repository": {"__typename": "Repository", "nameWithOwner": m["slug"], "name": m["slug"].split("/")[1]},
                "labels": Conn({"name": n} for n in i["labels"]), "issueType": {"name": i["type"]} if i["type"] else None,
-               "closedByPullRequestsReferences": lambda a: Conn(pulls),
+               "closedByPullRequestsReferences": lambda a: Conn(pulls()),
+               "assignees": Conn(), "author": login("bot"),
                "comments": Conn({"__typename": "IssueComment", "id": c["id"], "body": c["body"], "author": login(c["user"])}
                                 for c in m["comments"].get(str(number), [])),
                "projectItems": lambda a: Conn(self.item(str(number)) for _ in [0] if str(number) in m["project"]["items"])}
+        out["id"] = i["node"]
         out["parent"] = self.issue_ref(i["parent"]) if i["parent"] else None
         out["blockedBy"] = Conn(self.issue_ref(b) for b in i["blocked_by"] if str(b) in m["issues"])
         out["blocking"] = Conn(self.issue_ref(o["number"]) for o in m["issues"].values() if number in o["blocked_by"])
@@ -187,8 +199,8 @@ class Model:
                 return {"__typename": "ProjectV2ItemFieldIterationValue", "iterationId": it["iteration"]} if it.get("iteration") else None
             return None
         return {"__typename": "ProjectV2Item", "id": it["id"], "isArchived": it["archived"], "fieldValueByName": field,
-                "content": lambda a: self.issue(int(number)), "project": {"__typename": "ProjectV2", "number": m["project"]["number"],
-                                                                 "owner": {"login": m["project"]["owner"]}, "id": m["project"]["id"]}}
+                "content": lambda a: self.issue(int(number)), "project": {"__typename": "ProjectV2", "number": m["project"]["number"], "id": m["project"]["id"],
+                            "owner": dict(login(m["project"]["owner"]), __typename="Organization", __implements__=["ProjectV2Owner"])}}
 
     # -- mutations ------------------------------------------------------------------------------------------------
     def mutations(self):
@@ -255,6 +267,25 @@ class Model:
                 return Missing("Could not resolve to an Issue")
             child["parent"] = parent["number"]
             return {"issue": self.issue_ref(parent["number"])}
-        return {"resolveReviewThread": lambda a: resolve(a, True), "unresolveReviewThread": lambda a: resolve(a, False),
+        def remove_blocked(a):
+            args = a["input"]
+            blocked = next((i for i in m["issues"].values() if i["node"] == args["issueId"]), None)
+            blocker = next((i for i in m["issues"].values() if i["node"] == args["blockingIssueId"]), None)
+            if not blocked or not blocker:
+                return Missing("Could not resolve to an Issue")
+            if blocker["number"] in blocked["blocked_by"]:
+                blocked["blocked_by"].remove(blocker["number"])
+            return {"clientMutationId": None}
+
+        def add_blocked(a):
+            args = a["input"]
+            blocked = next((i for i in m["issues"].values() if i["node"] == args["issueId"]), None)
+            blocker = next((i for i in m["issues"].values() if i["node"] == args["blockingIssueId"]), None)
+            if not blocked or not blocker:
+                return Missing("Could not resolve to an Issue")
+            if blocker["number"] not in blocked["blocked_by"]:
+                blocked["blocked_by"].append(blocker["number"])
+            return {"clientMutationId": None}
+        return {"removeBlockedBy": remove_blocked, "addBlockedBy": add_blocked, "resolveReviewThread": lambda a: resolve(a, True), "unresolveReviewThread": lambda a: resolve(a, False),
                 "updateProjectV2ItemFieldValue": status_write, "clearProjectV2ItemFieldValue": clear,
                 "addPullRequestReviewThreadReply": reply, "createIssue": create_issue, "addSubIssue": add_sub}

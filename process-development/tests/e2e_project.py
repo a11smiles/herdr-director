@@ -5,7 +5,8 @@ import subprocess
 from pathlib import Path
 
 TRAIN = dict(branchPrefix="train/", timeZone="America/New_York", promotions=["01:30", "05:30", "09:30"], readyStatus="Ready",
-             dropStatus="Not Ready", generatedFiles=[], allowDeliveryExemptions=False)
+             dropStatus="Not Ready", generatedFiles=[], allowDeliveryExemptions=False, mergedStatus="Merged",
+             mergeMethod="merge")
 
 
 def git(cwd, *args):
@@ -14,20 +15,26 @@ def git(cwd, *args):
     return subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True, check=True, env=env).stdout.strip()
 
 
-def make_project(directory, slug="o/r", train=TRAIN, tracker=True):
+def make_project(directory, slug="o/r", train=TRAIN, tracker=True, origin=False):
     root = Path(directory) / "checkout"
     (root / ".process").mkdir(parents=True)
     config = {"repository": {"slug": slug, "defaultBranch": "main"}}
     if tracker:
-        config["tracker"] = {"kind": "github-project", "owner": "org", "number": 1, "statusField": "Status",
+        config["tracker"] = {"kind": "github-project", "owner": "org", "number": 1, "statusField": "Status", "doneStatus": "Done",
                              "statuses": [{"name": "Ready", "setBy": ["codex"]}] + [{"name": n} for n in ("Todo", "Done", "Merged", "Not Ready")]}
         config["codex"] = {"reviewer": "codex"}
+    config["baselineCompare"] = {"bugLabel": "bug"}
     if train is not None:
         config["train"] = dict(train)
     (root / ".process/project.json").write_text(json.dumps(config, indent=1))
     git(root, "init", "-q", "-b", "main")
     git(root, "add", "-A")
     git(root, "commit", "-qm", "init")
+    if origin:
+        bare = Path(directory) / "origin.git"
+        subprocess.run(["git", "clone", "-q", "--bare", str(root), str(bare)], check=True)
+        git(root, "remote", "add", "origin", str(bare))
+        git(root, "fetch", "-q", "origin")
     return root
 
 
@@ -90,6 +97,43 @@ class E2E(unittest.TestCase):
 
     def writes(self):
         return self.gh.writes()
+
+    def real_origin(self):
+        """Back the stub's branches with the checkout's bare `origin` (real git, real shas)."""
+        self.origin = self.tmp / "origin.git"
+        self.gh.attach_git(self.origin)
+
+    def member_branch(self, name, filename):
+        """A branch `name` of one commit off main, pushed to origin and shown to the stub; returns its head."""
+        git(self.root, "checkout", "-q", "-B", name, "origin/main")
+        (self.root / filename).write_text(name + "\n")
+        git(self.root, "add", filename)
+        git(self.root, "commit", "-qm", "member " + name)
+        git(self.root, "push", "-q", "origin", name)
+        git(self.root, "checkout", "-q", "main")
+        self.gh.sync()
+        return git(self.root, "rev-parse", name)
+
+    def train_of(self, name, members):
+        """A train branch off main that merges the member branches, pushed; returns (base sha, head sha)."""
+        base = git(self.root, "rev-parse", "origin/main")
+        git(self.root, "checkout", "-q", "-B", name, "origin/main")
+        for member in members:
+            git(self.root, "merge", "-q", "--no-ff", "-m", "merge " + member, "origin/" + member)
+        git(self.root, "push", "-q", "origin", name)
+        head = git(self.root, "rev-parse", name)
+        git(self.root, "checkout", "-q", "main")
+        self.gh.sync()
+        return base, head
+
+
+def real_train_body(name, base, head, members, matrix="PASS"):
+    """A train description whose record names the real shas; members is [(pr, head, issue)]."""
+    record = dict(train=name, base=base, head=head, dropped=[], runs=[],
+                  matrix=[dict(id="build", start="2026-12-21T20:00:00Z", end="2026-12-21T20:01:00Z", seconds=60, result=matrix, note=None)],
+                  included=[dict(pr=pr, head=h, issue=issue, added_at="2026-12-21T20:00:00Z", added_by_run="r1", exemption=None,
+                                 resolutions=[]) for pr, h, issue in members])
+    return "Preamble kept.\n\n<!-- train-record v1\n" + json.dumps(record, indent=2) + "\n-->\n"
 
 
 def train_body(name, members=((7, "a"),)):

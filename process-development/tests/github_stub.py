@@ -165,6 +165,20 @@ class GitHub:
         self.edit(lambda s: s["faults"].append(dict(match=match, status=status, body=body, times=times, skip=skip,
                                                     headers=headers or {}, transport=transport)))
 
+    def on(self, match, status, skip=0, times=1):
+        """Before the next matching request is handled, the owner sets issue `status[0]` to `status[1]` on the board (the
+        value's creator stays whoever first wrote it)."""
+        self.edit(lambda s: s.setdefault("hooks", []).append(dict(match=match, status=list(status) + [None] * (3 - len(status)),
+                                                                   skip=skip, times=times)))
+
+    def set_status(self, issue, value, by="owner"):
+        """The owner (or anybody) writes a status on the board: the creator stays whoever wrote the first value."""
+        def work(m):
+            item = m["project"]["items"][str(issue)]
+            item["status"] = value
+            item["status_by"] = item["status_by"] or by
+        self.mutate(work)
+
     def log(self):
         return self.state()["log"]
 
@@ -202,17 +216,38 @@ class GitHub:
         self.mutate(work)
         return out[0]
 
-    def pull(self, head, title="title", body="", draft=False, base=None, state="open", number=None, labels=()):
+    def pull(self, head, title="title", body="", draft=False, base=None, state="open", number=None, labels=(), closes=()):
         out = []
 
         def work(m):
             n = number or m["seq"] + 1
             m["seq"] = max(m["seq"], n)
             m["pulls"][str(n)] = dict(number=n, title=title, body=body, draft=draft, state=state, head=head,
-                                      base=base or m["default"], labels=list(labels), merged=False, user="bot")
+                                      base=base or m["default"], labels=list(labels), merged=False, user="bot", closes=list(closes))
             out.append(n)
         self.mutate(work)
         return out[0]
+
+    def attach_git(self, bare):
+        """Back the model's branches and commits with a real bare repository: `sync` copies its heads and commit graph in,
+        and a merge through `gh pr merge` is made in it with real git."""
+        self.mutate(lambda m: m.__setitem__("git", str(bare)))
+        self.sync()
+
+    def sync(self):
+        def work(m):
+            git = ["git", "--git-dir", m["git"]]
+            out = lambda *a: subprocess.run(git + list(a), capture_output=True, text=True, check=True).stdout
+            m["branches"] = {}
+            for line in out("for-each-ref", "--format=%(refname:short) %(objectname)", "refs/heads").splitlines():
+                name, _, sha = line.partition(" ")
+                m["branches"][name] = dict(sha=sha)
+            for line in out("rev-list", "--all", "--parents", "--format=%s").splitlines() if False else []:
+                pass
+            for line in out("log", "--all", "--format=%H %P").splitlines():
+                sha, *parents = line.split()
+                m["commits"].setdefault(sha, dict(parents=parents, message="commit", files=[]))
+        self.mutate(work)
 
     def thread(self, pr, path="a.py", line=10, start=None, original=None, outdated=False, resolved=False, author="rev",
                body="comment", replies=()):
@@ -315,6 +350,16 @@ class Service:
 
     # -- faults ---------------------------------------------------------------------------------------------------
     def apply_faults(self, label):
+        for hook in self.state.get("hooks", []):
+            if hook["times"] > 0 and re.search(hook["match"], label):
+                if hook["skip"] > 0:
+                    hook["skip"] -= 1
+                    continue
+                hook["times"] -= 1
+                issue, value, by = hook["status"]
+                item = self.m["project"]["items"][str(issue)]
+                item["status"] = value
+                item["status_by"] = item["status_by"] or by
         for fault in self.state["faults"]:
             if fault["times"] > 0 and re.search(fault["match"], label):
                 if fault["skip"] > 0:
