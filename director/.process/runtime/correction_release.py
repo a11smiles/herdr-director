@@ -40,7 +40,7 @@ def finding(requirement,problem,gaps):
     reasons=sorted({" ".join(str(g.get("reason","")).split())[:400] for g in gaps})
     return dict(title=f"Requirement #{requirement}: written criteria the process could not correct"[:200],
                 observed=(f"The review of Requirement #{requirement} still finds: {problem}. The business analyst could not correct "
-                          "this in its turns, and it holds none of the Requirement's Tasks. "+" ".join(reasons))[:8000],
+                          "this in its turns; no Task of the Requirement waits for it except one whose own written criteria it names. "+" ".join(reasons))[:8000],
                 outcome=f"Decide the written criteria of Requirement #{requirement} named above and amend them.")
 
 

@@ -180,11 +180,11 @@ def stalled(cfg,state,now):
             continue
         context,verdict=found
         held=[n for n in unstarted_tasks(state,context)
-              if not unheld(cfg,state,number,n,hashlib.sha256(canonical(next(r["criteria"] for r in context["tasks"] if r["number"]==n))).hexdigest())]
+              if not unheld(cfg,state,number,n,hashlib.sha256(canonical(next(r["criteria"] for r in context["tasks"] if r["number"]==n))).hexdigest(),now)]
         if not held:
             continue
         gap=" ".join(str(row.get("items") or next((g["reason"] for g in verdict.get("gaps",[])),"its review")).split())[:200]
-        step=(f"correction stopped after {len(delivered)} turns in a day; its gaps are filed for the architect and hold no Task"
+        step=(f"correction stopped after {len(delivered)} turns in a day; its gaps are filed for the architect and hold no Task but the one a gap names; the architect holds the next step (a filing turn is owed) and the Task waits for it"
               if len(delivered)>=ROUNDS else
               "waiting for the owner's answer to the Question the correction raised" if row.get("status")=="question" else
               f"correction under way, turn {len(delivered)} of {ROUNDS}"
