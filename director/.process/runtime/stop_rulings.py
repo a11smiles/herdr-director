@@ -23,6 +23,7 @@ from .seat_yield import fault
 STOP="stop"
 RESUME_TURNS,DISMISS,PRODUCT,HOLD="resume-with-turns","dismiss-as-debt","ask-product-question","hold-for-process-repair"
 GRANT_SCOPE="grant-plan-scope"
+RETURN_PLAN="return-plan-operation"
 APPROVE_PLAN,APPROVE_CHANGES="approve-plan-as-written","approve-plan-with-named-changes"
 STAGES=("refinement","plan","development","conformance","qa","security","completion","delivery-review")
 WORDS=("referral.json","dispute.md")
@@ -45,7 +46,7 @@ def rows(record):
 def spent(record,stop):
     """Whether the bound on rulings for this stop (`stop/task/<receipt>/` or `stop/pr/<pr>-<head>/`) is reached."""
     done=[row for row in rows(record) if str(row.get("case","")).startswith(stop) and not row.get("outage") and not row.get("retry")]
-    return len([row for row in done if row.get("choice") in (RESUME_TURNS,GRANT_SCOPE,DISMISS,PRODUCT)])>=RULINGS or len(done)>=CASES
+    return len([row for row in done if row.get("choice") in (RESUME_TURNS,GRANT_SCOPE,DISMISS,PRODUCT,RETURN_PLAN)])>=RULINGS or len(done)>=CASES
 
 
 OUTAGE="governor invocation failed"
@@ -456,15 +457,24 @@ def task_stop(state,issue,task,own,now):
     receipt=hashlib.sha256(canonical([state["project"],issue,"governor-stop",asked,count])).hexdigest()
     # `refused` names the step the process itself was refused at: a stop made again from this one keeps it, so that a
     # re-examination runs that step again instead of putting the old refusal to the Governor.
-    kept={key:own[key] for key in ("stage","resume","correction","head","scopeHandoff","refused") if key in own}
+    kept={key:own[key] for key in ("stage","resume","correction","head","scopeHandoff","refused","repeatedGate") if key in own}
     if "scopeHandoff" in own:
         # The scope a refused developer handoff asked for stays with its stop until it is decided.
         kept["scope"]=list(own.get("scope") or [])
-    ruled=unmoved(state,issue,task,f"stop/task/{asked}/") or closed_case(task,f"stop/task/{asked}/")
+    ruled=unmoved(state,issue,task,f"stop/task/{asked}/") or closed_case(task,f"stop/task/{asked}/") or same_stop(task,own)
     over=spent(task,f"stop/task/{asked}/") or bool(ruled)
     told={} if over or not own.get("noticed") else dict(noticed=True)
     return held(dict(kept,receipt=receipt,asked=asked,stopped=own.get("stopped") or own["reason"],at=now,ask=False,governor=STOP,
                      **told,**stop_reason(own.get("stopped") or own["reason"],over,count,ruled,issue)),state,issue)
+
+
+def same_stop(record,own):
+    """The earlier ruling of more turns on this very stop (the same head, the same finding), or None. The turns ran and the review
+    found the same again on the unchanged head: another ruling of more turns would send the developer for nothing, so the stop is the
+    process's defect, held for repair where the under-work report names it a process fix."""
+    gate=own.get("repeatedGate")
+    done=[row for row in rows(record) if gate and row.get("repeatedGate")==gate and row.get("choice")==RESUME_TURNS]
+    return done[-1] if done else None
 
 
 def ran(state,issue):
@@ -517,6 +527,9 @@ def stop_reason(stopped,defect,count,ruled=None,issue=None):
         return dict(reason=f"{stopped}, and the Governor held it for process repair: its {ruled.get('refusalStage')} turn was refused: {ruled['refusal']}",defect=True)
     if ruled and ruled.get("choice")==HOLD:
         return dict(reason=f"{stopped}, and the Governor held it for process repair",defect=True)
+    if ruled and ruled.get("repeatedGate"):
+        return dict(reason=f"{stopped}, and the Governor had ruled {ruled['choice']} for this same finding on the same head: the "
+                           "turns ran and the review found it again, so another ruling would send the developer for nothing",defect=True)
     if ruled and not ruled.get("choice"):
         return dict(reason=f"{stopped}, and {ruled['reason'] if ruled.get('closed') else NO_TURNS}",defect=True)
     if ruled:
@@ -682,6 +695,14 @@ def approve_plan(state,issue,task,own,row,now):
                 criterion=row["criterion"],statement=row["statement"],at=now,kind=STOP))
 
 
+def returnable_plan(record,own,entry):
+    """Whether this stop is a delivery review the process ran to its limit on a Task whose approved plan was not yet returned for
+    its published head: the Governor may then return the plan to its architect."""
+    gate=own.get("repeatedGate") or {}
+    return bool(not entry and gate and record.get("approvedPlan") and own.get("stage")=="delivery-review"
+                and (record.get("planOperation") or {}).get("head")!=gate.get("head"))
+
+
 def case(cfg,state,issue,record,own,*,entry=False,words=worker_words,load=None,thread=referred_thread):
     """The Governor case for one stop, assembled from the journal."""
     told=history(cfg,state,issue,words=words,load=load)
@@ -701,6 +722,15 @@ def case(cfg,state,issue,record,own,*,entry=False,words=worker_words,load=None,t
                             "Task goes on to development; closure states why. "+APPROVE_CHANGES+": the plan meets them once "
                             "the changes in closure are made; it is approved with those changes, which amend it and which the "
                             "developer is told. Name each change precisely.")
+    if returnable_plan(record,own,entry):
+        # A delivery review run to its limit that says the same Not Ready: if what it faults is an operation the approved plan
+        # prescribed, no change within the Task's scope can pass it, and only the plan's architect can correct it.
+        options.insert(1,RETURN_PLAN)
+        facts["question"]+=(" "+RETURN_PLAN+": the finding faults an operation the approved plan prescribes, which cannot pass as "
+                            "written whatever the code is; the plan goes back to its architect with the review's finding to correct "
+                            "that operation (its criteria and files stay as they are), then its review and the verdicts on the "
+                            "published head are made again with no developer turn. Offered once for a head. Choose "
+                            +RESUME_TURNS+" when the finding is a defect of the code.")
     from . import held_gate
     gate=None if entry else held_gate.facts(cfg,record)
     if gate:
@@ -816,6 +846,38 @@ def hold_forward(cfg,state,issue,row,packet,now):
                 heldAsDefect=said,debt=identity)
 
 
+def return_plan(cfg,state,issue,task,own,row,now):
+    """Carry out the Governor's return of the approved plan to its architect to correct an operation of it: the plan is
+    withdrawn, the review's finding goes to the architect in the draft brief, and the Task's criteria, files, start and
+    published head stay as they are. The corrected plan is reviewed like any plan and the held verdicts are measured again."""
+    from .owner_stop import resume
+    from .plans import extract_scope,read_plan
+    from .repeated_refusal import digest
+    gate=own["repeatedGate"]
+    packet=json.loads(read_plan(Path(cfg["witness"]).with_suffix(".pr-evidence"),own["correction"]))
+    findings=[line for line in packet.get("findings") or [] if isinstance(line,str)]
+    plan=task["approvedPlan"]
+    try:
+        files=extract_scope(read_plan(Path(cfg["witness"]).with_suffix(".plans"),plan).decode("utf-8"),task.get("criteria") or [])
+    except (OSError,ValueError,Refused):
+        files=None
+    brief=dict(gate="delivery-review",issue=issue,pr=packet.get("pr"),head=gate["head"],receipt=own["receipt"],findings=findings,
+               statement=row["statement"],plan=plan)
+    answer=save_bytes(Path(cfg["witness"]).with_suffix(".pr-evidence"),canonical(brief))
+    resume(state,issue,task,grant=1)
+    approval=(state.get("stages",{}).get(f"{issue}/plan") or [None])[-1]
+    if approval:
+        # The review that approved this plan no longer closes the plan stage: the corrected plan is reviewed like any other.
+        task["ownerReopened"]=[*task.get("ownerReopened",[]),approval]
+    task.update(stage="plan",active=None,correction=None,
+                planReturn=dict(kind="operation",answer=answer,
+                                receipt=hashlib.sha256(canonical([issue,"plan-operation",gate["head"],gate["digest"]])).hexdigest()),
+                planOperation=dict(head=gate["head"],digest=gate["digest"],plan=plan,files=files,case=row["case"],at=now))
+    task.pop("slotResumed",None)
+    for name in ("approvedPlan","reviewPermit","reviewStop","adjudicatedCandidate","reviewRoute"):
+        task.pop(name,None)
+
+
 def apply_task(cfg,store,epoch,issue,packet,result,now,*,parent=None):
     """Carry one ruling out for a registered Task, once, while its case is still the open one."""
     from .owner_stop import resume
@@ -828,6 +890,9 @@ def apply_task(cfg,store,epoch,issue,packet,result,now,*,parent=None):
                 or packet["action"]!=f"stop/task/{own['asked']}/{len(rows(task))}"):
             return None
         row=dict(ruling_row(packet,result,now),ran=ran(state,issue),kit=kit_release())
+        if own.get("repeatedGate"):
+            # What the ruling was given for: the same finding on the same head ruled again is no new stop.
+            row["repeatedGate"]=own["repeatedGate"]
         from .repeated_refusal import latest
         refused=latest(state,issue,task)
         if row.get("choice")==HOLD and refused:
@@ -872,7 +937,12 @@ def apply_task(cfg,store,epoch,issue,packet,result,now,*,parent=None):
             else:
                 # No candidate plan stands to approve: the ruling is the ordinary one, more turns with its statement.
                 row.update(choice=RESUME_TURNS,fallbackFrom=row["choice"])
-        if row.get("choice") in (APPROVE_PLAN,APPROVE_CHANGES):
+        if row.get("choice")==RETURN_PLAN and not (returnable_plan(task,own,False) and own.get("correction")):
+            # Nothing to return: the ruling is the ordinary one, more turns with its statement.
+            row.update(choice=RESUME_TURNS,fallbackFrom=RETURN_PLAN)
+        if row.get("choice")==RETURN_PLAN:
+            return_plan(cfg,state,issue,task,own,row,now)
+        elif row.get("choice") in (APPROVE_PLAN,APPROVE_CHANGES):
             pass
         elif row.get("choice") in (RESUME_TURNS,GRANT_SCOPE):
             stage=own.get("resume",own["stage"])
