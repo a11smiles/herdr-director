@@ -153,6 +153,17 @@ def earlier_turns(state,action):
             if row.get("status")=="settled" and row["id"]!=action["id"] and not unstarted(row)]
 
 
+def record_finding(config,action):
+    """The stale-QA-record finding an action carries as its correction, or None."""
+    if not action.get("gateEvidence"):
+        return None
+    try:
+        found=json.loads(read_plan(Path(config["witness"]).with_suffix(".pr-evidence"),action["gateEvidence"]))
+    except (OSError,ValueError):
+        return None
+    return found if isinstance(found,dict) and found.get("gate")=="qa-record" and found.get("qaInstruction") else None
+
+
 def destination(config,store,stage):
     spec=config["targets"][stage]
     def send(action):
@@ -264,11 +275,17 @@ def destination(config,store,stage):
         if stage=="plan" and task.get("resourceAssessment")==action.get("plan"):
             brief += "\nThe draft requests these resources for the proposed work: "+json.dumps(task["resources"])+"."
         if stage=="qa":
-            brief += ("\nThis is pre-publication task QA. Verify the written criteria and applicable local gates "
-                      "on the assigned commit. The architect publishes the PR after this QA receipt. "
-                      "Record hosted CI, PR metadata and mergeability, and every row or gate only measurable after publication, as PENDING-PUBLICATION in the result cell (the fixed token), never BLOCKED: the process returns for it after publication and asks you to measure it. "
-                      "Their absence at this stage does not require an owner decision. "
-                      "For approval use settle approved <qa.json>. Include issue, head, plan, criteria and report. "
+            # A record sent back to QA after publication is briefed with the post-publication text only: the
+            # pre-publication text tells QA to leave a row PENDING-PUBLICATION, which the packet now answers.
+            record=record_finding(config,action)
+            if record:
+                brief += "\n"+record["qaInstruction"]+" "
+            else:
+                brief += ("\nThis is pre-publication task QA. Verify the written criteria and applicable local gates "
+                          "on the assigned commit. The architect publishes the PR after this QA receipt. "
+                          "Record hosted CI, PR metadata and mergeability, and every row or gate only measurable after publication, as PENDING-PUBLICATION in the result cell (the fixed token), never BLOCKED: the process returns for it after publication and asks you to measure it. "
+                          "Their absence at this stage does not require an owner decision. ")
+            brief += ("For approval use settle approved <qa.json>. Include issue, head, plan, criteria and report. "
                       "The criteria array contains one {criterion,evidence} per written criterion in order. "
                       "The report is the project's QA table and supporting evidence in Markdown. "
                       f'The exact head is {action["inputHead"]} and the plan digest is {action["plan"]}.')
@@ -317,7 +334,9 @@ def destination(config,store,stage):
                           +". The same facts are in /run/process-grant/correction.json. Every new commit carries the "
                           "task's usual Refs and Lane lines.")
             elif correction.get("gate") in {"checks","threads","train-conflict","qa-record"} and correction.get("instruction"):
-                brief += ("\n"+correction["instruction"]+" The same facts are in /run/process-grant/correction.json.")
+                # QA's own text for a stale record was given with its approval instructions above.
+                if not (correction["gate"]=="qa-record" and stage=="qa"):
+                    brief += ("\n"+correction["instruction"]+" The same facts are in /run/process-grant/correction.json.")
                 from .comment_rounds import ruling
                 brief += ruling(task,action["gateEvidence"])
             else:

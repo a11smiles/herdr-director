@@ -88,3 +88,23 @@ def mentioned_rows(report,findings):
     """The ids of the rows of `report` that a finding names, as a whole word."""
     text="\n".join(str(entry) for entry in findings)
     return [name for name,_,_ in rows_of(report) if re.search(r"(?<![\w-])"+re.escape(name)+r"(?![\w-])",text)]
+
+
+POST_PUBLICATION=("The pull request is published. For each row named below, record the measured result from correction.json: "
+                  "PASS or FAIL with the evidence named there. Do not write PENDING-PUBLICATION or BLOCKED for a row whose "
+                  "measurement is in the packet. Change no other row.")
+
+
+def qa_instruction(rows,said):
+    """What QA is told when the record comes back to it after publication: the post-publication text only."""
+    text=POST_PUBLICATION+(" Rows: "+", ".join(rows)+"." if rows else "")
+    if said:
+        text+=" The delivery review's findings, word for word:\n"+"\n".join("- "+str(entry) for entry in said)+"\n"
+    return text+" The measured packet is /run/process-grant/correction.json under measured."
+
+
+def architect_instruction(pr,head,rows):
+    """What the architect is told once QA has recorded the measured results: republish the description, head unchanged."""
+    return (f"QA has recorded the measured results of the rows named below for head {str(head)[:12]} of PR #{pr} in the "
+            "verified QA report. Republish the description of the pull request with that report as its QA record, on the "
+            "same head, and change no other part of the description."+(" Rows: "+", ".join(rows)+"." if rows else ""))

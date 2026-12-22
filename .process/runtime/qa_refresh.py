@@ -1,0 +1,28 @@
+"""The finding that sends a published Task's stale QA record back to QA: which rows, why, and the facts the process
+measured, as the QA turn and the architect's republish turn read them from correction.json."""
+from .qa_record import (about_the_record,architect_instruction,mentioned_rows,qa_instruction,stale_rows)
+
+
+def refresh_finding(binding,issue,task,pull,qa,raise_now,changed=None):
+    """(finding, stale rows) for a published Task whose record needs QA again, or None. `raise_now` is the caller's
+    decision that this head's record may still be raised."""
+    pr,head = (task["publication"][k] for k in ("pr","head"))
+    stale=stale_rows(pull["body"]) if raise_now else []
+    review=task.get("reviewFindings") or {}
+    said=[]
+    if raise_now and review.get("head")==head and not stale:
+        # The review said Not Ready with every criterion passed and names no file of this diff: its findings are
+        # about the record, whatever words they use, and QA gets them as they were written.
+        from .gate_findings import changed_files
+        if about_the_record(review.get("findings") or [],(changed or changed_files)(binding,pr)):
+            said=list(review["findings"])
+    if not (stale or said):
+        return None
+    named=stale or mentioned_rows(qa["report"],said)
+    recorded=task.get("securityReview") or {}
+    measured=dict(head=head,checks=dict(rollup=pull.get("checkRollup"),pending=list(pull["pendingChecks"])),
+                  mergeable=pull["mergeable"],unresolvedThreads=len(pull["unresolved"]),
+                  security=dict(verdict=recorded.get("verdict"),head=recorded.get("head")))
+    return dict(gate="qa-record",issue=issue,pr=pr,head=head,rows=named,reviewerFindings=said,
+                instruction=architect_instruction(pr,head,named),qaInstruction=qa_instruction(named,said),
+                measured=measured,report=qa["report"]),stale

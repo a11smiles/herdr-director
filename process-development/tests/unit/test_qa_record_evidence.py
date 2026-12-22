@@ -23,8 +23,7 @@ class MeasuredPacketTests(unittest.TestCase):
             found = json.loads(read_plan(storage,result["digest"]))
         self.assertEqual(found["measured"],dict(head=HEAD,checks=dict(rollup="SUCCESS",pending=[]),mergeable="MERGEABLE",
                                                  unresolvedThreads=0,security=dict(verdict="pass",head=HEAD)))
-        self.assertIn("update only the rows and gates named",found["instruction"].lower())
-        self.assertIn("do not change any other row",found["instruction"].lower())
+        self.assertIn("change no other row",found["qaInstruction"].lower())
 
 
 class ChangedRowsTests(unittest.TestCase):

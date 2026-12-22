@@ -41,7 +41,7 @@ class RaisedTests(unittest.TestCase):
         write.assert_not_called()
         self.assertEqual((found["gate"],found["reviewerFindings"],found["head"]),("qa-record",FINDINGS,HEAD))
         for text in FINDINGS:
-            self.assertIn(text,found["instruction"])
+            self.assertIn(text,found["qaInstruction"])
 
     def test_a_finding_that_names_a_changed_file_keeps_its_route(self):
         result,write,_ = self.raised([*FINDINGS,"infra/main.tf:138 does not scope the grant to the group."])
