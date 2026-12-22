@@ -236,7 +236,7 @@ def qa_ledger_stale(task_source,qa,head):
 def complete_task(binding,state,issue,storage,qa_storage,fence,*,inspect=inspect_pull,evidence=task_evidence,
                   ledger=write_qa,measure=review_packet,metadata=review_metadata,refresh=refresh_attribution,
                   write=write_status,current_status=task_status,checkout=review_checkout,comment=metadata_comment,
-                  assess=None,config=None):
+                  assess=None,config=None,qa_record=False):
     task = state["tasks"][str(issue)]
     pr,head = (task["publication"][k] for k in ("pr","head"))
     signed,raw,qa = signed_qa_report(state,issue,task,qa_storage,head)
@@ -362,7 +362,9 @@ def complete_task(binding,state,issue,storage,qa_storage,fence,*,inspect=inspect
         if failed:
             return dict(next="resolve-task-gates",head=head,failed=failed,evidence=save_bytes(storage,canonical(packet)))
         from .qa_record import stale_rows
-        stale=stale_rows(pull["body"])
+        # Raised before the head's first completion, or after a delivery review answered Not Ready on it, and once for a
+        # head: a finished Task another caller measures again keeps its Complete, and a record QA answered stands.
+        stale=stale_rows(pull["body"]) if (not already_written or qa_record) and task.get("qaRecordRaised")!=head else []
         if stale:
             # Every hosted gate has run and holds, yet the description still reports them BLOCKED before publication:
             # the QA analyst who wrote that record writes it again from what is measured now, before anyone reviews it.
