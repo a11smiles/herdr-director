@@ -60,7 +60,16 @@ def settle_status(binding, state, issue, pr, say):
     settle_closed(binding, state, issue, pr, MEMORY, say)
 
 
-def sweep(channel, *, clock=time.time, out=None, read=read_open, close=close_issue, settle=None, binding=None):
+def release_links(binding, issue, say):
+    """The issues this merged Task blocked stop being blocked by it; a failure is said and left to the repair sweep."""
+    from .blocker_links import release_task
+    try:
+        release_task(binding, issue)
+    except (Refused, KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError) as error:
+        say(f"Merged Task #{issue}: the issues it blocked could not be released yet: {str(error)[:200]}")
+
+
+def sweep(channel, *, clock=time.time, out=None, read=read_open, close=close_issue, settle=None, binding=None, release=None):
     """Close the issue of each merged Task that is still open past BOUND and write its status Merged. An idle pass
     (nothing merged and open) writes and prints nothing."""
     if not channel.enabled():
@@ -102,6 +111,7 @@ def sweep(channel, *, clock=time.time, out=None, read=read_open, close=close_iss
             (settle or settle_status)(binding, state, issue, pr, say)
         except (Refused, KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError) as error:
             say(f"Status of merged Task #{issue} could not be set to Merged: {str(error)[:200]}")
+        (release or release_links)(binding, issue, say)
         say(f"Merged Task #{issue}: its issue stayed open {int((now - first) // 60)} min after the train merged it; "
             "closed by the process")
     return closed
