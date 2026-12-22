@@ -145,12 +145,17 @@ def answered_before(binding,state,issue,task,storage,*,answers=None,load=read_pl
             answer=said.get(number) or said.get(str(number))
             if answer:
                 rows.append(dict(path=row.get("path"),line=row.get("line"),comment=short(row.get("body"),400),
-                                 answer=short(answer,400),head=str(action.get("head") or "")[:12]))
+                                 answer=short(answer,400),head=str(action.get("head") or "")[:12],
+                                 author=row.get("author"),thread=row.get("thread"),side=row.get("side"),
+                                 measured=packet.get("head") or action.get("inputHead")))
     for case in task.get("commentCases",[]):
         if case.get("choice")==ANSWER:
+            packet=_packet(storage,case.get("digest"),load)
             rows+=[dict(path=row.get("path"),line=row.get("line"),comment=short(row.get("body"),400),
-                        answer=short("Governor ruling: "+case.get("statement",""),400),head=str(case.get("head") or "")[:12])
-                   for row in _packet(storage,case.get("digest"),load).get("threads",[])]
+                        answer=short("Governor ruling: "+case.get("statement",""),400),head=str(case.get("head") or "")[:12],
+                        author=row.get("author"),thread=row.get("thread"),side=row.get("side"),
+                        measured=packet.get("head") or case.get("head"))
+                   for row in packet.get("threads",[])]
     return rows[-30:]
 
 

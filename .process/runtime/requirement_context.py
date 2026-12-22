@@ -36,6 +36,10 @@ def own_comment(body):
     return any(mark in body for mark in MARKS) or bool(LANE_NOTE.match(body))
 
 
+BUDGET_LINE=re.compile(r"^[ \t]*(?:[-*][ \t]+)?Budget:[^\n]*\n?",re.I|re.M)
+SIZE_DERIVED=("proposedCount","overLimit","ready")
+
+
 def written(context):
     """The digest of what people wrote in a Requirement's reviewed context: the context without the process's own
     comments, without what follows from delivering a Task (its closing, the dependency edges on it that close with
@@ -45,12 +49,20 @@ def written(context):
         return dict(row,ownerComments=[c for c in row["ownerComments"] if not own_comment(c["body"])]) if "ownerComments" in row else row
     def task(row):
         row=said(row)
+        # The budget is the process's own recorded measurement (it writes the Budget line and fills a missing one itself: the
+        # review treats a missing budget as clerical), so neither the line nor the field derived from it is something people wrote.
+        row=dict(row,decisionContext=[BUDGET_LINE.sub("",text) for text in row.get("decisionContext",[])]) if "decisionContext" in row else row
+        row={key:value for key,value in row.items() if key!="budget"}
         edges=[edge for edge in row.get("dependencies",[]) if not (edge["number"] in delivered
                and edge["repository"].casefold()==context["repository"].casefold())]
         return dict(row,dependencies=edges,**(dict(state="open") if row["number"] in delivered else {}))
     kept={key:value for key,value in context.items() if key not in {"digest","delivered","workload","capacity"}}
     kept.update(requirement=said(context["requirement"]),feature=said(context["feature"]),
                 tasks=[task(row) for row in context["tasks"]],questions=[said(row) for row in context["questions"]])
+    if isinstance(context.get("size"),dict):
+        # Measured, not written: the count, the ten-Task flag and readiness follow from the Task set, its iteration and its
+        # placement, which stay in (a dependency, an iteration or a Task set that moves is a change to review).
+        kept["size"]={key:value for key,value in context["size"].items() if key not in SIZE_DERIVED}
     if "capacity" in context:
         kept["capacity"]={key:context["capacity"].get(key) for key in FIT}
     return hashlib.sha256(canonical(kept)).hexdigest()

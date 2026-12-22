@@ -1,0 +1,29 @@
+{
+ "recorded": "2026-12-22",
+ "how": "read-only call through the rate-limited gateway (a public repository); anonymised to key structure (strings become class tokens, lists keep two elements)",
+ "kind": "graphql",
+ "call": "reviewThreads{nodes{id diffSide isOutdated path line startLine originalLine startDiffSide originalStartLine}}",
+ "answer": {
+  "data": {
+   "repository": {
+    "pullRequest": {
+     "reviewThreads": {
+      "nodes": [
+       {
+        "id": "<node-id>",
+        "diffSide": "RIGHT",
+        "isOutdated": false,
+        "path": "<text>",
+        "line": 130,
+        "startLine": 130,
+        "originalLine": 130,
+        "startDiffSide": null,
+        "originalStartLine": null
+       }
+      ]
+     }
+    }
+   }
+  }
+ }
+}

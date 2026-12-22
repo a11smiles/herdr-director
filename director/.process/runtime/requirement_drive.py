@@ -149,12 +149,12 @@ def carry(cfg,store,binding,requirement,anchor,enabled,capacity,*,assess=None,ad
         return verdict
     if advance(cfg,store,binding,requirement,enabled,verdict) is not None:
         return verdict
-    from .correction_release import unsupported
-    from .requirement_correction import conflicts
+    from .requirement_correction import architect_gaps,conflicts
     if update is None:
         from .requirement_correction import update
-    if unsupported(verdict):
-        release(cfg,store,binding,enabled,requirement,anchor,[],unsupported(verdict),"a conflict between Tasks it could not support")
+    owed_architect=architect_gaps(store.read()[1] or {},verdict)
+    if owed_architect:
+        release(cfg,store,binding,enabled,requirement,anchor,[],owed_architect,"a conflict between Tasks it could not support")
     owed=conflicts(verdict)
     if owed:
         file(cfg,store,binding,enabled,requirement,anchor,dict(verdict,gaps=owed))
@@ -162,7 +162,7 @@ def carry(cfg,store,binding,requirement,anchor,enabled,capacity,*,assess=None,ad
     if ((state or {}).get("requirementCorrections",{}).get(str(requirement)) or {}).get("status") in DRIVEN:
         update(cfg,store,binding,enabled,requirement,lambda r:r.update(status="closed"))
         print(f"Requirement #{requirement} correction ended: nothing in its review is the business analyst's to write; "
-              f"{len(unsupported(verdict))} conflict(s) between Tasks are released and filed for the architect and "
+              f"{len(owed_architect)} conflict(s) between Tasks are released and filed for the architect and "
               f"{len(owed)} product contradiction(s) are Questions for the owner",file=out,flush=True)
     return verdict
 
