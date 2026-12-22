@@ -352,6 +352,8 @@ def places(binding,state,rows,*,cap=None,now=None):
                                                   else "rides train #%d"%riding[number]),None
         if row.get("mergeable")=="CONFLICTING" and place!="train member":
             detail+="; conflicts with "+str(row.get("baseRefName"))
+            if (state.get("tasks",{}).get(str(issue)) or {}).get("baseMerge") and place!="none":
+                detail+=": its developer is to resolve its merge with "+str(row.get("baseRefName"))
         found.append(dict(pr=number,issue=issue,place=place,detail=detail,position=position,
                           defect=place=="none" or (place=="held" and held_long(state,issue,now))
                                  or (place=="parked" and governor_out(state,issue,now))))
@@ -516,8 +518,15 @@ class PlaceAudit(OwnerStops):
                 cap=self.capacity()[0]
             except Exception:
                 cap=None
-        for text in changed(places(binding,state,pulls(binding),cap=cap),self.said):
+        rows=pulls(binding)
+        for text in changed(places(binding,state,rows,cap=cap),self.said):
             say(text)
+        try:
+            # The conflicts with the default branch just read are kept on the Tasks, for the publication pass to put back into work.
+            from . import pr_conflict
+            pr_conflict.note(self.store,rows)
+        except Exception as error:
+            say("Conflicting pull requests not recorded "+fault(error)+" "+" ".join(str(error).split())[:200])
         try:
             # Once per kit release and default-branch head; a broker start and a kit refresh both begin a new memory.
             from . import hosted_validator

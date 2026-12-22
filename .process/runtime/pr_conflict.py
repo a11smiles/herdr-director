@@ -11,6 +11,8 @@ Task (`prConflict`) while the pull request still holds the head it was read on. 
 
 The ordinary base refresh (base_refresh.due) never reaches such a Task: it runs only for a Task owed a development
 turn, and a finished Task in stage `complete` is owed none."""
+import time
+
 from .base_merge import default_head, prepare,trailer_for
 from .base_refresh import measure, repository
 from .dispatch import Refused
@@ -100,4 +102,7 @@ def changes(cfg, binding, state, issue, storage, base, *, make=None, prepared=No
     from .base_merge import route
     sent = route(cfg, binding, state, issue, storage, head_of=lambda _: base, make=prepared or prepare,
                  source_of=lambda *args: source_of(cfg, state, issue), lane_of=lane_of)
-    return dict(handled, **(sent or {}))
+    if not sent:
+        return handled
+    # Like head_retarget: the Task waits in the slot queue for a seat, and the seat's lead takes its development turn.
+    return dict(handled, slotWait=int(time.time()), slotResumed=None, **sent)
