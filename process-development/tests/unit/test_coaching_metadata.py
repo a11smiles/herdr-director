@@ -176,6 +176,38 @@ class CoachingMetadataTests(unittest.TestCase):
                 edit.assert_called_once()
                 secure.assert_called_once()
 
+    def test_a_settled_architect_turn_without_an_assessment_is_cleared_so_a_fresh_turn_is_assigned(self):
+        from kit.runtime.coaching_metadata import check_publication
+        from test_effects import MemoryStore
+        store = MemoryStore()
+        state = store.state
+        owner = state["owner"] = dict(machine="local",terminal="director")
+        slot, head = "window", "a"*40
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = dict(machine=owner["machine"],project=state["project"],worktree=tmp,witness=str(Path(tmp)/"head"))
+            director = SimpleNamespace(cfg=cfg,store=store,broker=SimpleNamespace(capacity=None))
+            from kit.runtime.authority import canonical
+            from kit.runtime.plans import save_bytes
+            packet = dict(slot=slot,pr=12,head=head,body="Lane: Standard\n")
+            job = dict(job="coaching",state="checking-publication",lane="Standard",published=dict(pr=12,head=head),
+                       metadataAction="architect")
+            state.setdefault("jobs",{})[slot] = job
+            state["actions"]["architect"] = dict(stage="coaching-metadata",cause=slot,pr=12,inputHead=head,status="settled",
+                                                 disposition="interrupted",
+                                                 evidence=save_bytes(Path(tmp)/"head.coaching-evidence",canonical(packet)))
+            body = "Lane: Standard\n"
+            pull = dict(pr=12,head=head,base="main",baseOid="b"*40,state="OPEN",body=body,unresolved=[])
+            evidence = dict(risk=dict(floor="R1",intermediate=dict(verdict="not required")),confidence=dict(ceiling="C2"),
+                            lane=dict(value="Standard"))
+            measurement = dict(current=True,valid=False,validationReport="",evidence=evidence)
+            binding = dict(root=tmp,slug=state["project"],branch="main")
+            with patch("kit.runtime.config.project_binding",return_value=binding), \
+                 patch("kit.runtime.pull_review.review_checkout",side_effect=lambda _:nullcontext(binding)), \
+                 patch("kit.runtime.pull_review.inspect_pull",side_effect=lambda *a,**k:dict(pull)), \
+                 patch("kit.runtime.pull_review._read_metadata",return_value=measurement):
+                check_publication(director,slot,lambda:True)
+            self.assertIsNone(store.state["jobs"][slot]["metadataAction"])
+
     def test_only_registered_assessor_fields_are_writable_within_measured_bounds(self):
         from kit.runtime.coaching_metadata import assessed_body
         actor = dict(id="architect-codex-model",role="architect",harness="Codex",model="model")
