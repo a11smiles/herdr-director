@@ -1,5 +1,6 @@
 """Prepare the hourly reviewer's evidence without blocking interactive worker receipts."""
 from concurrent.futures import ThreadPoolExecutor
+import datetime
 from pathlib import Path
 import json
 import subprocess
@@ -13,6 +14,7 @@ from .delivery_review import review_cause
 from .journal import Conflict,waited
 from .process_text import exempt_recorded
 from .job_cli import review_inventory
+from .review_on_demand import blocking_slot, collecting, release_gone, request_collection, close_stuck, entry_for, forget_requests, note_refused, owed_reviews, record_requests, spent, stuck_reasons
 from .jobs import finish_review_inventory
 from .plans import read_plan, save_bytes
 from .pull_review import review_inputs,review_packet,ReviewTargetChanged,ReviewEvidenceChanged,ReviewChecksPending
@@ -55,15 +57,24 @@ def record_preparation(store,machine,epoch,slot,inventory,issue,receipt,*,previo
     raise Conflict("the hourly review result could not be recorded: the journal was busy for every try; it is recorded on the next tick")
 
 
+def out_now(state):
+    """The names of the delivery reviewers that are out (admitted, not settled): what the three seats count."""
+    return {name for name,action in state.get("actions",{}).items() if action.get("stage")=="delivery-review" and action["status"]!="settled"}
+
+
 class ScheduledReview:
-    def __init__(self,cfg,store,enabled,launch=None,publish=None):
+    def __init__(self,cfg,store,enabled,launch=None,publish=None,config=None):
         self.cfg,self.store,self.enabled = cfg,store,enabled
+        self.config = config
         self.pool = ThreadPoolExecutor(max_workers=1)
         self.future = None
         self.next_at = 0
         self.retry = {}
+        self.seatless = {}   # (slot, issue) -> the reviewers out when the three seats refused its launch
         self.launch = launch
         self.publish = publish
+        self.request_after = 0
+        self.now = lambda:datetime.datetime.now(datetime.timezone.utc)
 
     def prepare(self,binding,row,observe,inventory,exempt=None):
         archive = Path(self.cfg["witness"]).with_suffix(".review-evidence")
@@ -101,13 +112,23 @@ class ScheduledReview:
         _,state = self.store.read()
         if not state or (state.get("owner") or {}).get("machine") != self.cfg["machine"]:
             return
+        errors = []
         for slot,job in sorted(state.get("jobs",{}).items()):
             if job["job"] != "completed-work-review" or job["state"] == "complete" or "inventory" not in job:
                 continue
+            if stuck_reasons(state,slot):
+                closed = close_stuck(self.store,state["epoch"],slot)
+                if closed:
+                    print(f"Delivery review slot {slot.rsplit('/',1)[-1]} closed: no candidate left can progress "
+                          f"({', '.join(f'#{issue}' for issue in closed)} stopped for the Governor)",file=sys.stderr,flush=True)
+                    return True
             for row in job["candidates"]:
                 key = (slot,row["issue"])
                 if self.retry.get(key,0) > time.monotonic():
-                    continue
+                    # A launch the three seats refused waits only until one of those reviewers settles.
+                    if not (key in self.seatless and self.seatless[key]-out_now(state)):
+                        continue
+                self.seatless.pop(key,None)
                 prepared = job.get("preparations",{}).get(str(row["issue"]))
                 if prepared and prepared["next"] not in PREPARED:
                     # A step this kit does not know (a receipt of another release) is prepared again from the start: it
@@ -116,12 +137,111 @@ class ScheduledReview:
                           "prepared again",file=sys.stderr,flush=True)
                     self.record(state,slot,job,row["issue"],None,prepared)
                     return True
-                if prepared and prepared["next"]!="await-ci":
-                    if self.continue_prepared(state,slot,job,row,prepared,key):
-                        return True
-                    continue
-                if self.prepare_row(state,slot,job,row,prepared,key,observe,inventory):
-                    return True
+                try:
+                    if prepared and prepared["next"]!="await-ci":
+                        if self.continue_prepared(state,slot,job,row,prepared,key):
+                            return True
+                        continue
+                    try:
+                        if self.prepare_row(state,slot,job,row,prepared,key,observe,inventory):
+                            return True
+                    except Exception:
+                        self.refused(state,slot,row["issue"])
+                        raise
+                except Exception as error:
+                    # This Task waits; the Tasks after it, and the request for the ones delivered meanwhile, do not.
+                    errors.append(error)
+        if not errors:
+            return self.request_review(state)
+        _,state = self.store.read()
+        try:
+            requested = self.request_review(state)
+        except Exception:
+            self.report(errors[0])
+            raise
+        if requested:
+            self.report(errors[0])
+            return requested
+        raise errors[0]
+
+    def refused(self,state,slot,issue):
+        """Record that this Task's preparation failed just now, so the slot that holds it does not stop another Task's request."""
+        try:
+            note_refused(self.store,state["epoch"],slot,issue,self.now())
+        except Exception as problem:
+            print(f"Delivery review slot {slot.rsplit('/',1)[-1]}: the failed preparation of Task #{issue} could not be recorded",
+                  fault(problem),file=sys.stderr,flush=True)
+
+    def report(self,error):
+        # A refusal is worded by the process itself and names the cause. Other errors may carry private detail.
+        print("Hourly review preparation pending",fault(error),
+              *([str(error)[:400]] if isinstance(error,Refused) else []),file=sys.stderr,flush=True)
+
+    def collect(self):
+        """Start the review job as the panel's Run now does: one manual slot over the whole queue, taken by the very check
+        the scheduler runs, in a worker of its own. The broker's threads never hold the time budget of a check, and a slow
+        read of the review queue never holds a pass."""
+        if not self.config:
+            raise Refused("the broker's configuration is not known to the review on demand")
+        return request_collection(self.cfg,self.store,self.config)
+
+    def request_review(self,state):
+        """Bring the delivery review of Tasks that reached Complete forward from the next :00/:30 slot to this pass: one
+        manual slot over the whole queue, never beside a review job that is still open, and not again for a request
+        already made. A failed request waits as long as a failed review does; True when a slot was started, else None."""
+        if spent(state):
+            forget_requests(self.store,state["epoch"])
+            _,state = self.store.read()
+        owed = owed_reviews(state)
+        if not owed:
+            # The cause is gone: what was said about it is said again if it recurs.
+            for name in ("refusalsSaid","requestsSaid","waitingSaid"):
+                self.__dict__.pop(name,None)
+        if not owed or time.monotonic() < self.request_after:
+            return None
+        alive = lambda:collecting(self.cfg)
+        def said_gone(slot,why):
+            print(f"Delivery review slot {slot.rsplit('/',1)[-1]} cleared: {why}; the review is requested again",file=sys.stderr,flush=True)
+        if release_gone(self.store,state["epoch"],state,self.now(),alive,said_gone):
+            _,state = self.store.read()
+        blocked = blocking_slot(state,self.now(),alive)
+        if blocked:
+            waiting = self.__dict__.setdefault("waitingSaid",set())
+            if blocked[0] not in waiting:
+                waiting.add(blocked[0])
+                print(f"Delivery review on demand waits for review slot {blocked[0]}: {blocked[1]}",file=sys.stderr,flush=True)
+            return None
+        said = self.__dict__.setdefault("requestsSaid",set())
+        for issue,mark in owed.items():
+            if (issue,mark) not in said:
+                said.add((issue,mark))
+                print(f"Delivery review of Task #{issue} requested on demand: it reached Complete",file=sys.stderr,flush=True)
+        try:
+            rows = self.collect()
+        except Refused:
+            self.request_after = time.monotonic()+60
+            raise
+        except Exception:
+            self.request_after = time.monotonic()+300
+            raise
+        started = [row for row in rows or () if row.get("started")]
+        if not started:
+            refused = self.__dict__.setdefault("refusalsSaid",set())
+            for row in rows or [dict(reason="the request answered no row")]:
+                # Each request names a new slot, so the slot is no part of what was said.
+                if row.get("reason") not in refused:
+                    refused.add(row.get("reason"))
+                    print(f"Delivery review on demand was refused: {row.get('reason')}",file=sys.stderr,flush=True)
+            self.request_after = time.monotonic()+60
+            return None
+        self.__dict__.pop("refusalsSaid",None)
+        _,live = self.store.read()
+        listed = set(((live.get("jobs") or {}).get(started[0]["slot"]) or {}).get("issues",()))
+        entries = {issue:entry_for(live,issue,mark,int(issue) in listed) for issue,mark in owed.items()}
+        # Only a request still to be tried again waits a minute; a follow-up after a review that closed starts at once.
+        self.request_after = time.monotonic()+(0 if all(row["made"] for row in entries.values()) else 60)
+        record_requests(self.store,state["epoch"],entries)
+        return True
 
     def continue_prepared(self,state,slot,job,row,prepared,key):
         """Launch or publish the review for evidence already prepared; True when the journal progressed."""
@@ -227,8 +347,16 @@ class ScheduledReview:
             return True
         except Exception:
             # Whatever it was (a missing key in a stored packet as much as a refusal), this candidate waits and the
-            # ones after it are served on the next pass.
+            # ones after it are served on the next pass; a request for another Task does not wait for it.
             self.retry[key] = time.monotonic()+300
+            out = out_now(self.store.read()[1])
+            if len(out) >= 3:
+                self.seatless[key] = out
+            try:
+                note_refused(self.store,state["epoch"],slot,issue,self.now())
+            except Exception as problem:
+                print(f"Delivery review slot {slot.rsplit('/',1)[-1]}: the refused launch of Task #{issue} could not be recorded",
+                      fault(problem),file=sys.stderr,flush=True)
             raise
 
     def publish_verdict(self,state,slot,job,row,prepared,key,admitted):
@@ -248,8 +376,13 @@ class ScheduledReview:
             return True
         except Exception:
             # Whatever it was (a missing key in a stored packet as much as a refusal), this candidate waits and the
-            # ones after it are served on the next pass.
+            # ones after it are served on the next pass; a request for another Task does not wait for it.
             self.retry[key] = time.monotonic()+300
+            try:
+                note_refused(self.store,state["epoch"],slot,issue,self.now())
+            except Exception as problem:
+                print(f"Delivery review slot {slot.rsplit('/',1)[-1]}: the refused launch of Task #{issue} could not be recorded",
+                      fault(problem),file=sys.stderr,flush=True)
             raise
         self.retry[key] = time.monotonic()+300
         return False
@@ -291,9 +424,7 @@ class ScheduledReview:
             try:
                 progressed = self.future.result()
             except Exception as error:
-                # A refusal is worded by the process itself and names the cause. Other errors may carry private detail.
-                print("Hourly review preparation pending",fault(error),
-                      *([str(error)[:400]] if isinstance(error,Refused) else []),file=sys.stderr,flush=True)
+                self.report(error)
                 progressed = False
             self.future = None
             if not progressed:

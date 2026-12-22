@@ -364,6 +364,7 @@
   "runtime/handoff_transport.py",
   "runtime/repeated_refusal.py",
   "runtime/risk_correction.py",
+  "runtime/review_on_demand.py",
   "runtime/review_threads.py",
   "runtime/security_threads.py",
   "runtime/tab_names.py",
