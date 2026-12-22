@@ -17,6 +17,11 @@ from . import remote_retry
 
 
 _HOLD = threading.local()
+
+
+def holding():
+    """Whether this thread holds the host's writer lock (journal.hold) now: whatever it writes, it writes itself and directly."""
+    return bool(getattr(_HOLD, "held", False))
 HOLD_WAIT = 180
 
 

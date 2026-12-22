@@ -26,6 +26,11 @@ class QueueClosed(RuntimeError):
     pass
 
 
+class WriterHeld(QueueClosed):
+    """A thread that holds the journal's writer lock submitted a change: the sequencer's thread would wait on that lock for the
+    holder's whole hold, so a holder writes directly (never queues)."""
+
+
 class ChangeQueue:
     def __init__(self, store, *, window=None, tries=None, pause=None):
         self.store = store
@@ -39,6 +44,9 @@ class ChangeQueue:
 
     def submit(self, key, check, patch):
         """Queue one change; the future resolves with the committed head, or fails with why it was not committed."""
+        from .journal import holding
+        if holding():
+            raise WriterHeld("this thread holds the journal's writer lock: its change is written directly, never queued behind it")
         future = Future()
         with self.lock:
             if self.closed:

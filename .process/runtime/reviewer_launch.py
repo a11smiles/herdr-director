@@ -476,6 +476,17 @@ def no_lead_to_dispatch(state,issue):
     return not (lead.get("epoch")==state.get("epoch") and lead.get("status") in ("reserved","launched","acknowledged"))
 
 
+def unreserved_review(state,key,task):
+    """Whether a Task's record owes the security review of its published head with none reserved for it and no lead seated to
+    dispatch it: the lane measures it again, and reserves the review in that step."""
+    check,published = task.get("completionCheck") or {},task.get("publication") or {}
+    if (check.get("next")!="review-task-security" or task.get("stage") not in ("verify-task-completion","complete")
+            or task.get("active") or key in state.get("landedTasks",{}) or not published.get("head") or check.get("head")!=published["head"]):
+        return False
+    held=[state.get("actions",{}).get(name) or {} for name in state.get("stages",{}).get(f"{key}/security",[])]
+    return not any(row.get("head")==published["head"] and row.get("disposition")!="not-delivered" for row in held) and no_lead_to_dispatch(state,key)
+
+
 def base_changes(root,before,after,head):
     """What the default branch gained between two of its heads, and which of those files the pull request changes."""
     try:

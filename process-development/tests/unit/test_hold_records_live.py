@@ -58,12 +58,12 @@ class HoldRecordsLive(unittest.TestCase):
         self.assertLess(took, 3, f"the refused start held the pass {took:.1f} s on the writer lock it holds itself")
         self.assertLess(other.get("took", 99), 3, f"another Task's change waited {other.get('took')} s")
         _, final = self.rival.read_fresh()
-        self.assertIn("not in the current iteration", final["tasks"]["0"]["publicationError"]["error"])
+        self.assertEqual(final["tasks"]["0"]["publicationError"]["error"], "Refused")
         self.assertEqual(final["tasks"]["1"]["n"], 1)
 
     def test_a_change_submitted_to_the_sequencer_by_a_thread_that_holds_the_writer_lock_is_refused_loudly(self):
         with self.serving.hold():
-            with self.assertRaises(change_queue.QueueClosed) as caught:
+            with self.assertRaises(change_queue.WriterHeld) as caught:
                 change_queue.queue_for(self.serving).submit("1", lambda live, k: None, lambda live, k: None)
         self.assertIn("writer", str(caught.exception))
 

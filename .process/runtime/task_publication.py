@@ -519,6 +519,7 @@ class TaskPublication:
                 from .metadata_assessment import assess_task
                 complete = partial(complete_task,assess=partial(assess_task,self.cfg),config=self.cfg)
             funcs = dict(publish=publish,materialize=materialize,complete=complete,start=start)
+            from .reviewer_launch import unreserved_review
             base = {}
             self.main_seen = None
             read_at=time.monotonic()
@@ -552,7 +553,8 @@ class TaskPublication:
                     # A finished Task whose review said Not Ready with every criterion passed, or whose published risk
                     # rationale the sweep found ungrounded, has its gates and metadata measured once more.
                     returned = (not starting and not dropped and task["stage"]=="complete" and not task.get("active")
-                                and (returned_gate(state,key,task) or (self.metadata and key in self.metadata.flagged)))
+                                and (returned_gate(state,key,task) or (self.metadata and key in self.metadata.flagged)
+                                     or unreserved_review(state,key,task)))
                     # The default branch moved past the base this finished head's security review was made on. The
                     # pull request's metadata no longer counts that review, so its completion is measured once more.
                     moved = (not starting and not dropped and key not in state.get("landedTasks",{})
@@ -1261,8 +1263,9 @@ class TaskPublication:
                           f"{str(turn.task['publication']['head'])[:12]} was made on base "
                           f"{turn.task['securityReview']['base'][:12]} and the default branch is now {turn.moved[:12]}; "
                           "its completion waits for the security review on that base (the train's principal review does not cover it)",file=sys.stderr,flush=True)
-            elif getattr(turn,"owed",None) and (changes.get("completionCheck") or {}).get("next")=="review-task-security" and "stage" not in changes:
-                # Left out of the train build for a review it owes: its team dispatches it from the completion step.
+            elif (changes.get("completionCheck") or {}).get("next")=="review-task-security" and "stage" not in changes:
+                # Left out of the train build, returned by a verdict or flagged by the sweep, for a review it owes: its team
+                # dispatches it from the completion step, and it is reserved in this step.
                 changes["stage"] = "verify-task-completion"
             return changes
         if turn.task["stage"]=="verify-task-completion":
@@ -1565,7 +1568,10 @@ class TaskPublication:
         key,task = turn.key,turn.task
         if all(task.get(name)==value for name,value in changes.items()):
             return
-        if getattr(turn,"measured_tip",None) is not None:
+        from .journal import holding
+        if getattr(turn,"measured_tip",None) is not None or holding():
+            # Whatever a thread records while it holds the writer lock goes straight to the journal, on the head it measured
+            # when it measured one: the sequencer's thread would wait for that lock for the whole hold.
             return self._record_measured(turn,changes)
         from .change_queue import queue_for
         check = turn.fence.check
@@ -1595,7 +1601,7 @@ class TaskPublication:
                 if not transient(error) or attempt==RECORD_TRIES-1:
                     raise
                 continue
-            if tip!=turn.measured_tip:
+            if getattr(turn,"measured_tip",None) is not None and tip!=turn.measured_tip:
                 return
             live["tasks"][key].update(changes)
             try:

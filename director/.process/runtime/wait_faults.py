@@ -149,6 +149,7 @@ def faults(state,rows,now,cap=None,seen=None,free=None):
                 TOLD.add(text)
                 say(text)
     found+=seat_faults(state,now,seen)
+    found+=review_faults(state,now,seen)
     found+=claim_faults(state,rows,now)
     from .queue_first import faults as queue_faults
     found+=queue_faults(state,rows,now,cap)
@@ -190,6 +191,31 @@ def seat_faults(state,now,seen):
         text="seat held by a Task that cannot work: Task #%d waits for Task %s, which must be delivered first"%(issue,names)
         found.append(dict(key="%d|blocked-seat"%issue,issue=issue,kind="blocked-seat",place="seated",stage=record_of(state,issue).get("stage"),
                           minutes=int((now-since)//60),bound=1,reason=text,text="Wait fault: "+text,cleared="Wait fault cleared: "+text))
+    return found
+
+
+def unreserved(state):
+    """The Tasks whose record owes a security review with none reserved for it (reviewer_launch.unreserved_review)."""
+    from .reviewer_launch import unreserved_review
+    try:
+        return [key for key,task in state.get("tasks",{}).items() if unreserved_review(state,key,task)]
+    except (AttributeError,KeyError,TypeError,ValueError):
+        return []
+
+
+def review_faults(state,now,seen):
+    """A review a Task's record owes, with none reserved for more than a minute: the lane measures such a Task again and reserves it
+    in that step, so this standing is a fault. `seen` holds when each was first seen under `reserve|<Task>`."""
+    found=[]
+    for key in unreserved(state):
+        since=seen.get("reserve|%s"%key)
+        if since is None or now-since<EVERY:
+            continue
+        text="Task #%s owes the security review of its published head and none is reserved for it (%s)"%(
+            key,"stage "+str(state["tasks"][key].get("stage")))
+        found.append(dict(key="%s|review-unreserved"%key,issue=int(key),kind="review-unreserved",place="process",
+                          stage=state["tasks"][key].get("stage"),minutes=int((now-since)//60),bound=1,reason=text,
+                          text="Wait fault: "+text,cleared="Wait fault cleared: "+text))
     return found
 
 
@@ -300,12 +326,13 @@ class WaitFaults(OwnerStops):
         rows=waiting(state,int(now),cap)
         from .blocked_seat import seated_faults
         keys={seen_key(row) for row in rows}|{"blocked|%d"%issue for issue,_ in seated_faults(state)}
+        keys|={"reserve|%s"%key for key in unreserved(state)}
         self.seen={key:value for key,value in self.seen.items() if key in keys}
         for row in rows:
             if row.get("since") is None:
                 self.seen.setdefault(seen_key(row),now)
         for key in keys:
-            if key.startswith("blocked|"):
+            if key.startswith(("blocked|","reserve|")):
                 self.seen.setdefault(key,now)
         current={fault["key"]:fault for fault in faults(state,rows,now,cap,self.seen,self.free)}
         for key,fault in sorted(current.items()):
