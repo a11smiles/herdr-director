@@ -166,10 +166,14 @@ def settle(cfg, state, binding, preparation, previous, *, fence=lambda: None, re
              and previous.get("invalidMetadata") == preparation.get("invalidMetadata"))
     passes = (previous.get("metadataPasses", 0) if again else 0) + 1
     returned, held = {}, {}
+    # What the process rewrote, as "pull request|head|kind": a rewrite that failed is not recorded, and is tried again.
+    rewritten = set(previous.get("metadataRewritten") or []) if again else set()
     for member in members:
         lines, whose = member["reasons"], owner(member["reasons"])
-        if whose == PROCESS and passes > 1 and any((kind(line) or ("",))[0] in ONCE for line in lines):
-            whose = DROP  # the process rewrote the block on an earlier pass and these are still refused
+        keys = ["%s|%s|%s" % (member["pr"], member["head"], (kind(line) or ("",))[0]) for line in lines]
+        made = set(keys)
+        if whose == PROCESS and any((kind(line) or ("",))[0] in ONCE and key in rewritten for line, key in zip(lines, keys)):
+            whose = DROP  # the process rewrote the block for this kind on an earlier pass and it is still refused
         if whose == DROP:
             returned[str(member["pr"])] = dict(
                 pr=member["pr"], issue=member["issue"], head=member["head"], owner=AUTHOR,
@@ -186,6 +190,9 @@ def settle(cfg, state, binding, preparation, previous, *, fence=lambda: None, re
                 outcome = repair(cfg, state, binding, member, fence)
             except (Refused, OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
                 outcome = "not rewritten (%s)" % (str(error)[:200] or fault(error))
+            else:
+                if outcome not in ("pending", "ungrounded"):
+                    rewritten |= made
             if passes >= BOUND:
                 stages = sorted({STAGES.get((kind(line) or ("",))[0]) for line in lines})
                 if len(stages) == 1 and stages[0]:
@@ -210,4 +217,4 @@ def settle(cfg, state, binding, preparation, previous, *, fence=lambda: None, re
         return dict(next="drop-failed-member-checks", failedMembers=returned)
     if held:
         return dict(next="refresh-train-assembly", metadataHeld=held)
-    return dict(preparation, metadataPasses=passes)
+    return dict(preparation, metadataPasses=passes, metadataRewritten=sorted(rewritten))
