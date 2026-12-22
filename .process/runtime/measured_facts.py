@@ -1,6 +1,7 @@
 """What the process itself measured on a published head when it wrote Complete, gate by gate, kept with the Task's
 completion record so that the delivery reviewer is shown it (the section "Measured by the process at this head")."""
 import time
+from datetime import datetime,timezone
 
 from .pull_review import hosted_checks_failed
 
@@ -40,3 +41,26 @@ def measured_gates(head,packet,security,*,delivery=None,clock=time.time):
     if delivery is not None:
         gates.append(gate("delivery-check",delivery["passed"],delivery["evidence"],at))
     return gates
+
+
+SECTION = "Measured by the process at this head"
+NOT_MEASURED = "not measured"
+# Every gate the section names, in the order it is read; a gate with no measurement for the head is listed as not measured.
+LISTED = ("hosted-checks","mergeable","review-threads","security-review","metadata-validation","delivery-check",
+          "criteria","code-review","draft","qa-gate","trunk-check","provenance")
+
+
+def section(holder,head):
+    """The section of the delivery reviewer's packet for `head`: each gate the process measured for exactly this head, as
+    {name,result,when,evidence}, and every other gate as not measured. `holder` is the Task's (or adopted pull request's)
+    record; a completion record of another head or step counts for nothing."""
+    check = holder.get("completionCheck") or {}
+    measured = check.get("measured") or {}
+    kept = {row["name"]:row for row in measured.get("gates") or []} if (
+        check.get("next")=="complete" and check.get("head")==head and measured.get("head")==head) else {}
+    rows = []
+    for name in [*LISTED,*sorted(set(kept)-set(LISTED))]:
+        row = kept.get(name)
+        rows.append(dict(name=name,result=row["result"],when=datetime.fromtimestamp(row["at"],timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                         evidence=row["evidence"]) if row else dict(name=name,result=NOT_MEASURED))
+    return dict(head=head,gates=rows)
