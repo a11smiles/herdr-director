@@ -191,7 +191,8 @@ def correction_from_security(state,slot,review,storage,archive):
               for i,row in enumerate(findings)]
     return dict(state="correction-required",correctionEvidence=digest,securityReview=None,
                 securityRechecks=[*job.get("securityRechecks",[]),*checks],publicationIntent=None,
-                correctedTree=None,metadataAction=None,appliedMetadata=None)
+                correctedTree=None,metadataAction=None,appliedMetadata=None,metadataFault=None,metadataRounds=0,
+                undelivered=[],retryAt=0)
 
 
 def check_publication(director,slot,enabled):

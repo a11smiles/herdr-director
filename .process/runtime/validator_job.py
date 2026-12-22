@@ -226,6 +226,12 @@ def turn(director, slot, tip, state, job, enabled, step, say, clock=time.time):
             raise Refused("the validator update pull request changed destination or closed")
         return pull
 
+    held = state["actions"].get(job.get("metadataAction"))
+    if held and held["status"] == "settled" and delivered_assessment(archive, held) is None:
+        # First of all: a turn that delivered nothing is forgotten, so a job reopened for it is reopened once, whatever
+        # the steps before the assessment then do.
+        clear_undelivered(record, job, held)
+        return
     with review_checkout(binding) as source:
         pull = read_pull()
         measure = lambda: _read_metadata(source, pr, head)
