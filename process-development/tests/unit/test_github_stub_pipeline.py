@@ -188,6 +188,27 @@ class PipelineStubTests(unittest.TestCase):
         self.assertEqual(refused.returncode, 1)
         self.assertIn("Could not resolve to an issue or pull request with the number of 999", refused.stderr)
 
+    def test_reading_the_state_waits_for_a_write_in_progress_instead_of_reading_half_a_file(self):
+        import fcntl, threading, time
+        text = self.gh.state_path.read_text()
+        got = []
+        with open(self.gh.state_path, "r+") as handle:
+            fcntl.flock(handle, fcntl.LOCK_EX)
+            handle.seek(0)
+            handle.truncate()
+            handle.write(text[: len(text) // 2])
+            handle.flush()
+            reader = threading.Thread(target=lambda: got.append(self.gh.state()))
+            reader.start()
+            time.sleep(.3)                                                      # the reader is now looking at half a file
+            handle.seek(0)
+            handle.write(text)
+            handle.flush()
+            fcntl.flock(handle, fcntl.LOCK_UN)
+        reader.join(5)
+        self.assertEqual(len(got), 1)
+        self.assertEqual(got[0], json.loads(text))
+
     def test_pr_create_opens_a_pull_request_for_the_pushed_current_branch_and_reads_back_its_closing_issues(self):
         import subprocess as sp, tempfile
         # `gh pr create` prints the new pull request's URL (https://cli.github.com/manual/gh_pr_create)
