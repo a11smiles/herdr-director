@@ -8,6 +8,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from contextlib import redirect_stderr
@@ -131,9 +132,11 @@ class AfterTheRename(E2E):
         self.assertEqual([(r["number"], r["headRefName"]) for r in rows], [(number, NEW)])
         self.assertEqual(rows[0]["instant"].astimezone(timezone.utc), datetime(2026, 12, 22, 3, 31, tzinfo=timezone.utc))
         self.assertEqual(train_cleanup.members(rows[0]["body"]), [7])
+        scratch = tempfile.TemporaryDirectory(prefix="train-record-")        # the tool keeps its own folder under TMPDIR
+        self.addCleanup(scratch.cleanup)
         read = subprocess.run([sys.executable, "-B", str(Path(train_cleanup.__file__).parents[1] / "scripts/train-record.py"),
                                "read", str(number), "--json"], cwd=self.root, capture_output=True, text=True,
-                              env=dict(os.environ, PROCESS_PROJECT_ROOT=str(self.root)))
+                              env=dict(os.environ, PROCESS_PROJECT_ROOT=str(self.root), TMPDIR=scratch.name))
         self.assertEqual(read.returncode, 0, read.stderr)
         self.assertEqual(json.loads(read.stdout)["train"], NEW)
 
