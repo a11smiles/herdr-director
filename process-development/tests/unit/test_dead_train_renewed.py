@@ -198,3 +198,28 @@ class Closing(Settled):
         thread, = self.carried(456)
         self.assertEqual([row["thread"] for row in self.owed(456)], [thread["id"]])
         self.assertEqual(self.reads_of(777), [], "a Task that is not a member of the train is not read before its turn")
+
+
+class Quiet(Settled):
+    """What a pass costs when nothing is owed: nothing."""
+    def train_reads(self):
+        return [r for r in self.gh.log() if r["method"] == "GET" and r["path"].endswith("pulls/%d" % self.train)]
+
+    def tips(self, passes, step):
+        seen = set()
+        for _ in range(passes):
+            self.observe(step=step)
+            seen.add(str(self.store.read()[0]))
+        return seen
+
+    def test_a_packet_naming_a_thread_already_resolved_on_an_open_train_costs_no_read_and_no_journal_write_over_two_hours(self):
+        dead = self.remark("src/a.ts", 14, REMARK, hunk=HUNK)
+        self.observe()
+        self.send("first")
+        self.gh.mutate(lambda m: m["threads"][str(self.train)][0].update(isResolved=True))
+        self.observe()
+        self.observe()
+        self.gh.clear_log()
+        before = str(self.store.read()[0])
+        self.assertEqual(self.tips(10, 720), {before})
+        self.assertEqual(self.train_reads(), [])
