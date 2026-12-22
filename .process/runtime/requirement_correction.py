@@ -442,6 +442,30 @@ def dependency_split(items,recorded):
     return kept,moot,routed
 
 
+def next_steps(verdict):
+    """Who holds the next step for each open gap of the verdict, in words: the business analyst (a description it writes, in a turn),
+    the architect (a dependency edge it ends, filed once) and the reviewer (a missing Task it must supply as newTasks, which the
+    process then files). Empty when no gap is open."""
+    analyst,architect,reviewer=[],[],[]
+    for gap in verdict.get("gaps",[]):
+        edge=typed_edge(gap)
+        if edge is not None:
+            architect.append(f"#{edge[0]} -> #{edge[1]}")
+        elif gap.get("kind")=="missing-task" and not verdict.get("proposedTasks"):
+            reviewer.append(f"#{gap.get('issue')}")
+        elif not gap.get("conflict"):
+            analyst.append(f"#{gap.get('issue')}")
+    parts=[]
+    if analyst:
+        parts.append("the business analyst rewrites the criteria of "+", ".join(sorted(set(analyst))))
+    if architect:
+        parts.append("the architect ends the dependency edge "+", ".join(sorted(set(architect)))+" (filed once)")
+    if reviewer:
+        parts.append("the reviewer must supply newTasks for the missing Task(s) of "+", ".join(sorted(set(reviewer)))
+                     +" so the process can file them")
+    return "; ".join(parts)
+
+
 def brief(items):
     text="; ".join(f"#{row['issue']} {' '.join(row['reason'].split())[:110]}" for row in items)
     return text if len(text)<=900 else text[:897]+"..."
@@ -713,12 +737,14 @@ def advance(cfg,store,binding,requirement,enabled,result=None,*,read=query,revie
             if not items:
                 return REVIEWING
     problem=brief(items)
+    holders=next_steps(result)
     def fault(why,tail="the correction is tried again when its items change"):
         """Log the fault once for these items and remember which gaps are clerical: nobody is asked."""
         key=hashlib.sha256(problem.encode()).hexdigest()
         if row.get("faulted")!=key:
             print(f"Requirement correction fault: Requirement #{requirement} {why}: {problem}. Nobody is asked: its "
-                  f"clerical gaps no longer hold its Tasks, a product decision is asked as a Question, and {tail}",file=out,flush=True)
+                  f"clerical gaps no longer hold its Tasks, a product decision is asked as a Question, and {tail}"
+                  +(f". Next step: {holders}" if holders else ""),file=out,flush=True)
             update(cfg,store,binding,enabled,requirement,lambda r:r.update(
                 faulted=key,faultItems=[[i,reason] for i,reason in clerical_pairs(result,items)]))
             from .correction_release import release

@@ -190,9 +190,12 @@ def stalled(cfg,state,now):
               f"correction under way, turn {len(delivered)} of {ROUNDS}"
               +(f"; {len(turns)-len(delivered)} turn(s) ended with no worker delivering and are sent again after a wait"
                 if len(turns)>len(delivered) else "")+"; a Task no open gap names starts without it")
+        from .requirement_correction import next_steps
+        holders=next_steps(verdict)
         lines.append(((number,len(turns),tuple(held)),
                       f"Requirement fault: Requirement #{number} has had its review or correction out for {int((now-since)//60)} min with "
-                      f"{len(held)} Task(s) waiting ({', '.join(f'#{n}' for n in held)}): {gap}. Step: {step}"))
+                      f"{len(held)} Task(s) waiting ({', '.join(f'#{n}' for n in held)}): {gap}. Step: {step}"
+                      +(f". Next step: {holders}" if holders else "")))
     return lines
 
 
