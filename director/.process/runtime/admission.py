@@ -400,15 +400,19 @@ _SAID=set()
 
 def reconciled(task,name):
     """The files this Task claims under `name` (writeFiles or hotFiles): the recorded claim that its approved scope still
-    lists. A claim left behind by a narrowing that was recorded before claims were trimmed holds nothing. A row without a
-    recorded scope keeps every claim; so does one with a turn out (a narrowing is never recorded then, so it is an
-    inconsistent row, and its developer may be writing the file), which is said once. Nothing is written."""
-    held=(task.get("launchAdmission") or {}).get(name) or []
+    lists. A claim left behind by a narrowing that was recorded before claims were trimmed holds nothing. A claim is kept
+    when it cannot be shown stale: a row without a recorded scope; a scope entry with no equal claim (a symlinked path is
+    claimed under its resolved name, which only the checkout can resolve); a turn out (a narrowing is never recorded
+    then, so the row is inconsistent and its developer may be writing the file), which is said once. Nothing is written."""
+    admission=task.get("launchAdmission") or {}
+    held=admission.get(name) or []
     scope=(task.get("resources") or {}).get("files")
     if scope is None:
         return list(held)
     outside=sorted(set(held)-set(scope))
-    if outside and task.get("active"):
+    if not outside or set(scope)-(set(admission.get("writeFiles") or [])|set(admission.get("hotFiles") or [])):
+        return list(held)
+    if task.get("active"):
         key=(str(task["active"]),name,tuple(outside))
         if key not in _SAID:
             _SAID.add(key)
