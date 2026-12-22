@@ -19,7 +19,9 @@ OWN_RECOVERY=frozenset(("issue-team","backlog-filing"))
 REVIEWS=frozenset(("plan","conformance","qa"))
 # Every review whose turn the process ends when its worker stops without a verdict: the stage is then free for its
 # next turn. A security or delivery review that never settled held its stage, and three of them every review.
-ENDED=REVIEWS|{"security","delivery-review"}
+# A Requirement's review and its correction are one stage: its Tasks wait behind it, so its idle turn is ended like a review's
+# and the next worker takes the turn; the stage's turn count bounds it and its exhausted turn goes the way of any other.
+ENDED=REVIEWS|{"security","delivery-review","requirement-review"}
 OUTAGE="tool-outage.json"
 
 
@@ -86,7 +88,10 @@ def end_turn(state,action,now,outage):
     action["idleClosed"]=record
     if action["stage"] not in ENDED:
         return
-    spent=last_turn(state,action) and not outage
+    # A Requirement's own review or correction turn that no receipt reached is never the stage's last in this sense: it is
+    # sent again after a wait (undelivered), and no Task of the stage is parked for it.
+    from .undelivered import parks
+    spent=last_turn(state,action) and not outage and parks(action)
     action.update(status="settled",disposition="exhausted" if spent else "interrupted",settledAt=now)
     task=state.get("tasks",{}).get(str(action["issue"]))
     from .workflow import restore_recheck

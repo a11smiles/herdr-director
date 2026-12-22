@@ -40,11 +40,13 @@ class PrMetadataTrainTests(unittest.TestCase):
         return pull(self.fixture, number=20, headRefName="train/t",
                     body="Train\n\n<!-- train-record v1\n%s\n-->" % json.dumps(record))
 
-    def invoke(self, records, *argv, project="project.json"):
+    def invoke(self, records, *argv, project="project.json", recorded=None):
         out, err = StringIO(), StringIO()
         github = FakeGitHub(records)
         replacements = {"gh": github, "project_config_path": lambda: str(self.root / project),
                         "effective_project": lambda value: value}
+        if recorded:
+            replacements["recorded_contribution"] = recorded
         with (chdir(self.fixture.work), redirect_stdout(out), redirect_stderr(err),
               patch.dict(os.environ, {"PROCESS_STATE_DIR": str(self.root / "state")}),
               patch.dict(META["main"].__globals__, replacements)):
@@ -123,13 +125,11 @@ class PrMetadataTrainTests(unittest.TestCase):
             self.assertEqual(code, 1)
             self.assertIn("#9's block is out of compliance: assessments.confidence.level is", err)
         with self.subTest("a member's own edit of its agents is not carried into the train"):
-            for edit, said in (("forged", "obsolete agent qa-forged"), ("inflated", "agent developer-claude-code-opus commits"),
+            for edit, said in (("inflated", "agent developer-claude-code-opus commits"),
                                ("dropped", "missing agent developer-claude-code-opus"),
                                ("repeated", "duplicate agent developer-claude-code-opus")):
                 forged = json.loads(json.dumps(meta))
-                if edit == "forged":
-                    forged["agents"].append(dict(forged["agents"][0], id="qa-forged", role="qa", commits=40))
-                elif edit == "inflated":
+                if edit == "inflated":
                     forged["agents"][0]["commits"] += 40
                 elif edit == "dropped":
                     forged["agents"] = [a for a in forged["agents"] if a["id"] != "developer-claude-code-opus"]
@@ -140,6 +140,12 @@ class PrMetadataTrainTests(unittest.TestCase):
                 self.assertEqual(code, 1, edit)
                 self.assertIn("#9's agents differ from the notes at the train head", err)
                 self.assertIn(said, err)
+        # Credit the notes do not show (an id they never name) is the member's own refusal; the train counts none of it.
+        forged = json.loads(json.dumps(meta))
+        forged["agents"].append(dict(forged["agents"][0], id="qa-forged", role="qa", commits=40))
+        code, out, err, _ = self.invoke({9: pull(self.fixture, body=block(forged)), 20: self.train_pr()}, "--train", "20", "--notes-only", "--json")
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(next(row["commits"] for row in json.loads(out)["agents"] if row["id"] == "qa-forged"), 0)
         meta["attribution"]["retained"] = dict.fromkeys(meta["attribution"]["retained"], 0)
         for entry in meta["agents"]:  # nothing attributed, so no note is owed for it
             entry.update(commits=0, lines={"added": 0, "removed": 0})
@@ -150,6 +156,62 @@ class PrMetadataTrainTests(unittest.TestCase):
         self.assertEqual((retained["totalLines"], len(agents)), (0, 3))
         self.assertEqual(sorted(next(iter(agents.values()))), sorted(["id", "role", "harness", "model", "sessions", "commits",
                                                                       "wallSeconds", "activeSeconds", "tokens", "lines"]))
+
+    def ghost_member(self, **counts):
+        code, out, _, _ = self.invoke({9: pull(self.fixture)}, "9", "--notes-only", "--json")
+        meta = json.loads(out)
+        meta["assessments"]["confidence"]["level"] = "C2"
+        ghost = {"id": "ghost", "role": "developer", "harness": "codex", "model": "m1", "sessions": [], "commits": 0,
+                 "wallSeconds": None, "activeSeconds": None, "tokens": None, "lines": {"added": 0, "removed": 0}}
+        lines = counts.pop("lines", {})
+        ghost.update(counts)
+        ghost["lines"] = dict(ghost["lines"], **lines)
+        meta["agents"].append(ghost)
+        return pull(self.fixture, body="Lane: Standard\n<!-- pr-metadata:\n%s\n-->" % json.dumps(meta))
+
+    def test_a_member_with_an_unmeasured_agent_of_negative_counts_is_refused_by_its_own_validation_not_by_the_train(self):
+        member = self.ghost_member(commits=-5, lines={"added": -3})
+        code, out, _, _ = self.invoke({9: member}, "9", "--notes-only", "--validate")
+        self.assertEqual(code, 1)
+        self.assertIn("- agent \"ghost\" has a count that is negative or not a whole number", out)
+        # The wording has an owner: the member is returned to the author of its description, and a train goes on without it.
+        from kit.runtime import metadata_owners
+        line = next(row[2:] for row in out.splitlines() if row.startswith("- ") and "has a count" in row)
+        self.assertEqual(metadata_owners.kind(line), ("agent-count-invalid", "drop"))
+        # Should such a member reach a train build, its counts are no credit and nothing is added to the train.
+        code, out, err, _ = self.invoke({9: member, 20: self.train_pr()}, "--train", "20", "--notes-only", "--json")
+        self.assertEqual((code, err), (0, ""))
+        ghost = next(row for row in json.loads(out)["agents"] if row["id"] == "ghost")
+        self.assertEqual((ghost["commits"], ghost["lines"]), (0, {"added": 0, "removed": 0}))
+
+    def test_a_null_count_of_an_unmeasured_agent_is_a_zero_everywhere(self):
+        member = self.ghost_member(commits=None, lines={"added": None, "removed": None})
+        code, out, _, _ = self.invoke({9: member}, "9", "--notes-only", "--validate")
+        self.assertNotIn("has a count", out)
+        code, out, err, _ = self.invoke({9: member, 20: self.train_pr()}, "--train", "20", "--notes-only", "--json")
+        self.assertEqual((code, err), (0, ""))
+        ghost = next(row for row in json.loads(out)["agents"] if row["id"] == "ghost")
+        self.assertEqual((ghost["commits"], ghost["lines"]), (0, {"added": 0, "removed": 0}))
+
+    def test_two_train_members_naming_one_agent_id_under_different_identities_never_stop_the_train(self):
+        record = {"train": "train/t", "head": self.fixture.head, "base": self.fixture.base,
+                  "included": [{"pr": 9, "head": self.fixture.head, "issue": 7},
+                               {"pr": 10, "head": self.fixture.head, "issue": 8}]}
+        train = pull(self.fixture, number=20, headRefName="train/t",
+                     body="Train\n\n<!-- train-record v1\n%s\n-->" % json.dumps(record))
+        agent = lambda model, commits: {"id": "ghost", "role": "developer", "harness": "codex", "model": model,  # noqa: E731
+                                        "sessions": [], "commits": commits, "wallSeconds": None, "activeSeconds": None,
+                                        "tokens": None, "lines": {"added": commits, "removed": 0}}
+        zero = {"agentLines": 0, "humanLines": 0, "unattributedLines": 0, "totalLines": 0}
+        for first, second in ((agent("m1", 0), agent("m2", 4)), (agent("m2", 4), agent("m1", 0)), (agent("m1", 0), agent("m2", 0))):
+            given = iter([({"ghost": first}, zero), ({"ghost": second}, zero)])
+            code, out, err, _ = self.invoke({9: pull(self.fixture), 10: pull(self.fixture, number=10), 20: train},
+                                            "--train", "20", "--notes-only", "--json", recorded=lambda *a: next(given))
+            self.assertEqual((code, err), (0, ""))
+            merged = next(row for row in json.loads(out)["agents"] if row["id"] == "ghost")
+            self.assertEqual(merged["commits"], 4 if 4 in (first["commits"], second["commits"]) else 0)
+            # The identity is the one that is credited with the commits; with none, the first member's.
+            self.assertEqual(merged["model"], "m2" if merged["commits"] else "m1")
 
     def test_an_enforced_train_member_must_record_a_band_of_the_rubric(self):
         code, out, _, _ = self.invoke({9: pull(self.fixture)}, "9", "--notes-only", "--json")

@@ -158,12 +158,13 @@ class TaskReviewHoldTests(unittest.TestCase):
                                         review=Mock(return_value=dict(verdict)), correct=Mock(return_value="await-product-question"),
                                         conflict=raised)
         self.assertEqual(asked, [(2, 7, [conflict])])
-        # no Question is pending: the analyst corrects, and nobody is asked
+        # the analyst corrects, and the Task waits for that; the undecided contradiction is still asked in this first pass
         with self.assertRaisesRegex(LaunchHeld, "requires await-requirement-review"):
             analyst.require_task_review(self.cfg, self.store, self.binding, 7, lambda: True, None, ready=ready,
                                         review=Mock(return_value=dict(verdict)), correct=Mock(return_value="await-requirement-review"),
                                         conflict=raised)
-        self.assertEqual(len(asked), 1)
+        self.assertEqual(len(asked), 2)
+        self.assertEqual(asked[0], asked[1])
 
 
 class TransferTests(unittest.TestCase):

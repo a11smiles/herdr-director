@@ -362,7 +362,7 @@ step to remove. Apply these same rules on every revision, including after a fres
 Incidental suggestions absent from the plan have no effect on the verdict. The architect owns separate backlog
 filing. Approval never depends on creating an issue, scheduling debt or implementing an incidental suggestion.
 When a genuine gap accompanies a suggestion, request only the correction required by the written criterion.
-
+%(contents)s
 Answer with a first line of exactly `VERDICT: APPROVED` or `VERDICT: REJECTED`, then your reasons.
 
 ## Acceptance criteria
@@ -437,9 +437,10 @@ def parse_conformance(text):
 
 
 
-def build_prompt(number, criteria, plan_text):
-    """The text Codex is asked to review: the issue's criteria, verbatim and numbered, then the plan."""
-    return PROMPT % {"number": number, "plan": plan_text,
+def build_prompt(number, criteria, plan_text, contents=""):
+    """The text Codex is asked to review: the issue's criteria, verbatim and numbered, then the plan. `contents` is the
+    Plan contents check the process adds for a plan whose draft turn was told its headings (runtime/review_contents.py)."""
+    return PROMPT % {"number": number, "plan": plan_text, "contents": contents,
                      "criteria": "\n".join("%d. %s" % (k, text) for k, text in criteria)}
 
 

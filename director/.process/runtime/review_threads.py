@@ -30,7 +30,7 @@ FINDING=re.compile(r"\[R[1-3]\]")
 WAITING=("conformance","qa","completion","complete")
 THREADS="""query($owner:String!,$repo:String!,$number:Int!,$after:String){repository(owner:$owner,name:$repo){
   pullRequest(number:$number){headRefOid state reviewThreads(first:100,after:$after){pageInfo{hasNextPage endCursor}
-  nodes{id isResolved path line originalLine comments(first:1){nodes{author{login} body}}}}
+  nodes{id isResolved isOutdated diffSide path line startLine originalLine comments(first:1){nodes{author{login} body}}}}
   comments(last:100){nodes{body}}}}}"""
 # The marks of a comment of a closed draft train carried to a pull request as a general comment (dead_train).
 CARRIED="<!-- carried-from:"
@@ -69,6 +69,9 @@ def read_threads(binding,pr,*,read=None):
             first=((node.get("comments") or {}).get("nodes") or [{}])[0]
             rows.append(dict(thread=node["id"],path=node["path"],
                              line=node["line"] if node["line"] is not None else node["originalLine"],
+                             **({"start":node["startLine"]} if node.get("startLine") is not None else {}),
+                             **({"side":node["diffSide"]} if node.get("diffSide") else {}),
+                             **({"outdated":True} if node.get("isOutdated") is True or ("isOutdated" in node and node["line"] is None) else {}),
                              author=(first.get("author") or {}).get("login") or "a reviewer",
                              finding=bool(FINDING.search(first.get("body") or ""))))
         info=page["pageInfo"]
@@ -270,7 +273,7 @@ def ride(state,key,task,storage,*,comments=None,binding=None):
         return None
     threads=[dict(row,number=index) for index,row in enumerate((comments or gate_findings.thread_comments)(binding,rows),1)]
     packet=dict(gate="threads",issue=int(key),pr=published["pr"],head=published["head"],checks=[],threads=threads,
-                numbered=True)
+                numbered=True,mapped=True)
     return dict(threadRider=save_bytes(storage,canonical(packet)))
 
 

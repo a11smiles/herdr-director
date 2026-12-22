@@ -173,7 +173,7 @@ class Executor:
         for field in selection:
             if "name" not in field:
                 cond = field["fragment"]
-                if cond is None or cond == typename:
+                if cond is None or cond == typename or cond in (obj.get("__implements__") or ()):
                     out.update(self.run(field["selection"], obj, typename, path))
                 continue
             name = field["name"]

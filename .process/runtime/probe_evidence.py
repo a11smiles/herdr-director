@@ -11,11 +11,38 @@ def names(items,*,empty=False):
             all(isinstance(item,str) and item.strip() for item in items) and len(items)==len(set(items)))
 
 
+BLOCK="the ```process-probes block of the plan (one JSON list, after the ## Scope section)"
+
+
+def omitted_probes(prior,probes=()):
+    """The recorded probes the revision does not carry, each by id, criterion and public entry, with the block that holds it: what
+    the worker adds back (unchanged) to have the revision accepted."""
+    kept={(p["id"],p["criterion"]) for p in probes}
+    gone=[p for p in prior if (p["id"],p["criterion"]) not in kept]
+    left={p["id"] for p in gone}
+    moved=[p for p in gone if any(q["id"]==p["id"] for q in probes)]
+    said="; ".join(f"{p['id']} (criterion: {p['criterion'][:120]}; entry: {p.get('entry','')[:120]})" for p in gone)
+    text=f"the revision omits {len(gone)} required probe{'s' if len(gone)!=1 else ''}: {said}. Put each back, with the same id and criterion, in {BLOCK}"
+    if moved:
+        text+="; "+", ".join(p["id"] for p in moved)+" is there but under another criterion"
+    return text
+
+
+def required_note(prior):
+    """What an assignment says up front about the probes the Task already carries: each one's id, criterion and entry, and the block
+    the revision must keep them in, so the first draft includes them."""
+    if not prior:
+        return ""
+    rows="; ".join(f"{p['id']} (criterion: {p['criterion'][:120]}; entry: {p.get('entry','')[:120]})" for p in prior)
+    return (f"\nThe plan already carries {len(prior)} required probe{'s' if len(prior)!=1 else ''}: {rows}. Keep each one, with the same "
+            f"id and criterion, in {BLOCK}; a draft that drops one is refused.")
+
+
 def probe_contracts(text,criteria,prior=()):
     marker="```process-probes"
     if marker not in text:
         if prior:
-            raise Refused("the revision omits a required probe")
+            raise Refused(omitted_probes(prior))
         return []
     blocks=re.findall(r"^```process-probes[ \t]*\n(.*?)^```[ \t]*$",text,re.M|re.S)
     if len(blocks)!=1:
@@ -52,7 +79,7 @@ def probe_contracts(text,criteria,prior=()):
     if not names([item["id"] for item in probes]):
         raise Refused("probe IDs must be distinct")
     if {(p["id"],p["criterion"]) for p in prior}-{(p["id"],p["criterion"]) for p in probes}:
-        raise Refused("the revision omits a required probe or changes its criterion")
+        raise Refused(omitted_probes(prior,probes))
     for old in prior:
         if "caseCheck" in old and next(p for p in probes if p["id"]==old["id"]).get("caseCheck")!=old["caseCheck"]:
             raise Refused("the revision changes an established decision predicate")

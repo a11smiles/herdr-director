@@ -1,4 +1,5 @@
 from pathlib import Path
+import sys
 import tempfile
 import unittest
 import runpy
@@ -148,9 +149,14 @@ class OrdinaryMetadataWorkflowTests(unittest.TestCase):
             for source, content in project_validator_files(root).items():
                 if source.parent.name == "process-validator":
                     (staged / source.name).write_bytes(content)
-            helper = runpy.run_path(str(staged / "train_project.py"))
-            project = helper["effective_project"]({"repository": {"slug": "o/r"}})
-            validator = runpy.run_path(str(staged / "pr-metadata.py"))
+            # The hosted runner has the staged folder alone: no kit on the path, nothing of the kit already imported.
+            kit = str(Path(project_validator_files.__code__.co_filename).resolve().parents[1])
+            clean = [entry for entry in sys.path if not str(Path(entry or ".").resolve()).startswith(kit)]
+            modules = {name: module for name, module in sys.modules.items() if name not in ("agent_logs", "narrow_check", "train_project")}
+            with patch.object(sys, "path", clean), patch.dict(sys.modules, modules, clear=True):
+                helper = runpy.run_path(str(staged / "train_project.py"))
+                project = helper["effective_project"]({"repository": {"slug": "o/r"}})
+                validator = runpy.run_path(str(staged / "pr-metadata.py"))
             settings = validator["settings_of"](project)
             pull = {"number": 1, "headRefOid": "f" * 40, "headRefName": "train/fixture", "body": ""}
             with patch.dict(validator["validate"].__globals__, {"validate_train": lambda *args: (0, ["train"])}):

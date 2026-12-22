@@ -19,6 +19,7 @@ jobs:
       code: ${{ steps.measure.outputs.code }}
       report: ${{ steps.measure.outputs.report }}
       description: ${{ steps.measure.outputs.description }}
+      unreadable: ${{ steps.measure.outputs.unreadable }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -33,7 +34,7 @@ jobs:
           KIT_TAG: ""
           KIT_SHA256: ""
         run: |
-          import base64, hashlib, json, os, re, runpy, shutil, subprocess, sys, tarfile, tempfile
+          import base64, hashlib, json, os, re, runpy, shutil, subprocess, sys, tarfile, tempfile, time
           from pathlib import Path
           event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes())
           pull, repository = event["pull_request"], event["repository"]
@@ -72,8 +73,9 @@ jobs:
               shutil.copytree(trusted/"commands",scripts,dirs_exist_ok=True)
               shutil.copyfile(trusted/"config.json",scripts.parent/"config.json")
               shutil.copytree(trusted/"runtime",scripts.parent/"runtime")
-          for name in ("pr-metadata.py", "agent_logs.py", "train_project.py"):
-              shutil.copyfile(trusted / name, scripts / name)
+          for source in sorted(trusted.glob("*.py")):
+              if source.is_file() and not source.is_symlink():
+                  shutil.copyfile(source, scripts / source.name)
           validator = runpy.run_path(str(scripts / "pr-metadata.py"))
           project_slug, configured_branch, policy = validator["project"]()
           if (project_slug, configured_branch) != (slug, branch):
@@ -90,15 +92,23 @@ jobs:
                   raise SystemExit("superseded PR target")
           description=hashlib.sha256(json.dumps([measured_pull["body"],measured_pull["draft"]]).encode()).hexdigest()
           # Keep PR content in the Git object database; every executed file comes from the base.
-          measured = subprocess.run([sys.executable,"-IB",str(scripts/"pr-metadata.py"),str(number),
-                                     "--notes-only","--expected-head",head,"--validate"],
-                                    stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
+          def measure(command, unreadable, waits=(5, 20)):
+              # The validator ends with its own code when the signed journal was not served: measure again, a bounded
+              # number of times with growing waits. Every other code is a verdict or another failure and is kept.
+              for wait in (*waits, None):
+                  done = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                  if done.returncode != unreadable or wait is None:
+                      return done
+                  time.sleep(wait)
+          measured = measure([sys.executable,"-IB",str(scripts/"pr-metadata.py"),str(number),
+                              "--notes-only","--expected-head",head,"--validate"], validator["EXIT_JOURNAL_UNREADABLE"])
           raw = measured.stdout[:24000]
           if len(measured.stdout)>len(raw):
               raw += b"\n[report truncated]"
           with open(os.environ["GITHUB_OUTPUT"],"a") as out:
               print("description="+description,file=out)
               print("code="+str(measured.returncode),file=out)
+              print("unreadable="+str(measured.returncode==validator["EXIT_JOURNAL_UNREADABLE"]).lower(),file=out)
               print("report="+base64.b64encode(raw).decode("ascii"),file=out)
   publish:
     needs: validate
@@ -117,6 +127,7 @@ jobs:
           DESCRIPTION: ${{ needs.validate.outputs.description }}
           REPORT: ${{ needs.validate.outputs.report }}
           RESULT: ${{ needs.validate.result }}
+          UNREADABLE: ${{ needs.validate.outputs.unreadable }}
         run: |
           import base64, hashlib, html, json, os, re, subprocess
           from pathlib import Path
@@ -148,7 +159,13 @@ jobs:
           passed=code=="0"
           report=base64.b64decode(os.environ["REPORT"],validate=True)[:24100].decode("utf-8","replace")
           marker="<!-- pr-metadata-validate -->"
-          summary="pr-metadata: the block is valid." if passed else f"pr-metadata: the block needs fixing (exit {code})."
+          def summarize(passed, code, unreadable):
+              if passed:
+                  return "pr-metadata: the block is valid."
+              if unreadable:
+                  return f"pr-metadata: the signed record could not be read (exit {code}); the description is not at fault, and the check will pass when it is run again."
+              return f"pr-metadata: the block needs fixing (exit {code})."
+          summary=summarize(passed,code,os.environ["RESULT"]=="success" and os.environ["UNREADABLE"]=="true")
           def render_report(text):
               rendered = html.escape(text).encode("utf-8")
               if len(rendered) > 60000:

@@ -120,6 +120,20 @@ def answers_comments(state, task):
                 and seen.get("head") == published.get("head"))
 
 
+def contested(state, waiter, files):
+    """The files of `files` that `waiter` waits for other Tasks' claims over: all of them, except that a Task which answers
+    review comments on its own published branch (answers_comments) does not wait over what its claim already carries
+    (a new file it writes still waits). The one place that says whether a Task waits for another's files: the seat order
+    (claim_edges), the admission of its dispatch (admission.claim_conflict, admission.check_files) and the wait text and
+    queue view built on them all ask it."""
+    names = set(files)
+    task = (state.get("tasks") or {}).get(str(waiter))
+    if isinstance(task, dict) and answers_comments(state, task):
+        from .admission import claimed_files
+        return names - set(claimed_files(task))
+    return names
+
+
 def claim_edges(state, strict=False):
     """{waiter: the Tasks that claim its files before it}: a development that has no turn out waits for every Task that has
     not merged, that can hold files (can_hold), whose recorded claim (launchAdmission) overlaps its own and goes first
@@ -143,7 +157,8 @@ def claim_edges(state, strict=False):
         task = state["tasks"][str(waiter)]
         if task.get("stage") not in ("development", "recover-development") or task.get("active") or task.get("ownerDecision"):
             continue
-        if answers_comments(state, task):
+        names = contested(state, waiter, names)
+        if not names:
             continue
         earlier = set()
         for other in holders:

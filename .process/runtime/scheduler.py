@@ -51,3 +51,15 @@ def latest_due(project, since, until, **options):
             latest[job] = (cursor, slot)
         cursor += minute
     return [(job, slot) for job, (_, slot) in sorted(latest.items(), key=lambda pair: pair[1])]
+
+
+def next_due(project, job, after, *, horizon=datetime.timedelta(days=2), **options):
+    """The first slot of `job` strictly after `after` under the same schedule `due` reads, as its UTC time, or None when
+    the job is not due within the horizon."""
+    cursor = after.astimezone(datetime.timezone.utc).replace(second=0, microsecond=0) + datetime.timedelta(minutes=1)
+    end = cursor + horizon
+    while cursor <= end:
+        if any(name == job for name, _ in due(project, cursor, **options)):
+            return cursor
+        cursor += datetime.timedelta(minutes=1)
+    return None

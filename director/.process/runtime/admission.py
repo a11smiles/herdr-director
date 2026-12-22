@@ -241,7 +241,8 @@ def behind(state,holder,issue):
 
 def claim_conflict(state,issue):
     """Refuse development on files another Task took while this Task's claim was released."""
-    mine=set(claimed_files(state["tasks"][str(issue)]))
+    from .seat_chain import contested
+    mine=contested(state,issue,claimed_files(state["tasks"][str(issue)]))
     if not mine:
         return
     for number,task in state.get("tasks",{}).items():
@@ -298,8 +299,10 @@ def check_files(binding,state,issue,names):
             return {str((root/name).resolve().relative_to(root)) for name in names}
         except ValueError as error:
             raise Refused("launch file escapes the project checkout") from error
+    from .seat_chain import contested
     files=resolved(names)
     wanted=files & set(binding.get("project",{}).get("hotFiles",[]))
+    every,files=files,contested(state,issue,files)
     for action in state.get("actions", {}).values():
         if (action.get("repairPr") and action["status"] != "settled" and action["issue"] != issue
                 and str(action["issue"]) not in state.get("landedTasks", {})):
@@ -328,7 +331,7 @@ def check_files(binding,state,issue,names):
     ahead=waiting_ahead(state,issue,files)
     if ahead:
         raise FilesHeld(f"write scope is next for task #{ahead}, which has waited for it longer",files)
-    return sorted(files),sorted(wanted)
+    return sorted(every),sorted(wanted)
 
 
 def project_admission(cfg, state, issue):

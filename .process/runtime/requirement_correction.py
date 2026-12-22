@@ -148,6 +148,31 @@ def correction_items(state,context,result):
                                                     "criterion of the Requirement"))
             answers.append(dict(question=route["issue"],title=question.get("title"),comment=comment["id"],text=comment["body"],
                                 criteria=route.get("criteria") or []))
+    seen=set()
+    for gap in result.get("gaps",[]):
+        how=gap.get("resolution")
+        if gap.get("conflict")!="contradiction" or not how:
+            continue
+        reason=" ".join(str(gap.get("reason","")).split())
+        if how=="task-text":
+            targets=[i for i in gap.get("affected",[]) if i!=number and i in open_tasks]
+            order=(f"{reason} The Requirement's written criteria win: correct this Task's criterion to match the Requirement's. "
+                   "Nobody is asked.")
+        elif gap.get("requirementMatches") and any(i!=number for i in gap.get("affected",[])):
+            # The Requirement already carries the owner's answer: what contradicts it is the Task's text.
+            targets=[i for i in gap.get("affected",[]) if i!=number and i in open_tasks]
+            order=(f"{reason} The Requirement already carries the owner's answer (owner comment {gap.get('answerComment')}): correct this "
+                   "Task's criterion to match it. Nobody is asked.")
+        else:
+            latest=dict(id=gap.get("answerComment"))
+            targets=[number]
+            order=(f"{reason} The later recorded owner statement wins over the older written text"
+                   +f" (owner comment {latest['id']})"+": rewrite the criterion from that answer, quoting its comment id. "
+                   "Nobody is asked.")
+        for target in targets:
+            if (target,order) not in seen:
+                seen.add((target,order))
+                items.append(dict(issue=target,reason=order))
     # A review that proposes Tasks found criteria nobody owns: what it says about the Requirement is then about the
     # missing Tasks, which a rewritten description cannot supply.
     proposed=bool(result.get("proposedTasks"))
@@ -526,7 +551,7 @@ def advance(cfg,store,binding,requirement,enabled,result=None,*,read=query,revie
                     return CORRECTING
         withdraw(cfg,store,binding,enabled,set(written)-{requirement},out=out)
         update(cfg,store,binding,enabled,requirement,lambda r:r.update(
-            status="written" if written else "question" if "question" in report else "closed",written=written))
+            status="written" if written else "question" if "question" in report else "closed",written=written,undelivered=0))
         if written:
             print(f"Requirement #{requirement} corrected: "+", ".join(f"#{n}" for n in written)+
                   " rewritten by the business analyst; the Requirement is reviewed again",file=out,flush=True)
@@ -546,7 +571,24 @@ def advance(cfg,store,binding,requirement,enabled,result=None,*,read=query,revie
             return CORRECTING
         if action.get("disposition")=="approved" and action.get("assessment"):
             return apply(packet,json.loads(read_plan(archive,action["assessment"])),action["id"])
-        update(cfg,store,binding,enabled,requirement,lambda r:r.update(status="failed"))
+        from .undelivered import lost,run
+        count=len(run(state,state["stages"].get(f"{action['issue']}/{STAGE}",[])))
+        def failed(r):
+            r.update(status="failed")
+            if lost(action) and r.get("action")==action["id"]:
+                # A turn no worker delivered is no try at the items and no answer given to the analyst: the try count, the
+                # hourly and daily bounds and the tries at an owner's answer do not count it. Its dispatch stays recorded (the
+                # stall reader measures from the first of the standing review) and is marked, so the bounds can leave it out.
+                tries=dict(r.get("rulingTries") or {})
+                for question in r.get("rulingTried",[]):
+                    tries[question]=max(tries.get(question,0)-1,0)
+                from .undelivered import kept
+                delivered_at=[at for at,_ in kept(r)[:-1]]
+                r.update(turns=max(r.get("turns",0)-1,0),undelivered=count,rulingTries=tries,rulingTried=[],
+                         lostActions=[*r.get("lostActions",[]),action["id"]],at=max(delivered_at,default=0))
+            else:
+                r.update(undelivered=0)
+        update(cfg,store,binding,enabled,requirement,failed)
         return CORRECTING
     if not result or result.get("next")!="correct-requirement" or not result.get("receipt"):
         return idle(requirement,"no review verdict asks for a correction" if result else "no verdict was given to it",
@@ -609,14 +651,15 @@ def advance(cfg,store,binding,requirement,enabled,result=None,*,read=query,revie
                   "owner already answered" % (requirement,"s" if len(said)>1 else "",", ".join(f"#{n}" for n in said),RULING_TRIES),
                   file=out,flush=True)
             update(cfg,store,binding,enabled,requirement,lambda r:r.update(rulingDefect=said))
-    daily=[at for at in row.get("dispatches",[]) if clock()-at<DAY]
+    from .undelivered import counted
+    daily=counted(row,clock(),DAY)
     if len(daily)>=ROUNDS and not owed:
         # Turns of one Requirement are bounded whatever the reviewer words next: the items of a reviewer that finds something
         # new each time are a new set each time, and no set would ever be spent. The gaps are released and filed once.
         fault(f"had {len(daily)} correction turns in the last day and its review still finds it wrong",
               "no further turn is sent for a day")
         return OWNER
-    recent=[at for at in row.get("dispatches",[]) if clock()-at<HOUR]
+    recent=counted(row,clock(),HOUR)
     if len(recent)>=HOURLY and not owed:
         # A reviewer whose findings keep changing never spins the analyst: the next try waits for the hour.
         if row.get("churn")!=recent[0]:
@@ -625,7 +668,7 @@ def advance(cfg,store,binding,requirement,enabled,result=None,*,read=query,revie
             update(cfg,store,binding,enabled,requirement,lambda r:r.update(churn=recent[0]))
         return OWNER
     if spent>=ATTEMPTS and not owed:
-        wait=BACKOFF*2**min(spent-ATTEMPTS,2)
+        wait=backoff(spent)
         if clock()-row.get("at",0)<wait:
             fault(f"was tried {spent} times and its review still finds it wrong",f"the next turn is sent in {int(wait-(clock()-row.get('at',0)))//60+1} min, "
                   "or when its items change")
@@ -641,6 +684,12 @@ def advance(cfg,store,binding,requirement,enabled,result=None,*,read=query,revie
     receipt=reviewed.get("receipt")
     if reviewed["next"]=="reviewed":
         return apply(packet,{k:reviewed[k] for k in ("bodies","question") if k in reviewed},receipt)
+    if reviewed.get("undelivered") and receipt:
+        # No worker delivered a correction in the turns sent: nothing was said, so no gap is released. The Tasks stay held
+        # and the next turn goes to a fresh worker when its wait is up; the fault is raised from the third turn in a row.
+        return idle(requirement,"no worker delivered a correction in the last %d turns in a row (their sessions stopped or their "
+                    "receipts never came); its gaps stay held, nobody is asked, and the next turn is sent at %s UTC"%(
+                        reviewed["undelivered"],time.strftime("%H:%M:%S",time.gmtime(reviewed["next_at"]))),receipt,out) or CORRECTING
     if not reviewed["next"].startswith("await-") or not receipt:
         fault("could not be sent to the business analyst")
         return OWNER
@@ -649,9 +698,14 @@ def advance(cfg,store,binding,requirement,enabled,result=None,*,read=query,revie
             tries=dict(r.get("rulingTries") or {})
             for a in answers:
                 tries[str(a["question"])]=tries.get(str(a["question"]),0)+1
+            from .undelivered import paired
+            recent=[(at,turn) for at,turn in paired(r) if clock()-at<DAY]
             r.update(status="dispatched",action=receipt,review=result["receipt"],anchor=anchor,items=problem,
                      turns=(0 if r.get("turnsFor")!=key else r.get("turns",0))+1,turnsFor=key,at=int(clock()),rulingTries=tries,
-                     dispatches=[*(at for at in r.get("dispatches",[]) if clock()-at<DAY),int(clock())])
+                     dispatches=[*(at for at,_ in recent),int(clock())],dispatchActions=[*(turn for _,turn in recent),receipt],
+                     lost=[at for at in r.get("lost",[]) if clock()-at<DAY],
+                     lostActions=[turn for turn in r.get("lostActions",[]) if turn in {t for _,t in recent}],
+                     rulingTried=[str(a["question"]) for a in answers])
         update(cfg,store,binding,enabled,requirement,dispatched)
         print(f"Requirement #{requirement} correction dispatched: {problem}",file=out,flush=True)
     return CORRECTING
@@ -702,9 +756,75 @@ def conflicts(result):
     routed={route["issue"] for route in result.get("questionRoutes",[])}
     found={}
     for gap in result.get("gaps",[]):
-        if gap.get("conflict")=="contradiction" and gap.get("issue") not in routed:
-            found.setdefault(" ".join(str(gap.get("reason","")).split()),gap)
+        # A contradiction the written record decides (gap["resolution"]) is the analyst's to write, never a Question.
+        if gap.get("conflict")=="contradiction" and gap.get("issue") not in routed and not gap.get("resolution"):
+            reason=" ".join(str(gap.get("reason","")).split())
+            # One Question for the contradiction, naming the criterion no recorded answer decides.
+            if reason not in found or (gap.get("undecided") and not found[reason].get("undecided")):
+                found[reason]=gap
     return list(found.values())
+
+
+def backoff(spent):
+    """Seconds the same unmet items wait after ATTEMPTS turns: 10, 20, then 40 minutes at most, never longer."""
+    return BACKOFF*2**min(max(spent-ATTEMPTS,0),2)
+
+
+def started(state,number):
+    """Whether a team has taken this Task up: its description is registered and approved, so no analyst turn may rewrite it."""
+    taken=set(state.get("migrationInventory",{}))|set(state.get("landedTasks",{}))
+    return str(number) in taken or (str(number) in state.get("tasks",{}) and not untouched(state,number))
+
+
+def architect_gaps(state,verdict):
+    """The gaps no analyst turn can write, which go to the architect in the first pass: a dependency or duplicate-owner conflict,
+    and a contradiction of Task text against its Requirement (`task-text`) whose Tasks have all started. The finding names the
+    Tasks, the Requirement criterion that wins and the text change owed; the started Task's own lead applies it inside that Task."""
+    from .correction_release import unsupported
+    number=verdict.get("requirement")
+    owed=[gap for gap in verdict.get("gaps",[]) if gap.get("conflict")=="contradiction"
+          and (gap.get("resolution")=="task-text" or (gap.get("resolution")=="owner-answer" and gap.get("requirementMatches")))
+          and any(i!=number for i in gap.get("affected",[]))
+          and not any(i!=number and not started(state,i) for i in gap.get("affected",[]))]
+    return unsupported(verdict)+[dict(gap,origin=gap["reason"],reason=f"{gap['reason']} The Requirement's written criteria win: the started Task(s) "
+                                      +", ".join(f"#{i}" for i in gap.get("affected",[]) if i!=number)
+                                      +" must be corrected to match it, and the Task's own lead applies that text change inside the Task.")
+                                 for gap in owed]
+
+
+OWNED={}
+
+
+def say_owner(requirement,issue,verdict,held,step,*,out=None,routed=()):
+    """One line, once for each review and Task, that names who owns the next move on what holds the Task: the business analyst
+    (a criterion it writes), the architect (a dependency or duplicate owner no description settles) or the owner (a product
+    contradiction, asked as a Question). Nothing waits on a step nobody is told about."""
+    from .correction_release import KINDS
+    who={}
+    for gap in held.get("gaps",[]):
+        kind=gap.get("conflict")
+        name=("the architect, who decides the dependency or duplicate owner (filed once)" if kind in KINDS else
+              "the architect, whose finding has the started Task's own lead correct its text to match the Requirement"
+              if kind=="contradiction" and " ".join(str(gap.get("reason","")).split()) in routed else
+              "the business analyst, who resolves it from the written record (the Requirement's criteria, the owner's recorded answer)"
+              if kind=="contradiction" and gap.get("resolution") else
+              "the owner, who answers its one product Question (no recorded statement decides it)" if kind=="contradiction" else
+              "the business analyst, who rewrites the written criteria"+(" (turn under way)" if step==CORRECTING else "")
+              if step in (CORRECTING,REVIEWING) else
+              "the owner, who answers the Question the correction raised" if step==QUESTION else
+              "the process, which files the Tasks the review proposes for criteria nobody owns" if verdict.get("proposedTasks") else
+              "the architect, who decides what no description settles (filed once)")
+        who.setdefault(name,[]).append(f"#{gap.get('issue')}")
+    key=(requirement,issue,verdict.get("receipt"),tuple(sorted(who)))
+    if who and OWNED.get((requirement,issue))!=key:
+        OWNED[(requirement,issue)]=key
+        decided=sum(1 for gap in verdict.get("gaps",[]) if gap.get("resolution"))
+        asked=len(conflicts(verdict))
+        if decided or asked:
+            print(f"Requirement #{requirement}: {decided} gap(s) resolved from the record, {asked} Question(s) for the owner",
+                  file=out or sys.stderr,flush=True)
+        print(f"Requirement #{requirement} holds Task #{issue}; next move: "+"; ".join(f"{name} (gaps on {', '.join(sorted(set(nums)))})" for name,nums in sorted(who.items())),
+              file=out or sys.stderr,flush=True)
 
 
 def conflict_key(requirement,gap):
@@ -717,13 +837,14 @@ def conflict_question(requirement,issue,gap):
     reason=" ".join(gap["reason"].split())
     number=gap.get("criterion")
     where=f"Criterion {number} of #{gap['issue']}" if number else f"The written criterion of #{gap['issue']}"
+    who=f"Task #{issue} cannot start" if issue!=requirement else "its Tasks that deliver them cannot start"
     title=f"Requirement #{requirement}: "+(re.split(r"(?<=[.])\s",reason)[0] if len(reason)>110 else reason)
     options=(f"A. {where} stands as written, and the other source it conflicts with is changed to match it.",
              f"B. The other source wins, and {where[0].lower()+where[1:]} is amended to match it.",
              "C. Other: answer in your own words.")
     return dict(title=title[:200].rstrip(),
                 body=f"### Question\n{reason}\n\n### Why it matters\nThe review of Requirement #{requirement} found its written "
-                     f"criteria in conflict, and Task #{issue} cannot start until the owner rules.\n\n### Options\n"+"\n".join(options))
+                     f"criteria in conflict, and {who} until the owner rules.\n\n### Options\n"+"\n".join(options))
 
 
 def file_conflicts(cfg,store,binding,enabled,requirement,issue,verdict,*,raise_question=None):
@@ -736,9 +857,13 @@ def file_conflicts(cfg,store,binding,enabled,requirement,issue,verdict,*,raise_q
     found={}
     for gap in conflicts(verdict):
         key=conflict_key(requirement,gap)
+        # The Question belongs to the Task(s) the contradiction names, never to the Task that happened to be under review: a Task
+        # a Question is filed for is held and taken off the train, so one the gap does not name is left alone. A contradiction
+        # among the Requirement's own criteria names no Task and is filed under the Requirement.
+        owner=next((i for i in gap.get("affected",[]) if i!=requirement),requirement)
         try:
-            found[key]=(gap,raise_question(cfg,store,binding,enabled,issue,verdict.get("receipt"),dict(requirement=dict(number=requirement)),
-                                           conflict_question(requirement,issue,gap),conflict=key))
+            found[key]=(gap,raise_question(cfg,store,binding,enabled,owner,verdict.get("receipt"),dict(requirement=dict(number=requirement)),
+                                           conflict_question(requirement,owner,gap),conflict=key))
         except RulingCovers as covered:
             # The owner already ruled on this conflict: no Question is filed, the correction applies the ruling.
             print(f"Requirement #{requirement}: no Question is raised for a conflict that Question #{covered.ruling['number']} "

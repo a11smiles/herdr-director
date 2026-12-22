@@ -43,7 +43,7 @@ def older(binding, *, read=export, files=None):
         try:
             assets = files(root, strict=False)
         except Refused as error:
-            return [" ".join(str(error).split())[:200]]
+            return [" ".join(str(error).split())[:400]]
         return sorted(path.relative_to(root).as_posix() for path, content in assets.items()
                       if not path.is_file() or path.read_bytes() != content)
 

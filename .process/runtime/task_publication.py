@@ -233,7 +233,9 @@ def verified_handoff(state,issue,source,storage,qa_storage):
     if task.get("started") and branch!=task["started"]["branch"]:
         raise Refused("PR handoff changed the branch authorized by the project start command")
     qa = json.loads(read_plan(qa_storage,handoff["qa"]))
-    if qa["issue"]!=issue or qa["head"]!=head or head!=source["revision"] or qa["report"] not in handoff["body"]:
+    from .narrow_correction import stands
+    if (qa["issue"]!=issue or not stands(state,issue,task,qa["head"],head) or head!=source["revision"]
+            or qa["report"] not in handoff["body"]):
         raise Refused("PR body does not preserve the approved QA report")
     return task,action,handoff,qa
 

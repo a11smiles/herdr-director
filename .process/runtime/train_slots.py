@@ -54,8 +54,13 @@ def build_deferral(binding, state, slot):
         return None
     name, when = coming
     at = when.strftime("%H:%M UTC")
-    if name in (state.get("jobs") or {}):
+    held = (state.get("jobs") or {}).get(name)
+    if held is not None and (held or {}).get("state") != "complete":
         return f"the {at} promotion has reserved its slot"
+    if held is not None:
+        # The promotion of the slot this build feeds has ended (a promotion run ahead of its slot is keyed by the minute
+        # it ran, so this is the slot's own): a train made now would be named for a time that has passed.
+        return f"the {at} promotion has already run"
     if when - instant < BUILD_LEAD:
         return f"it cannot be checked, published and reviewed before the {at} promotion"
     return None

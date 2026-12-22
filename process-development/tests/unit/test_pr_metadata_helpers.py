@@ -242,7 +242,9 @@ class PrMetadataBlockTests(unittest.TestCase):
                     {"id": "human", "role": "owner"}, "junk"]
         plain = merge(existing, computed)
         self.assertEqual(plain[0], dict(computed["a"], note="keep", tokens=None))
-        self.assertEqual(plain[1:4], existing[1:])
+        # An entry the notes credit nothing to loses its counts, sessions, time and tokens in either mode (it was kept as it stood).
+        self.assertEqual(plain[1], dict(existing[1], sessions=[], commits=0, lines={"added": 0, "removed": 0}))
+        self.assertEqual(plain[2:4], existing[2:])
         self.assertEqual(plain[4], computed["z"])
         kept = merge(existing, computed, keep_recorded=True)
         self.assertEqual((kept[0]["wallSeconds"], kept[0]["activeSeconds"], kept[0]["tokens"]), (10, 20, {"input": 1}))

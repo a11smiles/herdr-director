@@ -79,7 +79,7 @@ def assess(risk="R1"):
     return dict(risk=dict(level=risk, rationale="logic only", assessor=REVIEWER), confidence=dict(level="C3", assessor=ANALYST))
 def computed(body, floor="R1"):
     lanes = [m.group(1) for m in META["LANE"].finditer(body)]
-    return dict(number=7, floor=floor, lane=lanes[0] if lanes else None, bodyLanes=lanes, domains=["tests"], agents={"dev-a": dict(AGENT)},
+    return dict(number=7, floor=floor, lane=lanes[0] if lanes else None, bodyLanes=lanes, domains=["tests"], agents={"dev-a": dict(AGENT, wallSeconds=None, activeSeconds=None, tokens=None)},
                 attribution=dict(contributionBand="100%", contributionScope=META["SCOPE"], basis="notes", limitations="none", retained={}),
                 confidence=dict(ceiling="C3", basis=["suite passed"], limitations=[], phrases=[], securityReview="not-performed"))
 def refusals(body, floor="R1"):
@@ -110,6 +110,15 @@ def change(path, value=None, drop=False):
     return body_of(b)
 
 
+def with_entry(**fields):
+    """GOOD's block with one more agent entry that the notes credit nothing to."""
+    b = block()
+    entry = dict(id="ghost", role="developer", harness="codex", model="m1", sessions=[], commits=0, wallSeconds=None,
+                 activeSeconds=None, tokens=None, lines={"added": 0, "removed": 0})
+    b["agents"].append(dict(entry, **fields))
+    return body_of(b)
+
+
 def defects():
     """One description per refusal the process owns: {kind: [(what, body, how it is measured)]}."""
     lower = dict(floor="R1", risk="R1")
@@ -121,6 +130,8 @@ def defects():
         "value-not-allowed": [(name, change(name, "nonsense"), {}) for name in (
             "attribution.contributionBand", "assessments.confidence.level", "assessments.risk.level",
             "assessments.risk.securityReview")],
+        "unearned": [("the old writer kept the time of a zeroed entry", with_entry(wallSeconds=50, sessions=["s"]), {})],
+        "notes-do-not-credit": [("an entry still counting commits the notes lack", with_entry(commits=3), {})],
         "domain-unknown": [("bogus", change("assessments.risk.domains", ["tests", "bogus"]), {})],
         "domain-missing": [("none", change("assessments.risk.domains", []), {})],
         "domain-extra": [("secrets", change("assessments.risk.domains", ["tests", "secrets"]), {})],

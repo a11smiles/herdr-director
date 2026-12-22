@@ -49,21 +49,25 @@ _FAKE = {"<sha>": "%040x", "<time>": "2026-01-01T00:00:00Z", "<date>": "2026-01-
          "<text>": "text", "<node-id>": "NODEID"}
 
 
-def expand(template, over=None, path=""):
-    """The template with each token made a value and `over` laid on top. `over` may only name keys the template has."""
-    if isinstance(template, dict):
-        over = over or {}
+_NO = object()
+
+
+def expand(template, over=_NO, path=""):
+    """The template with each token made a value and `over` laid on top. `over` may only name keys the template has; an
+    override of None is a value (null), not an absent override."""
+    if isinstance(template, dict) and isinstance(over, dict):
         for key in over:
             if key not in template:
                 raise ShapeError("%s has no key %r in the recorded answer" % (path or "answer", key))
-        return {k: expand(v, over[k], path + "." + k) if k in over else expand(v, None, path + "." + k)
-                for k, v in template.items()}
+        return {k: expand(v, over[k] if k in over else _NO, path + "." + k) for k, v in template.items()}
+    if isinstance(template, dict):
+        return {k: expand(v, _NO, path + "." + k) for k, v in template.items()}
     if isinstance(template, list):
-        if over is not None:
+        if over is not _NO:
             return [expand(template[0], item, path + "[]") if template and isinstance(template[0], (dict, list)) else item
                     for item in over]
-        return [expand(item, None, path + "[]") for item in template]
-    if over is not None:
+        return [expand(item, _NO, path + "[]") for item in template]
+    if over is not _NO:
         return over
     if isinstance(template, str) and template in _FAKE:
         return _FAKE[template] % 0 if "%" in _FAKE[template] else _FAKE[template]
@@ -104,9 +108,9 @@ def secondary_limit():
 
 def empty_model(slug="o/r", default="main"):
     return {"slug": slug, "default": default, "seq": 1000, "branches": {}, "commits": {}, "pulls": {}, "threads": {},
-            "checks": {}, "annotations": {}, "releases": [], "tags": {}, "tag_objects": {}, "issues": {}, "comments": {},
+            "checks": {}, "reviews": {}, "annotations": {}, "releases": [], "tags": {}, "tag_objects": {}, "issues": {}, "comments": {},
             "project": {"id": "PVT_1", "number": 1, "owner": "org", "statusField": "Status", "items": {}, "options": {},
-                        "iterations": []}, "compare": {}, "reruns": []}
+                        "iterations": []}, "compare": {}, "reruns": [], "others": {}}
 
 
 class GitHub:
@@ -165,6 +169,20 @@ class GitHub:
         self.edit(lambda s: s["faults"].append(dict(match=match, status=status, body=body, times=times, skip=skip,
                                                     headers=headers or {}, transport=transport)))
 
+    def on(self, match, status, skip=0, times=1):
+        """Before the next matching request is handled, the owner sets issue `status[0]` to `status[1]` on the board (the
+        value's creator stays whoever first wrote it)."""
+        self.edit(lambda s: s.setdefault("hooks", []).append(dict(match=match, status=list(status) + [None] * (3 - len(status)),
+                                                                   skip=skip, times=times)))
+
+    def set_status(self, issue, value, by="owner"):
+        """The owner (or anybody) writes a status on the board: the creator stays whoever wrote the first value."""
+        def work(m):
+            item = m["project"]["items"][str(issue)]
+            item["status"] = value
+            item["status_by"] = item["status_by"] or by
+        self.mutate(work)
+
     def log(self):
         return self.state()["log"]
 
@@ -183,10 +201,21 @@ class GitHub:
         self.edit(lambda s: s.update(log=[]))
 
     # -- seeding --------------------------------------------------------------------------------------------------
-    def branch(self, name, sha=None):
-        sha = sha or sha_for("branch:" + name)
-        self.mutate(lambda m: (m["branches"].__setitem__(name, {"sha": sha}),
-                               m["commits"].setdefault(sha, {"parents": [], "message": name, "files": []})))
+    @staticmethod
+    def _repo(m, repo):
+        """The model of `repo`: the stub's own repository, or another one (an action's, a dependency's) made on first use."""
+        if repo is None or repo == m["slug"]:
+            return m
+        return m["others"].setdefault(repo, empty_model(repo))
+
+    def branch(self, name, sha=None, repo=None):
+        sha = sha or sha_for("branch:%s:%s" % (repo, name))
+
+        def work(m):
+            r = self._repo(m, repo)
+            r["branches"][name] = {"sha": sha}
+            r["commits"].setdefault(sha, {"parents": [], "message": name, "files": []})
+        self.mutate(work)
         return sha
 
     def commit(self, branch, message="change", files=(), parent=None):
@@ -202,20 +231,41 @@ class GitHub:
         self.mutate(work)
         return out[0]
 
-    def pull(self, head, title="title", body="", draft=False, base=None, state="open", number=None, labels=()):
+    def pull(self, head, title="title", body="", draft=False, base=None, state="open", number=None, labels=(), closes=()):
         out = []
 
         def work(m):
             n = number or m["seq"] + 1
             m["seq"] = max(m["seq"], n)
             m["pulls"][str(n)] = dict(number=n, title=title, body=body, draft=draft, state=state, head=head,
-                                      base=base or m["default"], labels=list(labels), merged=False, user="bot")
+                                      base=base or m["default"], labels=list(labels), merged=False, user="bot", closes=list(closes))
             out.append(n)
         self.mutate(work)
         return out[0]
 
+    def attach_git(self, bare):
+        """Back the model's branches and commits with a real bare repository: `sync` copies its heads and commit graph in,
+        and a merge through `gh pr merge` is made in it with real git."""
+        self.mutate(lambda m: m.__setitem__("git", str(bare)))
+        self.sync()
+
+    def sync(self):
+        def work(m):
+            git = ["git", "--git-dir", m["git"]]
+            out = lambda *a: subprocess.run(git + list(a), capture_output=True, text=True, check=True).stdout
+            m["branches"] = {}
+            for line in out("for-each-ref", "--format=%(refname:short) %(objectname)", "refs/heads").splitlines():
+                name, _, sha = line.partition(" ")
+                m["branches"][name] = dict(sha=sha)
+            for line in out("rev-list", "--all", "--parents", "--format=%s").splitlines() if False else []:
+                pass
+            for line in out("log", "--all", "--format=%H %P").splitlines():
+                sha, *parents = line.split()
+                m["commits"].setdefault(sha, dict(parents=parents, message="commit", files=[]))
+        self.mutate(work)
+
     def thread(self, pr, path="a.py", line=10, start=None, original=None, outdated=False, resolved=False, author="rev",
-               body="comment", replies=(), hunk=""):
+               body="comment", replies=(), hunk="", side="RIGHT"):
         """A review thread on `pr`; `hunk` is the diff hunk its first comment was made on (it ends at the commented line)."""
         out = []
 
@@ -224,8 +274,9 @@ class GitHub:
             tid = "PRRT_%d_%d" % (pr, len(rows) + 1)
             m["seq"] += 1
             comments = [dict(author=author, body=body, id="PRRC_%s_0" % tid, dbid=m["seq"], diffHunk=hunk)] + [
-                dict(author=a, body=b, id="PRRC_%s_%d" % (tid, i + 1)) for i, (a, b) in enumerate(replies)]
-            rows.append(dict(id=tid, isResolved=resolved, isOutdated=outdated, path=path,
+                dict(author=a, body=b, id="PRRC_%s_%d" % (tid, i + 1), dbid=m["seq"] + i + 1) for i, (a, b) in enumerate(replies)]
+            m["seq"] += len(replies)
+            rows.append(dict(id=tid, isResolved=resolved, isOutdated=outdated, diffSide=side, path=path,
                              line=None if outdated else line, startLine=None if outdated else start,
                              originalLine=original if original is not None else line, comments=comments))
             out.append(tid)
@@ -237,6 +288,12 @@ class GitHub:
         def work(m):
             m["pulls"][str(number)].update(state="closed", merged=bool(merged))
         self.mutate(work)
+
+    def review(self, pr, author="rev", state="APPROVED", commit=None, body=""):
+        """A submitted review of the pull request (GraphQL `reviews`); `commit` defaults to the head it is made on."""
+        self.mutate(lambda m: m["reviews"].setdefault(str(pr), []).append(dict(
+            id="PRR_%d_%d" % (pr, len(m["reviews"].get(str(pr), [])) + 1), author=author, state=state, body=body, commit=commit,
+            submittedAt="2026-01-01T00:00:00Z")))
 
     def checks(self, sha, runs):
         self.mutate(lambda m: m["checks"].__setitem__(sha, runs))
@@ -254,14 +311,20 @@ class GitHub:
             m["seq"] = max(m["seq"], number)
         self.mutate(work)
 
-    def release(self, tag, sha, annotated=False):
+    def release(self, tag, sha, annotated=False, repo=None):
         def work(m):
-            m["releases"].insert(0, dict(tag=tag))
-            self._tag(m, tag, sha, annotated)
+            r = self._repo(m, repo)
+            r["commits"].setdefault(sha, {"parents": [], "message": tag, "files": []})
+            r["releases"].insert(0, dict(tag=tag))
+            self._tag(r, tag, sha, annotated)
         self.mutate(work)
 
-    def tag(self, tag, sha, annotated=False):
-        self.mutate(lambda m: self._tag(m, tag, sha, annotated))
+    def tag(self, tag, sha, annotated=False, repo=None):
+        def work(m):
+            r = self._repo(m, repo)
+            r["commits"].setdefault(sha, {"parents": [], "message": tag, "files": []})
+            self._tag(r, tag, sha, annotated)
+        self.mutate(work)
 
     @staticmethod
     def _tag(m, tag, sha, annotated):
@@ -323,6 +386,16 @@ class Service:
 
     # -- faults ---------------------------------------------------------------------------------------------------
     def apply_faults(self, label):
+        for hook in self.state.get("hooks", []):
+            if hook["times"] > 0 and re.search(hook["match"], label):
+                if hook["skip"] > 0:
+                    hook["skip"] -= 1
+                    continue
+                hook["times"] -= 1
+                issue, value, by = hook["status"]
+                item = self.m["project"]["items"][str(issue)]
+                item["status"] = value
+                item["status_by"] = item["status_by"] or by
         for fault in self.state["faults"]:
             if fault["times"] > 0 and re.search(fault["match"], label):
                 if fault["skip"] > 0:
@@ -393,6 +466,10 @@ def route(sv, method, path, body, paginate):
     path, query = split_query(path)
     m, v = sv.m, sv.view()
     slug = m["slug"]
+    found = re.match(r"repos/([^/]+/[^/]+)/", path)
+    if found and found.group(1) != slug and found.group(1) in m["others"]:
+        slug = found.group(1)
+        m, v = m["others"][slug], (v["others"].get(slug) or m["others"][slug])
     head = "repos/%s/" % slug
     if path == "user":
         return 200, {"login": "bot", "id": 1, "type": "User"}
@@ -430,6 +507,8 @@ def pr_answer(m, p, full=True):
     if not full and isinstance(template, list):
         template = template[0]
     over = dict(number=p["number"], title=p["title"], body=p["body"], draft=p["draft"], state=p["state"],
+                url="https://api.github.com/repos/%s/pulls/%d" % (m["slug"], p["number"]),
+                html_url="https://github.com/%s/pull/%d" % (m["slug"], p["number"]),
                 head=dict(ref=p["head"], sha=head_sha), base=dict(ref=p["base"], sha=base_sha),
                 user=dict(login=p.get("user", "bot")), labels=[dict(name=name) for name in p["labels"]],
                 merged_at="2026-01-01T00:00:00Z" if p.get("merged") else None)
@@ -447,6 +526,8 @@ def issue_answer(m, n, shape="rest-issue"):
     over = dict(url="https://api.github.com/repos/%s/issues/%d" % (m["slug"], i["number"]), number=i["number"], title=i["title"], body=i["body"], state=i["state"], id=i["iid"], node_id=i["node"],
                 labels=[dict(name=name) for name in i["labels"]], type=dict(name=i["type"]),
                 parent_issue_url=("https://api.github.com/repos/%s/issues/%d" % (m["slug"], i["parent"])) if i["parent"] else None,
+                html_url="https://github.com/%s/issues/%d" % (m["slug"], n),
+                repository_url="https://api.github.com/repos/%s" % m["slug"],
                 issue_dependencies_summary=dict(blocked_by=len([b for b in i["blocked_by"] if m["issues"].get(str(b), {}).get("state") == "open"]),
                                                 total_blocked_by=len(i["blocked_by"]), blocking=0, total_blocking=0),
                 sub_issues_summary=dict(total=len([x for x in m["issues"].values() if x["parent"] == n]), completed=0, percent_completed=0))
@@ -741,9 +822,12 @@ def latest_release(sv, v, m, query, body):
 
 def get_commit(sv, v, m, query, body, ref):
     sha = v["branches"][ref]["sha"] if ref in v["branches"] else ref
+    if ref in v["tags"] and ref not in v["branches"]:
+        t = v["tags"][ref]
+        sha = v["tag_objects"][t["sha"]]["target"] if t["type"] == "tag" else t["sha"]
     if sha not in v["commits"]:
         raise Failure(422, {"message": "No commit found for SHA: " + ref, "documentation_url": "https://docs.github.com/rest/commits/commits#get-a-commit", "status": "422"})
-    return 200, {"sha": sha, "parents": [{"sha": p} for p in v["commits"][sha]["parents"]],
+    return 200, {"sha": sha, "node_id": "C_" + sha[:8], "parents": [{"sha": p} for p in v["commits"][sha]["parents"]],
                  "commit": {"message": v["commits"][sha]["message"]}, "files": v["commits"][sha]["files"]}
 
 
@@ -891,7 +975,7 @@ def add_blocked_by(sv, v, m, query, body, n):
 
 def remove_blocked_by(sv, v, m, query, body, n, issue_id):
     i = m["issues"].get(str(n))
-    other = next((x for x in m["issues"].values() if str(x["iid"]) == issue_id), None)
+    other = next((x for x in m["issues"].values() if x["iid"] == int(issue_id)), None)
     if not i or not other or other["number"] not in i["blocked_by"]:
         raise not_found()
     i["blocked_by"].remove(other["number"])
