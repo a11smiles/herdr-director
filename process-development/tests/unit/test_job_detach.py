@@ -64,8 +64,8 @@ class Answer(Fixture):
         self.assertEqual((rows[0]["slot"], rows[0]["manual"], rows[0]["started"], rows[0]["running"]), (manual, True, True, True))
         self.assertEqual(rows[0]["summary"], "started: the job is running")
         dead = Mock(poll=Mock(return_value=-9))
-        rows = job_detach.answer(self.rt, args(since_ms=self.since()), ["x"], spawn=lambda *_: dead, now=AT)
-        self.assertIn(SLOT, [row["slot"] for row in rows])
+        rows = job_detach.answer(self.rt, args(now=True), ["x"], spawn=lambda *_: dead, now=AT)
+        self.assertIn(manual, [row["slot"] for row in rows])
 
     def test_a_promotion_still_waiting_for_the_host_says_so_instead_of_that_the_process_did_not_answer(self):
         self.store.state["project"] = "r"
