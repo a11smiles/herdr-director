@@ -183,5 +183,159 @@ class Guarded(World):
         self.assertEqual(self.gh.writes(), [])
 
 
+REFUSED = dict(message="Validation Failed", status="422", documentation_url="https://docs.github.com/rest",
+               errors=[dict(resource="PullRequestReviewComment", code="custom", field="pull_request_review_thread.line",
+                            message="pull_request_review_thread.line must be part of the diff")])
+
+
+class Once(World):
+    def restart(self):
+        """A new broker: nothing kept in memory."""
+        self.read_at = {}
+        self.drafts = train_threads.DraftThreads(clock=lambda: self.now, out=self.out)
+
+    def test_passes_and_a_restart_after_the_train_closed_carry_the_comment_once_and_reply_once(self):
+        dead = self.remark("src/a.ts", 14, "[R1] Handle the empty token.", hunk=SHIFTED_HUNK)
+        self.observe()
+        self.die()
+        for _ in range(3):
+            self.observe()
+        self.restart()
+        self.observe()
+        self.observe()
+        self.assertEqual(len(self.carried(456)), 1)
+        old, = self.threads(self.train)
+        self.assertEqual((old["isResolved"], [c["body"].startswith("This draft train") for c in old["comments"][1:]]), (True, [True]))
+        self.assertEqual([row["thread"] for row in self.owed(456)], [self.carried(456)[0]["id"]])
+        self.assertEqual(dead, old["id"])
+
+    def test_a_resolve_that_fails_after_the_post_is_retried_without_a_second_post_or_a_second_reply(self):
+        self.remark("src/a.ts", 14, "[R1] Handle the empty token.", hunk=SHIFTED_HUNK)
+        self.observe()
+        self.die()
+        self.gh.fault(r"MUTATION resolveReviewThread", status=502)
+        self.observe()
+        old, = self.threads(self.train)
+        self.assertEqual((len(self.carried(456)), old["isResolved"], len(old["comments"])), (1, False, 2))
+        self.assertEqual(len(self.owed(456)), 1, "the Task owes the carried comment once, not the dead one too")
+        for _ in range(3):
+            self.observe(step=1000)
+        old, = self.threads(self.train)
+        self.assertEqual((len(self.carried(456)), old["isResolved"], len(old["comments"])), (1, True, 2))
+        self.assertEqual(len(self.owed(456)), 1)
+
+    def test_a_reply_that_fails_after_the_post_is_made_once_on_a_later_pass(self):
+        self.remark("src/a.ts", 14, "[R1] Handle the empty token.", hunk=SHIFTED_HUNK)
+        self.observe()
+        self.die()
+        self.gh.fault(r"MUTATION addPullRequestReviewThreadReply", status=502)
+        self.observe()
+        self.assertEqual((len(self.carried(456)), self.threads(self.train)[0]["isResolved"]), (1, False))
+        self.observe(step=1000)
+        self.observe(step=1000)
+        old, = self.threads(self.train)
+        self.assertEqual((len(self.carried(456)), old["isResolved"], len(old["comments"])), (1, True, 2))
+
+    def test_a_comment_already_carried_by_an_earlier_run_that_lost_its_record_is_found_by_its_marker_and_not_posted_again(self):
+        dead = self.remark("src/a.ts", 14, "[R1] Handle the empty token.", hunk=SHIFTED_HUNK)
+        self.observe()
+        self.die()
+        earlier = self.gh.thread(456, path="src/a.ts", line=11, author="bot",
+                                 body="Carried from train #%d, by x: [R1] Handle the empty token.\n\n<!-- carried-from:%s -->" % (self.train, dead))
+        self.observe()
+        self.assertEqual([t["id"] for t in self.carried(456)], [earlier])
+        self.assertEqual([row["thread"] for row in self.owed(456)], [earlier])
+        old, = self.threads(self.train)
+        self.assertEqual((old["isResolved"], len(old["comments"])), (True, 2))
+
+
+class Returned(World):
+    def test_a_task_already_in_development_for_the_dead_comment_is_corrected_on_the_carried_thread(self):
+        dead = self.remark("src/a.ts", 14, "[R1] Handle the empty token.", hunk=SHIFTED_HUNK)
+        storage = Path(self.tmp) / "evidence.pr-evidence"
+        row = dict(thread=dead, path="src/a.ts", line=14, author=REVIEWER, body="[R1] Handle the empty token.", number=1,
+                   train=dict(pr=self.train))
+        packet = dict(gate="threads", issue=123, pr=456, head=self.heads[456], checks=[], threads=[row], numbered=True,
+                      instruction="Answer every comment.")
+        digest = save_bytes(storage, canonical(packet))
+        task = self.store.state["tasks"]["123"]
+        task.update(stage="development", correction=digest, gateCorrection=dict(head=self.heads[456], digest=digest), gateFindings=[digest])
+        self.observe()
+        self.die()
+        self.observe(storage=storage)
+        task = self.store.read()[1]["tasks"]["123"]
+        thread, = self.carried(456)
+        self.assertNotEqual(task["correction"], digest)
+        self.assertEqual((task["gateCorrection"]["digest"], task["gateFindings"], task["gateCorrection"]["head"]),
+                         (task["correction"], [task["correction"]], self.heads[456]))
+        moved = json.loads(read_plan(storage, task["correction"]))
+        self.assertEqual([(t["thread"], t["number"], t.get("train"), t["path"]) for t in moved["threads"]], [(thread["id"], 1, None, "src/a.ts")])
+        self.assertIn("Handle the empty token.", moved["threads"][0]["body"])
+        self.assertEqual((moved["gate"], moved["numbered"], moved["head"]), ("threads", True, self.heads[456]))
+        self.assertEqual(json.loads(read_plan(storage, digest))["threads"][0]["thread"], dead, "the sent packet is kept as it was")
+
+
+class Refusals(World):
+    def posts(self):
+        return [w for w in self.gh.attempted_writes() if w[1].endswith("pulls/456/comments")]
+
+    def test_a_line_github_refuses_falls_back_to_the_file_and_then_to_a_general_comment_and_never_retries_forever(self):
+        self.remark("src/a.ts", 14, "[R1] Handle the empty token.", hunk=SHIFTED_HUNK)
+        self.observe()
+        self.die()
+        self.gh.fault(r"POST repos/o/r/pulls/456/comments", status=422, body=REFUSED, times=1)
+        self.observe()
+        thread, = self.carried(456)
+        self.assertEqual((thread["subjectType"], thread["line"], len(self.posts())), ("FILE", None, 2))
+        self.assertEqual(self.general(456), [])
+        self.assertEqual([row["thread"] for row in self.owed(456)], [thread["id"]])
+
+    def test_a_file_comment_github_also_refuses_becomes_a_general_comment_naming_the_file_and_line(self):
+        dead = self.remark("src/a.ts", 14, "[R1] Handle the empty token.", hunk=SHIFTED_HUNK)
+        self.observe()
+        self.die()
+        self.gh.fault(r"POST repos/o/r/pulls/456/comments", status=422, body=REFUSED, times=2)
+        self.observe()
+        self.assertEqual(self.carried(456), [])
+        body, = self.general(456)
+        self.assertIn("Handle the empty token.", body)
+        self.assertIn("src/a.ts", body)
+        self.assertRegex(body, r"line 14\b")
+        self.assertEqual([(row["thread"], row["path"]) for row in self.owed(456)], [(dead, "src/a.ts")])
+        self.assertEqual(self.threads(self.train)[0]["isResolved"], True)
+
+
+class Waits(World):
+    def attempts(self):
+        return len([w for w in self.gh.attempted_writes() if w[1].endswith("pulls/456/comments")])
+
+    def test_a_failed_post_keeps_the_comment_owed_and_is_tried_again_after_a_wait_that_doubles_with_a_fault_from_the_third_failure(self):
+        dead = self.remark("src/a.ts", 14, "[R1] Handle the empty token.", hunk=SHIFTED_HUNK)
+        self.observe()
+        self.die()
+        self.gh.fault(r"POST repos/o/r/pulls/456/comments", status=500, times=3)
+        seen = []
+        for step in (1000, 130, 130, 130, 130):
+            self.observe(step=step)
+            seen.append((self.attempts(), dead in self.out.getvalue() and "could not be carried" in self.out.getvalue()))
+            self.assertEqual([row["thread"] for row in self.owed(456)], [dead] if len(seen) < 5 else [self.carried(456)[0]["id"]])
+        # attempts at passes 1, 2, 3 (waits 60 s, 120 s, 240 s); the pass after the third is inside its wait; then it lands
+        self.assertEqual(seen, [(1, False), (2, False), (3, True), (3, True), (4, True)])
+        self.assertEqual(len(self.carried(456)), 1)
+        self.assertEqual(self.threads(self.train)[0]["isResolved"], True)
+
+    def test_a_failed_read_of_the_comment_leaves_it_owed_and_nothing_is_written(self):
+        dead = self.remark("src/a.ts", 14, "[R1] Handle the empty token.", hunk=SHIFTED_HUNK)
+        self.observe()
+        self.die()
+        self.gh.fault(r"GET repos/o/r/pulls/%d$" % self.train, status=502, times=1)
+        self.gh.clear_log()
+        self.observe()
+        self.assertEqual(self.gh.writes(), [])
+        self.assertEqual([row["thread"] for row in self.owed(456)], [dead])
+        self.observe(step=130)
+        self.assertEqual(len(self.carried(456)), 1)
+
+
 if __name__ == "__main__":
     unittest.main()
