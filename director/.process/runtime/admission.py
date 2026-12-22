@@ -411,7 +411,7 @@ def writing(state,number,task):
     rows=state.get("actions",{})
     if task.get("active") and task["active"] not in rows:
         return None
-    return any(row.get("issue")==int(number) and row.get("status")!="settled"
+    return any(str(row.get("issue"))==str(number) and row.get("status")!="settled"
                and (row.get("repairPr") or row.get("stage") in WRITING_STAGES) for row in rows.values())
 
 

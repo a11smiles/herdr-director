@@ -706,7 +706,7 @@ def blockers_hold(state, issue, blockers):
         if not holds_files(state, number):
             continue
         row = state.get("tasks", {}).get(str(number)) or {}
-        if files and row.get("launchAdmission") and not repair_out(state, number) and not files & set(claimed_files(row)):
+        if files and row.get("launchAdmission") and not repair_out(state, number) and not files & set(claimed_files(row, state, number)):
             continue
         return True
     return False
