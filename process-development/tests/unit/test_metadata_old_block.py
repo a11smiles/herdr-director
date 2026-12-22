@@ -52,7 +52,7 @@ class OldWriterBlockTests(unittest.TestCase):
         first = owners.settle({}, {}, None, dict(blockedMembers=[member], invalidMetadata=[11]), {}, repair=repair)
         self.assertEqual((repair.call_count, first.get("failedMembers")), (1, None))
         again = owners.settle({}, {}, None, dict(blockedMembers=[member], invalidMetadata=[11]),
-                              dict(next="repair-included-metadata", invalidMetadata=[11], metadataPasses=1), repair=repair)
+                              first, repair=repair)
         self.assertEqual(again["failedMembers"]["11"]["owner"], "author")
 
 
