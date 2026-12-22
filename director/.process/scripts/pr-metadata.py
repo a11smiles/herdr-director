@@ -2055,6 +2055,10 @@ def block_failures(value, computed, settings):
     failures += ["agent %s carries time, tokens or sessions but no commits or lines (%s)" % (json.dumps(a["id"]), ", ".join(held))
                  for a in value.get("agents") or [] if isinstance(a, dict) and isinstance(a.get("id"), str)
                  for held in [unearned(a)] if held]
+    credited = (computed.get("agents") or {}) if isinstance(computed, dict) else {}
+    failures += ["agent %s carries commits or lines the notes do not credit to it" % json.dumps(a["id"])
+                 for a in value.get("agents") or [] if isinstance(a, dict) and isinstance(a.get("id"), str)
+                 and attributed(a) and a["id"] not in credited]
     ids = set(listed)
     for name in ("assessments.confidence.assessor", "assessments.risk.assessor"):
         assessor = get(name)
@@ -2353,7 +2357,9 @@ def recorded_contribution(pr, commits, found, settings, train_head, train_counts
     measured = agents_of(commits, found, ledger=False)
     for ident, agent in author_agents(commits, found, settings).items():
         measured.setdefault(ident, agent)
-    wrong = agent_differences(value, measured)
+    # An entry the notes do not credit, or one id listed twice, is the member's own refusal (--validate); the train takes
+    # no credit from such an entry and goes on with the rest.
+    wrong = [row for row in agent_differences(value, measured) if not row.startswith(("obsolete agent ", "duplicate agent "))]
     if wrong:
         raise Stale("#%d's agents differ from the notes at the train head: %s" % (number, ", ".join(wrong)))
     agents = {}
@@ -2361,7 +2367,10 @@ def recorded_contribution(pr, commits, found, settings, train_head, train_counts
         if isinstance(entry, dict) and isinstance(entry.get("id"), str):
             # An entry the notes don't measure carries no credit: a count that is not a whole number is no count (the
             # member's own --validate refuses it, and a train never stops for it).
-            agent = sound(json.loads(json.dumps(entry)))
+            agent = json.loads(json.dumps(entry))
+            if attributed(agent) and agent["id"] not in measured:
+                agent.update(commits=0, lines={"added": 0, "removed": 0})
+            agent = sound(agent)
             for key, default in (("sessions", []), ("commits", 0), ("wallSeconds", None), ("activeSeconds", None),
                                  ("tokens", None), ("lines", {"added": 0, "removed": 0})):
                 agent.setdefault(key, default)
