@@ -49,21 +49,25 @@ _FAKE = {"<sha>": "%040x", "<time>": "2026-01-01T00:00:00Z", "<date>": "2026-01-
          "<text>": "text", "<node-id>": "NODEID"}
 
 
-def expand(template, over=None, path=""):
-    """The template with each token made a value and `over` laid on top. `over` may only name keys the template has."""
-    if isinstance(template, dict):
-        over = over or {}
+_NO = object()
+
+
+def expand(template, over=_NO, path=""):
+    """The template with each token made a value and `over` laid on top. `over` may only name keys the template has; an
+    override of None is a value (null), not an absent override."""
+    if isinstance(template, dict) and isinstance(over, dict):
         for key in over:
             if key not in template:
                 raise ShapeError("%s has no key %r in the recorded answer" % (path or "answer", key))
-        return {k: expand(v, over[k], path + "." + k) if k in over else expand(v, None, path + "." + k)
-                for k, v in template.items()}
+        return {k: expand(v, over[k] if k in over else _NO, path + "." + k) for k, v in template.items()}
+    if isinstance(template, dict):
+        return {k: expand(v, _NO, path + "." + k) for k, v in template.items()}
     if isinstance(template, list):
-        if over is not None:
+        if over is not _NO:
             return [expand(template[0], item, path + "[]") if template and isinstance(template[0], (dict, list)) else item
                     for item in over]
-        return [expand(item, None, path + "[]") for item in template]
-    if over is not None:
+        return [expand(item, _NO, path + "[]") for item in template]
+    if over is not _NO:
         return over
     if isinstance(template, str) and template in _FAKE:
         return _FAKE[template] % 0 if "%" in _FAKE[template] else _FAKE[template]
@@ -467,6 +471,8 @@ def pr_answer(m, p, full=True):
     if not full and isinstance(template, list):
         template = template[0]
     over = dict(number=p["number"], title=p["title"], body=p["body"], draft=p["draft"], state=p["state"],
+                url="https://api.github.com/repos/%s/pulls/%d" % (m["slug"], p["number"]),
+                html_url="https://github.com/%s/pull/%d" % (m["slug"], p["number"]),
                 head=dict(ref=p["head"], sha=head_sha), base=dict(ref=p["base"], sha=base_sha),
                 user=dict(login=p.get("user", "bot")), labels=[dict(name=name) for name in p["labels"]],
                 merged_at="2026-01-01T00:00:00Z" if p.get("merged") else None)
@@ -483,7 +489,9 @@ def issue_answer(m, n, shape="rest-issue"):
         template = template[0]
     over = dict(number=i["number"], title=i["title"], body=i["body"], state=i["state"], id=i["iid"], node_id=i["node"],
                 labels=[dict(name=name) for name in i["labels"]], type=dict(name=i["type"]),
-                parent_issue_url=("https://api.github.example/%s/issues/%d" % (m["slug"], i["parent"])) if i["parent"] else None,
+                parent_issue_url=("https://api.github.com/repos/%s/issues/%d" % (m["slug"], i["parent"])) if i["parent"] else None,
+                url="https://api.github.com/repos/%s/issues/%d" % (m["slug"], n), html_url="https://github.com/%s/issues/%d" % (m["slug"], n),
+                repository_url="https://api.github.com/repos/%s" % m["slug"],
                 issue_dependencies_summary=dict(blocked_by=len([b for b in i["blocked_by"] if m["issues"].get(str(b), {}).get("state") == "open"]),
                                                 total_blocked_by=len(i["blocked_by"]), blocking=0, total_blocking=0),
                 sub_issues_summary=dict(total=len([x for x in m["issues"].values() if x["parent"] == n]), completed=0, percent_completed=0))
@@ -793,7 +801,7 @@ def add_blocked_by(sv, v, m, query, body, n):
 
 def remove_blocked_by(sv, v, m, query, body, n, issue_id):
     i = m["issues"].get(str(n))
-    other = next((x for x in m["issues"].values() if str(x["iid"]) == issue_id), None)
+    other = next((x for x in m["issues"].values() if x["iid"] == int(issue_id)), None)
     if not i or not other or other["number"] not in i["blocked_by"]:
         raise not_found()
     i["blocked_by"].remove(other["number"])

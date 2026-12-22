@@ -141,27 +141,19 @@ class Model:
                "repository": {"__typename": "Repository", "nameWithOwner": m["slug"], "name": m["slug"].split("/")[1]},
                "labels": Conn({"name": n} for n in i["labels"]), "issueType": {"name": i["type"]} if i["type"] else None,
                "closedByPullRequestsReferences": lambda a: Conn(pulls()),
-               "assignees": Conn(), "author": login("bot"),
+               "assignees": Conn(), "author": login("bot"), "milestone": None,
                "comments": Conn({"__typename": "IssueComment", "id": c["id"], "body": c["body"], "author": login(c["user"])}
                                 for c in m["comments"].get(str(number), [])),
                "projectItems": lambda a: Conn(self.item(str(number)) for _ in [0] if str(number) in m["project"]["items"])}
         out["id"] = i["node"]
-        out["parent"] = self.issue_ref(i["parent"]) if i["parent"] else None
-        out["blockedBy"] = Conn(self.issue_ref(b) for b in i["blocked_by"] if str(b) in m["issues"])
-        out["blocking"] = Conn(self.issue_ref(o["number"]) for o in m["issues"].values() if number in o["blocked_by"])
-        out["subIssues"] = Conn(self.issue_ref(o["number"]) for o in m["issues"].values() if o["parent"] == number)
+        out["parent"] = lambda a: self.issue(i["parent"]) if i["parent"] else None
+        out["blockedBy"] = lambda a: Conn(self.issue(b) for b in i["blocked_by"] if str(b) in m["issues"])
+        out["blocking"] = lambda a: Conn(self.issue(o["number"]) for o in sorted(m["issues"].values(), key=lambda x: x["number"]) if number in o["blocked_by"])
+        out["subIssues"] = lambda a: Conn(self.issue(o["number"]) for o in sorted(m["issues"].values(), key=lambda x: x["number"]) if o["parent"] == number)
         return out
 
     def issue_ref(self, number):
-        """An issue without the fields that would recurse (parent and the dependency edges are one level deep)."""
-        m = self.m
-        i = m["issues"][str(number)]
-        return {"__typename": "Issue", "id": i["node"], "number": number, "state": i["state"].upper(), "title": i["title"],
-                "issueType": {"name": i["type"]} if i["type"] else None,
-                "repository": {"__typename": "Repository", "nameWithOwner": m["slug"]},
-                "parent": self.issue_ref(i["parent"]) if i["parent"] and i["parent"] != number else None,
-                "blockedBy": Conn({"__typename": "Issue", "number": b, "state": m["issues"][str(b)]["state"].upper()}
-                                  for b in i["blocked_by"] if str(b) in m["issues"])}
+        return self.issue(number)
 
     def project(self):
         m = self.m
@@ -196,7 +188,8 @@ class Model:
                 return {"__typename": "ProjectV2ItemFieldSingleSelectValue", "name": it["status"], "updatedAt": it.get("status_at", "2026-01-01T00:00:00Z"),
                         "creator": login(it["status_by"]), "optionId": m["project"]["options"].get(it["status"])}
             if args["name"] == "Iteration":
-                return {"__typename": "ProjectV2ItemFieldIterationValue", "iterationId": it["iteration"]} if it.get("iteration") else None
+                return {"__typename": "ProjectV2ItemFieldIterationValue", "iterationId": it["iteration"], "title": it["iteration"],
+                                                                            "startDate": "2026-01-01", "duration": 14} if it.get("iteration") else None
             return None
         return {"__typename": "ProjectV2Item", "id": it["id"], "isArchived": it["archived"], "fieldValueByName": field,
                 "content": lambda a: self.issue(int(number)), "project": {"__typename": "ProjectV2", "number": m["project"]["number"], "id": m["project"]["id"],

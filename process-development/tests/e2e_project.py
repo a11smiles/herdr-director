@@ -15,15 +15,15 @@ def git(cwd, *args):
     return subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True, check=True, env=env).stdout.strip()
 
 
-def make_project(directory, slug="o/r", train=TRAIN, tracker=True, origin=False):
+def make_project(directory, slug="o/r", train=TRAIN, tracker=True, origin=False, feature_blockers=None):
     root = Path(directory) / "checkout"
     (root / ".process").mkdir(parents=True)
     config = {"repository": {"slug": slug, "defaultBranch": "main"}}
     if tracker:
-        config["tracker"] = {"kind": "github-project", "owner": "org", "number": 1, "statusField": "Status", "doneStatus": "Done",
-                             "statuses": [{"name": "Ready", "setBy": ["codex"]}] + [{"name": n} for n in ("Todo", "Done", "Merged", "Not Ready")]}
-        config["codex"] = {"reviewer": "codex"}
-    config["baselineCompare"] = {"bugLabel": "bug"}
+        # a managed board: the kit's own defaults supply the owners, statuses and the rest of the tracker settings
+        config["tracker"] = {"owner": "org", "number": 1, "ownerType": "User", "statuses": {"names": {}}}
+        if feature_blockers:
+            config["tracker"]["featureBlockers"] = feature_blockers
     if train is not None:
         config["train"] = dict(train)
     (root / ".process/project.json").write_text(json.dumps(config, indent=1))
@@ -62,6 +62,7 @@ class MemoryJournal:
         from kit.runtime.dispatch import new_state
         self.state, self.tip = new_state(slug), 0
         self.state["epoch"] = 1
+        self.state.setdefault("tasks", {})
         self.state["owner"] = dict(machine="m", terminal="t1")
 
     def read(self):
@@ -78,6 +79,7 @@ class MemoryJournal:
 class E2E(unittest.TestCase):
     """A stub GitHub first on PATH, a real checkout, a journal: the kit runs against them through its own entry points."""
     train = TRAIN
+    feature_blockers = None
 
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory(prefix="e2e-")
@@ -167,7 +169,7 @@ class TrainBoard(E2E):
         os.environ["PROCESS_PROJECT_ROOT"] = str(self.root)
         # the clone's origin is the bare repository the stub is backed by
         shutil.rmtree(self.root)
-        self.root = make_project(self.tmp, train=self.train, origin=True)
+        self.root = make_project(self.tmp, train=self.train, origin=True, feature_blockers=self.feature_blockers)
         os.environ["PROCESS_PROJECT_ROOT"] = str(self.root)
         self.real_origin()
         os.chdir(self.root)
