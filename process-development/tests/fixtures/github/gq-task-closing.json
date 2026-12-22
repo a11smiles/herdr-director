@@ -1,0 +1,31 @@
+{
+ "recorded": "2026-12-22",
+ "how": "read-only call through the rate-limited gateway; anonymised to key structure (strings become class tokens, lists keep two elements). An empty list (no closing pull request, no thread) has no element shape here: its nodes are number headRefOid baseRefOid baseRef{target{oid}} repository{nameWithOwner} (the query's own selection).",
+ "kind": "graphql",
+ "call": "pull_review.TASK (the Task's typed issue, parent and open closing pull requests)",
+ "answer": {
+  "data": {
+   "repository": {
+    "nameWithOwner": "<text>",
+    "issue": {
+     "id": "<text>",
+     "number": 994,
+     "body": "<text>",
+     "issueType": {
+      "name": "<text>"
+     },
+     "parent": {
+      "number": 479,
+      "repository": {
+       "nameWithOwner": "<text>"
+      }
+     },
+     "closedByPullRequestsReferences": {
+      "totalCount": 0,
+      "nodes": []
+     }
+    }
+   }
+  }
+ }
+}

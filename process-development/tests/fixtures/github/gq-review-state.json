@@ -1,0 +1,107 @@
+{
+ "recorded": "2026-12-22",
+ "how": "read-only call through the rate-limited gateway; anonymised to key structure (strings become class tokens, lists keep two elements). An empty list (no closing pull request, no thread) has no element shape here: its nodes are number headRefOid baseRefOid baseRef{target{oid}} repository{nameWithOwner} (the query's own selection).",
+ "kind": "graphql",
+ "call": "pull_review.REVIEW (reviews by the code reviewer, last commit's status check rollup, review threads)",
+ "answer": {
+  "data": {
+   "repository": {
+    "nameWithOwner": "<text>",
+    "pullRequest": {
+     "id": "<text>",
+     "number": 979,
+     "state": "<text>",
+     "isDraft": false,
+     "baseRefName": "<text>",
+     "baseRef": {
+      "target": {
+       "oid": "<text>"
+      }
+     },
+     "headRefOid": "<text>",
+     "mergeable": "<text>",
+     "updatedAt": "<text>",
+     "body": "<text>",
+     "reviews": {
+      "nodes": [
+       {
+        "id": "<text>",
+        "submittedAt": "<text>",
+        "commit": {
+         "oid": "<text>"
+        }
+       }
+      ]
+     },
+     "commits": {
+      "nodes": [
+       {
+        "commit": {
+         "oid": "<text>",
+         "statusCheckRollup": {
+          "state": "<text>",
+          "contexts": {
+           "totalCount": 7,
+           "pageInfo": {
+            "hasNextPage": false,
+            "endCursor": "<text>"
+           },
+           "nodes": [
+            {
+             "__typename": "<text>",
+             "id": "<text>",
+             "databaseId": 157297555437,
+             "name": "<text>",
+             "status": "<text>",
+             "conclusion": "<text>",
+             "checkSuite": {
+              "id": "<text>",
+              "workflowRun": {
+               "id": "<text>",
+               "databaseId": 50953241502,
+               "runAttempt": 1,
+               "workflow": {
+                "name": "<text>"
+               }
+              }
+             }
+            },
+            {
+             "__typename": "<text>",
+             "id": "<text>",
+             "databaseId": 157297555514,
+             "name": "<text>",
+             "status": "<text>",
+             "conclusion": "<text>",
+             "checkSuite": {
+              "id": "<text>",
+              "workflowRun": {
+               "id": "<text>",
+               "databaseId": 50953241486,
+               "runAttempt": 1,
+               "workflow": {
+                "name": "<text>"
+               }
+              }
+             }
+            }
+           ]
+          }
+         }
+        }
+       }
+      ]
+     },
+     "reviewThreads": {
+      "totalCount": 0,
+      "pageInfo": {
+       "hasNextPage": false,
+       "endCursor": null
+      },
+      "nodes": []
+     }
+    }
+   }
+  }
+ }
+}

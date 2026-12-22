@@ -163,6 +163,40 @@ class PipelineStubTests(unittest.TestCase):
         code, body, error = self.call("api", "--method", "GET", "repos/o/r/pulls", "-f", "state=all", "-f", "head=o:other", "-F", "per_page=2")
         self.assertEqual(body, [])
 
+    def test_the_delivery_review_query_and_the_task_closing_query_answer_with_the_recorded_structure(self):
+        from kit.runtime import pull_review
+        sha = self.gh.model()["branches"]["work"]["sha"]
+        self.gh.checks(sha, [dict(id=9, name="build"), dict(id=10, name="lint")])
+        self.gh.review(self.pr, author="copilot-pull-request-reviewer[bot]", state="COMMENTED")
+        self.gh.thread(self.pr, path="a.py", line=1, body="please")
+        self.gh.mutate(lambda m: m["pulls"][str(self.pr)].update(closes=[7]))
+        code, body, error = self.call("api", "graphql", "-f", "query=" + pull_review.REVIEW, "-f", "owner=o", "-f", "repo=r", "-F", "number=%d" % self.pr,
+                                      "-f", "reviewer=copilot-pull-request-reviewer[bot]")
+        self.assertEqual(code, 0, error)
+        got = body["data"]["repository"]
+        recorded = self.recorded("gq-review-state")["data"]["repository"]
+        base.same_structure(self, got, recorded)
+        pr = got["pullRequest"]
+        self.assertEqual(pr["commits"]["nodes"][0]["commit"]["oid"], sha)
+        rollup = pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"]
+        self.assertEqual((rollup["state"], rollup["contexts"]["totalCount"], [n["name"] for n in rollup["contexts"]["nodes"]]), ("SUCCESS", 2, ["build", "lint"]))
+        self.assertEqual(pr["reviews"]["nodes"][0]["commit"]["oid"], sha)
+        self.assertEqual([t["isResolved"] for t in pr["reviewThreads"]["nodes"]], [False])
+        code, body, error = self.call("api", "graphql", "-f", "query=" + pull_review.REVIEW, "-f", "owner=o", "-f", "repo=r", "-F", "number=%d" % self.pr,
+                                      "-f", "reviewer=someone-else")
+        self.assertEqual(body["data"]["repository"]["pullRequest"]["reviews"]["nodes"], [])        # reviews(author:) filters by login
+        self.gh.checks(sha, [dict(id=9, name="build", conclusion="failure")])
+        code, body, error = self.call("api", "graphql", "-f", "query=" + pull_review.REVIEW, "-f", "owner=o", "-f", "repo=r", "-F", "number=%d" % self.pr,
+                                      "-f", "reviewer=x")
+        self.assertEqual(body["data"]["repository"]["pullRequest"]["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["state"], "FAILURE")
+        code, body, error = self.call("api", "graphql", "-f", "query=" + pull_review.TASK, "-f", "owner=o", "-f", "repo=r", "-F", "issue=7")
+        self.assertEqual(code, 0, error)
+        base.same_structure(self, {k: v for k, v in body["data"]["repository"]["issue"].items() if k != "closedByPullRequestsReferences"},
+                            {k: v for k, v in self.recorded("gq-task-closing")["data"]["repository"]["issue"].items() if k != "closedByPullRequestsReferences"})
+        links = body["data"]["repository"]["issue"]["closedByPullRequestsReferences"]
+        self.assertEqual((links["totalCount"], links["nodes"][0]["number"], links["nodes"][0]["headRefOid"], links["nodes"][0]["baseRef"]["target"]["oid"] is not None),
+                         (1, self.pr, sha, True))
+
 
 if __name__ == "__main__":
     unittest.main()
