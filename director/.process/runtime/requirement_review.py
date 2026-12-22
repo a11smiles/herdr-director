@@ -95,7 +95,9 @@ def answered_criteria(context,rows):
         comment=int(comment) if isinstance(comment,str) and comment.strip().isdigit() else comment
         mine=[c for c in q.get("ownerComments",[]) if c["id"]==comment and not own_comment(c["body"])]
         if mine and isinstance(answer.get("quote"),str) and answer["quote"] in mine[0]["body"]:
-            found.append(dict(question=q["number"],criteria=set(applies),comment=comment))
+            cited=answer.get("incorporated")
+            carried=isinstance(cited,list) and {c.get("criterion") for c in cited if isinstance(c,dict)}==set(applies)
+            found.append(dict(question=q["number"],criteria=set(applies),comment=comment,carried=carried))
     return found
 
 
@@ -105,18 +107,24 @@ def record_resolution(found,number,answers):
     to match); a contradiction that cites a Requirement criterion an answered Question of the owner decides is decided by that
     answer (`owner-answer`, with the answer's comment id: the criterion is rewritten from it). Anything else, including an
     unrelated answered Question, is a genuine product choice and stays unmarked: one Question."""
+    covered=set().union(*(a["criteria"] for a in answers)) if answers else set()
     for gap in found:
         if gap["conflict"]!="contradiction":
             continue
         cited={g["criterion"] for g in found if g["reason"]==gap["reason"] and g["issue"]==number}
-        decided=next((a for a in answers if a["criteria"]&cited),None)
-        # The later recorded owner statement wins over the Requirement's older written text, so an answer that decides a cited
-        # criterion is looked at first: only without one does the Requirement's text decide the Task's.
+        # An answer decides the contradiction only when one answered Question covers EVERY Requirement criterion it cites;
+        # a criterion no answer covers still needs the owner, and the one Question names that part.
+        decided=next((a for a in answers if cited and cited<=a["criteria"]),None)
+        # The later recorded owner statement wins over the Requirement's older written text, so an answer that decides the cited
+        # criteria is looked at first: only without one does the Requirement's text decide the Task's.
         if decided:
             gap["resolution"]="owner-answer"
             gap["answerComment"]=decided["comment"]
+            gap["requirementMatches"]=bool(decided.get("carried"))
         elif number in gap["affected"] and any(issue!=number for issue in gap["affected"]):
             gap["resolution"]="task-text"
+        elif gap["issue"]==number and gap.get("criterion") not in covered:
+            gap["undecided"]=True
 
 
 def verify_prerequisites(dependencies, tasks, repository, verify_existing, *, delivered=(), reviewed=None):
