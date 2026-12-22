@@ -98,9 +98,10 @@ def authors(rows):
     return ", ".join(f"{name} {sum(1 for row in rows if row['author']==name)}" for name in names)
 
 
-def observe(store,binding,snapshot,enabled,read_at,*,read=read_threads,clock=time.time,out=None,extra=None):
+def observe(store,binding,snapshot,enabled,read_at,*,read=read_threads,clock=time.time,out=None,extra=None,storage=None):
     """Read each owned pull request's unresolved comments, record them against the head, and say once what is new."""
     changed=False
+    carrier=None
     from .train_fault import say as fault_say
     fault_say(snapshot,clock(),out=out)
     # The open threads of the draft train each member Task owes, as that member's own (train_threads).
@@ -123,6 +124,14 @@ def observe(store,binding,snapshot,enabled,read_at,*,read=read_threads,clock=tim
         threads=found["threads"] if found["state"]=="OPEN" else []
         if threads or found["state"]=="OPEN":
             threads=threads+[row for row in train_rows.get(pr,[]) if row["thread"] not in {t["thread"] for t in threads}]
+        if extra and found["state"]=="OPEN":
+            # A comment of a draft train that left the open drafts and was closed unmerged is carried to this pull request.
+            from . import dead_train
+            carrier=carrier or dead_train.Carrier(store,snapshot,enabled,clock=clock,out=out,storage=storage)
+            ours={row["thread"] for row in threads}
+            threads=threads+[row for row in carrier.settle(binding,key,pr,found["head"],seen.get("threads",[]),
+                                                           {row["thread"] for row in train_rows.get(pr,[])})
+                             if row["thread"] not in ours]
         ids={row["thread"] for row in threads}
         fresh=[row for row in threads if row["thread"] not in seen.get("logged",[])]
         record=dict(issue=int(key),head=found["head"],threads=threads,logged=sorted(ids))

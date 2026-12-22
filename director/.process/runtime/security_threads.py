@@ -128,6 +128,15 @@ def resolve_answered(binding,pr,head,threads,answers,fence,*,read=query,confirme
             if pending is not None:
                 pending.append(row["thread"])
             continue
+        if row.get("general"):
+            # A comment carried to this pull request as a general comment (dead_train) has no thread to resolve: the answer
+            # closes it, and a reason is posted once as a comment of the pull request.
+            if case=="reasoned":
+                fence()
+                read(["api","--method","POST",f'repos/{binding["slug"]}/issues/{pr}/comments',
+                      "-f","body="+ANSWERED%(head,answers[number])])
+            closed.append(row["thread"])
+            continue
         # A comment on a draft train is answered and resolved on the train's own pull request, whatever its head.
         train=row.get("train")
         where,on=(train["pr"],None) if train else (pr,head)
