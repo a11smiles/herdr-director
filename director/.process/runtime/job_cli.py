@@ -199,8 +199,9 @@ def settled(observe,binding,slot):
     for pause in (0,)+tuple(PAUSES):
         time.sleep(pause)
         try:
-            if observe(binding,slot)["train"] is not None:
-                return True
+            found = observe(binding,slot)
+            if found["train"] is not None:
+                return found
             last = "no train is readable under that name yet"
         except (Refused,OSError,subprocess.SubprocessError,ValueError,KeyError) as error:
             last = f"the host's read failed ({str(error)[:200]})"
@@ -240,8 +241,8 @@ def _collect_now(cfg, store, now, job, read_queue, read_reviews, observe, read_q
             # A train a run ahead of its slot already renamed for its own minute is the train of this request.
             try:
                 found = adopt(binding,state,now)
-            except Refused as error:
-                return [refusal(job,coming,None,f"not started: {error}")]
+            except (Refused,OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError) as error:
+                return [refusal(job,coming,None,f"not started: {fault(error)}: {str(error)[:300]}")]
             if not found:
                 return [refusal(job,slot,None,f"not started: no train is open for the {clock(slot)} promotion "
                                 f"(open trains: {open_names(binding)})")]
@@ -256,6 +257,9 @@ def _collect_now(cfg, store, now, job, read_queue, read_reviews, observe, read_q
             seen = settled(observe,binding,slot)
             if isinstance(seen,str):
                 return [refusal(job,coming,None,f"not started: {seen}")]
+            # The read that showed the renamed train is the observation of its slot: no second read may say otherwise.
+            known = {slot:seen}
+            observe = (lambda first: lambda b,s: known[s] if s in known else first(b,s))(observe)
     try:
         record = collect_job(cfg,store,state,binding,job,slot,now,read_queue=read_queue,read_reviews=read_reviews,
                              read_questions=read_questions,read_progress=read_progress,observe=observe,
