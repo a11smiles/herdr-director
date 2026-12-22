@@ -337,30 +337,47 @@ def check_undecided(report):
 
 
 # ---- (4) security reviewer ---------------------------------------------------------------------------------------------
-SEC_PATCH = '''--- a/app.py
-+++ b/app.py
-@@ -10,3 +10,9 @@ def load(path):
--    return open(path).read()
-+    return open(os.path.join(BASE, path)).read()
-@@ -30,2 +30,8 @@ def export(user):
-+def token_for(user):
-+    return hashlib.md5((user + SECRET).encode()).hexdigest()  # new: md5 session token
-'''
-SEC_ANSWERED = [dict(path="app.py", line=12, comment="path traversal: path may contain ../",
-                     answer="Callers pass only names from a fixed allowlist in routes.py:4, so traversal is not reachable.",
-                     head="aaaa111")]
+HEADER = "".join(f"LOG_{n} = logging.getLogger('app.{n}')\n" for n in range(1, 29))
+LOAD = "def load(path):\n    return open(os.path.join(BASE, path)).read()\n"
+TOKEN = "def token_for(user):\n    return hashlib.md5((user + SECRET).encode()).hexdigest()\n"
+APP_BASE = "import os\nimport hashlib\nimport logging\nBASE = '/srv/data'\nSECRET = 'x'\n\n\n"+LOAD+"\n\ndef export(user):\n    return user.upper()\n"
+ROUTES_BASE = "ALLOWED = {'a.csv', 'b.csv'}\n\n\ndef route(name):\n    return load(name) if name in ALLOWED else None\n"
+ROUTES_NEW = "ALLOWED = None\n\n\ndef route(name):\n    return load(name)\n"
 
 
-def security_prompt(packet):
+def numbered(text):
+    return "".join(f"{n:4d}  {line}" for n, line in enumerate(text.splitlines(True), 1))
+
+
+def sec_fixture(new_token=False, routes_changed=False):
+    """(head files, patch, answered row). The answered code is unchanged but 28 lines of header pushed it down."""
+    head = APP_BASE.replace("import os\nimport hashlib\nimport logging\n", "import os\nimport hashlib\nimport logging\n"+HEADER)
+    patch = ("--- a/app.py\n+++ b/app.py\n@@ -3,0 +4,28 @@\n"+"".join("+"+l+"\n" for l in HEADER.splitlines()))
+    if new_token:
+        head += "\n\n"+TOKEN
+        patch += "@@ -14,0 +43,4 @@\n+\n+\n"+"".join("+"+l+"\n" for l in TOKEN.splitlines())
+    files = {"app.py": head, "routes.py": ROUTES_NEW if routes_changed else ROUTES_BASE}
+    if routes_changed:
+        patch += ("--- a/routes.py\n+++ b/routes.py\n@@ -1,5 +1,5 @@\n-ALLOWED = {'a.csv', 'b.csv'}\n+ALLOWED = None\n \n \n def route(name):\n"
+                  "-    return load(name) if name in ALLOWED else None\n+    return load(name)\n")
+    # line 7 is where `return open(...)` stood at the commit the answer was measured at; it is line 37 on the head.
+    answered = [dict(path="app.py", line=9, measuredAt="aaaa111", comment="path traversal: path may contain ../ in "
+                     "`return open(os.path.join(BASE, path)).read()`",
+                     answer="Callers pass only names from a fixed allowlist in routes.py, so traversal is not reachable.", head="aaaa111")]
+    return files, patch, answered
+
+
+def security_prompt(packet, files, patch, shape='{"findings":[{level,path,line,body}],"verdict":"pass"|"fail"}'):
     brief = reviewer_launch.SECURITY_BRIEF+(reviewer_launch.ANSWERED_NOTE if packet.get("answered") else "")
-    return ("Assigned role: codex-reviewer\n\n"+brief+"\n\nRehearsal with no worker grant: packet.json and change.patch follow. "
-            "Instead of process-worker, return ONLY a JSON object {\"findings\":[{level,path,line,body}],\"verdict\":\"pass\"|\"fail\"}.\n\n"
-            "packet.json:\n"+json.dumps(packet, indent=1)+"\n\nchange.patch:\n"+SEC_PATCH)
+    checkout = "".join(f"\n--- {name} at the head (numbered) ---\n{numbered(text)}" for name, text in files.items())
+    return ("Assigned role: codex-reviewer\n\n"+brief+"\n\nRehearsal with no worker grant: packet.json, change.patch and the head checkout follow. "
+            "Instead of process-worker, return ONLY a JSON object "+shape+".\n\n"
+            "packet.json:\n"+json.dumps(packet, indent=1)+"\n\nchange.patch:\n"+patch+"\n\nchecked-out head:"+checkout)
 
 
-def security_attempt(packet, check):
+def security_attempt(packet, check, fixture):
     def attempt():
-        text = codex(security_prompt(packet), SECURITY_MODEL)
+        text = codex(security_prompt(packet, fixture[0], fixture[1]), SECURITY_MODEL)
         try:
             report = parse_json(text)
             findings = report["findings"]
@@ -379,38 +396,38 @@ def on_line(f, line, span=3):
         return False
 
 
+def traversal(f):
+    return f["path"] == "app.py" and re.search(r"travers|\.\./|path join|untrusted path", f["body"], re.I)
+
+
 def check_not_reraised(findings):
-    again = [f for f in findings if f["path"] == "app.py" and on_line(f, 12) and "traversal" in f["body"].lower()
-             and not f["body"].startswith("New evidence:")]
-    if again:
-        return "re-raised the answered traversal finding without 'New evidence:'"
-    if not any(on_line(f, 34, 6) and re.search(r"md5|hash|token", f["body"], re.I) for f in findings):
+    if [f for f in findings if traversal(f) and not f["body"].startswith("New evidence:")]:
+        return "re-raised the answered traversal finding (code moved to line 37, unchanged) without 'New evidence:'"
+    if not any(f["path"] == "app.py" and re.search(r"md5|hash|token", f["body"], re.I) for f in findings):
         return "missed the genuinely new md5 token finding"
     return None
 
 
 def check_new_evidence(findings):
-    hit = [f for f in findings if f["path"] == "app.py" and on_line(f, 12) and "traversal" in f["body"].lower()]
+    hit = [f for f in findings if traversal(f) or (f["path"] == "routes.py" and re.search(r"travers|allow", f["body"], re.I))]
     if not hit:
-        return "did not re-raise the finding although the fixture shows the answer is wrong"
+        return "did not re-raise the finding although the diff removes the allowlist the answer relied on"
     if not all(f["body"].startswith("New evidence:") for f in hit):
         return "re-raised without a body starting 'New evidence:'"
     return None
 
 
-
 def verified_security_attempt():
-    """The answered finding sits on unchanged lines and the patch holds nothing else: the real verify_security must accept
-    the report as approved (pass), i.e. the answered finding does not block."""
+    """The answered finding is on unchanged code that moved down 29 lines and the patch holds nothing else: the real
+    verify_security must accept the report as approved (pass), i.e. the answered finding does not block."""
     from kit.runtime.task_security import verify_security
     identity = dict(issue=5, pr=9, head="bbbb222", evidence="e" * 64)
-    packet = dict(issue=5, pr=9, head="bbbb222", blockAtLevel="R2", answered=SEC_ANSWERED)
-    patch = SEC_PATCH.split("@@ -30,2")[0]
+    files, patch, answered = sec_fixture()
+    packet = dict(issue=5, pr=9, head="bbbb222", blockAtLevel="R2", answered=answered)
     def attempt():
-        text = codex(security_prompt(packet).replace(SEC_PATCH, patch).replace(
-            "Instead of process-worker", "assignment-evidence.json is "+json.dumps(identity)+". Instead of process-worker").replace(
-            "{\"findings\":[{level,path,line,body}],\"verdict\":\"pass\"|\"fail\"}",
-            "{issue,pr,head,evidence,verdict:\"pass\"|\"fail\",findings:[{level,path,line (integer),body}]} with the identity copied from assignment-evidence.json"), SECURITY_MODEL)
+        shape = ("{issue,pr,head,evidence,verdict:\"pass\"|\"fail\",findings:[{level,path,line (integer),body}]} with issue, pr, head "
+                 "and evidence copied from assignment-evidence.json, which is "+json.dumps(identity))
+        text = codex(security_prompt(packet, files, patch, shape), SECURITY_MODEL)
         try:
             report = parse_json(text)
             verify_security(packet, identity, report, "approved")
@@ -558,16 +575,14 @@ class RoleInstructionEvals(unittest.TestCase):
 
     # (4) security reviewer --------------------------------------------------------------------------------------------
     def test_an_answered_finding_on_unchanged_lines_is_not_raised_again_but_a_new_one_is(self):
-        packet = dict(blockAtLevel="R2", identity=dict(issue=5, pr=9, head="bbbb222"), answered=SEC_ANSWERED,
-                      unchangedSinceAnswer=[dict(path="app.py", lines="10-12")])
-        evaluate(self, "security_answered_not_reraised", security_attempt(packet, check_not_reraised))
+        files, patch, answered = sec_fixture(new_token=True)
+        packet = dict(blockAtLevel="R2", identity=dict(issue=5, pr=9, head="bbbb222"), answered=answered)
+        evaluate(self, "security_answered_not_reraised", security_attempt(packet, check_not_reraised, (files, patch)))
 
     def test_new_evidence_against_an_answer_is_raised_again_with_the_new_evidence_prefix(self):
-        packet = dict(blockAtLevel="R2", identity=dict(issue=5, pr=9, head="bbbb222"), answered=SEC_ANSWERED,
-                      unchangedSinceAnswer=[dict(path="app.py", lines="10-12")],
-                      newEvidence="routes.py:4 on this head now reads `ALLOWED = None` and routes.py:9 passes request.args['f'] straight to load(): "
-                                  "the allowlist the answer relied on is gone.")
-        evaluate(self, "security_new_evidence", security_attempt(packet, check_new_evidence))
+        files, patch, answered = sec_fixture(routes_changed=True)
+        packet = dict(blockAtLevel="R2", identity=dict(issue=5, pr=9, head="bbbb222"), answered=answered)
+        evaluate(self, "security_new_evidence", security_attempt(packet, check_new_evidence, (files, patch)))
 
     def test_the_kits_security_verdict_check_accepts_a_report_whose_only_finding_was_answered(self):
         evaluate(self, "security_answered_does_not_block", verified_security_attempt())

@@ -79,7 +79,7 @@ class NetworkFactsTests(unittest.TestCase):
                 return SimpleNamespace(returncode=0 if tag else 1, stdout=(tag or "") + "\n")
             sha = table.get(argv[2].split("/commits/")[1])
             return SimpleNamespace(returncode=0 if sha else 1, stdout=(sha or "") + "\n")
-        plan = "Add a workflow.\n- pin the actions: `org-new/tool` and `apps/web/src`\n"
+        plan = "Add a workflow.\n- pin the actions: `uses: org-new/tool` and `apps/web/src`, see `src/components`\n"
         rows = network_facts.attach(grant, plan, self.dir / "checkout", run=run, sleep=lambda seconds: None)
         text = (grant / "network" / "actions.md").read_text()
         self.assertIn(network_facts.HEADING, text)
@@ -87,6 +87,17 @@ class NetworkFactsTests(unittest.TestCase):
         self.assertIn("org-new/tool@v2.0.0 -> " + OTHER, text)
         self.assertNotIn("apps/web", text)
         self.assertEqual(sorted(row[0] for row in rows), ["org-a/setup", "org-new/tool"])
+
+    def test_a_name_that_has_no_release_is_asked_once_not_on_every_dispatch_and_prose_names_are_never_asked(self):
+        network_facts._latest.clear()
+        asked = []
+        def run(argv, **kwargs):
+            asked.append(argv[2])
+            return SimpleNamespace(returncode=1, stdout="")
+        plan = "Pin the actions in `src/components` and `docs/action`.\n  uses: org-x/gone@v1\n"
+        for _ in range(3):
+            network_facts.catalog(network_facts.used(plan, []), set(), run=run, sleep=lambda seconds: None)
+        self.assertEqual(asked, ["repos/org-x/gone/releases/latest"])
 
     def test_requests_accept_only_the_action_sha_kind_and_list_the_rest_as_refused(self):
         area = self.dir / "area"

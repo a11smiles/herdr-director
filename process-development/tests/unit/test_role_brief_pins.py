@@ -31,9 +31,11 @@ class RequirementReviewerBriefTests(unittest.TestCase):
 
 class SecurityReviewerBriefTests(unittest.TestCase):
     def test_an_answered_point_is_not_raised_again_unless_the_body_begins_new_evidence(self):
-        for text in ("packet.answered", "Do not report again a finding whose path and line are unchanged since that head",
+        for text in ("packet.answered", "the line number AS IT WAS at the commit measuredAt (not a line of the head you review)",
+                     "Find that code in the head you review",
+                     "Do not report again a finding about the same code that is unchanged since measuredAt and whose answer holds",
                      "report it only when its body begins 'New evidence:'",
-                     "A finding on changed lines, or on any other line, is reported as usual"):
+                     "A finding on changed code, or on any other code, is reported as usual"):
             self.assertIn(text, reviewer_launch.ANSWERED_NOTE)
 
     def test_the_base_brief_asks_for_findings_with_level_path_line_and_body(self):

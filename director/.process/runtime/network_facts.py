@@ -43,10 +43,10 @@ NOTE = (" You are offline. The process resolved the GitHub Action references it 
 REVIEW_NOTE = (" A pinned action SHA is verified against that file: never reject a pinned SHA because you cannot check it "
                "yourself, and never ask for a lookup you cannot make.")
 
-USES = re.compile(r"\buses:\s*['\"]?([A-Za-z0-9][A-Za-z0-9_.-]{0,38}/[A-Za-z0-9_.-]{1,100})(?=[/@'\"\s]|$)")
-PROSE = re.compile(r"`([A-Za-z0-9][A-Za-z0-9_.-]{0,38}/[A-Za-z0-9_.-]{1,100})`")
+USES = re.compile(r"\buses:\s*['\"]?([A-Za-z0-9][A-Za-z0-9_.-]{0,38}/[A-Za-z0-9_.-]{1,100})(?=[/@'\"`\s]|$)")
 LATEST = 12
 LATEST_TTL = 3600
+MISSING_TTL = 6*3600
 HEADING = "latest release of each action the plan or a workflow uses (a tag no file names yet is chosen from here):"
 FILE_SUFFIXES = (".patch",".diff",".md",".json",".yml",".yaml",".txt",".lock",".tgz",".zip",".py",".js",".ts")
 _memo = {}
@@ -66,34 +66,29 @@ def references(*texts):
 
 
 def used(plan, texts):
-    """The distinct repositories the plan and the files name as an action, with or without a ref: `uses: owner/repo` in
-    either, and a name in backticks on a line of the plan that speaks of actions or `uses`."""
+    """The distinct repositories the plan and the files name as an action, with or without a ref: `uses: owner/repo`."""
     found = []
     for text in (plan,*texts):
         for match in USES.finditer(text or ""):
             if match.group(1) not in found:
                 found.append(match.group(1))
-    for row in (plan or "").splitlines():
-        if re.search(r"\bactions?\b|\buses\b",row,re.I):
-            for match in PROSE.finditer(row):
-                name = match.group(1)
-                if name not in found and not name.lower().endswith(FILE_SUFFIXES):
-                    found.append(name)
     return found
 
 
 def latest_tag(repo, *, run=subprocess.run, timeout=30, now=time.time):
     """The tag of the repository's latest release, or None."""
     row = _latest.get(repo)
-    if row and now()-row[1] < LATEST_TTL:
+    if row and now()-row[1] < (LATEST_TTL if row[0] else MISSING_TTL):
         return row[0]
     try:
         done = run(["gh","api",f"repos/{repo}/releases/latest","-q",".tag_name"],capture_output=True,text=True,
                    timeout=timeout,stdin=subprocess.DEVNULL)
     except (OSError,subprocess.SubprocessError):
+        _latest[repo] = (None,now())
         return None
     tag = (done.stdout or "").strip()
     if done.returncode or not REF.fullmatch(tag):
+        _latest[repo] = (None,now())  # a repository with no release is not asked again for a while
         return None
     _latest[repo] = (tag,now())
     return tag
