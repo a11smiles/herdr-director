@@ -7,7 +7,7 @@ from github_stub import Failure, expand, fixture, invalid, not_found, pr_answer
 def command(state, argv):
     row = dict(method=" ".join(argv[:2]).upper(), path=" ".join(argv[2:]), body=None, status=200,
                write=argv[:2] in (["pr", "ready"], ["pr", "close"], ["pr", "comment"], ["issue", "comment"], ["issue", "edit"],
-                                      ["pr", "edit"], ["pr", "merge"], ["project", "item-edit"]))
+                                      ["pr", "edit"], ["pr", "merge"], ["project", "item-edit"], ["pr", "create"]))
     m = state["m"]
     try:
         from github_stub import Service
@@ -36,6 +36,8 @@ def command(state, argv):
             return "https://github.example/%s/issues/%s\n" % (m["slug"], argv[2]), "", 0, row
         if argv[:2] == ["project", "item-edit"]:
             return item_edit(m, argv, row)
+        if argv[:2] == ["pr", "create"]:
+            return pr_create(m, argv, row)
         if argv[:2] == ["pr", "status"]:
             return pr_status(m, argv, row)
         if argv[:2] == ["stack", "view"]:
@@ -60,7 +62,7 @@ def command(state, argv):
             out = expand(fixture("cli-project-view"), dict(id=p["id"], number=p["number"], owner=dict(login=p["owner"])))
             return json.dumps(out) + "\n", "", 0, row
         if argv[:2] in (["pr", "view"], ["pr", "ready"], ["pr", "close"]):
-            number = next((a for a in argv[2:] if a.isdigit()), None)
+            number = next((a.rsplit("/", 1)[1] if "/pull/" in a else a for a in argv[2:] if a.isdigit() or "/pull/" in a), None)
             p = m["pulls"].get(str(number))
             if p is None:
                 return "", "GraphQL: Could not resolve to a PullRequest with the number of %s. (repository.pullRequest)\n" % number, 1, row
@@ -73,11 +75,41 @@ def command(state, argv):
             wanted = argv[argv.index("--json") + 1].split(",") if "--json" in argv else []
             full = pr_answer(m, p)
             views = dict(number=p["number"], title=p["title"], body=p["body"], state=p["state"].upper(), isDraft=p["draft"],
-                         headRefName=p["head"], baseRefName=p["base"], headRefOid=full["head"]["sha"], url=full["html_url"])
+                         headRefName=p["head"], baseRefName=p["base"], headRefOid=full["head"]["sha"], url=full["html_url"],
+                         mergeable="MERGEABLE", closingIssuesReferences=closing_references(m, p))
             return json.dumps({k: views[k] for k in wanted}) + "\n", "", 0, row
     except Failure as failure:
         return "", "gh: %s\n" % failure.body.get("message"), 1, row
     return "", "gh stub: unsupported command %s\n" % " ".join(argv[:3]), 1, row
+
+
+def closing_references(m, p):
+    return [dict(id="I_%d" % i["number"], number=i["number"], url="https://github.com/%s/issues/%d" % (m["slug"], i["number"]),
+                 repository=dict(id="R_1", name=m["slug"].split("/")[1], owner=dict(id="U_1", login=m["slug"].split("/")[0])))
+            for i in m["issues"].values() if i["number"] in p.get("closes", [])]
+
+
+def pr_create(m, argv, row):
+    """`gh pr create --base B --title T --body-file F [--draft]` for the checkout's current branch, which must be pushed; the URL is
+    printed (https://cli.github.com/manual/gh_pr_create). The issues the body closes are those a closing keyword names."""
+    import re
+    def flag(name):
+        return argv[argv.index(name) + 1] if name in argv else None
+    head = flag("--head") or current_branch()
+    if head not in m["branches"]:
+        return "", "aborted: you must first push the current branch to a remote, or use the --head flag\n", 1, row
+    base = flag("--base") or m["default"]
+    if any(p["head"] == head and p["base"] == base and p["state"] == "open" for p in m["pulls"].values()):
+        return "", 'a pull request for branch "%s" into branch "%s" already exists:\nhttps://github.com/%s/pull/%s\n' % (
+            head, base, m["slug"], next(p["number"] for p in m["pulls"].values() if p["head"] == head and p["state"] == "open")), 1, row
+    body = open(flag("--body-file"), encoding="utf-8", newline="").read() if flag("--body-file") else (flag("--body") or "")
+    closes = sorted({int(n) for n in re.findall(r"(?i)\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s*:?\s*#(\d+)", body)})
+    m["seq"] += 1
+    number = m["seq"]
+    m["pulls"][str(number)] = dict(number=number, title=flag("--title") or head, body=body, draft="--draft" in argv, state="open", head=head,
+                                   base=base, labels=[], merged=False, user="bot", closes=closes)
+    row["body"] = dict(head=head, base=base, title=m["pulls"][str(number)]["title"])
+    return "https://github.com/%s/pull/%d\n" % (m["slug"], number), "", 0, row
 
 
 def current_branch():
