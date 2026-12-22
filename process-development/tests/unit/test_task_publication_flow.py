@@ -511,7 +511,9 @@ class AdvanceTests(unittest.TestCase):
         self.store.state["tasks"]["7"]["completionCheck"] = result
         job = self.job(security=security)
         changes = job._completion_changes(self.turn(job, funcs=dict(complete=Mock(return_value=result))))
-        self.assertTrue(changes["securityReview"])
+        # The review it owes is reserved by the step, once, after the answer is recorded (_reserve_review), not here.
+        self.assertEqual((changes["completionCheck"]["next"], security.call_count), ("review-task-security", 0))
+        self.assertTrue(job._review_owed(changes))
         job = self.job()
         changes = job._completion_changes(self.turn(job, funcs=dict(complete=Mock(return_value=dict(next="complete", head=HEAD)))))
         self.assertEqual(changes["stage"], "complete")

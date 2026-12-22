@@ -83,7 +83,9 @@ class LaneTests(unittest.TestCase):
                                      "5": dict(stage="verify-task-completion", active=None),
                                      "7": dict(start), "9": dict(stage="development", active=None),
                                      "8": dict(stage="verify-task-completion", active=None)}
-        self.assertEqual(self.served("steps"), (["5", "8", "3"], False))
+        seen, followed = self.served("steps")
+        # every Task of the lane has a worker of its own now, so no order of finishing is promised
+        self.assertEqual((sorted(seen), followed), (["3", "5", "8"], False))
         self.assertEqual(self.served("starts"), (["7"], False))
         main, followed = self.served("main")
         self.assertEqual(main, ["9"])

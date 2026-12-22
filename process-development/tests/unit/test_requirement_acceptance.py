@@ -298,7 +298,7 @@ class IdentityAndSweepTests(unittest.TestCase):
         cfg = dict(machine="m", witness=tmp.name + "/h")
         with patch.object(ra, "step", step):
             self.assertEqual(ra.advance(cfg, db, dict(slug="r"), lambda: True, None, memory=memory, read=read, clock=lambda: 100), 3)
-            self.assertEqual(ra.advance(cfg, db, dict(slug="r"), lambda: True, None, memory=memory, read=read, clock=lambda: 200), 0)
+            self.assertEqual(ra.advance(cfg, db, dict(slug="r"), lambda: True, None, memory=memory, read=read, clock=lambda: 100 + ra.EVERY - 1), 0)
         self.assertEqual(seen, [3, 4, 5])
 
 

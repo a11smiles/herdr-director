@@ -6,7 +6,7 @@ import os
 import re
 import sys
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future,ThreadPoolExecutor,TimeoutError as FutureTimeout
 from contextlib import nullcontext
 from pathlib import Path
 import subprocess
@@ -67,8 +67,19 @@ def step_order(row):
 
 
 # One writer at a time on a pull request: the completion check and the metadata sweep both write its description.
-PR_WRITES=threading.Lock()
-SEAT=("seatYields","slotWait","slotYielded","slotResumed","dispatchWait")
+from .pr_locks import pr_lock,pr_write
+
+
+# The seconds between looks for a Task that has come due or an ended step, and the seconds after which a worker still at its
+# step is taken for hung: its Task gets a new worker (a step is idempotent and fenced by the journal) and the others are untouched.
+STEP_SCAN=0.5
+STEP_HANG=300
+# A process step that took this many seconds is said on one line and kept on the Task's row (processLog, the last LOG_KEPT), so a long hand-off is named from data.
+STEP_NOTE=5
+LOG_KEPT=8
+# A Task's step is taken again no sooner than this after it was last begun (the pass interval it always had).
+STEP_GAP=15
+SEAT=("seatYields","slotWait","slotYielded","slotResumed","dispatchWait","processLog")
 PUBLICATION_BOUND=1800
 # How old this pass's reading of the journal may be before a Task's step starts: the passes are long, and the record of a
 # Task that moves while an earlier Task is measured is read again, not refused against.
@@ -78,6 +89,8 @@ RETRIGGERS=2
 # Readings and writes of the journal a finished step is recorded with, and the pause (seconds, growing each time) after a write another writer moved.
 RECORD_TRIES=12
 RECORD_PAUSE=0.1
+# Seconds a step waits for the sequencer's answer to its change before it fails loudly and is tried again next pass.
+RECORD_WAIT=120
 
 
 
@@ -264,7 +277,8 @@ def republish_metadata(binding,issue,context,fence,*,lookup,verify,update):
     if lookup(binding,branch)!=existing:
         raise Refused("PR changed before publishing the metadata repair")
     if existing["body"]!=amended:
-        update(binding,existing["pr"],amended)
+        with pr_write(existing["pr"]):
+            update(binding,existing["pr"],amended)
     if lookup(binding,branch)!=dict(existing,body=amended):
         raise Refused("metadata correction needs hosted readback")
     verify(binding,issue,existing["pr"],head)
@@ -401,7 +415,8 @@ def publish_task(binding,state,issue,source,storage,qa_storage,fence,*,lookup=br
             observed=lookup(binding,branch)
             if observed!=dict(existing,head=head):
                 raise Refused("PR changed before publishing the corrected description")
-            update(binding,existing["pr"],amended)
+            with pr_write(existing["pr"]):
+                update(binding,existing["pr"],amended)
         if not existing:
             track_task_branch(checkout,branch,ref,head)
             open_pull_request(binding,issue,handoff,opener,checkout,Path(tmp)/"pr.md",root,storage,fence,confirm_issue)
@@ -464,6 +479,8 @@ class TaskPublication:
         self.check_start = check_start
         self.pool = ThreadPoolExecutor(max_workers=1)
         self.future,self.next_at = None,0
+        self._local,self.abandoned = threading.local(),{}
+        self._retrigger_lock = threading.Lock()
         self.held,self.merges,self.drops,self.paced = {},{},{},{}
         self.main_seen = None
         self.reruns,self.stalled = set(),{}
@@ -507,147 +524,155 @@ class TaskPublication:
             read_at=time.monotonic()
             self.retriggers=RETRIGGERS
             STOP=object()
-            def serve(key,task):
-                nonlocal state,read_at
-                if self.lane!="all" and lane_of(task)!=self.lane:
-                    return None
-                if time.monotonic()-read_at>FRESH_AFTER:
-                    # An earlier Task's step took long: this Task is taken from the journal as it is now, so the fence
-                    # of its step compares against what the step read.
-                    _,again=self.store.read()
-                    read_at=time.monotonic()
-                    if not again or (again.get("owner") or {}).get("machine")!=self.cfg["machine"]:
-                        return STOP
-                    state=again
-                    task=state.get("tasks",{}).get(key)
-                    if task is None:
+            def make_serve(state,read_at):
+                def serve(key,task):
+                    nonlocal state,read_at
+                    if self.lane!="all" and lane_of(task)!=self.lane:
                         return None
-                if self._finish_reopen(binding,state,key,task):
-                    return None
-                starting = owed_start(task)
-                if not starting and self._refresh_base(binding,state,key,task,witness):
-                    # The Task's base was brought up to the default branch: its other steps are taken from the record as it is now.
-                    return None
-                dropped = not starting and self._train_dropped(state,key,task)
-                # A published Task whose recorded check failed a gate is routed whatever stage it was left in.
-                parked = not starting and not dropped and gate_findings.parked(state,task)
-                # A finished Task whose review said Not Ready with every criterion passed, or whose published risk
-                # rationale the sweep found ungrounded, has its gates and metadata measured once more.
-                returned = (not starting and not dropped and task["stage"]=="complete" and not task.get("active")
-                            and (returned_gate(state,key,task) or (self.metadata and key in self.metadata.flagged)))
-                # The default branch moved past the base this finished head's security review was made on. The
-                # pull request's metadata no longer counts that review, so its completion is measured once more.
-                moved = (not starting and not dropped and key not in state.get("landedTasks",{})
-                         and self._review_base_moved(binding,task,base))
-                # The review made again on the current base has settled and was never recorded on the Task: it is
-                # recorded now, so the hosted validator counts it.
-                repeat = (not starting and not dropped and not moved and key not in state.get("landedTasks",{})
-                          and self._repeat_unrecorded(binding,state,key,task,base))
-                # The last train build left this finished Task out for a reason its completion check clears: it is
-                # measured again at once (ready_left_out), a bounded number of times.
-                owed = None if (starting or dropped or parked or key in state.get("landedTasks",{}) or returned or moved or repeat
-                                ) else self.left_out.pick(state,key,task)
-                returned = returned or moved or repeat or bool(owed)
-                if (not starting and not dropped and not parked and not returned and key not in state.get("landedTasks",{})
-                        and review_threads.before_security(task) and review_threads.owed_registered(state,key,task)):
-                    # Unresolved comments on the head whose security review is owed: answered first, by its developer.
-                    self._review_comments(_Turn(binding=binding,state=state,key=key,task=task,issue=int(key),
-                                                witness=witness,funcs=funcs,fence=self._fence(state,key,task),
-                                                measured_tip=None))
-                    return None
-                if (not starting and not dropped and not parked and not returned
-                        and task["stage"] not in {"publish-task-pr","verify-task-completion"}
-                        ) or key in state.get("landedTasks",{}):
-                    if not starting and not dropped and key not in state.get("landedTasks",{}):
+                    if time.monotonic()-read_at>FRESH_AFTER:
+                        # An earlier Task's step took long: this Task is taken from the journal as it is now, so the fence
+                        # of its step compares against what the step read.
+                        _,again=self.store.read()
+                        read_at=time.monotonic()
+                        if not again or (again.get("owner") or {}).get("machine")!=self.cfg["machine"]:
+                            return STOP
+                        state=again
+                        task=state.get("tasks",{}).get(key)
+                        if task is None:
+                            return None
+                    if self._finish_reopen(binding,state,key,task):
+                        return None
+                    starting = owed_start(task)
+                    if not starting and self._refresh_base(binding,state,key,task,witness):
+                        # The Task's base was brought up to the default branch: its other steps are taken from the record as it is now.
+                        return None
+                    dropped = not starting and self._train_dropped(state,key,task)
+                    # A published Task whose recorded check failed a gate is routed whatever stage it was left in.
+                    parked = not starting and not dropped and gate_findings.parked(state,task)
+                    # A finished Task whose review said Not Ready with every criterion passed, or whose published risk
+                    # rationale the sweep found ungrounded, has its gates and metadata measured once more.
+                    returned = (not starting and not dropped and task["stage"]=="complete" and not task.get("active")
+                                and (returned_gate(state,key,task) or (self.metadata and key in self.metadata.flagged)))
+                    # The default branch moved past the base this finished head's security review was made on. The
+                    # pull request's metadata no longer counts that review, so its completion is measured once more.
+                    moved = (not starting and not dropped and key not in state.get("landedTasks",{})
+                             and self._review_base_moved(binding,task,base))
+                    # The review made again on the current base has settled and was never recorded on the Task: it is
+                    # recorded now, so the hosted validator counts it.
+                    repeat = (not starting and not dropped and not moved and key not in state.get("landedTasks",{})
+                              and self._repeat_unrecorded(binding,state,key,task,base))
+                    # The last train build left this finished Task out for a reason its completion check clears: it is
+                    # measured again at once (ready_left_out), a bounded number of times.
+                    owed = None if (starting or dropped or parked or key in state.get("landedTasks",{}) or returned or moved or repeat
+                                    ) else self.left_out.pick(state,key,task)
+                    returned = returned or moved or repeat or bool(owed)
+                    if (not starting and not dropped and not parked and not returned and key not in state.get("landedTasks",{})
+                            and review_threads.before_security(task) and review_threads.owed_registered(state,key,task)):
+                        # Unresolved comments on the head whose security review is owed: answered first, by its developer.
                         self._review_comments(_Turn(binding=binding,state=state,key=key,task=task,issue=int(key),
                                                     witness=witness,funcs=funcs,fence=self._fence(state,key,task),
                                                     measured_tip=None))
-                    return None
-                if self.metadata:
-                    self.metadata.flagged.discard(key)
-                turn = _Turn(binding=binding,state=state,key=key,task=task,issue=int(key),witness=witness,starting=starting,
-                             parked=parked,returned=returned,moved=moved,repeat=repeat,owed=owed,
-                             funcs=funcs,fence=self._fence(state,key,task),measured_tip=None)
-                if dropped:
-                    # A train left this finished Task out for a conflict: once its head conflicts with the default
-                    # branch it goes back to its developer with the merge prepared, like any other Task. While it
-                    # still merges, the conflict is with another member of the train, and it goes back with that
-                    # member's side of the files, as an adopted pull request does.
-                    changes = self._base_moved(turn) or self._member_conflict(turn)
-                    if changes:
-                        self._record(turn,changes)
-                    return None
-                # A remeasured file claim is recorded only against the journal revision it was measured on. The
-                # measurement takes longer than the gap between journal writes, so it runs with the writers held;
-                # otherwise every result is dropped and the Task never starts.
-                hold = getattr(self.store,"hold",None) if starting and task.get("recheckClaims") else None
-                with hold() if hold else nullcontext():
-                    try:
-                        try:
-                            changes = self._changes(turn)
-                        except Exception as error:
-                            from .dispatch import transient
-                            if not transient(error) or isinstance(error,(Refused,RecordMoved,Conflict)) and not isinstance(error,Unreadable):
-                                raise
-                            # A read or a host answer that failed once is made again at once: the step is idempotent.
-                            changes = self._changes(turn)
-                        if changes is None:
-                            return None
-                        if task.get("publicationError"):
-                            changes["publicationError"]=None
-                        if task.get("processStep"):
-                            changes["processStep"]=None
-                    except RecordMoved:
                         return None
-                    except Exception as error:
-                        # Native project commands can supply their own refusal types. One task cannot starve its peers.
-                        detail = save_bytes(witness.with_suffix(".pr-evidence"),str(error).encode())
-                        changes = dict(publicationError=dict(stage=task["stage"],error=fault(error),detail=detail))
-                        if starting:
-                            # A start is tried again every pass. Its refusal is said, and one that stands is stopped.
-                            since = refusal_since(task.get("publicationError"),changes["publicationError"])
-                            changes["publicationError"]["since"] = since
-                            said = self._say_held(key,task["stage"],error,witness,what="start refused")
-                            if isinstance(error,CriteriaChanged) and self._replan_criteria(turn,error.criteria):
+                    if (not starting and not dropped and not parked and not returned
+                            and task["stage"] not in {"publish-task-pr","verify-task-completion"}
+                            ) or key in state.get("landedTasks",{}):
+                        if not starting and not dropped and key not in state.get("landedTasks",{}):
+                            self._review_comments(_Turn(binding=binding,state=state,key=key,task=task,issue=int(key),
+                                                        witness=witness,funcs=funcs,fence=self._fence(state,key,task),
+                                                        measured_tip=None))
+                        return None
+                    if self.metadata:
+                        self.metadata.flagged.discard(key)
+                    turn = _Turn(binding=binding,state=state,key=key,task=task,issue=int(key),witness=witness,starting=starting,
+                                 parked=parked,returned=returned,moved=moved,repeat=repeat,owed=owed,
+                                 funcs=funcs,fence=self._fence(state,key,task),measured_tip=None)
+                    if dropped:
+                        # A train left this finished Task out for a conflict: once its head conflicts with the default
+                        # branch it goes back to its developer with the merge prepared, like any other Task. While it
+                        # still merges, the conflict is with another member of the train, and it goes back with that
+                        # member's side of the files, as an adopted pull request does.
+                        changes = self._base_moved(turn) or self._member_conflict(turn)
+                        if changes:
+                            self._record(turn,changes)
+                        return None
+                    # A remeasured file claim is recorded only against the journal revision it was measured on. The
+                    # measurement takes longer than the gap between journal writes, so it runs with the writers held;
+                    # otherwise every result is dropped and the Task never starts.
+                    hold = getattr(self.store,"hold",None) if starting and task.get("recheckClaims") else None
+                    with hold() if hold else nullcontext():
+                        try:
+                            try:
+                                changes = self._changes(turn)
+                            except Exception as error:
+                                from .dispatch import transient
+                                if not transient(error) or isinstance(error,(Refused,RecordMoved,Conflict)) and not isinstance(error,Unreadable):
+                                    raise
+                                # A read or a host answer that failed once is made again at once: the step is idempotent.
+                                changes = self._changes(turn)
+                            if changes is None:
                                 return None
-                            from .admission import FilesHeld
-                            # A start behind the files another Task edits waits for that Task, which the refusal names; it is tried every pass and ends when they are free.
-                            if (int(time.time())-since>=START_BOUND and not isinstance(error,FilesHeld)
-                                    and self._stop_start(turn,said)):
+                            if task.get("publicationError"):
+                                changes["publicationError"]=None
+                            if task.get("processStep"):
+                                changes["processStep"]=None
+                            if self._review_owed(changes):
+                                # The answer is recorded and the review it owes is reserved in this step; a refusal of the
+                                # reservation is handled as any refusal of this step is, below.
+                                self._record(turn,changes)
+                                self._reserve_review(binding,key,witness,changes)
                                 return None
-                        if not starting:
-                            said = self._say_held(key,task["stage"],error,witness)
-                            if self._stop_spent(turn,error,said):
-                                return None
-                            if (isinstance(error,ReviewTargetChanged) and task["stage"]=="verify-task-completion"
-                                    and retarget_task(self.store,turn.binding,key)):
-                                return None
-                            # A branch the moved default branch conflicts with goes back to its developer.
-                            moved = self._base_moved(turn)
-                            if moved:
-                                changes = moved
-                            else:
-                                # The step is tried again every pass. The same refusal standing past its bound has
-                                # no step left for the team: the Governor rules on it and the seat is free.
+                        except RecordMoved:
+                            return None
+                        except Exception as error:
+                            # Native project commands can supply their own refusal types. One task cannot starve its peers.
+                            detail = save_bytes(witness.with_suffix(".pr-evidence"),str(error).encode())
+                            changes = dict(publicationError=dict(stage=task["stage"],error=fault(error),detail=detail))
+                            if starting:
+                                # A start is tried again every pass. Its refusal is said, and one that stands is stopped.
                                 since = refusal_since(task.get("publicationError"),changes["publicationError"])
                                 changes["publicationError"]["since"] = since
-                                from .admission import LaunchHeld
-                                if (not isinstance(error,LaunchHeld) and int(time.time())-since>=PUBLICATION_BOUND
-                                        and self._stop_start(turn,said,stage=task["stage"])):
+                                said = self._say_held(key,task["stage"],error,witness,what="start refused")
+                                if isinstance(error,CriteriaChanged) and self._replan_criteria(turn,error.criteria):
                                     return None
-                    self._record(turn,changes)
-            order = list(state.get("tasks",{}).items())
+                                from .admission import FilesHeld
+                                # A start behind the files another Task edits waits for that Task, which the refusal names; it is tried every pass and ends when they are free.
+                                if (int(time.time())-since>=START_BOUND and not isinstance(error,FilesHeld)
+                                        and self._stop_start(turn,said)):
+                                    return None
+                            if not starting:
+                                said = self._say_held(key,task["stage"],error,witness)
+                                if self._stop_spent(turn,error,said):
+                                    return None
+                                if (isinstance(error,ReviewTargetChanged) and task["stage"]=="verify-task-completion"
+                                        and retarget_task(self.store,turn.binding,key)):
+                                    return None
+                                # A branch the moved default branch conflicts with goes back to its developer.
+                                moved = self._base_moved(turn)
+                                if moved:
+                                    changes = moved
+                                else:
+                                    # The step is tried again every pass. The same refusal standing past its bound has
+                                    # no step left for the team: the Governor rules on it and the seat is free.
+                                    since = refusal_since(task.get("publicationError"),changes["publicationError"])
+                                    changes["publicationError"]["since"] = since
+                                    from .admission import LaunchHeld
+                                    if (not isinstance(error,LaunchHeld) and int(time.time())-since>=PUBLICATION_BOUND
+                                            and self._stop_start(turn,said,stage=task["stage"])):
+                                        return None
+                        self._record(turn,changes)
+                return serve
+            serve = make_serve(state,read_at)
             if self.lane=="steps":
-                # Nearest to the merge first: a published Task's completion check before a pull request to publish.
-                order.sort(key=step_order)
+                self._serve_steps(make_serve,STOP,state)
+                return
+            order = list(state.get("tasks",{}).items())
             for key,task in order:
                 if self.restarting() and lane_of(task)==self.lane:
                     # A restart on a new release waits for this pass: the steps are fenced by the journal and the Tasks not
                     # yet served are the first the next pass serves. Nothing after this Task is started.
                     return
                 try:
-                    with (PR_WRITES if self.lane=="steps" else nullcontext()):
-                        stop = serve(key,task) is STOP
+                    stop = serve(key,task) is STOP
                     if stop:
                         return
                     from .read_faults import clear
@@ -656,10 +681,101 @@ class TaskPublication:
                     # One Task whose step fails (a read, a write of the journal, a host answer) is tried again next pass
                     # and the Tasks after it are served as usual.
                     self._task_fault(key,error)
-            if self.lane in ("steps","starts"):
+            if self.lane=="starts":
                 return
             self._host_refusal(binding,state)
             self._follow_up(binding,state)
+
+    def _serve_steps(self,make_serve,STOP,state):
+        """The process lane: each Task with a step has a worker of its own, which exists while that step runs and is gone when it
+        ends, so one Task's slow publish or measurement never holds another's. What the single worker protected is held precisely instead:
+        - the journal: every record is a change queued to the journal's one sequencer (change_queue), checked against the
+          Task's own row when it is applied, so concurrent Tasks land in order and none is lost;
+        - one Task's steps stay one at a time: a Task in hand is not served again until its step has ended;
+        - a pull request's description: one writer at a time (pr_locks.pr_write), taken only around the write itself, never
+          across a read, a clone or a measurement;
+        - scratch clones: each step makes its own (review_checkout).
+        The pass goes on while any step is in hand, serving the Tasks that come due, and ends when none is. A worker still
+        at its step after STEP_HANG is given up and the Task gets one new worker; a Task with two given-up workers still
+        running gets no third until one returns, so a hung Task costs one bound once and at most two blocked threads."""
+        from .read_faults import clear
+        from . import pr_locks
+        inflight,begun = {},{}
+        stopped = False
+        def spawn(key,task,serve):
+            future = Future()
+            def work():
+                try:
+                    pr_locks.waited(reset=True)
+                    self._local.step = dict(began=time.time(),stage=task.get("stage"),used=False)
+                    result = serve(key,task)
+                    self._say_step(key,task,time.time()-self._local.step["began"])
+                    future.set_result(result)
+                except BaseException as error:
+                    future.set_exception(error)
+                finally:
+                    self._local.step = None
+            threading.Thread(target=work,name="step-%s"%key,daemon=True).start()
+            return future
+        while True:
+            for key,future in list(inflight.items()):
+                if not future.done():
+                    continue
+                del inflight[key]
+                try:
+                    if future.result() is STOP:
+                        stopped = True
+                    else:
+                        clear(self,"Publication step",key)
+                except Exception as error:
+                    self._task_fault(key,error)
+            for key in list(inflight):
+                if time.monotonic()-begun[key]>STEP_HANG:
+                    # Its worker is hung: the Task is given a new one, this one's answer (if it ever comes) is dropped.
+                    self.abandoned.setdefault(key,[]).append(inflight.pop(key))
+                    minutes = (time.monotonic()-begun[key])/60
+                    begun[key] = -STEP_GAP
+                    print(f"Task #{key} process step held {minutes:.0f} min by a worker that has not returned: "
+                          f"{'a new worker takes the step' if self._free_to_replace(key) else 'it is not replaced again until one returns'}; "
+                          "the other Tasks' workers are untouched",file=sys.stderr,flush=True)
+            if stopped or self.restarting():
+                if not inflight:
+                    return
+                time.sleep(STEP_SCAN)
+                continue
+            _,live = self.store.read()
+            if not live or (live.get("owner") or {}).get("machine")!=self.cfg["machine"]:
+                if not inflight:
+                    return
+                time.sleep(STEP_SCAN)
+                continue
+            now = time.monotonic()
+            due = sorted(((key,task) for key,task in live.get("tasks",{}).items()
+                          if lane_of(task)=="steps" and key not in inflight and self._free_to_replace(key)
+                          and now-begun.get(key,-STEP_GAP)>=STEP_GAP),key=step_order)
+            for key,task in due:
+                begun[key] = now
+                inflight[key] = spawn(key,task,make_serve(live,time.monotonic()))
+            if not inflight:
+                return
+            time.sleep(STEP_SCAN)
+
+    def _free_to_replace(self,key):
+        """Whether the Task may be given a worker: fewer than two of its given-up workers are still running."""
+        alive = [future for future in self.abandoned.get(key,[]) if not future.done()]
+        if alive:
+            self.abandoned[key] = alive
+        else:
+            self.abandoned.pop(key,None)
+        return len(alive)<2
+
+    def _say_step(self,key,task,took):
+        """One line for a process step that took STEP_NOTE seconds or more. The row of its time is written in the same change that
+        records its result (_record), and a step that changed nothing writes nothing."""
+        if took>=STEP_NOTE:
+            from . import pr_locks
+            print(f"Process step of Task #{key} at {task.get('stage')} took {took:.1f} s "
+                  f"({pr_locks.waited():.0f} s waiting for the pull request's lock)",file=sys.stderr,flush=True)
 
     def _task_fault(self,key,error):
         """A step of one Task that raised: said once while its words stand, again every 30 minutes; a failed read
@@ -765,15 +881,19 @@ class TaskPublication:
         # wait noted while the step runs does not undo it.
         def work(record):
             return {name:value for name,value in (record or {}).items() if name not in SEAT}
-        def fence():
-            tip,live = self.store.read()
+        def check(live):
             check_epoch(live,state["epoch"])
             if (not self.enabled() or live["owner"]!=state["owner"] or key in live.get("landedTasks",{})
                     or key not in live.get("tasks",{})):
                 raise Refused("PR publication lost its current task or owner")
             if work(live["tasks"].get(key))!=work(task):
                 raise RecordMoved("PR publication's Task record moved while the step ran; the next pass takes it from the record as it is")
+        def fence():
+            tip,live = self.store.read()
+            check(live)
             return tip,live
+        # What the change queue asks again of the record as it then is, when it applies this step's change in order.
+        fence.check = check
         return fence
 
     def _review_comments(self,turn,*,push=push_answer):
@@ -1268,8 +1388,6 @@ class TaskPublication:
                   f"{', '.join(result['named'])[:300]}, which PR #{result['pr']} does not change",file=sys.stderr,flush=True)
         if result.get("failed")==["security"]:
             changes.update(security_correction(state,issue,witness.with_suffix(".pr-evidence"),witness.with_suffix(".plans")))
-        if result.get("next")=="review-task-security" and result==task.get("completionCheck") and self.security:
-            changes.update(self.security(binding,state,issue,witness.with_suffix(".pr-evidence"),turn.fence))
         if result["next"]=="complete":
             changes["stage"]="complete"
         if result["next"]=="resolve-task-gates" and "mergeable" in result.get("failed",[]):
@@ -1281,20 +1399,46 @@ class TaskPublication:
             changes.update(self._gate_findings(turn,result) or {})
         return changes
 
+    def _review_owed(self,changes):
+        """Whether these changes record a measurement that owes the security review, which this step then reserves."""
+        check = changes.get("completionCheck") or {}
+        return bool(check.get("next")=="review-task-security" and changes.get("stage","verify-task-completion")=="verify-task-completion"
+                    and self.security and not self.restarting())
+
+    def _reserve_review(self,binding,key,witness,changes):
+        """The review a measurement of the published head has just recorded as owed is reserved in this step. It was
+        reserved only when a later pass measured the same answer again, which cost every Task one whole pass of the
+        process lane between the answer and the turn. Every check of the first measurement stands: this reads the record
+        as it now is and goes on only when it holds exactly the measurement just made."""
+        check = changes.get("completionCheck") or {}
+        if not self._review_owed(changes):
+            return
+        _,live = self.store.read()
+        task = live.get("tasks",{}).get(key)
+        if (not task or key in live.get("landedTasks",{}) or task.get("stage")!="verify-task-completion"
+                or task.get("active") or task.get("completionCheck")!=check):
+            return
+        fence = self._fence(live,key,task)
+        more = self.security(binding,live,int(key),witness.with_suffix(".pr-evidence"),fence)
+        if more:
+            self._record(_Turn(key=key,task=task,fence=fence,measured_tip=None),more)
+
     def _gate_findings(self,turn,result,stall=True):
         """The changes that give a Task's failed delivery gates an owner: a re-run of a check that failed without a
         reason, a return to development with the finding, or the delivery-gate decision."""
         storage = turn.witness.with_suffix(".pr-evidence")
         def rerun(slug,run_id):
-            if self.retriggers<=0:
-                raise Refused("hosted re-triggers are paced: the next pass takes the next one")
-            self.retriggers-=1
+            with self._retrigger_lock:
+                if self.retriggers<=0:
+                    raise Refused("hosted re-triggers are paced: the next pass takes the next one")
+                self.retriggers-=1
             turn.fence()
             gate_findings.rerun_failed(slug,run_id)
         def reopen(slug,pr):
-            if self.retriggers<=0:
-                raise Refused("hosted re-triggers are paced: the next pass takes the next one")
-            self.retriggers-=1
+            with self._retrigger_lock:
+                if self.retriggers<=0:
+                    raise Refused("hosted re-triggers are paced: the next pass takes the next one")
+                self.retriggers-=1
             self._reopen_marked(turn,slug,pr)
         def ready(slug,pr):
             # A hosted write: only the broker that still owns the Task's publication makes it.
@@ -1399,11 +1543,47 @@ class TaskPublication:
             return True
         raise Conflict("PR publication readback needs journal reconciliation")
 
+    def _step_row(self):
+        """The row of the step in hand when it has taken STEP_NOTE seconds, once: it rides in the change that records the step's
+        result, so a step that changed nothing writes nothing."""
+        step = getattr(self._local,"step",None)
+        if not step or step["used"]:
+            return None
+        now = time.time()
+        if now-step["began"]<STEP_NOTE:
+            return None
+        from . import pr_locks
+        step["used"] = True
+        return dict(stage=step["stage"],begun=int(step["began"]),ended=int(now),waited=int(pr_locks.waited()))
+
     def _record(self,turn,changes):
-        """Append the changes to the journal unless they are already recorded; ownership loss drops them silently."""
+        """Record the changes unless they are already recorded. A step that measured under the journal's writer hold (an admission:
+        `measured_tip` is the head it measured) writes directly, on that head only: the hold is this thread's, and the sequencer's
+        thread would wait out its whole bound for it. Every other change is queued to the journal's one sequencer
+        (change_queue), which applies it, in order with every other worker's, to the Task's row as it then is and appends once for
+        the batch. Ownership loss or a moved record drops them silently."""
         key,task = turn.key,turn.task
         if all(task.get(name)==value for name,value in changes.items()):
             return
+        if getattr(turn,"measured_tip",None) is not None:
+            return self._record_measured(turn,changes)
+        from .change_queue import queue_for
+        check = turn.fence.check
+        row = self._step_row()
+        def patch(live,k):
+            live["tasks"][k].update(changes)
+            if row:
+                live["tasks"][k]["processLog"] = (list(live["tasks"][k].get("processLog") or [])+[row])[-LOG_KEPT:]
+        future = queue_for(self.store).submit(key,lambda live,k:check(live),patch)
+        try:
+            future.result(timeout=RECORD_WAIT)
+        except Refused:
+            return
+        except (Conflict,FutureTimeout):
+            raise Conflict("PR publication readback needs journal reconciliation")
+
+    def _record_measured(self,turn,changes):
+        key = turn.key
         from .dispatch import transient
         for attempt in range(RECORD_TRIES):
             try:
@@ -1415,17 +1595,14 @@ class TaskPublication:
                 if not transient(error) or attempt==RECORD_TRIES-1:
                     raise
                 continue
-            if turn.measured_tip is not None and tip!=turn.measured_tip:
+            if tip!=turn.measured_tip:
                 return
             live["tasks"][key].update(changes)
             try:
                 self.store.append(tip,live)
                 return
             except Conflict:
-                # Other writers moved the journal between this read and the write. A step that took minutes is not
-                # thrown away for them: the next reading waits a little longer, so it lands between their writes.
-                time.sleep(RECORD_PAUSE*(attempt+1))
-                continue
+                return   # the head moved: what was measured on the earlier one is measured again, not recorded
             except Exception as error:
                 if not transient(error) or attempt==RECORD_TRIES-1:
                     raise
@@ -1447,8 +1624,7 @@ class TaskPublication:
         file_faults(self.cfg,self.store,self.store.read()[1],self.enabled)
         if self.metadata is not None:
             try:
-                with PR_WRITES:
-                    self.metadata.run(binding,self.store.read()[1])
+                self.metadata.run(binding,self.store.read()[1])
             except Exception as error:  # A sweep that cannot run never holds publication back.
                 print("PR metadata sweep:",fault(error),str(error)[:200],file=sys.stderr,flush=True)
         for parent,child in state.get("pendingTaskLinks",{}).items():
@@ -1473,4 +1649,5 @@ class TaskPublication:
         self.future = self.pool.submit(self.advance)
 
     def close(self):
-        self.pool.shutdown(wait=True)
+        # A pass in hand may be minutes into a step: closing never waits for it.
+        self.pool.shutdown(wait=False,cancel_futures=True)
