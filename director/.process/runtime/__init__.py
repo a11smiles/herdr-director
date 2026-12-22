@@ -41,6 +41,7 @@ def _installed_snapshot():
         try:
             export = runpy.run_path(str(root/"runtime/update.py"))["_export_worker_payload"]
             export(root, made/"kit", soft=True)
+            (made/"installed-root").write_text(str(root))  # beside the kit: where a program started from inside it finds the installed kit
         except BaseException:
             snapshot.cleanup()
             raise
@@ -57,10 +58,23 @@ if _snapshot is not None:
     sys.path.insert(0, str(_kit))
 
 def kit_root():
-    """The kit a program started from here runs: the installed kit when this process runs on its private snapshot (the
-    snapshot is removed when this process exits, so a program that outlives it must start from the installed kit and take
-    its own), else the folder this package is in."""
-    return Path(_snapshot.root) if _snapshot is not None and _snapshot.root else Path(__file__).resolve().parents[1]
+    """The kit a program started from here runs, which is the installed kit whenever this code runs from it or from any
+    snapshot of it (a snapshot is removed when its process exits, so a program that outlives or follows that process must
+    start from the installed kit and take its own snapshot); else the folder this package is in."""
+    if _snapshot is not None and _snapshot.root:
+        return Path(_snapshot.root)
+    here = Path(__file__).resolve().parents[1]
+    # Inside a snapshot (<installed>/state/snapshots/<name>/kit) the folder beside the kit names the installed kit,
+    # accepted only when it is where the snapshot lies and is a kit.
+    if here.name == "kit" and here.parents[1].name == "snapshots":
+        try:
+            named = Path((here.parent/"installed-root").read_text().strip()).resolve()
+        except (OSError, ValueError):
+            return here
+        if (named/"state"/"snapshots" == here.parents[1] and (named/"release-manifest.json").is_file()
+                and (named/"runtime/__init__.py").is_file()):
+            return named
+    return here
 
 
 try:
