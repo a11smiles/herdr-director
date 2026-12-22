@@ -182,7 +182,8 @@ class Model:
                 "originalLine": t["originalLine"], "originalStartLine": t["startLine"],
                 "pullRequest": lambda a: self.pull(t["pr"]),
                 "comments": Conn({"__typename": "PullRequestReviewComment", "id": c["id"], "body": c["body"], "fullDatabaseId": c["dbid"],
-                                  "databaseId": c["dbid"], "author": login(c["author"]), "path": t["path"]} for c in t["comments"])}
+                                  "databaseId": c["dbid"], "author": login(c["author"]), "path": t["path"],
+                                  "createdAt": c.get("created", "2026-01-01T00:00:00Z"), "url": "https://github.example/%s/pull/%d#discussion_r%d" % (self.m["slug"], t["pr"], c["dbid"])} for c in t["comments"])}
 
     def issue(self, number):
         m = self.m

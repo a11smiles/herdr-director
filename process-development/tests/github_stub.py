@@ -572,6 +572,12 @@ def create_pull(sv, v, m, query, body):
     return 201, pr_answer(m, m["pulls"][str(m["seq"])])
 
 
+def branch_rules(sv, v, m, query, body, name):
+    """GET rules/branches/B: the rules of the rulesets that apply to the branch, a list; [] when none does
+    (fixtures/github/rest-branch-rules.json, https://docs.github.com/rest/repos/rules#get-rules-for-a-branch)."""
+    return 200, list((m.get("rules") or {}).get(name, []))
+
+
 def request_reviewers(sv, v, m, query, body, n):
     """POST pulls/N/requested_reviewers {reviewers: [...]}: 201 with the pull request, its requested_reviewers listing each login
     (https://docs.github.com/rest/pulls/review-requests#request-reviewers-for-a-pull-request)."""
@@ -882,7 +888,7 @@ def rerun_failed(sv, v, m, query, body, run):
 
 ROUTES = [
     (("GET", r"pulls/(\d+)"), get_pull), (("GET", r"pulls"), list_pulls), (("POST", r"pulls"), create_pull),
-    (("PATCH", r"pulls/(\d+)"), patch_pull), (("POST", r"pulls/(\d+)/requested_reviewers"), request_reviewers),
+    (("GET", r"rules/branches/(.+)"), branch_rules), (("PATCH", r"pulls/(\d+)"), patch_pull), (("POST", r"pulls/(\d+)/requested_reviewers"), request_reviewers),
     (("GET", r"branches/(.+)/rename"), lambda *a: (_ for _ in ()).throw(not_found())),
     (("POST", r"branches/(.+)/rename"), rename_branch), (("GET", r"branches/(.+)"), get_branch),
     (("GET", r"git/ref/heads/(.+)"), get_head_ref), (("POST", r"git/refs"), create_ref),
