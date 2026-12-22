@@ -47,3 +47,18 @@ def completion(body,tmp,*,status="In Progress",task=None,unresolved=(),**extra):
                            metadata=Mock(return_value=dict(current=True,evidence=dict(risk=dict(intermediate=dict(verdict="not required"))))),
                            checkout=nullcontext,current_status=current,write=write,**extra)
     return result,write,storage
+
+
+def record_turn(stage,tmp,body=STALE,**extra):
+    """The brief and the correction grant of the QA or the architect turn that carries a stale-record finding, built by the
+    real destination from the finding the real completion check wrote (the shape broker_cli reads back from storage)."""
+    from kit.runtime.authority import canonical
+    from kit.runtime.plans import read_plan
+    from test_broker_cli_destination import Fixture
+    result,_,storage = completion(body,tmp,**extra)
+    finding = read_plan(storage,result["digest"])
+    fixture = Fixture(stage,tmp,inputHead=HEAD)
+    fixture.action["gateEvidence"] = result["digest"]
+    fixture.state["actions"]["qa1"] = dict(assessment="d")
+    fixture.send(read_plan=Mock(return_value=canonical(json.loads(finding))))
+    return fixture.brief
