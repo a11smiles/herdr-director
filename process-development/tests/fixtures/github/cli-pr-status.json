@@ -1,0 +1,10 @@
+{
+ "recorded": "2026-12-22",
+ "how": "read-only `gh pr status --json number,url,state` on a branch with no pull request, through the rate-limited gateway; anonymised to key structure. With a pull request on the current branch the answer also holds `currentBranch` as one {number,url,state} (https://cli.github.com/manual/gh_pr_status).",
+ "kind": "cli",
+ "call": "gh pr status --json number,url,state",
+ "answer": {
+  "createdBy": [{"number": 979, "state": "OPEN", "url": "<url>"}, {"number": 965, "state": "OPEN", "url": "<url>"}],
+  "needsReview": []
+ }
+}

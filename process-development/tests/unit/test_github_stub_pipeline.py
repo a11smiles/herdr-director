@@ -80,6 +80,29 @@ class PipelineStubTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("Could not resolve to a node", error)
 
+    def test_pr_status_names_the_current_branch_pull_request_only_when_it_has_one_and_stack_view_says_no_stack(self):
+        import os, subprocess as sp, tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            sp.run(["git", "init", "-q", "-b", "work", tmp], check=True)
+            def status():
+                done = sp.run(["gh", "pr", "status", "--json", "number,url,state"], capture_output=True, text=True, cwd=tmp)
+                return done.returncode, json.loads(done.stdout)
+            code, body = status()
+            self.assertEqual(code, 0)
+            self.assertNotIn("currentBranch", body)                           # gh leaves the key out for a branch without a pull request
+            self.assertEqual(sorted(body), sorted(self.recorded("cli-pr-status")) + [])
+            base.same_structure(self, {k: body[k] for k in ("needsReview",)}, {k: self.recorded("cli-pr-status")[k] for k in ("needsReview",)})
+            code, body = status()
+            self.assertEqual(body["createdBy"][0]["number"], self.pr)           # the stub's pull request was created by the same login
+            pr = self.gh.model()["pulls"][str(self.pr)]
+            sp.run(["git", "-C", tmp, "checkout", "-q", "-b", pr["head"]], check=True)
+            code, body = status()
+            self.assertEqual(sorted(body["currentBranch"]), ["number", "state", "url"])
+            self.assertEqual((body["currentBranch"]["number"], body["currentBranch"]["state"]), (self.pr, "OPEN"))
+            done = sp.run(["gh", "stack", "view", "--json"], capture_output=True, text=True, cwd=tmp)
+            self.assertEqual(done.returncode, 1)
+            self.assertIn("is not part of a stack", done.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
