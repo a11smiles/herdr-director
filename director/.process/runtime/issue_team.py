@@ -198,7 +198,7 @@ def assign(channel,issue,state):
                              cfg["worktree"],action["id"],worker,project=cfg["project"],issue=issue,role=spec["role"]))
     action=deliver(channel.store,issue,"issue-team","issue-assignment",state["epoch"],channel.team_transport or send,
                    admit=lambda current,n,stage,cause,epoch:admit_team(channel,current,n,epoch))
-    if action.get("status")=="settled":
+    if isinstance(action,dict) and action.get("status")=="settled":
         from .queue_first import say as said_once
         said_once(("settled-lead",issue,action["id"]),f"Task #{issue} was handed a settled lead ({action.get('disposition')}): no lead was launched for it.")
     return action
