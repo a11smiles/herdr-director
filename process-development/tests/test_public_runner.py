@@ -204,3 +204,40 @@ class NothingLeftTests(unittest.TestCase):
         short = self.runner["short_folder"](self.root/("long"*10))
         self.addCleanup(os.rmdir, short)
         self.assertLessEqual(len(str(short.resolve())), 40)
+
+
+@unittest.skipIf(os.name == "nt", "the worker's SIGTERM handler is POSIX only")
+class WorkerStopTests(unittest.TestCase):
+    def test_a_stopped_worker_leaves_with_124_while_a_daemon_thread_is_printing(self):
+        runner = Path(__file__).resolve().parents[1] / "run-tests.py"
+        class Captured(Exception):
+            pass
+        def capture(command, **kwargs):
+            raise Captured(command)
+        with patch.object(sys, "argv", [str(runner)]), patch("subprocess.Popen", capture):
+            with self.assertRaises(Captured) as caught:
+                runpy.run_path(str(runner))["supervise"]()
+        entry = caught.exception.args[0][3]
+        with tempfile.TemporaryDirectory() as directory:
+            script = Path(directory)/"worker.py"
+            script.write_text("import threading, time\n"
+                              "def spin():\n"
+                              "    while True:\n"
+                              "        print('x' * 200, flush=True)\n"
+                              "def main():\n"
+                              "    threading.Thread(target=spin, daemon=True).start()\n"
+                              "    time.sleep(60)\n")
+            worker = subprocess.Popen([sys.executable, "-B", "-c", entry, str(script)],
+                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            try:
+                worker.stdout.readline()
+                time.sleep(.3)
+                worker.terminate()
+                status = worker.wait(timeout=20)
+            finally:
+                if worker.poll() is None:
+                    worker.kill()
+                    worker.wait()
+            stderr = worker.stderr.read()
+        self.assertNotIn("Fatal Python error", stderr)
+        self.assertEqual(status, 124, stderr)
