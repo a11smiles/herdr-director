@@ -269,6 +269,7 @@ class Advance(unittest.TestCase):
         self.assertEqual((reopened["state"], reopened["tries"]), ("checking-publication", dict(metadata=0)))
         self.assertTrue(all(key not in reopened for key in ("result", "faultStep", "receipt")))
         self.run_pass(launch=self.launcher([]))
+        self.run_pass(launch=self.launcher([]))
         self.assertEqual(len(self.said), 1)
         self.assertIn("assessment turns ended without an assessment", self.said[0])
         self.assertEqual(self.job()["state"], "checking-publication")

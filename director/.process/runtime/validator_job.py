@@ -97,6 +97,8 @@ def ensure(cfg, store, binding, seen, *, read=None, clock=time.time):
                 result = "superseded" if target else "closed"
                 job.update(state="complete", result=result, receipt=receipt(slot, result))
                 changed = True
+        if wanted and wanted in jobs and _reopen(cfg, state, jobs[wanted]):
+            changed = True
         if wanted and wanted not in jobs:
             jobs[wanted] = dict(job=KIND, slot=wanted, state="checking-publication", epoch=state["epoch"],
                                 published=dict(pr=target[0], head=target[1]), lane=target[2], tries={})
@@ -113,6 +115,23 @@ def ensure(cfg, store, binding, seen, *, read=None, clock=time.time):
     else:
         seen.pop("jobPhase", None)
     return wanted
+
+
+def _reopen(cfg, state, job):
+    """Reopen a job an earlier version ended as faulted at its metadata step when the turn it gave up on never delivered:
+    such a job was not at fault, so its turns continue (in rounds, with a growing wait)."""
+    from .coaching_metadata import delivered_assessment
+    if job.get("job") != KIND or job.get("state") != "complete" or job.get("result") != "faulted" \
+            or job.get("faultStep") != "metadata":
+        return False
+    action = state["actions"].get(job.get("metadataAction"))
+    if not action or action.get("status") != "settled" or not cfg.get("witness") \
+            or delivered_assessment(Path(cfg["witness"]).with_suffix(".coaching-evidence"), action) is not None:
+        return False
+    for key in ("result", "faultStep", "receipt"):
+        job.pop(key, None)
+    job.update(state="checking-publication", tries=dict(job.get("tries") or {}, metadata=0))
+    return True
 
 
 def fail(store, slot, step, error, clock, say):
@@ -189,7 +208,8 @@ def turn(director, slot, tip, state, job, enabled, step, say, clock=time.time):
         try:
             store.append(tip, state)
         except Conflict:
-            return
+            return False
+        return True
 
     binding = project_binding(cfg["worktree"])
     if binding["slug"] != cfg["project"]:
@@ -277,7 +297,10 @@ def turn(director, slot, tip, state, job, enabled, step, say, clock=time.time):
         if delivered is None:
             # An interrupted, idle, refused or exhausted turn settles with no assessment: it did not deliver. The next
             # pass assigns a fresh turn, as many as the round allows.
-            record(metadataAction=None, undelivered=list(job.get("undelivered") or []) + [str(action.get("disposition"))])
+            changes = dict(metadataAction=None, undelivered=list(job.get("undelivered") or []) + [str(action.get("disposition"))])
+            if (job.get("tries") or {}).get("metadata"):
+                changes["tries"] = dict(job["tries"], metadata=0)
+            record(**changes)
             return
         packet, report = delivered
         proposed = verify_metadata(packet, action, report, action["disposition"])
