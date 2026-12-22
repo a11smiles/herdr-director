@@ -1,0 +1,13 @@
+{
+ "recorded": "2026-12-22",
+ "how": "read-only call through the rate-limited gateway (a user-owned Project); anonymised to key structure (strings become class tokens, lists keep two elements)",
+ "kind": "graphql",
+ "call": "set_status.IN_PROGRESS_QUERY (user or organization root)",
+ "answer": {
+  "data": {"user": {"projectV2": {"items": {"pageInfo": {"hasNextPage": true, "endCursor": "<node-id>"},
+   "nodes": [
+    {"fieldValueByName": {"name": "<text>"}, "content": {"__typename": "<text>", "number": 1, "title": "<text>", "issueType": {"name": "<text>"}, "repository": {"nameWithOwner": "<text>"}}},
+    {"fieldValueByName": {"name": "<text>"}, "content": {"__typename": "<text>", "number": 26, "title": "<text>", "issueType": {"name": "<text>"}, "repository": {"nameWithOwner": "<text>"}}}
+   ]}}}}
+ }
+}

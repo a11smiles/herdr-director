@@ -35,6 +35,33 @@ class PipelineStubTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("Could not resolve to an issue or pull request with the number of 999", error)
 
+    def test_in_progress_items_read_through_the_owner_root_have_the_recorded_structure_and_follow_the_filter(self):
+        query = ("query($owner: String!, $number: Int!, $filter: String!, $field: String!, $cursor: String) { %s(login: $owner) { "
+                 "projectV2(number: $number) { items(first: 100, after: $cursor, query: $filter) { pageInfo { hasNextPage endCursor } nodes { "
+                 "fieldValueByName(name: $field) { ... on ProjectV2ItemFieldSingleSelectValue { name } } content { __typename ... on Issue { "
+                 "number title issueType { name } repository { nameWithOwner } } } } } } } }")
+        project = self.gh.model()["project"]
+        for root in ("organization", "user"):
+            with self.subTest(root):
+                code, body, error = self.call("api", "graphql", "-f", "query=" + query % root, "-f", "owner=" + project["owner"], "-F",
+                                              "number=%d" % project["number"], "-f", 'filter="Status":"In Progress"', "-f", "field=Status")
+                self.assertEqual(code, 0, error)
+                nodes = body["data"][root]["projectV2"]["items"]["nodes"]
+                self.assertEqual(nodes, [])                                    # nothing is In Progress yet
+        self.gh.issue(8, title="Eight", kind="Task", parent=6, status="In Progress")
+        code, body, error = self.call("api", "graphql", "-f", "query=" + query % "organization", "-f", "owner=" + project["owner"], "-F",
+                                      "number=%d" % project["number"], "-f", 'filter="Status":"In Progress"', "-f", "field=Status")
+        self.assertEqual(code, 0, error)
+        items = body["data"]["organization"]["projectV2"]["items"]
+        self.assertEqual([n["content"]["number"] for n in items["nodes"]], [8])
+        recorded = self.recorded("gq-in-progress-items")["data"]["user"]["projectV2"]["items"]
+        base.same_structure(self, items["nodes"][0], recorded["nodes"][0])
+        base.same_structure(self, items["pageInfo"], recorded["pageInfo"])
+        code, body, error = self.call("api", "graphql", "-f", "query=" + query % "organization", "-f", "owner=elsewhere", "-F", "number=1",
+                                      "-f", 'filter="Status":"In Progress"', "-f", "field=Status")
+        self.assertEqual(code, 0, error)
+        self.assertIsNone(body["data"]["organization"])                          # as GitHub answers for an unknown owner
+
 
 if __name__ == "__main__":
     unittest.main()
