@@ -301,8 +301,11 @@ def stamp_promotion(store,machine,epoch,slot,observation,report,preparation=None
                     continue
                 files = claimed_files(task)
                 if files:
-                    artifact = state["actions"].get(task.get("artifact"),{})
-                    if not any(change["head"] == artifact.get("head") for change in row["changes"]):
+                    # The delivered head is the Task's artifact, or the head the process itself published on its pull
+                    # request afterwards (a review comment answered on the delivered change moves only the latter).
+                    publication = task.get("publication") if isinstance(task.get("publication"),dict) else {}
+                    heads = {state["actions"].get(task.get("artifact"),{}).get("head"),publication.get("head")}-{None}
+                    if not any(change["head"] in heads for change in row["changes"]):
                         raise Refused("verified PR differs from the claimed task's delivered head")
                     release_claims(task,files,"merged",evidence)
         if train and report is None:

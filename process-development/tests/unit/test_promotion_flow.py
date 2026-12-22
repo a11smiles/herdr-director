@@ -176,7 +176,13 @@ class StampPromotionTests(unittest.TestCase):
         self.store.state["actions"]["a1"] = dict(head="e" * 40)
         with self.assertRaisesRegex(Refused, "differs from the claimed task"):
             self.stamp(self.merged, dict(verified_tasks=[dict(issue=5, changes=[dict(head=HEAD)])]))
+        self.store.state["tasks"]["5"]["publication"] = dict(pr=9, head="d" * 40)  # another head published: still refused
+        with self.assertRaisesRegex(Refused, "differs from the claimed task"):
+            self.stamp(self.merged, dict(verified_tasks=[dict(issue=5, changes=[dict(head=HEAD)])]))
         self.stamp(self.merged, dict(verified_tasks=[dict(issue=6, changes=[])]))
+        self.store.state["jobs"][SLOT].update(state="reserved")
+        self.store.state["tasks"]["5"]["publication"] = dict(pr=9, head=HEAD)  # the process published the merged head later
+        self.assertEqual(self.stamp(self.merged, dict(verified_tasks=[dict(issue=5, changes=[dict(head=HEAD)])]))["state"], "complete")
 
     def test_preparations_advance_the_record_and_terminal_outcomes_complete_the_slot(self):
         matrix = dict(input="m1", exit=1, rows={"a": "FAIL"})
