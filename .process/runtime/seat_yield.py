@@ -38,10 +38,11 @@ PROCESS_AFTER = 60
 # How long a seat is kept while the next move waits on something outside the process or on another agent (hosted checks, the
 # Governor, a review, a correction, the owner, another Task): a fresh lead session costs tokens, and the lead is told when it ends.
 EXTERNAL_AFTER = 120
-# The steps named `await-*` that the process itself runs, where the lead has nothing to do: they take PROCESS_AFTER. Every other
-# `await-*` step, and an owner decision, waits on something else and takes EXTERNAL_AFTER.
-PROCESS_RUN = ("await-task-start", "await-task-scope", "await-publication-verification", "await-source-readback",
-               "await-security-launch", "await-process-defect-repair", "await-evidence", "await-admission", "await-project-admission")
+# The steps named `await-*` that the process runs for a long or open-ended wait, where the lead has nothing to do: they take
+# PROCESS_AFTER. A step the process runs for this very Task and finishes in a minute or two (the start, the scope, the
+# verification of the publication, the source readback) is not here: the seat stays with its lead, so no second lead is launched
+# when the step ends. Every other `await-*` step, and an owner decision, waits on something else and takes EXTERNAL_AFTER.
+PROCESS_RUN = ("await-security-launch", "await-process-defect-repair", "await-evidence", "await-admission", "await-project-admission")
 # How long a seat is kept for a dispatch that waits for files another Task is editing. Nothing is the lead's to do
 # and the process sends the dispatch itself, so the seat goes to the queue at once; the Task keeps its place in line
 # for the files (admission.file_line) and for a seat (director.slot_queue).

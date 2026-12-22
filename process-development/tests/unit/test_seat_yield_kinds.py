@@ -14,8 +14,8 @@ from test_seat_yield import seated
 OUTSIDE = ("await-task-checks", "await-ci", "await-existing-pr-ci", "await-existing-pr-ci-correction", "await-governor-receipt",
            "await-dispute-ruling", "await-requirement-review", "await-requirement-correction", "await-delivery-review",
            "await-product-question", "await-task-blocker", "await-blocking-task", "await-split-delivery", "route-owner-decision")
-THE_PROCESS_ITSELF = ("await-task-start", "await-publication-verification", "await-source-readback", "await-security-launch",
-                      "await-process-defect-repair")
+THE_PROCESS_ITSELF = ("await-security-launch", "await-process-defect-repair", "await-evidence", "await-admission", "await-project-admission")
+SHORT_STEPS = ("await-task-start", "await-task-scope", "await-publication-verification", "await-source-readback")
 
 
 class KindsOfWait(unittest.TestCase):
@@ -35,6 +35,9 @@ class KindsOfWait(unittest.TestCase):
         self.assertEqual({name: self.wait(name)["bound"] for name in THE_PROCESS_ITSELF},
                          {name: seat_yield.PROCESS_AFTER for name in THE_PROCESS_ITSELF})
         self.assertEqual(seat_yield.PROCESS_AFTER, 60)
+
+    def test_a_step_the_process_runs_for_this_task_in_a_minute_or_two_keeps_the_seat_so_no_second_lead_is_launched(self):
+        self.assertEqual({name: self.wait(name)["bound"] for name in SHORT_STEPS}, {name: seat_yield.EXTERNAL_AFTER for name in SHORT_STEPS})
 
     def test_a_launch_held_by_a_gate_outside_the_team_keeps_the_seat_two_minutes(self):
         from kit.runtime.admission import LaunchHeld
