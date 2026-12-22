@@ -1,16 +1,22 @@
 """The packet QA is handed carries every completion gate the process measured, each with its name, result and evidence and
 the rows of the record it answers; a row the delivery reviewer owns is named as the reviewer's, not QA's to measure."""
 import json
+import re
 from pathlib import Path
 import tempfile
 import unittest
 
 from kit.runtime.plans import read_plan
-from kit.runtime.qa_record import rows_of,stale_rows
+from kit.runtime.qa_record import rows_of
 from qa_record_support import HEAD,completion
 
 REAL = (Path(__file__).resolve().parents[1]/"fixtures/qa-record/published-body.md").read_text()
 RUNS = [dict(name="build",conclusion="SUCCESS"),dict(name="CodeQL",conclusion="SUCCESS")]
+
+
+def blocked(body):
+    """The ids of the rows whose result cell still says BLOCKED or PENDING."""
+    return [name for name,result,_ in rows_of(body) if re.search("BLOCKED|PENDING",result.upper())]
 
 
 def packet_for(body):
@@ -32,7 +38,7 @@ class MeasuredGatesTests(unittest.TestCase):
     def test_every_stale_row_of_the_real_description_is_answered_by_a_gate_or_named_as_the_reviewers(self):
         measured = packet_for(REAL)
         answered = {row for gate in measured["gates"] for row in gate["rows"]}
-        self.assertEqual(sorted(set(stale_rows(REAL))-answered),sorted(measured["reviewerRows"]))
+        self.assertEqual(sorted(set(blocked(REAL))-answered),sorted(measured["reviewerRows"]))
         self.assertEqual(measured["reviewerRows"],["G27"])
 
     def test_a_qa_that_records_the_packet_leaves_no_row_the_reviewer_guide_calls_a_finding(self):
@@ -46,9 +52,7 @@ class MeasuredGatesTests(unittest.TestCase):
                 line = line.replace(result,"REVIEWER" if name in measured["reviewerRows"] else "PASS")
             lines.append(line)
         recorded = "\n".join(lines)
-        self.assertEqual(stale_rows(recorded),[])
-        for _,result,_ in rows_of(recorded):
-            self.assertNotRegex(result.upper(),"BLOCKED|PENDING")
+        self.assertEqual(blocked(recorded),[])
 
 
 def line_table(line):

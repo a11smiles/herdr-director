@@ -17,10 +17,6 @@ def flat(text):
 
 
 class ReviewerTokenTests(unittest.TestCase):
-    def test_a_row_recorded_reviewer_is_not_stale(self):
-        text = "| Gate | Result | Evidence |\n| --- | --- | --- |\n| G27 | REVIEWER | Run by the delivery reviewer at review time. |\n"
-        self.assertEqual(qa_record.stale_rows(text),[])
-
     def test_both_qa_briefs_and_the_qa_guide_define_the_reviewer_token(self):
         with tempfile.TemporaryDirectory() as tmp:
             first = Fixture("qa",tmp,inputHead="h2")

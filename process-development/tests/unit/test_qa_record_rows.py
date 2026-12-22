@@ -25,6 +25,9 @@ class StaleRowsTests(unittest.TestCase):
             "other task": table("| lint | `x` | h | none | none | BLOCKED: pending the delivery of Task #12 |"),
             "environment": table("| deploy | `x` | h | none | none | BLOCKED: no subscription is available; awaiting hosted access |"),
             "owner": table("| lint | `x` | h | none | none | BLOCKED: awaiting the owner's decision on publication policy |"),
+            "tilde fence": "~~~\n"+table("| lint | `x` | h | none | none | BLOCKED: pending publication |")+"~~~\n",
+            "html comment": "<!--\n"+table("| lint | `x` | h | none | none | BLOCKED: pending publication |")+"-->\n",
+            "indented code": "".join("    "+line+"\n" for line in table("| lint | `x` | h | none | none | BLOCKED: pending publication |").splitlines()),
             "evidence column": "| Gate | Result | Evidence |\n| --- | --- | --- |\n| G1 | PASS | pending publication was fine |\n",
         }
         for name,text in cases.items():
@@ -38,6 +41,7 @@ class StaleRowsTests(unittest.TestCase):
             "token": (table("| lint | `x` | h | none | none | PENDING-PUBLICATION |"),["lint"]),
             "token with reason": (table("| lint | `x` | h | none | none | PENDING-PUBLICATION: needs the hosted run |"),["lint"]),
             "gate after publication": ("| Gate | Result | Evidence |\n| --- | --- | --- |\n| G27 | BLOCKED | The reviewer runs the gates after publication. |\n",["G27"]),
+            "reviewer token": (table("| G27 | `x` | h | none | none | REVIEWER |"),[]),
             "near token": (table("| lint | `x` | h | none | none | PENDING |"),[]),
         }
         for name,(text,found) in cases.items():

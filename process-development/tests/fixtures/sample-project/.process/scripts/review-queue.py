@@ -44,7 +44,7 @@ until it shows a marker or has no earlier page. A comment list that comes back w
 `hasPreviousPage`, and a `startCursor` when there is an earlier page) is exit 3, one line naming the issue or pull request. (3) The last review: the newest
 comment, on the issue or its pull request, with a whole line `<!-- review-verdict head=<40 hex> verdict=<status> at=<ISO
 time> -->` (a marker inside a longer line, or with another head length, doesn't count). Its list lines (`- `, `* ` or
-`<n>. `) are the findings, each keeping a `path:line` where one is given. Without a marker, the newest comment that holds
+`<n>. `) are the findings (only those under its `Findings:` heading, up to the next heading, when it has one), each keeping a `path:line` where one is given. Without a marker, the newest comment that holds
 the word review.queue.notReadyStatus is the legacy verdict. (4) The mode, in this order: `first` (no marker; with a
 legacy verdict also `legacy=<url>` and `note=read-legacy-verdict`), `unchanged` (the marked head is the head),
 `merge-only` (`git rev-list --no-merges <marked>..<head> --not origin/<repository.defaultBranch>` is empty) and
@@ -142,6 +142,8 @@ PR_NUMBER = re.compile(r"[1-9][0-9]{0,8}")
 FULL_SHA = re.compile(r"[0-9a-f]{40}")
 MARKER = re.compile(r"<!-- review-verdict head=([0-9a-f]{40}) verdict=(.+?) at=(\S+) -->")
 LIST_LINE = re.compile(r"^\s*(?:[-*]|\d+\.)\s+(.*\S)\s*$")
+FINDINGS_HEADING = re.compile(r"(?i)^\s*(?:#{1,6}\s*)?\**findings\**:?\s*$")
+ANY_HEADING = re.compile(r"^(?:#{1,6}\s+\S|\**[A-Za-z][A-Za-z ]*\**:)\s*$")
 LOCATION = re.compile(r"[\w./()\[\]-]+:\d+")
 CLAIM_NAME = re.compile(r"([1-9][0-9]{0,8})-([0-9a-f]{40})")
 CLAIM_PID = re.compile(r"pid=(\d+)")
@@ -597,6 +599,21 @@ def read_pulls(gh, project, issues):
     return found
 
 
+def finding_lines(body):
+    """The lines of a verdict comment that can be findings: those under its Findings heading, up to the next heading (the
+    checks are listed under theirs); every line of a comment with no such heading."""
+    lines = body.split("\n")
+    start = next((n for n, line in enumerate(lines) if FINDINGS_HEADING.match(line.rstrip("\r"))), None)
+    if start is None:
+        return lines
+    out = []
+    for line in lines[start + 1:]:
+        if ANY_HEADING.match(line.rstrip("\r")):
+            break
+        out.append(line)
+    return out
+
+
 def last_review(comments, not_ready):
     """(marker, legacy): the newest marker comment as {head, verdict, findings} and the url of the newest legacy one."""
     best, legacy = None, None
@@ -605,7 +622,7 @@ def last_review(comments, not_ready):
         marks = marker_lines(body)
         if marks:
             findings = []
-            for line in body.split("\n"):
+            for line in finding_lines(body):
                 listed = LIST_LINE.match(line.rstrip("\r"))
                 if listed:
                     place = LOCATION.search(listed.group(1))
