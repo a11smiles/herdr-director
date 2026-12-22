@@ -1,0 +1,86 @@
+"""A stale QA record is the QA analyst's to measure and the architect's to publish, never a developer's: a record-only
+turn would make a new head and void every review. It goes to QA once per head; when QA or the completion stage is
+spent, or QA leaves a row blocked, the answer stands and the Task completes with the record as QA wrote it."""
+from copy import deepcopy
+from unittest.mock import Mock, patch
+import tempfile
+import unittest
+
+import test_adjudication_routes as base
+from kit.runtime import adjudication as adj
+from kit.runtime.task_publication import TaskPublication, provenance_handoff
+
+HEAD = "a" * 40
+
+
+class NeverDevelopmentTests(base.GateFixture):
+    def test_a_qa_record_decision_goes_to_the_completion_check_never_to_development_or_the_governor(self):
+        for exhausted,reason in (([],"unchanged qa-record finding"),(["qa"],"stage limit"),(["completion"],"stage limit")):
+            with self.subTest(exhausted):
+                self.store.state["tasks"]["1"].pop("gateForward",None)
+                self.gate(gate="qa-record",exhausted=exhausted,reason=reason)
+                _,state = self.store.read()
+                with patch.object(adj,"decide_case") as decide, patch("builtins.print"):
+                    adj.adjudicate_gate(self.cfg,self.store,state,1,Mock(),Mock(),repair=Mock(),clock=lambda:1000)
+                task = self.store.state["tasks"]["1"]
+                self.assertFalse(decide.called)
+                self.assertEqual((task["stage"],task.get("gateCorrection"),task.get("qaRecordRaised")),
+                                 ("verify-task-completion",None,HEAD))
+
+    def test_forwarding_a_qa_record_gate_marks_the_head_answered_and_corrects_nothing(self):
+        task = dict(stage="adjudicate-delivery-gate",active=None,resolved=[],gateFindings=[],ownerTurns={})
+        decision = dict(gate="qa-record",head=HEAD,digest="c"*64,exhausted=["qa"],reason="stage limit")
+        said = adj.forward_gate(task,decision,9)
+        self.assertTrue(said)
+        self.assertEqual((task["stage"],"gateCorrection" in task,task["qaRecordRaised"],task["gateFindings"]),
+                         ("verify-task-completion",False,HEAD,[]))
+
+
+class HandoffTests(unittest.TestCase):
+    def setup(self,qa):
+        task = dict(stage="verify-task-completion",active=None,publication=dict(pr=77,head=HEAD),qaReceipt="q",
+                    historyBaseline=dict(remaining=dict(qa=qa,completion=3)))
+        return dict(actions={},stages={},tasks={"7":task},epoch=1),task
+
+    def test_the_record_goes_to_qa_once_with_the_head_marked_raised(self):
+        state,task = self.setup(3)
+        result = dict(next="refresh-qa-record",pr=77,head=HEAD,rows=["lint"],digest="d"*64)
+        changes = provenance_handoff(state,task,7,result,gate="qa-record")
+        self.assertEqual((changes["stage"],changes["qaRecordRaised"],changes["rechecks"]["qa"]),("qa",HEAD,"d"*64))
+
+    def test_a_spent_qa_stage_does_not_adjudicate_the_record_it_completes_with_it_as_written(self):
+        state,task = self.setup(0)
+        result = dict(next="refresh-qa-record",pr=77,head=HEAD,rows=["lint"],digest="d"*64)
+        changes = provenance_handoff(state,task,7,result,gate="qa-record")
+        self.assertEqual((changes["stage"],changes["qaRecordRaised"]),("verify-task-completion",HEAD))
+        self.assertNotIn("gateDecision",changes)
+
+
+class CallerTests(unittest.TestCase):
+    def run_pass(self,complete,verdict=None,stage="complete"):
+        with tempfile.TemporaryDirectory() as tmp:
+            lead = dict(reviewVerdict=verdict) if verdict else {}
+            state = dict(project="o/r",epoch=1,owner=dict(machine="m"),actions=dict(lead=lead),stages={},issueTeams={"7":"lead"},
+                         tasks={"7":dict(stage=stage,active=None,publication=dict(pr=77,head=HEAD),prReceipt="old",qaReceipt="q",
+                                         historyBaseline=dict(remaining=dict(qa=3,completion=3)))})
+            store = Mock()
+            store.read.side_effect = lambda:("tip",deepcopy(state))
+            store.append.side_effect = lambda tip,live:state.update(live)
+            job = TaskPublication(dict(machine="m",witness=tmp+"/head",worktree=tmp),store,lambda:True)
+            try:
+                with patch("kit.runtime.task_publication.project_binding",return_value=dict(slug="o/r")):
+                    job.advance(complete=complete)
+            finally:
+                job.close()
+            return state["tasks"]["7"]
+
+    def test_only_the_not_ready_verdict_path_asks_for_the_record_and_the_raise_is_recorded(self):
+        answer = dict(next="refresh-qa-record",pr=77,head=HEAD,rows=["lint"],digest="d"*64)
+        complete = Mock(return_value=answer)
+        verdict = dict(action="rv",status="Not Ready",pr=77,head=HEAD)
+        task = self.run_pass(complete,verdict)
+        self.assertEqual(complete.call_args.kwargs.get("qa_record"),True)
+        self.assertEqual((task["stage"],task["qaRecordRaised"]),("qa",HEAD))
+        complete = Mock(return_value=dict(next="complete",pr=77,head=HEAD,status="Complete"))
+        self.run_pass(complete,None,stage="verify-task-completion")
+        self.assertFalse(complete.call_args.kwargs.get("qa_record"))
