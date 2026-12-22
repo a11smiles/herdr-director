@@ -250,19 +250,7 @@ class GitHub:
         self.sync()
 
     def sync(self):
-        def work(m):
-            git = ["git", "--git-dir", m["git"]]
-            out = lambda *a: subprocess.run(git + list(a), capture_output=True, text=True, check=True).stdout
-            m["branches"] = {}
-            for line in out("for-each-ref", "--format=%(refname:short) %(objectname)", "refs/heads").splitlines():
-                name, _, sha = line.partition(" ")
-                m["branches"][name] = dict(sha=sha)
-            for line in out("rev-list", "--all", "--parents", "--format=%s").splitlines() if False else []:
-                pass
-            for line in out("log", "--all", "--format=%H %P").splitlines():
-                sha, *parents = line.split()
-                m["commits"].setdefault(sha, dict(parents=parents, message="commit", files=[]))
-        self.mutate(work)
+        self.mutate(read_git)
 
     def thread(self, pr, path="a.py", line=10, start=None, original=None, outdated=False, resolved=False, author="rev",
                body="comment", replies=(), side="RIGHT"):
@@ -911,7 +899,22 @@ def main(argv):
     sys.exit(code)
 
 
+def read_git(m):
+    """Copy the heads and the commit graph of the attached bare repository into the model (branches are replaced by what git holds)."""
+    git = ["git", "--git-dir", m["git"]]
+    out = lambda *a: subprocess.run(git + list(a), capture_output=True, text=True, check=True).stdout
+    m["branches"] = {}
+    for line in out("for-each-ref", "--format=%(refname:short) %(objectname)", "refs/heads").splitlines():
+        name, _, sha = line.partition(" ")
+        m["branches"][name] = dict(sha=sha)
+    for line in out("log", "--all", "--format=%H %P").splitlines():
+        sha, *parents = line.split()
+        m["commits"].setdefault(sha, dict(parents=parents, message="commit", files=[]))
+
+
 def dispatch(state, argv):
+    if state["m"].get("git") and state["switches"].get("live_git"):
+        read_git(state["m"])     # a stub in front of a real origin: every request sees what has been pushed so far
     if not argv:
         return "", "gh stub: no command\n", 1, None
     if argv[0] == "api":
