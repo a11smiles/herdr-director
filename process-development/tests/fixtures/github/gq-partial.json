@@ -1,0 +1,47 @@
+{
+ "recorded": "2026-12-22",
+ "how": "read-only call through the rate-limited gateway; anonymised to key structure (strings become class tokens, lists keep two elements)",
+ "kind": "graphql",
+ "call": "partial data with errors",
+ "rc": 1,
+ "stderr": "gh: <message>",
+ "answer": {
+  "data": {
+   "repository": {
+    "name": "<text>"
+   },
+   "node": {
+    "login": "<text>"
+   },
+   "missing": null
+  },
+  "errors": [
+   {
+    "type": "NOT_FOUND",
+    "path": [
+     "<text>"
+    ],
+    "locations": [
+     {
+      "line": 1,
+      "column": 100
+     }
+    ],
+    "message": "<text>"
+   }
+  ],
+  "extensions": {
+   "warnings": [
+    {
+     "type": "DEPRECATION",
+     "message": "<text>",
+     "data": {
+      "legacy_global_id": "<text>",
+      "next_global_id": "<text>"
+     },
+     "link": "<url>"
+    }
+   ]
+  }
+ }
+}

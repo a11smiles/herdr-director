@@ -1,0 +1,81 @@
+{
+ "recorded": "2026-12-22",
+ "how": "read-only call through the rate-limited gateway; anonymised to key structure (strings become class tokens, lists keep two elements)",
+ "kind": "graphql",
+ "call": "review_threads.THREADS (outdated thread)",
+ "answer": {
+  "data": {
+   "repository": {
+    "pullRequest": {
+     "headRefOid": "<sha>",
+     "state": "OPEN",
+     "reviewThreads": {
+      "pageInfo": {
+       "hasNextPage": false,
+       "endCursor": "<node-id>"
+      },
+      "nodes": [
+       {
+        "id": "<node-id>",
+        "isResolved": true,
+        "isOutdated": true,
+        "path": "<text>",
+        "line": null,
+        "startLine": null,
+        "originalLine": 309,
+        "comments": {
+         "nodes": [
+          {
+           "author": {
+            "login": "<text>"
+           },
+           "body": "<text>"
+          }
+         ]
+        }
+       },
+       {
+        "id": "<node-id>",
+        "isResolved": true,
+        "isOutdated": false,
+        "path": "<text>",
+        "line": 138,
+        "startLine": 138,
+        "originalLine": 138,
+        "comments": {
+         "nodes": [
+          {
+           "author": {
+            "login": "<text>"
+           },
+           "body": "<text>"
+          }
+         ]
+        }
+       },
+       {
+        "id": "<node-id>",
+        "isResolved": true,
+        "isOutdated": false,
+        "path": "<text>",
+        "line": 294,
+        "startLine": 293,
+        "originalLine": 294,
+        "comments": {
+         "nodes": [
+          {
+           "author": {
+            "login": "<text>"
+           },
+           "body": "<text>"
+          }
+         ]
+        }
+       }
+      ]
+     }
+    }
+   }
+  }
+ }
+}
