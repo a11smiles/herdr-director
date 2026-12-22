@@ -1,0 +1,30 @@
+"""When the completion check raises a stale QA record: before the Task's first completion on a head, or when a delivery
+review answered Not Ready on a finished Task; never again on a head QA already answered, never on a finished Task that
+a train, a flag or a moved base measures again."""
+import tempfile
+import unittest
+
+from qa_record_support import STALE,completion,HEAD
+
+
+class RaisedWhenTests(unittest.TestCase):
+    def test_a_finished_task_measured_again_by_any_other_caller_stays_complete(self):
+        for status in ("Complete","Ready"):
+            with self.subTest(status), tempfile.TemporaryDirectory() as tmp:
+                result,write,_ = completion(STALE,tmp,status=status)
+                self.assertEqual(result["next"],"complete")
+                write.assert_not_called()
+
+    def test_a_finished_task_whose_review_answered_not_ready_raises_the_record_once(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result,_,_ = completion(STALE,tmp,status="Complete",qa_record=True)
+            self.assertEqual((result["next"],result["rows"]),("refresh-qa-record",["typecheck","lint","G1"]))
+
+    def test_a_head_whose_record_was_raised_once_is_never_raised_again(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result,write,_ = completion(STALE,tmp,task=dict(qaRecordRaised=HEAD))
+            self.assertEqual(result["next"],"complete")
+            write.assert_called_once()
+        with tempfile.TemporaryDirectory() as tmp:
+            result,_,_ = completion(STALE,tmp,status="Complete",qa_record=True,task=dict(qaRecordRaised="b"*40))
+            self.assertEqual(result["next"],"refresh-qa-record")
