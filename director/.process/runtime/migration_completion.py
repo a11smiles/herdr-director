@@ -342,6 +342,11 @@ def close_answered(cfg,store,binding,snapshot,enabled,key,entry,*,answers=None,r
                     # Every comment is closed or has no answer: what is still open is owed to the developer again.
                     saved["threadsResolved"]=closed
                 forget(state,entry["pr"],closed)
+                general={row["thread"] for row in threads if row.get("general")}&set(closed)
+                if general:
+                    # A general comment carried from a closed draft train has no thread to resolve: its answer is recorded here.
+                    entry_now=state["migrationInventory"][key]
+                    entry_now["generalSettled"]=sorted({*entry_now.get("generalSettled",[]),*general})
                 state["migrationInventory"][key].pop("completionSource",None)
                 store.append(tip,state)
                 return True

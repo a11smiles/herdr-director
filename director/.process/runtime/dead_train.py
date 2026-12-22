@@ -276,7 +276,7 @@ class Carrier:
 
     def answered(self,key,posted,state):
         """Whether the developer's answer to a general comment carried to this Task's pull request is recorded."""
-        task=(state.get("tasks") or {}).get(str(key)) or {}
+        task=(state.get("tasks") or {}).get(str(key)) or (state.get("migrationInventory") or {}).get(str(key)) or {}
         return bool(posted and posted.get("general") and posted["thread"] in (task.get("generalSettled") or []))
 
     def owes(self,key,entry,state):

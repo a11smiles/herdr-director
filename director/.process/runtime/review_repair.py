@@ -548,11 +548,13 @@ def thread_rider(cfg,binding,state,issue,pull,*,comments=None,inspect=None):
 
 
 def with_train_rows(state,pull,unresolved):
-    """The PR's own unresolved threads and the draft-train threads recorded as this PR's (review_threads.observe),
-    each train thread once: they are answered where they sit, on the train."""
+    """The PR's own unresolved threads, the draft-train threads recorded as this PR's (review_threads.observe), each train
+    thread once: they are answered where they sit, on the train. Also the general comments of a closed train carried here
+    (dead_train): no thread of this PR shows them."""
     from .review_threads import recorded
     have={row["thread"] for row in unresolved}
-    return [*unresolved,*(row for row in recorded(state,pull["pr"],pull["head"]) if row.get("train") and row["thread"] not in have)]
+    return [*unresolved,*(row for row in recorded(state,pull["pr"],pull["head"])
+                          if (row.get("train") or row.get("general")) and row["thread"] not in have)]
 
 
 def delegate_thread_repair(channel,issue,*,comments=None):
