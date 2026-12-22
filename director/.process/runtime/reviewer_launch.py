@@ -47,6 +47,20 @@ Submit with /run/process-grant/process-worker settle approved /tmp/assessment.js
 settle revision-required /tmp/assessment.json for Not Ready. The broker owns tracker writes."""
 
 
+SECURITY_BRIEF = """Read guidance/herdr.md, guidance/worker.md, packet.json and change.patch in /run/process-grant.
+Acknowledge with /run/process-grant/process-worker ack. Review the final-head changes and their callers for
+authorization, sensitive data, persistence, secrets, cryptography, supply chain and trust in client values.
+Record each finding with level (R0 through R3), repository-relative path, line at the head, and body explaining
+the problem and fix. Use the identity in assignment-evidence.json and add findings and verdict. If any finding
+meets blockAtLevel, use fail and revision-required. Otherwise use pass and approved. Submit the report with
+/run/process-grant/process-worker settle followed by the disposition and the JSON report path."""
+
+ANSWERED_NOTE = (" packet.answered lists points this Task already answered with a recorded reason (path, line, the comment, "
+                  "the answer, the head it was answered at). Do not report again a finding whose path and line are "
+                  "unchanged since that head and whose answer holds; report it only when its body begins 'New evidence:' "
+                  "and states what the answer missed. A finding on changed lines, or on any other line, is reported as usual.")
+
+
 def carried_note(cfg,state,issue):
     """Tell the delivery reviewer which checks the Task carries as not run, so a missing run alone decides nothing."""
     from .carried_checks import carried
@@ -599,13 +613,7 @@ def run_task_security(cfg,store,capacity,enabled,binding,state,issue,storage,fen
         return reserve_security(live,*arguments,packet=packet,evidence=evidence)
     files = {"packet.json":canonical(packet),"change.patch":read_plan(storage,patch["sha256"]),
              "assignment-evidence.json":canonical(dict(issue=issue,pr=pr,head=head,evidence=evidence))}
-    brief = """Read guidance/herdr.md, guidance/worker.md, packet.json and change.patch in /run/process-grant.
-Acknowledge with /run/process-grant/process-worker ack. Review the final-head changes and their callers for
-authorization, sensitive data, persistence, secrets, cryptography, supply chain and trust in client values.
-Record each finding with level (R0 through R3), repository-relative path, line at the head, and body explaining
-the problem and fix. Use the identity in assignment-evidence.json and add findings and verdict. If any finding
-meets blockAtLevel, use fail and revision-required. Otherwise use pass and approved. Submit the report with
-/run/process-grant/process-worker settle followed by the disposition and the JSON report path."""
+    brief = SECURITY_BRIEF
     if moved:
         files["base-changes.txt"] = changes.encode()
         brief += (" This head is unchanged since it passed this review on base %s (packet.baseMove). Only the default "
@@ -617,10 +625,7 @@ meets blockAtLevel, use fail and revision-required. Otherwise use pass and appro
                   "Return rechecks in order with id, fixed and concrete evidence. Include a current blocking "
                   "finding for any fix that still fails.")
     if said:
-        brief += (" packet.answered lists points this Task already answered with a recorded reason (path, line, the comment, "
-                  "the answer, the head it was answered at). Do not report again a finding whose path and line are "
-                  "unchanged since that head and whose answer holds; report it only when its body begins 'New evidence:' "
-                  "and states what the answer missed. A finding on changed lines, or on any other line, is reported as usual.")
+        brief += ANSWERED_NOTE
     deliver_train_review(cfg,store,capacity,enabled,binding,args,admit,spec,brief,files,head,fresh,pr=pr)
     return {}
 

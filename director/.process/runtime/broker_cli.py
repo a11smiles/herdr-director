@@ -153,6 +153,26 @@ def earlier_turns(state,action):
             if row.get("status")=="settled" and row["id"]!=action["id"] and not unstarted(row)]
 
 
+def assignment_brief(stage_brief, action_id, criteria):
+    """The text every worker's brief starts with: its stage instruction, its action, the written criteria and the grant steps."""
+    return (stage_brief + "\nAssigned action: " + action_id + "\nWritten criteria:\n" +
+            "\n".join(criteria) + "\nAfter reading the assignment run /run/process-grant/process-worker ack. "
+            "Read /run/process-grant/guidance/herdr.md and worker.md in that directory. "
+            "The installed hc and herdr-app manuals are alongside them for on-demand reference. "
+            "Submit the disposition with /run/process-grant/process-worker settle <disposition>. "
+            "For a plan, conformance, or QA revision use settle revision-required <finding.json>. "
+            "Provide kind=criterion-gap with the exact criterion or kind=extra-step with the corresponding "
+            "entry from /run/process-grant/review-steps.json, "
+            "plus distinct expected and observed results. Incidental findings go to the architect separately.")
+
+
+PLAN_REVIEW_NOTE=("\nUse review-input.json to locate the written criterion, proposed work and shared checks in plan.md. "
+                  "Review every criterion in one pass. Report all blockers together as "
+                  "{kind:plan-findings,findings:[...]} using the scoped finding fields above. "
+                  "Identify the plan location, actual counterexample and smallest check that clears each blocker. "
+                  "Approve when all written criteria are satisfied within scope.")
+
+
 def destination(config,store,stage):
     spec=config["targets"][stage]
     def send(action):
@@ -164,15 +184,7 @@ def destination(config,store,stage):
         # Brief and harness are selected by the privileged project configuration.
         # Request text is not a terminal command and never selects an image or host.
         task = state["tasks"][str(action["issue"])]
-        brief = (spec["brief"] + "\nAssigned action: " + action["id"] + "\nWritten criteria:\n" +
-                 "\n".join(task["criteria"]) + "\nAfter reading the assignment run /run/process-grant/process-worker ack. "
-                 "Read /run/process-grant/guidance/herdr.md and worker.md in that directory. "
-                 "The installed hc and herdr-app manuals are alongside them for on-demand reference. "
-                 "Submit the disposition with /run/process-grant/process-worker settle <disposition>. "
-                 "For a plan, conformance, or QA revision use settle revision-required <finding.json>. "
-                 "Provide kind=criterion-gap with the exact criterion or kind=extra-step with the corresponding "
-                 "entry from /run/process-grant/review-steps.json, "
-                 "plus distinct expected and observed results. Incidental findings go to the architect separately.")
+        brief = assignment_brief(spec["brief"], action["id"], task["criteria"])
         if stage=="development":
             from .referral import TASK_NOTE
             brief+=DEVELOPER_NOTE+TASK_NOTE
@@ -241,11 +253,7 @@ def destination(config,store,stage):
             if refused:
                 brief += " Your earlier network request was refused: "+"; ".join(str(why)[:120] for why in refused)+"."
         if stage=="plan":
-            brief+=("\nUse review-input.json to locate the written criterion, proposed work and shared checks in plan.md. "
-                    "Review every criterion in one pass. Report all blockers together as "
-                    "{kind:plan-findings,findings:[...]} using the scoped finding fields above. "
-                    "Identify the plan location, actual counterexample and smallest check that clears each blocker. "
-                    "Approve when all written criteria are satisfied within scope.")
+            brief+=PLAN_REVIEW_NOTE
             from .operational import review_brief
             brief+=review_brief(config,task,action)
             if plan_applies(state,action["issue"]):
