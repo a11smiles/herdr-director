@@ -253,6 +253,20 @@ class Rehearsal:
             row.update(status="Ready", prs=[dict(number=number, headRefOid=head, createdAt="2026-12-0%dT00:00:00Z" % (3 + index))],
                        comments=["<!-- review-verdict head=%s verdict=Ready at=2026-12-05T00:00:00Z -->" % head])
         self.gh_file.write_text(json.dumps(data))
+        self.record_delivered(pulls)
+
+    def record_delivered(self, pulls):
+        """The journal has each Task complete at its Ready head, as the process leaves it once the delivery review gave Ready;
+        a Task the journal does not know stays unknown to it."""
+        parent, state = self.store.read()
+        state = json.loads(json.dumps(state))
+        for issue, number in pulls.items():
+            task = state.get("tasks", {}).get(str(issue))
+            if task is not None:
+                head = "%040x" % number
+                task.update(stage="complete", completionCheck=dict(head=head, next="complete", pr=number, status="Ready"),
+                            publication=dict(head=head, pr=number, merged=False))
+        self.store.append(parent, state)
 
     def terminals(self):
         return json.loads(self.hc_file.read_text())["terminals"]
