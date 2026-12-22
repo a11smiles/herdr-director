@@ -1165,20 +1165,24 @@ def _select_next(cfg,store,binding,queue,claimed,epoch,enabled,*,swept=None,obse
         order=[row for row in sorted(queue["issues"],key=lambda found:(found["issue"] in swept,rank(found)))
                if not (row["issue"] in claimed or row["issue"] in seen or later((queue.get("starts") or {}).get(row.get("iteration")))!=after)]
         ahead=reading_ahead(ctx,[row for row in order if not any(kept_verdict(ctx,row,kind) for kind in ("ready","coverage"))],
-                            observe,ready) if own else None
-        for row in order:
-            if row["issue"] in claimed or row["issue"] in seen:
-                continue
-            if late():
-                return None
-            seen.add(row["issue"])
+                            observe,ready,lambda:SELECTION_BUDGET-(clock()-started)) if own else None
+        try:
+            for row in order:
+                if row["issue"] in claimed or row["issue"] in seen:
+                    continue
+                if late():
+                    return None
+                seen.add(row["issue"])
+                result=measured(ctx,row["issue"],lambda:consider_row(ctx,row) or work_blockers(ctx,row,seen))
+                if result and not waiting(result):
+                    return result
+                if ahead:
+                    ahead.reached(row["issue"])     # it is not startable: the reads of the candidates beyond it start now
+                if not any(review.get("preparing") and review.get("issue")==row["issue"] for review in ctx.pending):
+                    swept.add(row["issue"])
+        finally:
             if ahead:
-                ahead.reached(row["issue"])
-            result=measured(ctx,row["issue"],lambda:consider_row(ctx,row) or work_blockers(ctx,row,seen))
-            if result and not waiting(result):
-                return result
-            if not any(review.get("preparing") and review.get("issue")==row["issue"] for review in ctx.pending):
-                swept.add(row["issue"])
+                ahead.close()
     if own and stamp_iterations(store,epoch,enabled,queue):
         _,initial=store.read()
         ctx.initial,ctx.receipts=initial,initial.get("migrationInventory",{})
@@ -1243,13 +1247,14 @@ def _select_next(cfg,store,binding,queue,claimed,epoch,enabled,*,swept=None,obse
     return selection_log(ctx,dict(next="no-eligible-task",iteration=queue["iteration"]) if waiting(result) else result)
 
 
-def reading_ahead(ctx,rows,observe,ready):
+def reading_ahead(ctx,rows,observe,ready,remaining=None):
     """Start the reads of the next candidates (read_ahead) when the pass reads GitHub itself, and make the pass's first read of
     each Task the one made ahead. None for any other reader: a test's or a rehearsal's reads are made one at a time."""
     if observe is not observe_scope or ready is not ready_in_checkout or not rows:
         return None
     from .read_ahead import Ahead
-    ahead=Ahead(ctx,rows,observe=observe_scope,readiness=lambda root,issue:task_readiness(root,issue,assign=lambda *found:False))
+    ahead=Ahead(ctx,rows,observe=observe_scope,readiness=lambda root,issue:task_readiness(root,issue,assign=lambda *found:False),
+                remaining=remaining)
     taken,counted=set(),ctx.observe
     def first(binding,row):
         if row["issue"] in taken:
