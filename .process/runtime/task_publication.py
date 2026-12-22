@@ -432,6 +432,18 @@ def returned_gate(state,key,task):
     return None
 
 
+def stalled_record(state,key,task):
+    """The finished Task whose last delivery verdict was Not Ready on its published head and whose gates were already
+    measured again for it (before a stale record was raised), and whose head has not had its record raised. Never a Task
+    whose last verdict is Ready, or that has no verdict."""
+    lead=state.get("actions",{}).get(state.get("issueTeams",{}).get(key)) or {}
+    verdict=lead.get("reviewVerdict") or {}
+    published=task.get("publication") or {}
+    return bool(verdict.get("action") and verdict.get("status") not in (None,"Ready") and published.get("pr")
+                and (verdict.get("pr"),verdict.get("head"))==(published["pr"],published.get("head"))
+                and verdict["action"]==task.get("gateRechecked") and task.get("qaRecordRaised")!=published.get("head"))
+
+
 def risk_recheck(task,result,storage):
     """The changes that ask the conformance reviewer for a risk verdict grounded in the pull request's own files:
     an uncharged recheck of the published head, after which the completion check writes the block."""
@@ -539,7 +551,8 @@ class TaskPublication:
                 # A finished Task whose review said Not Ready with every criterion passed, or whose published risk
                 # rationale the sweep found ungrounded, has its gates and metadata measured once more.
                 returned = (not starting and not dropped and task["stage"]=="complete" and not task.get("active")
-                            and (returned_gate(state,key,task) or (self.metadata and key in self.metadata.flagged)))
+                            and (returned_gate(state,key,task) or stalled_record(state,key,task)
+                                 or (self.metadata and key in self.metadata.flagged)))
                 # The default branch moved past the base this finished head's security review was made on. The
                 # pull request's metadata no longer counts that review, so its completion is measured once more.
                 moved = (not starting and not dropped and key not in state.get("landedTasks",{})
@@ -1246,10 +1259,14 @@ class TaskPublication:
     def _completion_changes(self,turn):
         binding,state,issue,task,witness = turn.binding,turn.state,turn.issue,turn.task,turn.witness
         # Only a finished Task whose delivery review answered Not Ready has its QA record raised again (qa_record).
-        asked = dict(qa_record=True) if getattr(turn,"returned",False) and returned_gate(state,turn.key,task) else {}
+        stalled = getattr(turn,"returned",False) and not returned_gate(state,turn.key,task) and stalled_record(state,turn.key,task)
+        asked = dict(qa_record=True) if getattr(turn,"returned",False) and (returned_gate(state,turn.key,task) or stalled) else {}
         result = turn.funcs["complete"](binding,state,issue,witness.with_suffix(".pr-evidence"),
                                         witness.with_suffix(".qa-evidence"),turn.fence,**asked)
         changes = dict(completionCheck=result)
+        if stalled and result["next"]!="refresh-qa-record":
+            # Asked once for the head: the record needed nothing, or the check is waiting on something else first.
+            changes["qaRecordRaised"] = (task.get("publication") or {}).get("head")
         try:
             # The review comments a correction answered are closed once it is the published head.
             closed = gate_findings.resolve_threads(binding,state,issue,witness.with_suffix(".pr-evidence"),turn.fence)
