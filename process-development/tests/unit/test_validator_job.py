@@ -258,6 +258,28 @@ class Advance(unittest.TestCase):
         self.assertEqual(self.job()["retryAt"], 1061 + 120)
         self.assertEqual(len(self.said), 2)
 
+    def test_a_job_that_gave_up_on_undelivered_turns_before_this_fix_is_reopened_and_tried_again_after_a_wait(self):
+        self.undelivered_turn("interrupted", 1)
+        self.undelivered_turn("exhausted", 2)
+        job = self.store.state["jobs"][SLOT]
+        job.update(state="complete", result="faulted", faultStep="metadata", tries=dict(metadata=2), receipt="r",
+                   securityReview=dict(action="s", head=HEAD, base="c" * 40, verdict="pass", review="r1", issue=None))
+        validator_job.ensure(self.cfg, self.store, binding(), {}, read=Host().read, clock=lambda: self.now[0])
+        reopened = self.job()
+        self.assertEqual((reopened["state"], reopened["tries"]), ("checking-publication", dict(metadata=0)))
+        self.assertTrue(all(key not in reopened for key in ("result", "faultStep", "receipt")))
+        self.run_pass(launch=self.launcher([]))
+        self.assertEqual(len(self.said), 1)
+        self.assertIn("assessment turns ended without an assessment", self.said[0])
+        self.assertEqual(self.job()["state"], "checking-publication")
+
+    def test_a_stale_failure_count_of_the_metadata_step_is_zeroed_when_an_undelivered_turn_is_cleared(self):
+        self.store.state["jobs"][SLOT].update(tries=dict(metadata=1), securityReview=dict(
+            action="s", head=HEAD, base="c" * 40, verdict="pass", review="r1", issue=None))
+        self.undelivered_turn("interrupted", 1)
+        self.run_pass(launch=self.launcher([]))
+        self.assertEqual(self.job()["tries"], dict(metadata=0))
+
     def test_a_wait_for_a_seat_is_no_failed_try_and_a_job_that_is_not_in_its_turn_is_left_alone(self):
         asked = []
 
