@@ -135,7 +135,7 @@ class BlockerSeatTests(unittest.TestCase):
                 time.sleep(0.5)    # slower than the wait
             return dict(issue=issue, ready=True, next="ready")
         with tempfile.TemporaryDirectory() as root, patch("sys.stderr", io.StringIO()) as said:
-            result = scope_intake.select_next(dict(witness=root + "/head", machine="m"), store, dict(slug="r", root=root),
+            result = scope_intake._select_next(dict(witness=root + "/head", machine="m"), store, dict(slug="r", root=root),
                                               dict(issues=rows, iteration="week", starts={"week": "2026-12-01"}), [], 1, lambda: True,
                                               observe=lambda *_: (TASK, ["AC1"]), ready=lambda *a, **k: True, blockers=lambda *_: [],
                                               coverage=coverage)

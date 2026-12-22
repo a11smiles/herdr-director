@@ -253,6 +253,7 @@
   "runtime/config.py",
   "runtime/context.py",
   "runtime/context_meter.py",
+  "runtime/coverage_wait.py",
   "runtime/credentials.py",
   "runtime/debt_filing.py",
   "runtime/defects.py",
