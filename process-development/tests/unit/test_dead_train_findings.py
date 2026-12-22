@@ -106,8 +106,8 @@ class General(World):
 
     def test_the_developer_s_answer_closes_the_general_comment_and_only_then_is_the_dead_thread_resolved(self):
         dead = self.carry()
-        closed = self.answer("Thread 1: corrected - removed the note")
         row, = self.owed(456)
+        closed = self.answer("Thread 1: corrected - removed the note")
         self.assertEqual(closed["closedThreads"], [row["thread"]])
         self.assertFalse(self.threads(self.train)[0]["isResolved"], "resolving the commit is not the dead thread's closing")
         self.observe()
