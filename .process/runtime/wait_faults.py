@@ -147,6 +147,8 @@ def faults(state,rows,now,cap=None,seen=None,free=None):
     found+=claim_faults(state,rows,now)
     from .queue_first import faults as queue_faults
     found+=queue_faults(state,rows,now,cap)
+    from .coverage_wait import hung_faults
+    found+=hung_faults(now)
     return found
 
 
