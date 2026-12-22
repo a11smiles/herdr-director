@@ -105,4 +105,13 @@ class Pipeline(unittest.TestCase):
         state = self.hand.until("completion -> publish", worker.settled_at, lambda s: stage(s) != "completion")
         print("stage after completion:", stage(state))
         state = self.hand.until("publish -> next", time.time(), lambda s: stage(s) != "publish-task-pr", 200)
-        print("stage after publish:", stage(state), [w[:2] for w in rh.gh.writes() if w[0] != "ISSUE EDIT"])
+        print("stage after publish:", stage(state), [w[:2] for w in rh.gh.writes() if w[0] not in ("ISSUE EDIT", "PROJECT ITEM-EDIT")])
+        # from here the broker launches the next turns itself: watch what it launches and what the Task's stage does
+        seen, deadline = [], time.time() + 240
+        while time.time() < deadline:
+            s = rh.journal()
+            now = (stage(s), sorted((a["stage"], a["status"]) for a in s["actions"].values() if a["issue"] == ISSUE and a["status"] in ("launched", "reserved")))
+            if not seen or seen[-1][1:] != now:
+                seen.append((round(time.time() - deadline + 240), *now))
+            time.sleep(1)
+        print("stages after publish:", seen)
