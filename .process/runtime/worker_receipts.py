@@ -475,6 +475,21 @@ def assess_refinement(env):
     return result
 
 
+def refuse_other_rows(cfg,digest,report):
+    """A QA record refreshed for a stale-record finding changes only the rows the finding names."""
+    from .qa_record import changed_rows
+    try:
+        finding=json.loads(read_plan(witness_area(cfg,".pr-evidence"),digest))
+    except (OSError,ValueError,Refused):
+        return
+    if not isinstance(finding,dict) or finding.get("gate")!="qa-record" or not finding.get("rows") or not finding.get("report"):
+        return
+    other=changed_rows(finding["report"],report,finding["rows"])
+    if other:
+        raise Refused("the refreshed QA record changed rows it was not asked to update: "+", ".join(other)
+                      +". Update only "+", ".join(finding["rows"])+" and leave every other row as it was.")
+
+
 def assess_qa(env):
     cfg,state,action = env.cfg,env.state,env.action
     raw = assessment_bytes(env.area,env.digest)
@@ -495,6 +510,8 @@ def assess_qa(env):
     verify_qa_report(state,action,report,json.loads(case_file.read_bytes()) if case_file.exists() else None,
                      known|{row["check"] for row in fresh},
                      confidence=(env.area/"grant"/CONFIDENCE_FILE).exists())
+    if action.get("gateEvidence"):
+        refuse_other_rows(cfg,action["gateEvidence"],report["report"])
     if fresh:
         # Recorded with the report that is accepted, so every later reviewer is told and the delivery says it.
         head=state["actions"][task["artifact"]]["head"]

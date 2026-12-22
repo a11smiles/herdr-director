@@ -73,3 +73,18 @@ def about_the_record(findings,files):
     """Whether Not Ready findings are about the description's record: the host named the files of the diff and no
     finding names one of them. A diff the host does not name leaves the finding to its existing route."""
     return bool(findings) and files is not None and not any(names_file(str(text),files) for text in findings)
+
+
+def changed_rows(old,new,named):
+    """The ids of the rows other than `named` that differ between two records: a row whose cells changed, one that
+    appeared and one that vanished, in the order of the earlier record and then the later."""
+    before={name:cells for name,_,cells in rows_of(old)}
+    after={name:cells for name,_,cells in rows_of(new)}
+    order=[*before,*(name for name in after if name not in before)]
+    return [name for name in order if name not in set(named) and before.get(name)!=after.get(name)]
+
+
+def mentioned_rows(report,findings):
+    """The ids of the rows of `report` that a finding names, as a whole word."""
+    text="\n".join(str(entry) for entry in findings)
+    return [name for name,_,_ in rows_of(report) if re.search(r"(?<![\w-])"+re.escape(name)+r"(?![\w-])",text)]

@@ -387,7 +387,16 @@ def complete_task(binding,state,issue,storage,qa_storage,fence,*,inspect=inspect
                              "passed, and its findings name no file of the pull request, so they are about the QA record in "
                              "the description. The findings, word for word:\n"+"\n".join("- "+text for text in said)
                              +"\nMeasure what each finding says on the published head and report each row or gate as measured.")
-            finding=dict(gate="qa-record",issue=issue,pr=pr,head=head,rows=stale,reviewerFindings=said,instruction=instruction)
+            from .qa_record import mentioned_rows
+            named=stale or mentioned_rows(qa["report"],said)
+            recorded=task.get("securityReview") or {}
+            instruction+=(" Update only the rows and gates named; do not change any other row"+(f" (named: {', '.join(named)})" if named else "")
+                          +". The facts the process measured on this head are in correction.json under measured: restate them, do not guess.")
+            measured=dict(head=head,checks=dict(rollup=pull.get("checkRollup"),pending=list(pull["pendingChecks"])),
+                          mergeable=pull["mergeable"],unresolvedThreads=len(pull["unresolved"]),
+                          security=dict(verdict=recorded.get("verdict"),head=recorded.get("head")))
+            finding=dict(gate="qa-record",issue=issue,pr=pr,head=head,rows=named,reviewerFindings=said,instruction=instruction,
+                         measured=measured,report=qa["report"])
             return dict(next="refresh-qa-record",head=head,pr=pr,rows=stale,digest=save_bytes(storage,canonical(finding)))
         fence()
         if pull_facts(inspect(trusted,pr,head,include_body=True))!=pull_facts(pull) or current_status(trusted,issue)!=starting:
