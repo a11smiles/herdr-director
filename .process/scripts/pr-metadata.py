@@ -177,6 +177,10 @@ HUMAN = re.compile(r"human:@[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?")
 NOTES = ("refs/notes/agent", "refs/notes/agent-remote")
 REMOTE_NOTES = ("refs/notes/agent-remote",)
 RECORDED = ("wallSeconds", "activeSeconds", "tokens")
+# The bounds of what a member's block may record: a time is finite and at most a year (366 days) of seconds, a token
+# count at most 10**13. Nothing a session measures is larger; a value beyond them is a forgery or an error, never data.
+MAX_SECONDS = 366 * 24 * 3600
+MAX_TOKENS = 10 ** 13
 DERIVED = ("role", "harness", "model", "sessions", "commits", "lines")
 ATTRIBUTION_KEYS = ("contributionBand", "contributionScope", "basis", "limitations", "retained")
 HARNESS_NAMES = {"claude-code": "Claude Code", "codex": "Codex", "copilot-cli": "GitHub Copilot CLI"}
@@ -828,7 +832,15 @@ def add_tokens(into, more):
 
 
 def add(a, b):
-    return b if a is None else a if b is None else a + b
+    """The sum of two recorded numbers (None is no measure). A sum that would not be finite is not taken: the train
+    carries what it had, so no arithmetic of a train can raise or write Infinity."""
+    if a is None or b is None:
+        return b if a is None else a
+    try:
+        total = a + b
+    except OverflowError:
+        return a
+    return total if math.isfinite(total) else a
 
 
 def agents_of(commits, found, ledger=True):
@@ -1679,10 +1691,13 @@ def attributed(entry):
 
 
 def seconds(value):
-    """A recorded time as a number: None when it is missing, negative, not finite or not a number."""
+    """A recorded time as a number: None when it is missing, negative, not finite, beyond MAX_SECONDS or not a number."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
-    return value if (isinstance(value, int) or math.isfinite(value)) and value >= 0 else None
+    try:
+        return value if 0 <= value <= MAX_SECONDS and (isinstance(value, int) or math.isfinite(value)) else None
+    except OverflowError:
+        return None
 
 
 def token_counts(value):
@@ -1690,7 +1705,7 @@ def token_counts(value):
     if not isinstance(value, dict) or not value or set(value) - set(agent_logs.TOKEN_KEYS):
         return None
     counts = {key: whole(value.get(key)) for key in agent_logs.TOKEN_KEYS}
-    return counts if all(value.get(key) is None or value.get(key) == counts[key] for key in agent_logs.TOKEN_KEYS) else None
+    return counts if all(count <= MAX_TOKENS for count in counts.values()) and all(value.get(key) is None or value.get(key) == counts[key] for key in agent_logs.TOKEN_KEYS) else None
 
 
 def odd_fields(entry):
@@ -2390,6 +2405,10 @@ def recorded_contribution(pr, commits, found, settings, train_head, train_counts
             agent = json.loads(json.dumps(entry))
             if attributed(agent) and agent["id"] not in measured:
                 agent.update(commits=0, lines={"added": 0, "removed": 0})
+            beyond = [key for key in odd_fields(agent) if key in RECORDED]
+            if beyond:
+                print("pr-metadata: #%d's agent %s records %s beyond its bound; the train counts it as zero"
+                      % (number, json.dumps(agent["id"]), ", ".join(beyond)), file=sys.stderr)
             agent = sound(agent)
             for key, default in (("sessions", []), ("commits", 0), ("wallSeconds", None), ("activeSeconds", None),
                                  ("tokens", None), ("lines", {"added": 0, "removed": 0})):

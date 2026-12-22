@@ -56,7 +56,9 @@ class AgentFieldTests(unittest.TestCase):
                 # the writer never makes (a negative or fractional count, a list for tokens) is the author's.
                 self.assertEqual(metadata_owners.owner(named), "process" if forged == forgeries[3] else "drop")
                 held = self.train({10: self.member(10), 11: self.member(11, self.ghost(**forged)), 12: self.member(12)})
-                self.assertEqual(held[:2], (0, ""))
+                # A value beyond what the writer makes is counted as zero and the member is named on the train's stderr.
+                self.assertEqual(held[0], 0)
+                self.assertTrue(held[1] == "" or "#11's agent \"ghost\" records" in held[1], held[1])
                 self.assertEqual(held[2]["totals"], clean[2]["totals"])
                 self.assertEqual(held[2]["agents"], clean[2]["agents"])
 
