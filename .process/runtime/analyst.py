@@ -336,7 +336,8 @@ the Task's text to match the Requirement's criterion N); when two criteria of th
 contradicts an owner's recorded answer, the later recorded owner statement wins (resolve: rewrite criterion N from the answer in
 comment ID); when an owner's answer is in no written criterion, say which criterion must carry it (resolve: write it from comment ID).
 A dependency or duplicate owner between Tasks is the architect's to settle; name the Task that should own the work or the edge to end.
-Only a choice that no recorded statement decides is a product choice for the owner; report it once, as one gap, never as several."""
+Only a choice that no recorded statement decides is a product choice for the owner; report it once, as one gap on the Requirement, never as several: a Task that only restates the undecided criterion, and
+coverage that waits on the answer, are no gaps of their own."""
 
 
 REQUIREMENT_HOLDS=("correct-requirement","await-requirement-review","refresh-requirement-review","resolve-requirement-review",
