@@ -5,9 +5,12 @@ list and meets the check `reserve` makes (the one before it must be settled), so
 while the try is under way and the context names the case that was ruled last."""
 import runtime_loaded  # noqa: F401
 import unittest
+from unittest.mock import Mock
 
+from kit.runtime import adjudication as adj
 from kit.runtime.context import recovery_brief
 from kit.runtime.dispatch import Refused, acknowledge, reopen, reserve, settle
+from test_comment_rounds import BINDING
 from test_governor_outage_epoch import ReopenedCaseFixture
 
 
@@ -40,6 +43,17 @@ class ReopenedCaseOrderTests(ReopenedCaseFixture):
         reserve(self.store.state, 1, "governor", "unsettled", 1, new_governor_measurement=True)
         with self.assertRaisesRegex(Refused, "prior delivery needs reconciliation"):
             reopen(self.store.state, row["id"], 1)
+
+
+class TryAgainWhileAnotherCaseIsOpenTests(ReopenedCaseFixture):
+    def test_a_pass_that_finds_another_case_of_the_task_unsettled_waits_for_it_and_neither_asks_nor_fails(self):
+        self.drive(99, 3, step=10 ** 5)
+        reserve(self.store.state, 1, "governor", "unsettled", 1, new_governor_measurement=True)
+        evaluate = Mock()
+        _, state = self.store.read()
+        adj.adjudicate_gate(self.cfg, self.store, state, 1, Mock(), evaluate, clock=lambda: 10 ** 9, binding=lambda cfg: BINDING)
+        self.assertFalse(evaluate.called)
+        self.assertEqual(self.task["stage"], "adjudicate-delivery-gate")
 
 
 if __name__ == "__main__":
