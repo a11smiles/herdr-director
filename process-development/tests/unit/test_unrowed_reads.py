@@ -69,3 +69,35 @@ class DriveUnrowedTests(unittest.TestCase):
                             review=lambda *x: seen.append(x) or dict(ready=False), step=lambda *x: None, clock=lambda: now[0])
                 now[0] += drive.EVERY + 1
         self.assertEqual(len(seen), 2)
+
+    def drive_passes(self, store, passes, step, memory, start=5000):
+        seen, now = [], [start]
+        a, b, c = reading(lambda cfg, st, n: (CONTEXT, VERDICT))
+        with a, b, c, contextlib.redirect_stderr(io.StringIO()):
+            for _ in range(passes):
+                drive.drive({}, store, BINDING, lambda: True, None, memory=memory, step=step,
+                            review=lambda *x: seen.append(x) or dict(ready=False), clock=lambda: now[0])
+                now[0] += drive.EVERY + 1
+        return seen
+
+    def waiting_store(self):
+        store = MemoryStore()
+        store.state.update(stages={"140/requirement-review": ["r1"]}, requirementCorrections={}, actions={"r1": {}})
+        return store
+
+    def test_a_step_that_failed_once_with_an_os_error_is_run_again_on_the_next_due_pass(self):
+        steps = []
+        def step(*args):
+            steps.append(args)
+            if len(steps) == 1:
+                raise OSError("disk")
+        self.drive_passes(self.waiting_store(), 2, step, {})
+        self.assertEqual(len(steps), 2)
+
+    def test_a_question_resolved_by_its_publication_alone_gets_its_correction_started_on_the_next_due_pass(self):
+        store, memory, steps = self.waiting_store(), {}, []
+        store.state["questionPublications"] = {"9": dict(destination="Open")}
+        self.drive_passes(store, 1, lambda *a: steps.append(a), memory)
+        store.state["questionPublications"]["9"]["destination"] = "Resolved"
+        self.drive_passes(store, 1, lambda *a: steps.append(a), memory, start=5000 + drive.EVERY + 1)
+        self.assertEqual(len(steps), 2)
