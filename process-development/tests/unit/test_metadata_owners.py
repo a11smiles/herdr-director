@@ -79,7 +79,7 @@ def assess(risk="R1"):
     return dict(risk=dict(level=risk, rationale="logic only", assessor=REVIEWER), confidence=dict(level="C3", assessor=ANALYST))
 def computed(body, floor="R1"):
     lanes = [m.group(1) for m in META["LANE"].finditer(body)]
-    return dict(number=7, floor=floor, lane=lanes[0] if lanes else None, bodyLanes=lanes, domains=["tests"], agents={"dev-a": dict(AGENT)},
+    return dict(number=7, floor=floor, lane=lanes[0] if lanes else None, bodyLanes=lanes, domains=["tests"], agents={"dev-a": dict(AGENT, wallSeconds=None, activeSeconds=None, tokens=None)}, ceilings={"dev-a": 100},
                 attribution=dict(contributionBand="100%", contributionScope=META["SCOPE"], basis="notes", limitations="none", retained={}),
                 confidence=dict(ceiling="C3", basis=["suite passed"], limitations=[], phrases=[], securityReview="not-performed"))
 def refusals(body, floor="R1"):
@@ -90,7 +90,7 @@ def refusals(body, floor="R1"):
     if value is None:
         return ["the description has no pr-metadata block"]
     found = computed(body, floor)
-    stale = META["differences"](value, found["agents"], found["attribution"])
+    stale = META["differences"](value, found["agents"], found["attribution"], found["ceilings"])
     return META["block_failures"](value, found, SETTINGS)[0] + (["#7's pr-metadata block is stale at x: "+", ".join(stale)] if stale else [])
 def rewritten(body, floor="R1", risk="R1"):
     pr = dict(number=7, body=body, headRefOid="a"*40)
@@ -119,6 +119,13 @@ def with_entry(**fields):
     return body_of(b)
 
 
+def over_span():
+    """GOOD's block whose developer entry records more time than its notes allow."""
+    b = block()
+    next(row for row in b["agents"] if row["id"] == "dev-a")["wallSeconds"] = 5000
+    return body_of(b)
+
+
 def defects():
     """One description per refusal the process owns: {kind: [(what, body, how it is measured)]}."""
     lower = dict(floor="R1", risk="R1")
@@ -131,6 +138,7 @@ def defects():
             "attribution.contributionBand", "assessments.confidence.level", "assessments.risk.level",
             "assessments.risk.securityReview")],
         "unearned": [("the old writer kept the time of a zeroed entry", with_entry(wallSeconds=50, sessions=["s"]), {})],
+        "time-beyond-notes": [("wall time over the notes' span", over_span(), {})],
         "notes-do-not-credit": [("an entry still counting commits the notes lack", with_entry(commits=3), {})],
         "domain-unknown": [("bogus", change("assessments.risk.domains", ["tests", "bogus"]), {})],
         "domain-missing": [("none", change("assessments.risk.domains", []), {})],

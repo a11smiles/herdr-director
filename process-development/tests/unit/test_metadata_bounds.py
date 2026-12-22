@@ -37,8 +37,9 @@ class BoundTests(unittest.TestCase):
         for fields in beyond:
             with self.subTest(fields=repr(fields)[:60]):
                 self.assertTrue(self.refusals(self.forged(11, **fields)))
-        at = self.refusals(self.forged(11, wallSeconds=YEAR, tokens=dict(input=TOKENS, cachedInput=0, cacheWrite=0, output=0, reasoning=0)))
-        self.assertEqual(at, [])
+        # The bounds themselves are inclusive. (A credited entry's time is held far below them by its notes' span, below.)
+        at = dict(input=TOKENS, cachedInput=0, cacheWrite=0, output=0, reasoning=0)
+        self.assertEqual((META["seconds"](YEAR), META["seconds"](YEAR + 1), META["token_counts"](at) is not None), (YEAR, None, True))
 
     def test_a_train_with_members_at_the_edge_of_float_and_integer_range_stays_finite_and_names_the_member_it_clamped(self):
         clean = self.train({10: self.member(10), 11: self.member(11), 12: self.member(12)})

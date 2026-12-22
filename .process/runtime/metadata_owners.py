@@ -31,6 +31,7 @@ KINDS = (
     ("agent-count-invalid", r"agent \S+ (?:has a count that is negative or not a whole number)", DROP),
     # What the notes do not back is the process's to clear first (the writer does); one the rewrite leaves is the author's (ONCE).
     ("unearned", r"agent \S+ carries time, tokens or sessions but no commits or lines", PROCESS),
+    ("time-beyond-notes", r"agent \S+ records \S+ beyond the span the notes give its sessions", PROCESS),
     ("notes-do-not-credit", r"agent \S+ carries commits or lines the notes do not credit to it", PROCESS),
     ("agents-not-list", r"agents is not a list of agent entries", DROP),
     ("no-block", r"(?:the description has|#\d+ has) no pr-metadata block", PROCESS),
@@ -62,7 +63,7 @@ STAGES = {"confidence-unknown": "qa", "band-unknown": "development", "attributio
           "assessor-unnamed": "conformance"}
 ROLES = {"security-review-owed": "security"}
 # Process-owned kinds the process rewrites once: a block still refused for one after that rewrite is its author's.
-ONCE = ("unearned", "notes-do-not-credit")
+ONCE = ("unearned", "notes-do-not-credit", "time-beyond-notes")
 BOUND = 3
 SAID = {}
 
