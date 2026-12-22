@@ -231,5 +231,49 @@ class ReportingNeverAltersAPassTests(unittest.TestCase):
         self.assertEqual(again, "")
 
 
+class ReportingAddsNothingTests(unittest.TestCase):
+    setUp, tasks, slow = StepsPassTests.setUp, StepsPassTests.tasks, StepsPassTests.slow
+    job, advance = ReportingNeverAltersAPassTests.job, ReportingNeverAltersAPassTests.advance
+
+    def served(self, report, broken_clock=False):
+        self.store = MemoryStore()
+        self.store.state.update(owner=dict(machine="m"), project="o/r", tasks={})
+        self.tasks(**{"5": "verify-task-completion", "6": "development", "7": "publish-task-pr"})
+        self.store.state["tasks"]["6"]["launchAdmission"] = "not a record"
+        job, seen = self.job(), []
+        if broken_clock:
+            job.clock = Mock(side_effect=RuntimeError("clock"))
+        with patch.object(tp, "PassReport", report):
+            self.advance(job, lambda turn: seen.append(turn.key) or dict(completionCheck=dict(next="complete")))
+        return seen, json.dumps(self.store.state, sort_keys=True)
+
+    def test_a_row_whose_lane_cannot_be_decided_leaves_the_later_tasks_served_and_the_record_as_without_reporting(self):
+        with_report = self.served(tp.PassReport)
+        without = self.served(Mock(return_value=None))
+        self.assertEqual(without[0], ["5", "7"])
+        self.assertEqual(with_report, without)
+
+    def test_a_clock_that_fails_changes_nothing_that_is_served_or_recorded(self):
+        self.assertEqual(self.served(tp.PassReport, broken_clock=True), self.served(Mock(return_value=None)))
+
+    def test_a_line_that_changed_only_in_a_coarse_bucket_of_seconds_is_said_and_one_that_did_not_is_not(self):
+        self.tasks(**{"5": "verify-task-completion"})
+        job = self.job()
+        self.advance(job, self.slow(12))
+        self.clock.now += 10
+        close = self.advance(job, self.slow(13))
+        self.clock.now += 10
+        far = self.advance(job, self.slow(40))
+        self.assertEqual(close, "")
+        self.assertIn("40 s", far)
+
+    def test_a_line_that_changed_only_in_its_stage_is_said(self):
+        self.tasks(**{"5": "verify-task-completion"})
+        job = self.job()
+        self.advance(job, self.slow(30))
+        self.tasks(**{"5": "publish-task-pr"})
+        self.assertIn("publish-task-pr", self.advance(job, self.slow(30)))
+
+
 if __name__ == "__main__":
     unittest.main()
