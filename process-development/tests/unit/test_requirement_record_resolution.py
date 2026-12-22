@@ -21,7 +21,7 @@ class ResolutionTests(unittest.TestCase):
     def test_a_contradiction_is_decided_by_an_owner_answer_only_when_an_answered_question_ties_to_a_criterion_it_cites(self):
         ctx = dict(self.ctx, questions=[dict(number=5, resolved=True, ownerComments=[dict(id=11, body="Use A.")]),
                                         dict(number=6, resolved=True, ownerComments=[dict(id=12, body="Unrelated.")])])
-        rows = [dict(issue=5, criteria=[3], answer=dict(comment=11, quote="Use A.")),
+        rows = [dict(issue=5, criteria=[3, 4], answer=dict(comment=11, quote="Use A.")),
                 dict(issue=6, criteria=[9], answer=dict(comment=12, quote="Unrelated."))]
         answers = answered_criteria(ctx, rows)
         tied = [dict(issue=2, criterion=3, reason="C3 vs C4", conflict="contradiction", affected=[2]),
