@@ -404,6 +404,62 @@ class Reasoned(General):
         self.assertEqual(len([b for b in self.general(456) if "generated file" in b and "developer's answer" in b]), 1)
 
 
+class Answered(Developing):
+    """A dead thread counts as answered only where the installed closing would have closed the real thread."""
+    def test_an_answer_on_a_head_that_is_not_on_the_pull_request_is_carried_as_owed_with_that_answer_in_its_text(self):
+        dead = self.remark("src/a.ts", 14, "[R1] Handle the empty token.", hunk=self.HUNK)
+        self.observe()
+        self.develop(self.packet_for(dead))
+        base = self.heads[456]
+        self.gh.branch("scratch", sha=base)
+        head = self.gh.commit("scratch", "Thread 1: corrected - guarded the token", files=[change("src/a.ts", A_PATCH)])
+        self.store.state["actions"]["turn"].update(status="settled", disposition="approved", head=head, inputHead=base)
+        self.store.state["tasks"]["123"].update(stage="conformance", active=None)
+        self.die()
+        self.observe()
+        self.observe()
+        thread, = self.carried(456)
+        self.assertIn("guarded the token", thread["comments"][0]["body"])
+        self.assertEqual([row["thread"] for row in self.owed(456)], [thread["id"]])
+
+    def test_a_reason_on_a_head_conformance_has_not_approved_is_carried_as_owed(self):
+        dead = self.remark("src/a.ts", 14, "[R1] Handle the empty token.", hunk=self.HUNK)
+        self.observe()
+        self.develop(self.packet_for(dead))
+        head = self.finish("Thread 1: not an issue - the token is checked upstream")
+        self.store.state["stages"]["123/conformance"] = []
+        self.die()
+        self.observe()
+        self.observe()
+        thread, = self.carried(456)
+        self.assertIn("checked upstream", thread["comments"][0]["body"])
+        self.assertEqual([row["thread"] for row in self.owed(456)], [thread["id"]])
+
+    def reviewed(self, at):
+        dead = self.gh.thread(self.train, path="src/a.ts", line=14, author="copilot-pull-request-reviewer", body="[R1] Handle the empty token.",
+                              hunk=self.HUNK, replies=[("copilot-pull-request-reviewer", "[R1] Still unguarded: the retry path is empty.", at)])
+        self.observe()
+        self.develop(self.packet_for(dead))
+        self.finish("Thread 1: corrected - guarded the token")
+        self.store.state["actions"]["turn"]["settledAt"] = 1_800_000_000
+        self.die()
+        self.observe()
+        self.observe()
+
+    def test_a_reviewer_reply_newer_than_the_answer_makes_the_comment_owed_again_with_the_answer_and_the_reply_in_its_text(self):
+        self.reviewed("2027-01-20T00:00:00Z")
+        thread, = self.carried(456)
+        text = thread["comments"][0]["body"]
+        self.assertIn("Still unguarded", text)
+        self.assertIn("guarded the token", text)
+        self.assertEqual([row["thread"] for row in self.owed(456)], [thread["id"]])
+
+    def test_a_reviewer_reply_older_than_the_answer_leaves_the_comment_answered(self):
+        self.reviewed("2026-12-01T00:00:00Z")
+        self.assertEqual((self.carried(456), self.owed(456)), ([], []))
+        self.assertTrue(self.threads(self.train)[0]["isResolved"])
+
+
 class Ruled(World):
     """The Governor's closing paths reach a general carried comment as they reach a thread."""
     carry = General.carry

@@ -266,7 +266,8 @@ class GitHub:
 
     def thread(self, pr, path="a.py", line=10, start=None, original=None, outdated=False, resolved=False, author="rev",
                body="comment", replies=(), hunk="", side="RIGHT"):
-        """A review thread on `pr`; `hunk` is the diff hunk its first comment was made on (it ends at the commented line)."""
+        """A review thread on `pr`; `hunk` is the diff hunk its first comment was made on (it ends at the commented line).
+        A reply is (author, body) or (author, body, created-at as GitHub writes it)."""
         out = []
 
         def work(m):
@@ -274,7 +275,8 @@ class GitHub:
             tid = "PRRT_%d_%d" % (pr, len(rows) + 1)
             m["seq"] += 1
             comments = [dict(author=author, body=body, id="PRRC_%s_0" % tid, dbid=m["seq"], diffHunk=hunk)] + [
-                dict(author=a, body=b, id="PRRC_%s_%d" % (tid, i + 1), dbid=m["seq"] + i + 1) for i, (a, b) in enumerate(replies)]
+                dict(author=r[0], body=r[1], id="PRRC_%s_%d" % (tid, i + 1), dbid=m["seq"] + i + 1,
+                     **({"createdAt": r[2]} if len(r) > 2 else {})) for i, r in enumerate(replies)]
             m["seq"] += len(replies)
             rows.append(dict(id=tid, isResolved=resolved, isOutdated=outdated, diffSide=side, path=path,
                              line=None if outdated else line, startLine=None if outdated else start,

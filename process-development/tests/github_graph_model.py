@@ -138,7 +138,7 @@ class Model:
                 "originalLine": t["originalLine"], "originalStartLine": t["startLine"],
                 "pullRequest": (lambda a: self.pull(number)) if pull else {"__typename": "PullRequest", "number": number, "state": None, "headRefOid": None},
                 "comments": Conn({"__typename": "PullRequestReviewComment", "id": c["id"], "body": c["body"], "databaseId": c.get("dbid"),
-                                  "author": login(c["author"]), "path": t["path"], "createdAt": "2026-01-01T00:00:00Z",
+                                  "author": login(c["author"]), "path": t["path"], "createdAt": c.get("createdAt", "2026-01-01T00:00:00Z"),
                                   "fullDatabaseId": str(c.get("dbid") or zlib.crc32(c["id"].encode())),
                                   "diffHunk": c.get("diffHunk", ""),
                                   "url": "https://github.example/%s/pull/%s#discussion_r%s" % (
