@@ -573,7 +573,7 @@ class Screen(GeneralBase):
 
 class Ruled(World):
     """The Governor's closing paths reach a general carried comment as they reach a thread."""
-    carry = General.carry
+    carry = GeneralBase.carry
 
     def test_a_governor_reason_is_posted_once_on_the_pull_request_for_a_general_comment_and_the_round_records_it_answered(self):
         from kit.runtime import comment_rounds, stop_rulings
