@@ -49,7 +49,7 @@ class ReadAheadTests(unittest.TestCase):
 
     def test_a_pass_that_finds_nothing_startable_reads_each_of_eighteen_candidates_once_and_never_more_than_the_window_ahead(self):
         numbers = list(range(1, 19))
-        ahead = self.Ahead(Ctx, rows(*numbers), observe=self.observe, window=2)
+        ahead = self.Ahead(Ctx, rows(*numbers), observe=self.observe, window=2, most=2)
         deepest = 0
         for number in numbers:
             ahead.first(dict(issue=number), self.observe)
@@ -57,6 +57,18 @@ class ReadAheadTests(unittest.TestCase):
             ahead.reached(number)
             time.sleep(0.02)
         self.assertEqual((sorted(self.calls), deepest <= 2), (numbers, True))
+
+    def test_the_reads_ahead_widen_by_the_window_for_each_candidate_found_not_startable_up_to_the_most(self):
+        numbers = list(range(1, 19))
+        ahead = self.Ahead(Ctx, rows(*numbers), observe=self.observe, window=2, most=6)
+        depths = []
+        for number in range(1, 6):
+            ahead.reached(number)
+            self.wait_for(min(18, number + min(6, 2 * number)))
+            time.sleep(0.05)
+            depths.append(len(set(self.calls)) - number)
+        # After the first candidate two beyond it are read, after the second four, after the third six, and never more than six.
+        self.assertEqual(depths, [2, 4, 6, 6, 6], self.calls)
 
     def test_a_read_still_under_way_is_waited_for_only_as_long_as_the_pass_has_budget_and_close_starts_no_more(self):
         began = threading.Event()
