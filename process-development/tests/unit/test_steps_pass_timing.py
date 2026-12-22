@@ -95,7 +95,7 @@ class StepsPassTests(unittest.TestCase):
         self.store.append = Mock(side_effect=Conflict("moved"))
         said = self.run_pass(self.slow(1, dict(completionCheck=dict(next="complete"))))
         self.assertIn("#5 verify-task-completion 1 s conflict", said)
-        self.assertIn("%d lost journal appends" % tp.RECORD_TRIES, said)
+        self.assertIn("journal append lost after %d tries" % tp.RECORD_TRIES, said)
         self.assertEqual(said.count("Steps pass"), 1)
 
     def test_the_wait_for_the_write_lock_is_reported_apart_from_the_work(self):
@@ -118,6 +118,117 @@ class StepsPassTests(unittest.TestCase):
             results.append((json.dumps(self.store.state, sort_keys=True), self.store.tip, bool(said)))
         self.assertEqual(results[0][:2], results[1][:2])
         self.assertEqual([r[2] for r in results], [False, True])
+
+
+class ReportingNeverAltersAPassTests(unittest.TestCase):
+    """Reporting is fail-safe, and ordinary contention and an unchanged state do not fill the log."""
+    setUp, tasks, slow = StepsPassTests.setUp, StepsPassTests.tasks, StepsPassTests.slow
+
+    def job(self):
+        job = tp.TaskPublication(self.cfg, self.store, lambda: True, lane="steps")
+        self.addCleanup(job.close)
+        job.clock = self.clock
+        return job
+
+    def advance(self, job, step):
+        log = io.StringIO()
+        with patch.object(job, "_changes", side_effect=step), patch("sys.stderr", log), patch.object(tp.time, "sleep"):
+            job.advance()
+        return log.getvalue()
+
+    def lane_of_failing_on_the_last_task(self):
+        real = tp.lane_of
+
+        def lane_of(task):
+            if task.get("boom"):
+                raise RuntimeError("reporting broke")
+            return real(task)
+        return patch.object(tp, "lane_of", lane_of)
+
+    def three(self):
+        self.tasks(**{"5": "verify-task-completion", "6": "publish-task-pr", "7": "publish-task-pr"})
+        self.store.state["tasks"]["7"]["boom"] = True
+
+    def test_reporting_that_fails_where_the_journal_owner_changed_still_ends_the_pass_there(self):
+        self.three()
+        seen = []
+
+        def step(turn):
+            seen.append(turn.key)
+            self.store.state["owner"] = dict(machine="other")
+        job = self.job()
+        with patch.object(job, "_task_fault") as fault, patch.object(tp, "FRESH_AFTER", -1), self.lane_of_failing_on_the_last_task():
+            self.advance(job, step)
+        self.assertEqual(seen, ["5"])
+        fault.assert_not_called()
+
+    def test_reporting_that_fails_where_a_restart_waits_still_returns_from_the_pass(self):
+        self.three()
+        seen = []
+        job = self.job()
+        job.restarting = lambda: len(seen) >= 1
+        with self.lane_of_failing_on_the_last_task():
+            self.advance(job, lambda turn: seen.append(turn.key))
+        self.assertEqual(seen, ["5"])
+
+    def test_a_line_that_cannot_be_written_does_not_replace_what_the_pass_raised(self):
+        self.tasks(**{"5": "verify-task-completion", "6": "publish-task-pr"})
+        calls = []
+
+        def restarting():
+            calls.append(1)
+            if len(calls) > 1:
+                raise RuntimeError("own")
+            return False
+        job = self.job()
+        job.restarting = restarting
+
+        class Broken:
+            def write(self, text):
+                raise OSError("closed")
+
+            def flush(self):
+                raise OSError("closed")
+        with patch.object(job, "_changes", side_effect=self.slow(20)), patch("sys.stderr", Broken()), \
+                self.assertRaisesRegex(RuntimeError, "own"):
+            job.advance()
+
+    def test_appends_that_landed_on_a_retry_do_not_make_a_line(self):
+        self.tasks(**{"5": "verify-task-completion"})
+        real, tries = self.store.append, []
+
+        def append(tip, live):
+            tries.append(1)
+            if len(tries) <= 2:
+                raise Conflict("moved")
+            return real(tip, live)
+        self.store.append = append
+        self.assertEqual(self.advance(self.job(), self.slow(2, dict(completionCheck=dict(next="complete")))), "")
+
+    def test_retries_are_counted_in_a_line_a_slow_pass_makes_anyway(self):
+        self.tasks(**{"5": "verify-task-completion"})
+        real, tries = self.store.append, []
+
+        def append(tip, live):
+            tries.append(1)
+            if len(tries) <= 2:
+                raise Conflict("moved")
+            return real(tip, live)
+        self.store.append = append
+        said = self.advance(self.job(), self.slow(30, dict(completionCheck=dict(next="complete"))))
+        self.assertIn("2 journal append retries", said)
+        self.assertNotIn("lost", said)
+
+    def test_the_same_line_is_said_once_in_five_minutes_and_again_after(self):
+        self.tasks(**{"5": "verify-task-completion"})
+        job = self.job()
+        first = self.advance(job, self.slow(30))
+        self.clock.now += 60
+        again = self.advance(job, self.slow(31))
+        self.clock.now += 300
+        later = self.advance(job, self.slow(32))
+        self.assertTrue(first and later)
+        self.assertEqual(again, "")
 
 
 if __name__ == "__main__":
