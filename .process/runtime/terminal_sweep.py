@@ -87,7 +87,11 @@ def sweep(cfg, store, memory, *, enabled=lambda: True, clock=time.time, run=subp
             detail = json.loads(run(["hc", "get", "--json", address], capture_output=True, text=True, timeout=15, check=True).stdout)
             why = removable(cfg, state, held, detail, now) if detail.get("state") == "finished" and detail.get("address") == address else None
             if not why:
-                skip[address] = now + RECHECK
+                # A terminal of an action still open is read again next pass: it is removed within one sweep of its
+                # action settling, not a RECHECK after it was last read.
+                receipt = (detail.get("labels") or {}).get("process.action")
+                pending = state.get("actions", {}).get(receipt, {}).get("status") not in (None, "settled")
+                skip[address] = now + (EVERY if pending else RECHECK)
                 continue
             if run(["hc", "rm", address, "--json"], capture_output=True, text=True, timeout=15).returncode:
                 skip[address] = now + RECHECK
