@@ -337,5 +337,41 @@ class Waits(World):
         self.assertEqual(len(self.carried(456)), 1)
 
 
+class Answered(World):
+    def close(self, row, said, confirmed):
+        """The closing path of a registered Task (review_threads.close_registered) for one developer turn that answered `row`."""
+        storage = Path(self.tmp) / "evidence.pr-evidence"
+        packet = dict(gate="threads", issue=123, pr=456, head=self.heads[456], checks=[], threads=[dict(row, number=1)], numbered=True)
+        digest = save_bytes(storage, canonical(packet))
+        state = self.store.read()[1]
+        state["actions"]["turn"] = dict(id="turn", issue=123, stage="development", status="settled", disposition="approved",
+                                        head=self.heads[456], inputHead=self.heads[456], gateEvidence=digest)
+        state["stages"]["123/development"] = ["turn"]
+        if confirmed:
+            state["actions"]["conf"] = dict(id="conf", issue=123, stage="conformance", status="settled", disposition="approved",
+                                            inputHead=self.heads[456])
+            state["stages"]["123/conformance"] = ["conf"]
+        return review_threads.close_registered(self.binding, state, 123, state["tasks"]["123"], storage, lambda: None, self.heads[456],
+                                               answers=lambda binding, base, head: {1: said})
+
+    def test_a_general_comment_is_closed_by_the_developer_s_answer_through_the_usual_path_and_leaves_the_record(self):
+        dead = self.remark("docs/train-only.md", 5, "This note contradicts the member's change.")
+        self.observe()
+        self.die()
+        self.observe()
+        row, = self.owed(456)
+        self.assertTrue(row["general"])
+        self.assertEqual(self.close(row, "corrected - the note was removed", confirmed=False)["closedThreads"], [dead])
+        self.assertEqual(self.general(456)[1:], [], "a correction is its own answer: nothing is posted for it")
+        # a reason is posted once as a comment on the pull request, once a review has confirmed the head
+        self.assertEqual(self.close(row, "not an issue - generated file", confirmed=False)["closedThreads"], [])
+        self.assertEqual(self.close(row, "not an issue - generated file", confirmed=True)["closedThreads"], [dead])
+        self.assertIn("not an issue - generated file", self.general(456)[-1])
+        self.assertEqual(self.close(row, "", confirmed=True)["closedThreads"], [])
+        review_threads.forget(self.store.state, 456, [dead])
+        self.observe(step=1000)
+        self.assertEqual(self.owed(456), [], "an answered general comment is not owed again")
+
+
 if __name__ == "__main__":
     unittest.main()
