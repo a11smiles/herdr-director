@@ -33,22 +33,22 @@ class Handoffs:
         seen = self.rh.seen.get(next_id, {}) if next_id else {}
         at = seen.get("reserved", time.time())
         counts = self.rh.passes(settled_at, at)
-        self.rows.append((name, at - settled_at, counts.get("tick", 0), counts))
+        self.rows.append((name, at - settled_at, counts.get("tick", 0), counts, self.rh.lane_runs(settled_at, at)))
 
     def until(self, name, since, condition, seconds=180):
         """Wait for the journal to satisfy `condition` (a step the process owns); the row is its seconds and broker ticks since `since`."""
         state = self.rh.wait(lambda s: condition(s) and s, name, seconds)
         at = time.time()
         counts = self.rh.passes(since, at)
-        self.rows.append((name, at - since, counts.get("tick", 0), counts))
+        self.rows.append((name, at - since, counts.get("tick", 0), counts, self.rh.lane_runs(since, at)))
         return state
 
     def table(self):
         lines = ["%-34s %8s %7s  %s" % ("hand-off", "seconds", "ticks", "service polls")]
-        for name, seconds, ticks, counts in self.rows:
+        for name, seconds, ticks, counts, runs in self.rows:
             services = ", ".join("%s=%d" % kv for kv in sorted(counts.items()) if kv[0] != "tick" and kv[0] in
                                  ("run:all", "run:main", "run:steps", "run:starts", "run:publish"))
-            lines.append("%-34s %8.1f %7d  %s" % (name, seconds, ticks, services))
+            lines.append("%-34s %8.1f %7d  %s  %s" % (name, seconds, ticks, services, "; ".join(runs)))
         return "\n".join(lines)
 
 

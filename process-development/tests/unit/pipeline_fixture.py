@@ -72,3 +72,15 @@ class PipelineRehearsal(Rehearsal):
             if start <= float(at) <= end:
                 counts[name] = counts.get(name, 0) + 1
         return counts
+
+    def lane_runs(self, start, end):
+        """The runs of the publication lanes inside a window, as 'lane +begin..+end' seconds from the window's start."""
+        begun, out = {}, []
+        for line in self.probe.read_text().splitlines() if self.probe.exists() else []:
+            at, _, name = line.partition(" ")
+            at = float(at)
+            if name.startswith("run:") and start <= at <= end:
+                begun[name[4:]] = at
+            elif name.startswith("end:") and name[4:] in begun:
+                out.append("%s +%.0f..+%.0f" % (name[4:], begun.pop(name[4:]) - start, at - start))
+        return out

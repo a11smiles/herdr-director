@@ -167,7 +167,7 @@ def _qa(self, lead, head):
     assert row["inputHead"] == head
     env = self.begin(row)
     grant = Path(env["PROCESS_WORKER_GRANT"])
-    print("QA grant:", sorted(p.name for p in grant.iterdir()), "packet keys:", sorted(self.packet(row)), "context:", sorted(self.packet(row).get("context", {})))
+    print("QA grant:", sorted(p.name for p in grant.iterdir()))
     self.finish(row, env, "approved")
     return row
 
