@@ -72,6 +72,12 @@ def parked_env(state):
     return dict(PROCESS_PARKED_TASKS=",".join(str(number) for number in parked(state)))
 
 
+def returned(task):
+    """Whether the journal shows this Task, at development, returned to work after its delivery: a pull request it
+    published or a correction it owes. Its board Status may still be the Ready the delivery review gave it."""
+    return bool(task.get("gateCorrection") or task.get("correction") or (task.get("publication") or {}).get("pr"))
+
+
 def start_task(binding,state,issue,source,plans,storage,fence,*,current_status=task_status):
     task = state["tasks"][str(issue)]
     history = state["stages"].get(f"{issue}/plan",[])
@@ -139,7 +145,8 @@ def start_task(binding,state,issue,source,plans,storage,fence,*,current_status=t
         try:
             result = subprocess.run([*command,str(issue)],cwd=tree,capture_output=True,stdin=subprocess.DEVNULL,
                                     env=dict(os.environ,PROCESS_PROJECT_ROOT=str(root),PROCESS_START_TIMINGS=marks,
-                                             **parked_env(state)),timeout=300)
+                                             **parked_env(state),
+                                             PROCESS_RETURNED_TASKS=str(issue) if returned(task) else ""),timeout=300)
         except subprocess.TimeoutExpired:
             say_slow(issue,opened,steps+command_steps(marks,time.monotonic()-ran),timed_out=True)
             raise
