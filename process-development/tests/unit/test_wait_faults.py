@@ -142,7 +142,7 @@ class WaitFaultTests(unittest.TestCase):
         rows = [row()]
         with patch.object(foresee, "waiting", return_value=rows):
             found = foresee.under_work(foresee.Copy(state), now=45 * MIN)
-        self.assertEqual((found["rows"], [f["issue"] for f in found["waitFaults"]]), (rows, [123]))
+        self.assertEqual((found["rows"] + found["ownerWait"], [f["issue"] for f in found["waitFaults"]]), (rows, [123]))
         self.assertEqual(found["waitFaults"][0]["bound"], 30)
         self.assertNotIn("text", found["waitFaults"][0])
         with patch.object(foresee, "waiting", return_value=rows), patch.object(wait_faults, "faults", side_effect=ValueError):

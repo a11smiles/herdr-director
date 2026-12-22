@@ -159,6 +159,17 @@ class ReadyCheckPureTests(ReadyCheckBase):
         self.assertEqual(rule(task, {"type": {"name": "Task"}, "parent_issue_url": API + "9"}, labels), "same-parent-peer")
 
 
+class DifferentParentTests(ReadyCheckBase):
+    def test_an_open_blocker_under_another_parent_holds_the_task_until_it_is_delivered(self):
+        task = {"type": {"name": "Task"}, "parent_issue_url": API + "9"}
+        edge = lambda state: {"number": 8, "state": state, "type": {"name": "Task"}, "parent_issue_url": API + "7", "url": API + "8"}
+        reason = self.rc["blocking_reason"]
+        with patch.dict(reason.__globals__, delivered=lambda found, start: found["state"] == "closed"):
+            self.assertEqual(reason(task, [edge("open")], {"question": "q"}, None),
+                             "blockers not merged or in the change the branch starts from: #8")
+            self.assertEqual(reason(task, [edge("closed")], {"question": "q"}, None), "")
+
+
 class ReadyCheckGitTests(ReadyCheckBase):
     def setUp(self):
         super().setUp()

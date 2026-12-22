@@ -231,8 +231,10 @@ def blocking_reason(task, edges, labels, start):
             raise BadInput("can't verify the type of native dependency #%d" % edge["number"])
         if rule=="unverified-parent":
             raise BadInput("can't verify the parent for native dependency #%d" % edge["number"])
-        if rule in {"different-type","different-parent"}:
+        if rule=="different-type":
             continue
+        # A different-parent edge is a fault of the backlog (backlog_structure moves it to the parents' level), and it holds
+        # the Task until it is moved: the process never starts work that a recorded blocker still holds.
         if not delivered(edge,start):
             late.append(edge)
     reasons = []

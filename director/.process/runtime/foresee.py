@@ -420,17 +420,13 @@ def waiting_row(state, key, now, cap):
     return dict(issue=int(key), stage=stage, place=place, who=who, reason=detail, since=since)
 
 
-def apart(state, rows):
-    """(the rows of the queue, the rows of Tasks kept under an undelivered blocker). A registered Task that waits for the Tasks
-    that block it is never queue: it is reported apart, with its blockers, so that nothing in the queue has a blocker."""
-    queue, blocked = [], []
-    for row in rows:
-        own = ((state.get("tasks") or {}).get(str(row.get("issue"))) or {}).get("ownerDecision") or {}
-        if row.get("place") == "parked" and own.get("waitsOnTasks") and not own.get("waitsOn"):
-            blocked.append(dict(row, blockedBy=sorted(own["waitsOnTasks"])))
-        else:
-            queue.append(row)
-    return queue, blocked
+def apart(state, rows, now=None):
+    """(the rows of the view, the classes). The view holds the seated Tasks, then the queue in the order seats are given, each
+    entry with its position, whether it is ready and what it waits for. A Task an undelivered Task blocks, a Task that waits for
+    the owner's answer and a Task that waits for a process fix are in no queue: each class is reported apart."""
+    from .queue_first import classify
+    classes = classify(state, rows, now)
+    return [*classes["seated"], *classes["queue"]], classes
 
 
 def under_work(store, *, now=None, cfg=None):
@@ -446,8 +442,13 @@ def under_work(store, *, now=None, cfg=None):
     except Exception:
         pass
     every = waiting(state, now, cap)
-    rows, blocked = apart(state, every)
-    reading = dict(project=state.get("project"), epoch=state.get("epoch"), rows=rows, blocked=blocked)
+    rows, classes = apart(state, every, now)
+    reading = dict(project=state.get("project"), epoch=state.get("epoch"), rows=rows, blocked=classes["blocked"],
+                   ownerWait=classes["owner"], processFix=classes["fix"])
+    if type(cap) is int and cap >= 1:
+        from .queue_first import guard
+        count, limit = guard(state, classes["queue"], cap)
+        reading["queueGuard"] = dict(entries=count, limit=limit)
     try:
         # Additive and read-only: the waits past their bound, for the control panel (wait_faults).
         from .wait_faults import faults

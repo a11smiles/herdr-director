@@ -145,6 +145,8 @@ def faults(state,rows,now,cap=None,seen=None,free=None):
                 say(text)
     found+=seat_faults(state,now,seen)
     found+=claim_faults(state,rows,now)
+    from .queue_first import faults as queue_faults
+    found+=queue_faults(state,rows,now,cap)
     return found
 
 

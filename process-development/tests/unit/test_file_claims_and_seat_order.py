@@ -150,11 +150,11 @@ class SeatOrderTests(unittest.TestCase):
         with patch.object(owner_park, "stale", lambda *_: False):
             owner_park.apply(state, dict(issue=13), details, owner_park.RESUME)
         self.assertEqual(("ownerDecision" in entry, entry["slotResumed"], bool(entry["slotWait"])), (False, True, True))
-        # its earlier work is no seat, and it queues ahead of the Task released before it
-        self.assertEqual((seated(state), waiting(state), seat_held(state, 13)), ({1, 2}, [13, 7], False))
+        # its earlier work is no seat, and it queues at the end, behind the Task released before it
+        self.assertEqual((seated(state), waiting(state), seat_held(state, 13)), ({1, 2}, [7, 13], False))
         take = lambda issue, cap=3: require_slot(state, seated(state), cap, issue)
-        take(13)
-        for issue in (7, 99):
+        take(7)
+        for issue in (13, 99):
             with self.assertRaises(CapacityFull):
                 take(issue)
         # a Task a held Task waits on comes after the started Tasks that are queued, and they keep their seat for it
@@ -163,7 +163,7 @@ class SeatOrderTests(unittest.TestCase):
         with self.assertRaises(CapacityFull) as waits:
             take(60)
         self.assertIn("started before it", str(waits.exception))
-        take(13)
+        take(7)
         # a selection that names no Task yet still runs: it is what seats the blocker and the resumed PR
         take(None)
         take(13, cap=4)

@@ -48,16 +48,16 @@ class MemberTests(unittest.TestCase):
         record(state, YIELD + 50, [row("T1"), row("T2")])
         self.assertEqual((rests(state), queued(state)), (False, [101]))
 
-    def test_the_slot_queue_gives_the_next_seat_to_the_task_that_owes_a_trains_comments_and_keeps_the_rest_in_order(self):
+    def test_the_slot_queue_gives_the_next_seat_to_the_task_that_owes_a_trains_comments_and_keeps_the_rest_first_in_first_out(self):
         state = resting_member()
         record(state, YIELD + 50, [row("T1")])
         state["tasks"] = {"7": dict(stage="development", slotWait=1, iterationStart="a"),
                           "8": dict(stage="qa", slotWait=2, iterationStart="a"),
                           "9": dict(stage="verify-task-completion", slotWait=3, iterationStart="a", publication=dict(pr=9))}
         with patch.object(seat_yield, "no_team_reason", return_value=None):
-            self.assertEqual(queued(state), [101, 9, 8, 7], "the others go by nearness to merge")
+            self.assertEqual(queued(state), [101, 7, 8, 9], "the others go first in, first out")
             state["reviewThreads"]["9"] = dict(at=1, head="x", issue=9, threads=[row("T5")], logged=[])
-            self.assertEqual(queued(state), [101, 9, 8, 7], "a Task that owes comments stays ahead of the rest")
+            self.assertEqual(queued(state)[:2], [101, 9], "a Task that owes comments goes ahead of the rest")
 
     def test_a_correction_is_sent_the_train_threads_recorded_for_the_pull_request_once_each(self):
         state = resting_member()

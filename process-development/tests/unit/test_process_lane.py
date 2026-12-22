@@ -46,7 +46,7 @@ class SeatTests(unittest.TestCase):
 
     def test_the_check_that_says_a_team_is_owed_queues_the_task_ahead_of_unpublished_work(self):
         # #433's shape: its check of the published head asks for the security review
-        state = world(**{"433": task(check=dict(head=NEW, next="review-task-security", pr=706), slotWait=200, **YIELD),
+        state = world(**{"433": task(check=dict(head=NEW, next="review-task-security", pr=706), slotWait=100, **YIELD),
                          "9": task("development", slotWait=200, correction="c")})
         self.assertIsNone(seat_yield.gates_measured(state, 433))
         self.assertEqual(foresee.standing(state, 433, 1000, None), ("queued", "position 1 of 2 in the slot queue"))

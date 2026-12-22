@@ -651,6 +651,13 @@ def consider_row(ctx,row):
         # Its lead is at work in this epoch: selecting it again starts nothing and hides the next startable Task.
         ctx.passes(issue,"its team is already at work")
         return None
+    from .backlog_structure import returned_wait
+    waits=returned_wait(ctx.initial,issue)
+    if waits:
+        # First step, before any read of GitHub or any model turn: a Task returned to the backlog for an undelivered Task is
+        # not started again while that Task is undelivered.
+        ctx.passes(issue,"returned to the backlog: waits for "+", ".join(f"Task #{n}" for n in waits)+", which is not delivered")
+        return None
     for kind in ("ready","coverage"):
         # What an earlier pass measured about this Task while it could not start stands until something it depends on changes.
         kept=kept_verdict(ctx,row,kind)
@@ -749,6 +756,17 @@ def consider_row(ctx,row):
                 or "- Lane: " not in (latest[0].get("body") or "")):
             return dict(next="refresh-selection",issue=issue)
         task=latest[0]
+    if ctx.capacity and ctx.origin:
+        # A net new Task starts only while the queue of started work is inside its guard (3 times the seat cap).
+        from .queue_first import guard_refusal,say as said_once
+        try:
+            refused=guard_refusal(ctx.initial,ctx.capacity()[0])
+        except (Refused,OSError,KeyError,TypeError,ValueError):
+            refused=None
+        if refused:
+            said_once(("guard",refused),refused)
+            ctx.passes(issue,refused)
+            return None
     grouped=ctx.capacity and ctx.origin and row in ctx.queue["issues"]
     candidates=start_group(ctx,row,task,criteria) if grouped else [(row,task,criteria)]
     registered=register_candidates(ctx,issue,candidates)
@@ -817,6 +835,12 @@ def selection_log(ctx,result,*,emit=None):
     lines=[]
     if result.get("issue") is not None and result.get("next") not in {None,"refresh-selection"}:
         lines.append(f"Selected #{result['issue']} from {place(result['issue'])}: {result['next']}")
+        if str(result["issue"]) not in (ctx.initial.get("tasks") or {}) and ctx.capacity and ctx.origin:
+            from .queue_first import started_line
+            try:
+                lines.append(started_line(ctx.initial,result["issue"],ctx.capacity()[0]))
+            except (Refused,OSError,KeyError,TypeError,ValueError):
+                pass
     else:
         lines.append(f"Selected nothing: {result.get('next')}"+(f" ({result['reason']})" if result.get("reason") else ""))
     lines.extend(f"Passed over #{issue}: {reason}" for issue,reason in ctx.passed[:20])
@@ -991,6 +1015,7 @@ def _select_next(cfg,store,binding,queue,claimed,epoch,enabled,*,swept=None,obse
         cap,taken,heads=queue_admitted()
         if heads and cap-len(taken)<=len(heads):
             print(f"Selection not run: the free seat goes to the slot queue head #{heads[0]}",file=sys.stderr,flush=True)
+            print(f"Net new refused: queue entry #{heads[0]} is ready",file=sys.stderr,flush=True)
             return dict(next="no-eligible-task",iteration=queue["iteration"],reason="the slot queue has the free seats")
     def late():
         # A pass that measured longer than its budget stops measuring: what it measured is kept in SWEPT, so the next

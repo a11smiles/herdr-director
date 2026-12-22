@@ -164,7 +164,7 @@ class FreshPath(unittest.TestCase):
                 failed = world.step(1)
                 said = list(scope_intake.SELECTION_LOG["o/r"])
                 # the next Task takes the seat, and the log says what the first one waits on, in words
-                self.assertEqual((failed, list(world.store.read()[1]["tasks"]), said[0][:14], said[1]), ([], ["456"], "Selected #456 ", (
+                self.assertEqual((failed, list(world.store.read()[1]["tasks"]), said[0][:14], said[2]), ([], ["456"], "Selected #456 ", (
                     "Passed over #%d: it waits on the owner's answer to open Question #789; its readiness check failed: "
                     "Condition 2 failed: open Questions: #789") % FRESH))
                 # the check is made again on every selection: the Task starts once the Question is closed

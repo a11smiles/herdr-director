@@ -90,6 +90,13 @@ def admit_team(channel,state,issue,epoch):
             if held:
                 raise held
             require_slot(state,occupied,limit,issue)
+            from .queue_first import seat_line,say as said_once
+            try:
+                line=seat_line(state,issue)
+            except (KeyError,TypeError,ValueError):
+                line=None
+            if line:
+                said_once(("seat",issue,line),line)
         # The lead being admitted takes the slot the Task waited for.
         for waited in (task,prior):
             waited.pop("slotWait",None)
