@@ -823,7 +823,12 @@ def apply_task(cfg,store,epoch,issue,packet,result,now,*,parent=None):
                 or packet["action"]!=f"stop/task/{own['asked']}/{len(rows(task))}"):
             return None
         row=dict(ruling_row(packet,result,now),ran=ran(state,issue),kit=kit_release())
-        if row.get("choice")==HOLD:
+        from .repeated_refusal import latest
+        refused=latest(state,issue,task)
+        if row.get("choice")==HOLD and refused:
+            # A hold after a settlement refusal is the process's defect and is kept: more turns would be refused again.
+            row.update(refusalTurn=result.get("refusalTurn") or refused["id"])
+        elif row.get("choice")==HOLD:
             row=dict(hold_forward(cfg,state,issue,row,packet,now),ran=row["ran"],kit=row["kit"])
         if row.get("choice")==PRODUCT and parent is None:
             row=dict(stage=STOP,case=packet["action"],at=now,reason="the Task's parent could not be read to file the product Question")
@@ -1110,6 +1115,11 @@ def gate_allowed(store,epoch,issue,name):
 def decide(cfg,store,state,authority,evaluate,target,packet):
     from .governor import decide_case
     run=lambda:decide_case(store,cfg["machine"],state["epoch"],packet,authority,cfg["governorEvidence"],evaluate,target=target)
+    from .repeated_refusal import hold as repeated_hold
+    held_result=repeated_hold(state,packet["issue"],(state.get("tasks",{}).get(str(packet["issue"])) or {}))
+    if held_result:
+        # The worker was refused for the same words twice: another turn is refused again, so the Task is held as a defect.
+        return held_result
     name=gate_name(packet)
     if name and not gate_allowed(store,state["epoch"],packet["issue"],name):
         from .governor_continue import default
