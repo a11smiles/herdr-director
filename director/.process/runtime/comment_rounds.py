@@ -30,6 +30,14 @@ FINAL=("These comments were answered with a reason on an unchanged head and the 
        "comment that is not an automated reviewer's stands unless the code changes: the developer delivers a commit "
        "that corrects it, an answers-only result is refused for it, and the security review then judges the finding "
        "again on the new head.")
+STANDING="the same review finding answered three times"
+TIMES=3           # times one finding (reviewer, file, text) is answered before the Governor is asked once whether it stands
+STANDING_QUESTION=("The findings under standingFindings were each answered three times on this Task (answeredBefore) and were raised again "
+                   "after each answer was resolved. Rule once whether each stands. "+"%s"+": a finding no written criterion asks for is "
+                   "ruled not required: closure is the reason, it is posted on the comment and the comment resolved, and the reviewer "
+                   "is told on every later head that the finding is ruled not required, so it blocks again only with new evidence. "
+                   "%s"+": a finding that names a real defect against the written criteria stands, and the developer corrects it in code. "
+                   "Quote decidingEvidence from one sentence of the evidence that has no quotation mark or line break in it.")
 ANSWER,CORRECT="answer-with-reason","correct-within-approved-scope"
 REASON="review comment rounds"
 FILE="answers.json"
@@ -61,6 +69,27 @@ QUESTION=("The pull request of this Task has review comments nobody resolved, in
 
 def _storage(cfg):
     return Path(cfg["witness"]).with_suffix(".pr-evidence")
+
+
+def finding_key(row):
+    """What makes two comments one finding: the same reviewer, the same file and the same text (spacing and case ignored).
+    A comment as the record keeps it (`comment`, already shortened) and as the pull request has it (`body`) agree."""
+    from .train_answers import digest
+    text=digest(row["body"]) if row.get("body") is not None else digest(row.get("comment"),kept=True)
+    return ":".join((str(row.get("author") or "").removesuffix("[bot]"),str(row.get("path") or ""),text or ""))
+
+
+def standing(rows,threads,task):
+    """[dict(key, path, times)]: the findings among `threads` that this Task answered TIMES times before (`rows` are
+    answered_before's), that no Governor case has been asked about. Each is asked once, whatever the answer."""
+    counts={}
+    rows=[row for row in rows if isinstance(row,dict)]
+    for row in rows:
+        counts[finding_key(row)]=counts.get(finding_key(row),0)+1
+    threads=[row for row in threads if isinstance(row,dict)]
+    asked={key for case in task.get("commentCases",[]) for key in case.get("standing") or []}
+    return [dict(key=finding_key(row),path=row.get("path"),times=counts[finding_key(row)]) for row in threads
+            if counts.get(finding_key(row),0)>=TIMES and finding_key(row) not in asked]
 
 
 def automated(row):
@@ -152,14 +181,16 @@ def answered_before(binding,state,issue,task,storage,*,answers=None,load=read_pl
         if case.get("choice")==ANSWER:
             packet=_packet(storage,case.get("digest"),load)
             rows+=[dict(path=row.get("path"),line=row.get("line"),comment=short(row.get("body"),400),
-                        answer=short("Governor ruling: "+case.get("statement",""),400),head=str(case.get("head") or "")[:12],
+                        answer=short("Governor ruling: "+(("ruled: not required, by %s - "%str(case.get("digest"))[:12])
+                                                          if finding_key(row) in (case.get("standing") or []) else "")
+                                     +case.get("statement",""),400),head=str(case.get("head") or "")[:12],
                         author=row.get("author"),thread=row.get("thread"),side=row.get("side"),
                         measured=packet.get("head") or case.get("head"))
                    for row in packet.get("threads",[])]
     return rows[-30:]
 
 
-def owed(state,issue,task,packet,digest,storage,*,load=read_plan):
+def owed(state,issue,task,packet,digest,storage,*,load=read_plan,before=None):
     """The journal changes that put a round of comments to the Governor instead of a developer, or None. From the third
     round on, unless the round before was the Governor's and it returned no ruling: then the developer's turn and the
     Task's limit of gate corrections apply as they always did."""
@@ -167,6 +198,13 @@ def owed(state,issue,task,packet,digest,storage,*,load=read_plan):
         return None
     count=rounds(state,issue,task,storage,load=load)
     cases=task.get("commentCases",[])
+    found=standing(before or [],packet["threads"],task)
+    if found:
+        # A finding answered TIMES times and raised again is put once to the Governor as a standing ruling; the reviewer
+        # is told its ruling and nothing here closes a comment.
+        return dict(stage="adjudicate-delivery-gate",gateDecision=dict(
+            gate="threads",head=packet["head"],digest=digest,receipt=task.get("prReceipt"),exhausted=[],reason=STANDING,
+            round=count+1,standing=found))
     if count+1>LIMIT and all(automated(row) for row in packet["threads"]):
         # The round limit ends them (ending): a round of the same comments on the same head that was seen before is
         # opened again for that, or the developer's refused handoffs would stop the Task before the limit closes them.
@@ -182,12 +220,14 @@ def owed(state,issue,task,packet,digest,storage,*,load=read_plan):
 
 
 def is_case(decision):
-    return (decision or {}).get("reason")==REASON
+    return (decision or {}).get("reason") in (REASON,STANDING)
 
 
 def evidence(text,decision,count):
     """The Governor's evidence for one round: the comments as measured, the question, and the developer's reasons."""
     facts=dict(gate=text,question=QUESTION%count)
+    if decision.get("reason")==STANDING:
+        facts.update(question=STANDING_QUESTION%(ANSWER,CORRECT),standingFindings=decision.get("standing") or [])
     if decision.get("answers"):
         facts["developerAnswers"]=decision["answers"]
     return json.dumps(facts,sort_keys=True,ensure_ascii=False)
@@ -341,6 +381,8 @@ def record(task,decision,result,count,now,*,closed=None):
         row["unruled"]=True
     if closed is not None:
         row["closed"]=closed
+    if decision.get("standing"):
+        row["standing"]=[found["key"] for found in decision["standing"]]
     task.setdefault("commentCases",[]).append(row)
     return row
 

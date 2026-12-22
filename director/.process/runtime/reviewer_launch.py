@@ -59,7 +59,9 @@ ANSWERED_NOTE = (" packet.answered lists points this Task already answered with 
                   "at the commit measuredAt (not a line of the head you review), the comment, the answer and the head it was "
                   "answered at. Find that code in the head you review. Do not report again a finding about the same code that is "
                   "unchanged since measuredAt and whose answer holds; report it only when its body begins 'New evidence:' and "
-                  "states what the answer missed. A finding on changed code, or on any other code, is reported as usual.")
+                  "states what the answer missed. A finding on changed code, or on any other code, is reported as usual. An answer that "
+                  "begins 'Governor ruling: ruled: not required' is the Governor's standing ruling that the finding is not required: "
+                  "it is reported again only with 'New evidence:'.")
 
 
 def carried_note(cfg,state,issue):
@@ -141,7 +143,10 @@ def launch_reviewer(cfg,store,capacity,enabled,slot,row,prepared,cause):
     binding,packet,patch = load_review_packet(cfg,prepared)
     issue,pr,head = row["issue"],row["pr"],row["head"]
     confirm_review_target(cfg,binding,packet,row)
-    command = launch_argv(spec["harness"],spec["role"],BRIEF+carried_note(cfg,state,issue),spec.get("model"))
+    said = answered_findings(binding,state,issue,Path(cfg["witness"]).with_suffix(".pr-evidence"))
+    if said:
+        packet = dict(packet,answered=said)
+    command = launch_argv(spec["harness"],spec["role"],BRIEF+carried_note(cfg,state,issue)+(ANSWERED_NOTE if said else ""),spec.get("model"))
     with review_checkout(binding) as source:
         if refresh_stale_attribution(cfg,store,enabled,epoch,source,packet,row) is False:
             return False
