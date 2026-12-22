@@ -558,6 +558,13 @@ def assess_task(cfg,state,issue,binding,pr,head,measurement,body,fence,*,write=w
     task=state.get("tasks",{}).get(str(issue)) or {}
     if named and task and (task.get("riskRecheck") or {}).get("head")!=head:
         return dict(next="recheck-task-risk",named=named)
+    held=task.get("deliveryRisk") or {}
+    if (held.get("state")=="asked" and held.get("head")==head and held.get("published") and not noted
+            and block_risk(body)==held["published"] and not needs_writing(measurement,assess,body,notes)):
+        # The conformance reviewer, asked again for the risk verdict the delivery review faulted, leaves the published
+        # rationale as it is: both positions go to the Governor as one case.
+        return dict(next="confirm-task-risk",finding=held["findings"],review=held["review"],published=held["published"],
+                    confirmed=dict(level=assess["risk"]["level"],rationale=assess["risk"]["rationale"]))
     if not noted and not needs_writing(measurement,assess,body,notes):
         return False
     try:

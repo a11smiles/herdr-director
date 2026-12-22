@@ -1268,6 +1268,13 @@ class TaskPublication:
             changes.update(risk_recheck(task,result,witness.with_suffix(".pr-evidence")))
             print(f"Task #{turn.key} returns to conformance for its risk verdict: the recorded rationale names "
                   f"{', '.join(result['named'])[:300]}, which PR #{result['pr']} does not change",file=sys.stderr,flush=True)
+        if result["next"]=="confirm-task-risk":
+            from .delivery_publish import risk_case
+            changes.update(risk_case(task,pr=result["pr"],head=result["head"],review=result["review"],findings=result["finding"],
+                                     published=result["published"],confirmed=result["confirmed"],
+                                     storage=witness.with_suffix(".pr-evidence")))
+            print(f"Task #{turn.key} goes to the Governor on its risk rationale: the delivery review faults it and the conformance "
+                  f"reviewer, asked again on head {str(result['head'])[:12]}, confirms it",file=sys.stderr,flush=True)
         if result.get("failed")==["security"]:
             changes.update(security_correction(state,issue,witness.with_suffix(".pr-evidence"),witness.with_suffix(".plans")))
         if result.get("next")=="review-task-security" and result==task.get("completionCheck") and self.security:
