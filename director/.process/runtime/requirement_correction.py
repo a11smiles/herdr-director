@@ -236,7 +236,7 @@ def clerical_pairs(result,items):
 
 def fault_pairs(state,requirement):
     row=state.get("requirementCorrections",{}).get(str(requirement)) or {}
-    return {(issue,reason) for issue,reason in row.get("faultItems",[])}
+    return {(issue,reason) for issue,reason in [*row.get("faultItems",[]),*row.get("mootItems",[])]}
 
 
 def stale(state,rec,details):
@@ -390,6 +390,44 @@ def items_key(items):
     return hashlib.sha256(canonical(sorted(about(row) for row in items))).hexdigest()
 
 
+TYPED=re.compile(r"unsupported dependency #(\d+) -> #(\d+): ")
+
+
+def typed_edge(row):
+    """(Task, blocker) when the item is structurally a dependency item: the kit's own finding of an unsupported native edge
+    (requirement_review.unsupported_edge) about the item's own Task, saying nothing else (no other issue, no criterion). A text
+    that merely says "blocked by", or mixes anything with an edge, is no dependency item and is the analyst's."""
+    reason=" ".join(str(row["reason"]).split())
+    found=TYPED.match(reason)
+    if not found or int(found[1])!=row["issue"]:
+        return None
+    rest=reason[found.end():]
+    if re.search(r"(?i)criteri(?:on|a)s? \d",rest) or {int(n) for n in re.findall(r"#(\d+)",rest)}-{int(found[1]),int(found[2])}:
+        return None
+    return int(found[1]),int(found[2])
+
+
+def dependency_split(items,recorded):
+    """(items the analyst can write, moot items). An item that is structurally about one dependency edge is moot when that edge is
+    no longer recorded: the project manager already ended it, and no description would change that. The tracker is read once for
+    each Task; an unreadable tracker decides nothing and the item stands as it was, as does every other item."""
+    moot,read=[],{}
+    kept=[]
+    for row in items:
+        edge=typed_edge(row)
+        if edge is None:
+            kept.append(row)
+            continue
+        try:
+            if edge[0] not in read:
+                read[edge[0]]=recorded(edge[0])
+        except FAILURES:
+            kept.append(row)
+            continue
+        (kept if edge[1] in read[edge[0]] else moot).append(row)
+    return kept,moot
+
+
 def brief(items):
     text="; ".join(f"#{row['issue']} {' '.join(row['reason'].split())[:110]}" for row in items)
     return text if len(text)<=900 else text[:897]+"..."
@@ -485,7 +523,7 @@ def idle(requirement,why,receipt,out):
 
 
 def advance(cfg,store,binding,requirement,enabled,result=None,*,read=query,review=None,write=None,number=None,
-            waits=None,head=None,answer=None,raise_question=None,out=None,clock=time.time,comment=None):
+            waits=None,head=None,answer=None,raise_question=None,out=None,clock=time.time,comment=None,recorded=None):
     """Move the Requirement's correction one step. Without a verdict it only carries a correction already under way.
     Returns what its Tasks wait for, or None when there is nothing the analyst can correct."""
     out=out or sys.stderr
@@ -615,6 +653,35 @@ def advance(cfg,store,binding,requirement,enabled,result=None,*,read=query,revie
         from .description_rewrite import waits_on_question as waits
     if waits(store,binding,enabled,state,anchor):
         return QUESTION
+    if recorded is None:
+        from .blockers import blocker_report
+        recorded=lambda issue:{r["number"] for r in blocker_report(binding,issue,read=read)["relationships"] if r["state"]=="open"}
+    items,moot=dependency_split(items,recorded)
+    if moot:
+        lines=[[row["issue"],row["reason"]] for row in moot]
+        said="; ".join(f"#{i} {' '.join(str(t).split())[:110]}" for i,t in lines)
+        if row.get("mootItems",[])!=lines:
+            def noted(r):
+                r.update(mootItems=lines)
+                if not items:
+                    r.update(status="written",review=result["receipt"],anchor=anchor,written=[],reviewAfresh=result["receipt"])
+            update(cfg,store,binding,enabled,requirement,noted)
+            print(f"Requirement #{requirement} correction: {said} is about a dependency edge that is no longer recorded: dropped, "
+                  "nothing is sent to the business analyst, and a fresh review is due",file=out,flush=True)
+        elif not items and row.get("review")!=result["receipt"]:
+            # The fresh review found the same thing again: the finding cannot be cleared by a description or a review, so its gaps are
+            # released and filed once, as at the bound, and the Task it named no longer holds.
+            problem=brief(moot)
+            if row.get("faulted")!=hashlib.sha256(problem.encode()).hexdigest():
+                print(f"Requirement correction fault: Requirement #{requirement} is reviewed afresh and the review repeats a finding about "
+                      f"a dependency edge that is no longer recorded: {problem}. Nobody is asked: its clerical gaps no longer hold its "
+                      "Tasks, and no further turn is sent for these items",file=out,flush=True)
+                update(cfg,store,binding,enabled,requirement,lambda r:r.update(faulted=hashlib.sha256(problem.encode()).hexdigest()))
+                from .correction_release import release
+                release(cfg,store,binding,enabled,requirement,anchor,moot,[g for g in result.get("gaps",[]) if not g.get("conflict")],problem)
+            return OWNER
+    if not items:
+        return REVIEWING if moot else None
     numbered=False
     if items[0]["reason"]==UNWRITTEN:
         if number is None:
@@ -651,6 +718,14 @@ def advance(cfg,store,binding,requirement,enabled,result=None,*,read=query,revie
                   "owner already answered" % (requirement,"s" if len(said)>1 else "",", ".join(f"#{n}" for n in said),RULING_TRIES),
                   file=out,flush=True)
             update(cfg,store,binding,enabled,requirement,lambda r:r.update(rulingDefect=said))
+    if row.get("turnsFor")==key and not owed and refused_twice(state,row):
+        # Two turns in a row were refused for the identical words: the analyst was told the same thing twice and cannot clear it,
+        # so a third would be refused again. The gaps are released and filed once, as at the bound, and a fresh review is due.
+        new=row.get("faulted")!=hashlib.sha256(problem.encode()).hexdigest()
+        fault("had two correction turns in a row refused with the identical refusal","no further turn is sent for these items")
+        if new:
+            update(cfg,store,binding,enabled,requirement,lambda r:r.update(reviewAfresh=result["receipt"]))
+        return OWNER
     from .undelivered import counted
     daily=counted(row,clock(),DAY)
     if len(daily)>=ROUNDS and not owed:
@@ -763,6 +838,14 @@ def conflicts(result):
             if reason not in found or (gap.get("undecided") and not found[reason].get("undecided")):
                 found[reason]=gap
     return list(found.values())
+
+
+def refused_twice(state,row):
+    """Whether the Requirement's last two correction turns were both delivered and refused, with the identical refusal."""
+    from .repeated_refusal import told,twice
+    actions=state.get("actions",{})
+    turns=[actions[key] for key in row.get("dispatchActions",[]) if key in actions][-2:]
+    return len(turns)==2 and all(t.get("status")=="settled" and t.get("disposition")!="approved" and told(t) for t in turns) and twice(turns)
 
 
 def backoff(spent):

@@ -35,9 +35,10 @@ def parks(row):
 
 
 def lost(row):
-    """Whether this settled turn ended with no receipt at all, accepted or refused."""
+    """Whether this settled turn ended with no receipt at all, accepted or refused. A turn whose settlement the process refused
+    (`lastRefusal`, the digests it kept) was delivered, whatever ended it after."""
     if (not renewed(row) or row.get("status")!="settled" or row.get("assessment") or row.get("receiptRefusal") or unstarted(row)
-            or row.get("moot")):
+            or row.get("moot") or row.get("lastRefusal") or row.get("refusalDigests")):
         return False
     if row.get("disposition")=="not-delivered":
         return True
