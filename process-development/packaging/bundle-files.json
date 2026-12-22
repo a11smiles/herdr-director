@@ -96,6 +96,7 @@
   "adapters/claude/hooks/review-limit.py",
   "scripts/plan-review",
   "scripts/plan_review.py",
+  "scripts/narrow_check.py",
   "scripts/plan-tab",
   "scripts/plan_tab.py",
   "scripts/delegate",
