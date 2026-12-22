@@ -12,6 +12,8 @@ from kit.runtime.plans import save_bytes
 from kit.runtime.stop_rulings import STOP
 import test_delivery_review_rerun as rerun
 import test_review_stop_never_released as stops
+from test_stop_rulings import harness, ruled
+from kit.runtime.stop_rulings import RESUME_TURNS
 
 SECTION_OF_STOP = {"head": rerun.HEAD, "gates": [dict(name="review-threads", result="failed", evidence="2 review threads, 1 unresolved")]}
 
@@ -63,16 +65,16 @@ class ReexaminedOncePerReleaseTests(unittest.TestCase):
         helper.setUp()
         self.addCleanup(helper.doCleanups)
         state, task = helper.stalled()
+        task.update(criteria=["AC1"], stage="owner-decision", ownerDecision=dict(
+            governor=STOP, stage="delivery-review", asked="again2", receipt="again2", resume="development", defect=True,
+            stopped="the review was run again to its limit", reason="held for process repair"))
+        cfg, store = harness(self, state)
+        cfg.update(machine="host", project="o/r")
         with patch.object(kit_refresh, "manifest", return_value=("kit1", {})):
-            task.update(stage="owner-decision", ownerDecision=dict(
-                governor=STOP, stage="delivery-review", asked="again2", receipt="again2", resume="development", defect=True,
-                stopped="the review was run again to its limit", reason="held for process repair"))
             task["ownerDecision"]["examined"] = stop_rulings.examined(state, 12)
-            self.assertIsNone(stop_rulings.reexamine(state, 12, dict(task), 100), "the same release is not asked again")
+            self.assertEqual(ruled(cfg, store, RESUME_TURNS, now=100), [], "the release that judged it is not asked again")
         with patch.object(kit_refresh, "manifest", return_value=("kit2", {})):
-            record = dict(task)
-            said = stop_rulings.reexamine(state, 12, record, 200)
-            self.assertIn("kit release changed", said)
-            self.assertNotIn("defect", record["ownerDecision"])
-            record["ownerDecision"] = dict(record["ownerDecision"], defect=True, examined=stop_rulings.examined(state, 12))
-            self.assertIsNone(stop_rulings.reexamine(state, 12, record, 300), "once for the release, not every pass")
+            seen = ruled(cfg, store, RESUME_TURNS, now=200)
+            self.assertEqual(len(seen), 1, "a new kit release puts the stop to the Governor once, with the section in its case")
+            self.assertEqual(seen[0]["measuredByTheProcess"]["section"], SECTION)
+            self.assertEqual(ruled(cfg, store, RESUME_TURNS, now=300), [], "and not again within that release")
