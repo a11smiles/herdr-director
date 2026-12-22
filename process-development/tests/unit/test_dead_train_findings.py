@@ -16,7 +16,8 @@ from test_dead_train_comments import World, A_PATCH, change
 TRAIN_ONLY = ("docs/train-only.md", 5, "This note contradicts the member's change.")
 
 
-class General(World):
+class GeneralBase(World):
+    """The helpers the general-comment tests share; it holds no test, so the classes that build on it run only their own."""
     def storage(self):
         return Path(self.tmp) / "evidence.pr-evidence"
 
@@ -52,6 +53,8 @@ class General(World):
             self.store.state["tasks"]["123"].update({k: v for k, v in closed.items() if k != "closedThreads"})
         return closed
 
+
+class General(GeneralBase):
     def test_a_general_comment_is_sent_to_the_member_s_developer_with_its_text_and_its_dead_thread_stays_open(self):
         dead = self.carry()
         for _ in range(3):
@@ -188,7 +191,7 @@ class Quiet(World):
         self.assertEqual(self.owed(456), [], "inside the wait the finding is still not owed: its thread is resolved")
 
 
-class Developing(World):
+class DevelopingBase(World):
     """Task 123 is in development on a correction packet that names the train's thread, as the process built it."""
     HUNK = "@@ -10,3 +13,4 @@\n const a = 1;\n+const token = read();"
 
@@ -237,6 +240,8 @@ class Developing(World):
         state = self.store.read()[1]
         return review_threads.close_registered(self.binding, state, 123, state["tasks"]["123"], self.storage(), lambda: None, head)
 
+
+class Developing(DevelopingBase):
     def test_a_finding_the_developer_already_answered_on_the_dead_thread_is_not_carried_as_owed_and_is_resolved_with_that_answer(self):
         dead = self.remark("src/a.ts", 14, "[R1] Handle the empty token.", hunk=self.HUNK)
         self.observe()
@@ -311,7 +316,7 @@ class Developing(World):
         self.assertEqual(len([r for r in self.gh.log() if r["method"] == "GET" and r["path"].endswith("pulls/%d" % self.train)]), 1)
 
 
-class Repointed(Developing):
+class Repointed(DevelopingBase):
     """A Task in development on a packet that names a dead thread of a train-only file: the packet is repointed to the carried
     general comment, and the developer's numbered answer to it settles it."""
     def packet_for(self, dead):
@@ -380,7 +385,7 @@ class Unreadable(World):
         self.assertEqual(len(closed["threadsResolved"]), 1, "the unreadable packet stays owed and is tried again")
 
 
-class Reasoned(General):
+class Reasoned(GeneralBase):
     def answered(self, said, confirmed=True):
         """The Task's developer answered with `said` on a head the pull request holds; returns (state, head)."""
         changes = self.route()
@@ -407,7 +412,7 @@ class Reasoned(General):
         self.assertEqual(len([b for b in self.general(456) if "generated file" in b and "developer's answer" in b]), 1)
 
 
-class Answered(Developing):
+class Answered(DevelopingBase):
     """A dead thread counts as answered only where the installed closing would have closed the real thread."""
     def test_an_answer_on_a_head_that_is_not_on_the_pull_request_is_carried_as_owed_with_that_answer_in_its_text(self):
         dead = self.remark("src/a.ts", 14, "[R1] Handle the empty token.", hunk=self.HUNK)
@@ -463,7 +468,7 @@ class Answered(Developing):
         self.assertTrue(self.threads(self.train)[0]["isResolved"])
 
 
-class Adopted(General):
+class Adopted(GeneralBase):
     """Member 456 is an adopted existing pull request: a migration entry, no registered Task."""
     def setUp(self):
         super().setUp()
@@ -508,7 +513,7 @@ class Adopted(General):
         self.assertEqual(len(self.general(456)), 1, "nothing more is posted for it")
 
 
-class Reads(Developing):
+class Reads(DevelopingBase):
     """A packet that names a resolved thread of a draft train costs one read of the train per ten minutes, not one per pass."""
     def train_reads(self):
         return len([r for r in self.gh.log() if r["method"] == "GET" and r["path"].endswith("pulls/%d" % self.train)])
@@ -553,7 +558,7 @@ class Reads(Developing):
                                                          numbered=True, instruction="Answer every comment, again.")))
 
 
-class Screen(General):
+class Screen(GeneralBase):
     def test_the_train_screen_counts_a_carried_general_comment_after_more_than_a_hundred_later_comments_on_the_pull_request(self):
         self.carry()
         self.assertEqual(train_candidates.open_comments(self.binding, 456), 1)
