@@ -207,3 +207,10 @@ class OneTaskFailsTests(RepairBase):
         with self.assertRaises(OSError):
             self.step()
         self.assertEqual(len(self.collected), 1)
+
+
+class SeatFreedTests(unittest.TestCase):
+    def test_a_launch_the_three_seats_refused_is_made_within_a_minute_of_a_reviewer_settling(self):
+        run = Run({i: 0 for i in DELIVERED}, 600).go()
+        settled = run.launched[2][0] + 600     # Task 4 took the seat of Task 1, Task 5 waits for the next to settle
+        self.assertLessEqual(run.launched[5][0] - settled, 65, run.launched)
