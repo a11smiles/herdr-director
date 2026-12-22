@@ -7,7 +7,7 @@ from github_stub import Failure, expand, fixture, invalid, not_found, pr_answer
 def command(state, argv):
     row = dict(method=" ".join(argv[:2]).upper(), path=" ".join(argv[2:]), body=None, status=200,
                write=argv[:2] in (["pr", "ready"], ["pr", "close"], ["pr", "comment"], ["issue", "comment"], ["issue", "edit"],
-                                      ["pr", "edit"], ["pr", "merge"]))
+                                      ["pr", "edit"], ["pr", "merge"], ["project", "item-edit"]))
     m = state["m"]
     try:
         from github_stub import Service
@@ -34,6 +34,8 @@ def command(state, argv):
                 i["title"] = argv[argv.index("--title") + 1]
             row["body"] = dict(title=i["title"], body=i.get("body"))
             return "https://github.example/%s/issues/%s\n" % (m["slug"], argv[2]), "", 0, row
+        if argv[:2] == ["project", "item-edit"]:
+            return item_edit(m, argv, row)
         if argv[:2] == ["issue", "view"]:
             return issue_view(m, argv, row)
         if argv[:2] == ["pr", "list"]:
@@ -72,6 +74,25 @@ def command(state, argv):
     except Failure as failure:
         return "", "gh: %s\n" % failure.body.get("message"), 1, row
     return "", "gh stub: unsupported command %s\n" % " ".join(argv[:3]), 1, row
+
+
+def item_edit(m, argv, row):
+    """`gh project item-edit --id I --project-id P --field-id F --single-select-option-id O --format json`: the item's Status
+    becomes the option's name. The answer is the item as `{"id", "type"}` (https://cli.github.com/manual/gh_project_item-edit)."""
+    def flag(name):
+        return argv[argv.index(name) + 1] if name in argv else None
+    number = next((n for n, it in m["project"]["items"].items() if it["id"] == flag("--id")), None)
+    if number is None or flag("--project-id") != m["project"]["id"]:
+        return "", "GraphQL: Could not resolve to a node with the global id of '%s'. (updateProjectV2ItemFieldValue)\n" % flag("--id"), 1, row
+    it = m["project"]["items"][number]
+    row["body"] = dict(item=it["id"], option=flag("--single-select-option-id"))
+    name = next((n for n, oid in m["project"]["options"].items() if oid == flag("--single-select-option-id")), None)
+    if name is None:
+        return "", "GraphQL: The single select option id is invalid. (updateProjectV2ItemFieldValue)\n", 1, row
+    if it["status"] is None:
+        it["status_by"] = "bot"
+    it["status"] = name
+    return json.dumps(dict(id=it["id"], type="Issue")) + "\n", "", 0, row
 
 
 def issue_view(m, argv, row):
