@@ -161,6 +161,7 @@ def verify_prerequisites(dependencies, tasks, repository, verify_existing, *, de
 
 
 UNSUPPORTED="unsupported dependency"
+MISSING_TASK="missing-task"
 
 
 def unsupported_edge(gap,tasks):
@@ -327,8 +328,8 @@ def evaluate(context,report,verify_existing,*,split_sources=(),reviewed=None):
         raise Refused("invalid analyst findings")
     question_ids={q["number"] for q in context["questions"]}
     for gap in gaps:
-        if (not isinstance(gap,dict) or set(gap) not in ({"issue","reason"},{"issue","reason","kind","edge"})
-                or type(gap["issue"])!=int
+        if (not isinstance(gap,dict) or set(gap) not in ({"issue","reason"},{"issue","reason","kind","edge"},{"issue","reason","kind"})
+                or ("edge" not in gap and "kind" in gap and gap["kind"]!=MISSING_TASK) or type(gap["issue"])!=int
                 or gap["issue"] not in items.keys()|question_ids or not description(gap["reason"])):
             raise Refused("analyst gaps must name an affected issue and its missing result or decision")
         if "edge" in gap:
@@ -339,6 +340,9 @@ def evaluate(context,report,verify_existing,*,split_sources=(),reviewed=None):
         else:
             failures.append(gap)
     gaps=[gap for gap in gaps if gap not in advice]
+    if any(gap.get("kind")==MISSING_TASK for gap in gaps) and not report.get("newTasks"):
+        raise Refused('a gap of kind "missing-task" says a Task is missing: supply newTasks (one {title,body,covers} entry for each '
+                      "missing Task, as the brief describes) so the process can file it, or drop the gap if no Task is missing")
     for note in report.get("notes",[]) if isinstance(report.get("notes",[]),list) else [None]:
         if (not isinstance(note,dict) or set(note)!={"issue","reason"} or type(note["issue"])!=int
                 or note["issue"] not in items.keys()|question_ids or not description(note["reason"])):
