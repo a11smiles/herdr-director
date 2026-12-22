@@ -377,6 +377,33 @@ class Unreadable(World):
         self.assertEqual(len(closed["threadsResolved"]), 1, "the unreadable packet stays owed and is tried again")
 
 
+class Reasoned(General):
+    def answered(self, said, confirmed=True):
+        """The Task's developer answered with `said` on a head the pull request holds; returns (state, head)."""
+        changes = self.route()
+        base = self.heads[456]
+        head = self.gh.commit("m1", said, files=[change("src/a.ts", A_PATCH)])
+        state = self.store.read()[1]
+        state["tasks"]["123"].update(changes, publication=dict(pr=456, head=head, handoff="h", pushed=head), artifact="turn", active=None)
+        state["actions"]["turn"] = dict(id="turn", issue=123, stage="development", status="settled", disposition="approved",
+                                        head=head, inputHead=base, gateEvidence=changes["correction"])
+        state["stages"]["123/development"] = ["turn"]
+        if confirmed:
+            state["actions"]["conf"] = dict(id="conf", issue=123, stage="conformance", status="settled", disposition="approved", inputHead=head)
+            state["stages"]["123/conformance"] = ["conf"]
+        self.heads[456] = head
+        return state, head
+
+    def test_a_reason_answering_a_general_comment_is_posted_once_though_the_record_of_the_closing_is_lost_each_time(self):
+        self.carry()
+        state, head = self.answered("Thread 1: not an issue - generated file")
+        for _ in range(3):
+            # the journal write of the closing is lost each time, so the same state is closed again
+            closed = review_threads.close_registered(self.binding, state, 123, state["tasks"]["123"], self.storage(), lambda: None, head)
+            self.assertEqual(len(closed["closedThreads"]), 1)
+        self.assertEqual(len([b for b in self.general(456) if "generated file" in b and "developer's answer" in b]), 1)
+
+
 class Ruled(World):
     """The Governor's closing paths reach a general carried comment as they reach a thread."""
     carry = General.carry
