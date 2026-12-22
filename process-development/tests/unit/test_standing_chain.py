@@ -85,9 +85,12 @@ class ChainedStandingCasesAreOneRoundTests(ChainFixture):
         self.assertEqual(asked, [["F.yml"], ["G.yml"], ["H.yml"]])
         self.assertEqual([row.get("bound") for row in self.task["commentCases"]], [None, None, None])
         self.assertEqual([row["round"] for row in self.task["commentCases"]], [decision["round"]] * 3)
-        told = cr.answered_before(BINDING, self.state, 1, self.task, self.storage, answers=lambda *a: {})
+        told = self.told()
         self.assertEqual({row["path"] for row in told if row["answer"].startswith("Governor ruling: ruled: not required")},
                          {"F.yml", "G.yml", "H.yml"})
+
+    def told(self):
+        return cr.answered_before(BINDING, self.state, 1, self.task, self.storage, answers=lambda *a: {})
 
     def adjudicate(self):
         _, state = self.store.read()
