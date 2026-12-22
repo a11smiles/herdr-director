@@ -49,7 +49,7 @@ class MeasureFixture(unittest.TestCase):
             review_count=lambda record, operation: 2,
             latest_review=lambda record: ("latest", None, "last"),
             refuse_unless_rejected=note("unless_rejected"), refuse_unchanged=note("unchanged"),
-            refuse_decided=note("decided"), build_prompt=lambda issue, criteria, plan: "PROMPT " + plan,
+            refuse_decided=note("decided"), build_prompt=lambda issue, criteria, plan, contents="": "PROMPT " + plan + contents,
             exhausted=lambda record: False, conformance_stopped=lambda record, version: False,
             require_branch=note("branch"), require_current_approval=note("approval"),
             require_findings=note("findings"), task_diff=lambda *_: Diff(),
