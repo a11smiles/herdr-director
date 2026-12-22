@@ -35,7 +35,8 @@ def _collect_inline(rt, args, now, on_fault=None, resume=False):
     import time as _time
     _time.sleep(float(os.environ["STUB_COLLECT_SECONDS"]))
     from . import ancestor_blockers as exemptions
-    Path(rt.cfg["cache"], "row.json").write_text(json.dumps(dict(job=args.job, module=exemptions.__name__)))
+    Path(rt.cfg["cache"], "row.json").write_text(json.dumps(dict(job=args.job, module=exemptions.__name__, pid=os.getpid(),
+                                                                  loaded_from=exemptions.__file__)))
     return [dict(job=args.job)]
 '''
 
@@ -88,7 +89,6 @@ class TheWorkerOfAScheduledCheckOutlivesTheCallersSnapshot(unittest.TestCase):
                                       stdout=subprocess.PIPE, stderr=stderr, text=True, timeout=120, cwd=scratch, env=env)
             self.assertEqual(done.returncode, 0, log.read_text()[-2000:])
             snapshots = installed / "state/snapshots"
-            self.assertEqual(list(snapshots.iterdir()) if snapshots.exists() else [], [])
             self.assertFalse((cache / "row.json").exists())  # the worker is still collecting
             for _ in range(100):
                 if (cache / "row.json").exists():
@@ -96,7 +96,15 @@ class TheWorkerOfAScheduledCheckOutlivesTheCallersSnapshot(unittest.TestCase):
                 time.sleep(0.2)
             self.assertTrue((cache / "row.json").exists(), "the worker died with the caller's snapshot: " + log.read_text()[-1500:]
                             + "".join(path.read_text()[-1500:] for path in cache.glob("job-worker-*.log")))
-            self.assertEqual(json.loads((cache / "row.json").read_text())["module"], "runtime.ancestor_blockers")
+            row = json.loads((cache / "row.json").read_text())
+            self.assertEqual(row["module"], "runtime.ancestor_blockers")
+            # the worker runs on a snapshot of its own, never on the one job-tick made and removed
+            self.assertIn(f"-p{row['pid']}-", row["loaded_from"])
+            for _ in range(50):
+                if not list(snapshots.iterdir()):
+                    break
+                time.sleep(0.2)
+            self.assertEqual(list(snapshots.iterdir()), [])
 
 
 class KitRootIsTheInstalledKitWhereverTheCodeRunsFrom(unittest.TestCase):
@@ -106,6 +114,7 @@ class KitRootIsTheInstalledKitWhereverTheCodeRunsFrom(unittest.TestCase):
         self.home = Path(directory.name).resolve()
         self.installed = self.home / ".process"
         (self.installed / "runtime").mkdir(parents=True)
+        (self.installed / "runtime/__init__.py").write_text("")
         (self.installed / "release-manifest.json").write_text("{}")
         (self.installed / ".update.lock").write_bytes(b"")
         saved = list(sys.path)
