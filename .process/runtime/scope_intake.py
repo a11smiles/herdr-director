@@ -1008,6 +1008,7 @@ def _select_next(cfg,store,binding,queue,claimed,epoch,enabled,*,swept=None,obse
     if ctx.coverage:
         # The review of a Requirement is carried on beside the pass (coverage_wait): one candidate's review never holds the rest.
         from . import coverage_wait
+        coverage_wait.sweep_all()      # a step hung past its bound is abandoned at the start of every pass, whether or not its Task is asked about
         carried=ctx.coverage
         parents={row["issue"]:row.get("parent") for field in ("issues","others","existing") for row in queue.get(field,[])}
         # A review still being prepared holds nothing: not even for a Task a held Task waits on (blocker), whose seat stays kept for it.
