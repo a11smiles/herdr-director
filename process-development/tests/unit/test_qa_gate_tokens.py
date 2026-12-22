@@ -34,3 +34,14 @@ class InstalledWordsTests(unittest.TestCase):
                 self.assertEqual(check(lines,HEAD,["unit"]),[])
         self.assertEqual(check(table(["unit","c",HEAD,"0","s","FAIL-flaky"]),HEAD,["unit"]),["G13: row unit is FAIL"])
         self.assertEqual(check(table(["unit","c",HEAD,"0","s","BLOCKED-ci"]),HEAD,["unit"]),["G13: row unit is BLOCKED"])
+
+
+class ReviewerRowTests(unittest.TestCase):
+    def test_reviewer_passes_only_on_a_row_whose_own_text_names_the_delivery_reviewer(self):
+        check = load()["check_tables"]
+        owned = table(["G27","`gates`",HEAD,"none","The delivery reviewer runs the pushed-head gates","REVIEWER"])
+        self.assertEqual(check(owned,HEAD,["G27"]),[])
+        for row in (["unit","`pnpm test`",HEAD,"0","unit tests passed","REVIEWER"],
+                    ["unit","`pnpm test`",HEAD,"none","not measured","**REVIEWER**: run by the delivery reviewer"]):
+            with self.subTest(row):
+                self.assertEqual(check(table(row),HEAD,["unit"]),["G13: row unit is REVIEWER but its own text does not say the delivery reviewer runs it"])
