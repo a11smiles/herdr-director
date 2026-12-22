@@ -14,7 +14,7 @@ class TrainMergedStatusTests(unittest.TestCase):
         self.write = self.run.tools.status_write.write_status
 
     def test_verified_merge_writes_only_the_registered_merged_status_for_its_item(self):
-        for status, creator in (("Ready", "a11smiles"), ("Done", PROJECT_AUTOMATION)):
+        for status, creator in (("Ready", "a11smiles"), ("Ready", PROJECT_AUTOMATION)):
             with self.subTest(status=status):
                 self.write.reset_mock()
                 self.tracker.detail = Mock(return_value=("Task", status, "item", creator))
@@ -23,7 +23,7 @@ class TrainMergedStatusTests(unittest.TestCase):
                 self.write.assert_called_once_with(self.run.gh, "project", "item", self.field, "Merged")
 
     def test_repeat_promotion_preserves_merged_and_the_owners_done_status(self):
-        for status, creator in (("Merged", PROJECT_AUTOMATION), ("Done", "a11smiles"), ("Done", None)):
+        for status, creator in (("Merged", PROJECT_AUTOMATION), ("Done", "a11smiles"), ("Done", None), ("Done", PROJECT_AUTOMATION)):
             with self.subTest(status=status, creator=creator):
                 self.tracker.detail = Mock(return_value=("Task", status, "item", creator))
                 self.tracker.set_merged("issue", "Ready")

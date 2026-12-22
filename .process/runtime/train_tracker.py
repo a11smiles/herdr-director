@@ -109,11 +109,9 @@ class TrainTracker:
         self.request(REMOVE,source=source,target=target)
 
     def set_merged(self, issue, expected):
-        _, status, item, creator = self.detail(issue)
-        if status == "Merged" or (status == "Done" and creator != PROJECT_AUTOMATION):
-            return
-        if status == "Done":
-            expected = status  # the project's own workflow wrote it when the issue closed: it is not the owner's
+        _, status, item, _ = self.detail(issue)
+        if status in ("Merged", "Done"):
+            return  # a Done is the owner's, whoever the board names as the value's creator: that is its first writer
         if not item or status != expected:
             raise Refused("rollup status changed before the update")
         self.run.tools.status_write.write_status(self.run.gh,self.project,item,self.field,self.run.config.merged)

@@ -587,10 +587,6 @@ class DeliveryWatch:
             self.step("Owner closed",lambda:owner_closed(self.director))
             from .merged_close import sweep as merged_close
             self.step("Merged closed",lambda:merged_close(self.director))
-            from .merged_status import sweep as merged_status
-            self.step("Merged status",lambda:merged_status(self.director,self.__dict__.setdefault("mergedStatus",{})))
-            from .merged_backfill import sweep as merged_backfill
-            self.step("Merged backfill",lambda:merged_backfill(self.director,self.__dict__.setdefault("mergedBackfill",{})))
             self.step("Task recovery",lambda:reconcile_task_actions(self.director))
             from .tracker_mirror import sweep as tracker_criteria
             self.step("Tracker criteria",lambda:tracker_criteria(self.director))
