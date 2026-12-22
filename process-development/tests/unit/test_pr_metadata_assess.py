@@ -72,6 +72,30 @@ class AssessedBlockTests(unittest.TestCase):
             self.assertEqual(block["assessments"]["confidence"]["limitations"], ["QA is settled by a Governor ruling."])
         self.assertNotIn("unknown", [again["assessments"]["risk"][key] for key in ("level", "assessor", "rationale")])
 
+    def test_an_assessor_reuses_an_agent_entry_only_on_a_unique_match_of_id_role_harness_and_model(self):
+        entry = dict(ANALYST, sessions=[], commits=0, wallSeconds=None, activeSeconds=None, tokens=None,
+                     lines={"added": 0, "removed": 0})
+        for key, other in (("role", "developer"), ("harness", "Claude Code"), ("model", "other-model")):
+            with self.subTest(differs=key):
+                block = json.loads(json.dumps(META["PLACEHOLDER"]))
+                block["agents"] = [dict(entry, **{key: other})]
+                with self.assertRaises(META["BadInput"]) as refused:
+                    settled(block, assess=ASSESS)
+                self.assertIn(ANALYST["id"], str(refused.exception))
+                # nothing is written: the refusal comes before the description is rendered
+                with self.assertRaises(META["BadInput"]):
+                    described("Closes #7\n\n<!-- pr-metadata:\n%s\n-->\n" % json.dumps(block), ASSESS)
+        with self.subTest("a duplicated identity, even an identical one"):
+            block = json.loads(json.dumps(META["PLACEHOLDER"]))
+            block["agents"] = [dict(entry), dict(entry)]
+            with self.assertRaises(META["BadInput"]):
+                settled(block, assess=ASSESS)
+        with self.subTest("one exact match is reused and not added again"):
+            block = json.loads(json.dumps(META["PLACEHOLDER"]))
+            block["agents"] = [dict(entry)]
+            kept = settled(block, assess=ASSESS)
+            self.assertEqual([a["id"] for a in kept["agents"]].count(ANALYST["id"]), 1)
+
     def test_the_whole_block_is_written_and_the_lane_raised_to_what_the_risk_requires(self):
         raised = dict(ASSESS, risk=dict(ASSESS["risk"], level="R2"))
         meta, body = described("Closes #7\n\nLane: Standard\n", raised, lane="Standard")
