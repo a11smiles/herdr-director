@@ -93,8 +93,12 @@ def planning_review(cfg,store,binding,packet,enabled,capacity,*,subject,stage,ar
         return result("reviewed",last,digest=packet["digest"],**{k:report[k] for k in report_fields if k in report})
     own=subject in ("correction","description")
     # The turns no worker delivered are no turns of the stage's five: they never bound it and never spend its budget.
-    kept=sum(1 for key in history if not lost(state["actions"][key]) and not unstarted(state["actions"][key]))
-    again=own and any(lost(state["actions"][key]) for key in history)
+    # A turn ended as moot delivered nothing and is not undelivered either: it counts for neither. A text correction shares its
+    # stage with the Task's description turns; it counts its own delivered turns, never the ordinal a stopped description turn raised.
+    kept=sum(1 for key in history if not lost(state["actions"][key]) and not unstarted(state["actions"][key])
+             and not state["actions"][key].get("moot") and (subject!="text" or state["actions"][key].get("planningSubject")=="text"))
+    # Turns that delivered nothing (undelivered or moot) take nothing from the budget of the turns that did: `kept` bounds them.
+    again=(own or subject=="text") and any(lost(state["actions"][key]) or state["actions"][key].get("moot") for key in history)
     if own and lost(last):
         # No worker delivered the last turn: nothing was said, so nothing is released, filed or counted as a try. A fresh turn
         # follows the wait for the turns in a row that were not delivered (the first at once), whatever the text was in each.
@@ -102,7 +106,7 @@ def planning_review(cfg,store,binding,packet,enabled,capacity,*,subject,stage,ar
         if clock()<due(found):
             return result("await-"+kind+"-review",last,undelivered=len(found),next_at=due(found))
         again=True
-    elif last and (((kept if own else last["ordinal"])>=5 and not unstarted(last)) or (last["contextDigest"]==packet["digest"] and last["disposition"]!="not-delivered")):
+    elif last and (((kept if own or subject=="text" else last["ordinal"])>=5 and not unstarted(last)) or (last["contextDigest"]==packet["digest"] and last["disposition"]!="not-delivered")):
         return result("resolve-"+kind+"-review",last)
     require_capacity(state,capacity,issue)
     proof=save_bytes(archive,canonical(packet))

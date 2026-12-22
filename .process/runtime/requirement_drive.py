@@ -102,14 +102,15 @@ def live_anchor(cfg,state,binding,requirement,read=None):
         return options[0]
 
 
-def drop(cfg,store,binding,enabled,key):
+def drop(cfg,store,binding,enabled,key,turn):
     """End the standing of a turn nobody will take again: its Requirement is closed or holds no open Task. The turn stays on the
-    journal, marked, and is no longer undelivered, so nothing drives it and its wait fault clears."""
+    journal, marked, and is no longer undelivered, so nothing drives it and its wait fault clears. Only the turn that was read is
+    marked: a turn launched since is not it, and nothing is marked."""
     from .task_links import owned_state
     for _ in range(4):
         tip,live=owned_state(cfg,store,binding,enabled)
         history=live["stages"].get(key,[])
-        row=live["actions"].get(history[-1]) if history else None
+        row=live["actions"].get(history[-1]) if history and history[-1]==turn else None
         if not row or row.get("moot"):
             return
         row["moot"]="its Requirement is closed or holds no open Task"
@@ -249,7 +250,7 @@ def drive(cfg,store,binding,enabled,capacity,*,memory,review=None,clock=time.tim
                     memory[("anchor",number,"at")]=last
                 anchor=memory[("anchor",number)]
                 if anchor is None:
-                    drop(cfg,store,binding,enabled,keys[str(number)])
+                    drop(cfg,store,binding,enabled,keys[str(number)],last)
                     owed.pop(number,None)
                     continue
             except (*FAILURES,StopIteration) as error:
