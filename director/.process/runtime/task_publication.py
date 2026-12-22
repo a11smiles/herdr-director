@@ -13,7 +13,7 @@ import subprocess
 import tempfile
 
 from . import gate_findings,review_threads
-from .dispatch import Unreadable, Refused,check_epoch
+from .dispatch import Unreadable, Refused,check_epoch,BudgetExhausted
 from .config import project_binding, registered_program
 from .journal import Conflict
 from .manual_merge import import_landed_task
@@ -67,7 +67,7 @@ def step_order(row):
 
 
 # One writer at a time on a pull request: the completion check and the metadata sweep both write its description.
-from .pr_locks import pr_lock,pr_write
+from .pr_locks import pr_lock,pr_write,PullBusy
 
 
 # The seconds between looks for a Task that has come due or an ended step, and the seconds after which a worker still at its
@@ -84,8 +84,12 @@ PUBLICATION_BOUND=1800
 # How old this pass's reading of the journal may be before a Task's step starts: the passes are long, and the record of a
 # Task that moves while an earlier Task is measured is read again, not refused against.
 FRESH_AFTER=5
-# Hosted re-triggers (re-runs and reopens) made in one pass: GitHub is asked gently after an outage.
+# Hosted re-triggers (re-runs and reopens) made in any window of RETRIGGER_WINDOW seconds, whatever the passes: GitHub is
+# asked gently after an outage, and a busy lane is paced as a quiet one is.
 RETRIGGERS=2
+RETRIGGER_WINDOW=15
+# Workers of the process lane at once: the Tasks beyond the cap are served as workers end, the one longest unserved first.
+STEP_THREADS=12
 # Readings and writes of the journal a finished step is recorded with, and the pause (seconds, growing each time) after a write another writer moved.
 RECORD_TRIES=12
 RECORD_PAUSE=0.1
@@ -488,7 +492,7 @@ class TaskPublication:
         self.held,self.merges,self.drops,self.paced = {},{},{},{}
         self.main_seen = None
         self.reruns,self.stalled = set(),{}
-        self.retriggers = RETRIGGERS
+        self.retriggered = []
         self.threads_at = {}
         self.reused = {}
         from .train_threads import DraftThreads
@@ -527,7 +531,6 @@ class TaskPublication:
             base = {}
             self.main_seen = None
             read_at=time.monotonic()
-            self.retriggers=RETRIGGERS
             STOP=object()
             def make_serve(state,read_at):
                 def serve(key,task):
@@ -606,7 +609,7 @@ class TaskPublication:
                             changes = self._changes(turn)
                         except Exception as error:
                             from .dispatch import transient
-                            if not transient(error) or isinstance(error,(Refused,RecordMoved,Conflict)) and not isinstance(error,Unreadable):
+                            if not transient(error) or isinstance(error,(Refused,RecordMoved,Conflict,PullBusy)) and not isinstance(error,Unreadable):
                                 raise
                             # A read or a host answer that failed once is made again at once: the step is idempotent.
                             changes = self._changes(turn)
@@ -623,6 +626,10 @@ class TaskPublication:
                             self._reserve_review(binding,key,witness,changes)
                             return None
                     except RecordMoved:
+                        return None
+                    except PullBusy as error:
+                        # Another worker is writing the pull request: this step ends for the pass, with no second clone now.
+                        self._say_held(key,task["stage"],error,witness,what="pull request busy")
                         return None
                     except Exception as error:
                         # Native project commands can supply their own refusal types. One task cannot starve its peers.
@@ -701,7 +708,7 @@ class TaskPublication:
         running gets no third until one returns, so a hung Task costs one bound once and at most two blocked threads."""
         from .read_faults import clear
         from . import pr_locks
-        inflight,begun = {},{}
+        inflight,begun,gave_up = {},{},set()
         stopped = False
         def spawn(key,task,serve):
             future = Future()
@@ -734,6 +741,7 @@ class TaskPublication:
                 if time.monotonic()-begun[key]>STEP_HANG:
                     # Its worker is hung: the Task is given a new one, this one's answer (if it ever comes) is dropped.
                     self.abandoned.setdefault(key,[]).append(inflight.pop(key))
+                    gave_up.add(key)   # its new worker is the next pass's: this pass waits one bound for it, not two
                     minutes = (time.monotonic()-begun[key])/60
                     begun[key] = -STEP_GAP
                     print(f"Task #{key} process step held {minutes:.0f} min by a worker that has not returned: "
@@ -752,9 +760,10 @@ class TaskPublication:
                 continue
             now = time.monotonic()
             due = sorted(((key,task) for key,task in live.get("tasks",{}).items()
-                          if lane_of(task)=="steps" and key not in inflight and self._free_to_replace(key)
-                          and now-begun.get(key,-STEP_GAP)>=STEP_GAP),key=step_order)
-            for key,task in due:
+                          if lane_of(task)=="steps" and key not in inflight and key not in gave_up and self._free_to_replace(key)
+                          and now-begun.get(key,-STEP_GAP)>=STEP_GAP),key=lambda row:(begun.get(row[0],-float("inf")),step_order(row)))
+            running = len(inflight)+sum(1 for futures in self.abandoned.values() for future in futures if not future.done())
+            for key,task in due[:max(STEP_THREADS-running,0)]:
                 begun[key] = now
                 inflight[key] = spawn(key,task,make_serve(live,time.monotonic()))
             if not inflight:
@@ -1444,26 +1453,36 @@ class TaskPublication:
                 or task.get("active") or task.get("completionCheck")!=check):
             return
         fence = self._fence(live,key,task)
-        more = self.security(binding,live,int(key),witness.with_suffix(".pr-evidence"),fence)
+        try:
+            more = self.security(binding,live,int(key),witness.with_suffix(".pr-evidence"),fence)
+        except BudgetExhausted as error:
+            # The measurement is recorded: a stage with no turn left is parked in this step, not by the next pass's.
+            said = self._say_held(key,task["stage"],error,witness)
+            if self._stop_spent(_Turn(key=key,task=task,issue=int(key),fence=fence,measured_tip=None),error,said):
+                return
+            raise
         if more:
             self._record(_Turn(key=key,task=task,fence=fence,measured_tip=None),more)
+
+    def _take_retrigger(self):
+        """One hosted re-trigger, or a refusal when RETRIGGERS were made within the last RETRIGGER_WINDOW seconds."""
+        with self._retrigger_lock:
+            now = time.monotonic()
+            self.retriggered = [at for at in self.retriggered if now-at<RETRIGGER_WINDOW]
+            if len(self.retriggered)>=RETRIGGERS:
+                raise Refused("hosted re-triggers are paced: the next one is taken within a few seconds")
+            self.retriggered.append(now)
 
     def _gate_findings(self,turn,result,stall=True):
         """The changes that give a Task's failed delivery gates an owner: a re-run of a check that failed without a
         reason, a return to development with the finding, or the delivery-gate decision."""
         storage = turn.witness.with_suffix(".pr-evidence")
         def rerun(slug,run_id):
-            with self._retrigger_lock:
-                if self.retriggers<=0:
-                    raise Refused("hosted re-triggers are paced: the next pass takes the next one")
-                self.retriggers-=1
+            self._take_retrigger()
             turn.fence()
             gate_findings.rerun_failed(slug,run_id)
         def reopen(slug,pr):
-            with self._retrigger_lock:
-                if self.retriggers<=0:
-                    raise Refused("hosted re-triggers are paced: the next pass takes the next one")
-                self.retriggers-=1
+            self._take_retrigger()
             self._reopen_marked(turn,slug,pr)
         def ready(slug,pr):
             # A hosted write: only the broker that still owns the Task's publication makes it.

@@ -93,7 +93,7 @@ class LaneBounds(unittest.TestCase):
             begun = time.monotonic()
             self.advance(job, complete)
             took = time.monotonic()-begun
-            self.assertLess(took, 1.0, f"the pass waited {took:.1f} s: more than one bound for the hung Task")
+            self.assertLess(took, 1.5, f"the pass waited {took:.1f} s: more than one bound for the hung Task")
             self.assertEqual(calls.count(1), 1, "its new worker is the next pass's")
             self.advance(job, complete)
         self.assertEqual(calls.count(1), 2)

@@ -129,9 +129,11 @@ class ConcurrentLaneTests(unittest.TestCase):
         with patch.object(tp, "STEP_HANG", 0.5), patch.object(tp, "STEP_GAP", 30):
             thread = self.run_lane(store, complete)
             thread.join(10)
-        self.assertFalse(thread.is_alive())
+            self.assertFalse(thread.is_alive())
+            self.assertEqual(calls.count(1), 1, "its new worker is the next pass's")
+            self.assertEqual(calls.count(2), 1, "Task 2 was not touched")
+            self.run_lane(store, complete).join(10)
         self.assertEqual(calls.count(1), 2, "Task 1 got a new worker")
-        self.assertEqual(calls.count(2), 1, "Task 2 was not touched")
         self.assertEqual(store.state["tasks"]["1"]["completionCheck"]["head"], HEAD)
         release.set()
         threading.Event().wait(0.5)
