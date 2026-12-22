@@ -106,7 +106,9 @@ def stuck_reasons(state, slot):
             continue
         remaining += 1
         stopped = review_holder(state, row["issue"]).get("ownerDecision") or {}
-        if (step.get("next") == "review-evidence" and review_runs(state, row["issue"], review_cause(step))
+        runs = review_runs(state, row["issue"], review_cause(step)) if step.get("next") == "review-evidence" else []
+        # A reviewer still out (launched, not settled) has its verdict to publish in this slot: the slot is never closed on it.
+        if (runs and runs[-1].get("status") == "settled"
                 and stopped.get("governor") == STOP and stopped.get("stage") == "delivery-review"):
             found[key] = "stopped on its delivery review for the Governor: its ruling moves it, a later slot takes it up then"
     return found if remaining and len(found) == remaining else {}
