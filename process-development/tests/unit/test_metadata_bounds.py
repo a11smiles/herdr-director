@@ -77,13 +77,22 @@ class BoundTests(unittest.TestCase):
                 code, out, err, _ = self.invoke({11: member}, "11", "--notes-only", "--check")
                 self.assertNotEqual(code, 0, out + err)
                 code, err, meta = self.train({10: self.member(10), 11: member, 12: self.member(12)})
-                if code == 0:
-                    self.assertTrue(all((meta["totals"][key] or 0) < 5_000_000 for key in ("wallSeconds", "activeSeconds")), meta["totals"])
+                self.assertEqual(code, 0, err)
+                self.assertTrue(all((meta["totals"][key] or 0) < 5_000_000 for key in ("wallSeconds", "activeSeconds")), meta["totals"])
                 code, out, err, _ = self.invoke({11: member}, "11", "--notes-only", "--json")
                 again = pull(self.fixture, number=11, body="Lane: Standard\n<!-- pr-metadata:\n%s\n-->" % out.strip())
                 self.assertEqual(self.refusals(again), [])
                 self.assertIn(DEV, err)
                 self.assertEqual(self.invoke({11: again}, "11", "--notes-only", "--check")[0], 0)
+
+    def test_time_exactly_at_the_span_the_notes_allow_is_valid_and_one_second_beyond_is_refused_through_validate(self):
+        import re
+        said = self.refusals(self.forged(11, wallSeconds=5_000_000))
+        ceiling = int(re.search(r"\((\d+) seconds\)", said[0]).group(1))
+        for fields, refused in ((dict(wallSeconds=ceiling), False), (dict(activeSeconds=ceiling), False),
+                                (dict(wallSeconds=ceiling + 1), True), (dict(activeSeconds=ceiling + 1), True)):
+            with self.subTest(fields=fields):
+                self.assertEqual(bool([row for row in self.refusals(self.forged(11, **fields)) if "beyond the span" in row]), refused)
 
     def forged_entry(self):
         return {"role": "developer", "harness": "codex", "model": "m1", "sessions": [], "commits": 0, "wallSeconds": None,

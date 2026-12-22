@@ -6,7 +6,7 @@ import unittest
 
 import test_metadata_bounds as bounds
 import test_pr_metadata_train as base
-from test_pr_metadata_pipeline import pull
+from test_pr_metadata_pipeline import META, pull
 
 DEV = bounds.DEV
 
@@ -50,3 +50,10 @@ class TrainHardeningTests(unittest.TestCase):
                 self.assertEqual(meta["totals"], clean[2]["totals"])
                 self.assertIn("#11", err)
                 self.assertIn(DEV, err)
+
+
+class FiniteTests(unittest.TestCase):
+    def test_a_number_that_is_not_finite_is_published_as_null_and_named_wherever_it_sits(self):
+        value = {"a": [1, float("nan"), {"b": float("inf")}], "c": "x", "d": 2.5}
+        self.assertEqual(META["finite"](value), {"a": [1, None, {"b": None}], "c": "x", "d": 2.5})
+        json.dumps(META["finite"](value), allow_nan=False)

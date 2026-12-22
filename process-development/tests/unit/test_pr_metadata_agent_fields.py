@@ -58,7 +58,9 @@ class AgentFieldTests(unittest.TestCase):
                 held = self.train({10: self.member(10), 11: self.member(11, self.ghost(**forged)), 12: self.member(12)})
                 # A value beyond what the writer makes is counted as zero and the member is named on the train's stderr.
                 self.assertEqual(held[0], 0)
-                self.assertTrue(held[1] == "" or "#11's agent \"ghost\" records" in held[1], held[1])
+                said = {0: "wallSeconds, activeSeconds", 1: "tokens", 2: "tokens"}.get(forgeries.index(forged))
+                self.assertEqual(held[1], "" if said is None else
+                                 'pr-metadata: #11\'s agent "ghost" records %s beyond its bound; the train counts it as zero\n' % said)
                 self.assertEqual(held[2]["totals"], clean[2]["totals"])
                 self.assertEqual(held[2]["agents"], clean[2]["agents"])
 

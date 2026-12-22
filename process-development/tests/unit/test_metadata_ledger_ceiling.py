@@ -29,5 +29,5 @@ class LedgerCeilingTests(unittest.TestCase):
         body = "Lane: Standard\n\n<!-- pr-metadata:\n%s\n-->" % json.dumps(meta)
         code, out, _ = self.invoke(self.github(body=body), "9", "--validate")
         self.assertEqual(code, 0, out)
-        code, out, err = self.invoke(self.github(body=body), "9", "--check")
+        code, out, err = self.invoke(self.github(body=body), "9", "--notes-only", "--check")
         self.assertEqual(code, 0, out + err)

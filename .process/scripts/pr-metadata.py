@@ -896,9 +896,10 @@ def moment(text):
         return None
 
 
-def ceilings_of(commits, found):
+def ceilings_of(commits, found, ledger=False):
     """{agent id: the most seconds of wall or active time its notes allow, or None when a session's start or a note's time
-    is not readable}: for each session the span from its start to its last note, plus SPAN_TOLERANCE."""
+    is not readable}: for each session the span from its start to its last note, plus SPAN_TOLERANCE. With `ledger` it is never
+    below the time the ledger gives the agent (agents_of): the writer's own value is always within its bound."""
     groups = {}
     for commit in commits:
         entry = found.get(commit)
@@ -916,6 +917,10 @@ def ceilings_of(commits, found):
             low, high = spans.get(session["id"], (start, end))
             spans[session["id"]] = (min(low, start), max(high, end))
         ceilings[ident] = sum(max(0, high - low) + SPAN_TOLERANCE for low, high in spans.values()) if readable else None
+    if ledger:
+        for ident, agent in agents_of(commits, found, True).items():
+            if ceilings.get(ident) is not None:
+                ceilings[ident] = max(ceilings[ident], *(seconds(agent.get(key)) or 0 for key in ("wallSeconds", "activeSeconds")))
     return ceilings
 
 
@@ -994,7 +999,7 @@ def retained_from(counts, commits, agentic, enforce):
     return retained, files, by_commit, signal or enforce
 
 
-def contribution(pr, head, default_branch, found, settings, ledger=True):
+def contribution(pr, head, default_branch, found, settings, ledger=True, bound=None):
     """The agents, attribution and attribution evidence of a PR at `head`."""
     commits, base = pr_commits(pr, head, default_branch)
     ranges, excluded, globs = split_excluded(added_ranges(base, head), settings)
@@ -1012,7 +1017,7 @@ def contribution(pr, head, default_branch, found, settings, ledger=True):
                    "contributionScope": SCOPE + (" except " + ", ".join(globs) if globs else ""),
                    "basis": BASIS % head[:12], "limitations": "; ".join(limitations),
                    "retained": retained}
-    return {"commits": commits, "base": base, "agents": agents, "ceilings": ceilings_of(commits, found), "attribution": attribution, "files": files,
+    return {"commits": commits, "base": base, "agents": agents, "ceilings": ceilings_of(commits, found, ledger if bound is None else bound), "attribution": attribution, "files": files,
             "excluded": excluded, "squashed": squashed, "share": round(share, 4)}
 
 
@@ -2010,7 +2015,7 @@ def check_description(pr, default_branch, found, settings):
     if value is None:
         raise Stale("#%d has no pr-metadata block" % pr["number"])
     head = pr["headRefOid"]
-    computed = contribution(pr, head, default_branch, found, settings, ledger=False)
+    computed = contribution(pr, head, default_branch, found, settings, ledger=False, bound=True)
     stale = differences(value, computed["agents"], computed["attribution"], computed["ceilings"])
     if stale:
         raise Stale("#%d's pr-metadata block is stale at %s: %s" % (pr["number"], head, ", ".join(stale)))
@@ -2452,7 +2457,7 @@ def recorded_contribution(pr, commits, found, settings, train_head, train_counts
     for ident, agent in author_agents(commits, found, settings).items():
         measured.setdefault(ident, agent)
     # An entry the notes do not credit is the member's own refusal (--validate); the train takes no credit from it.
-    ceilings = ceilings_of(commits, found)
+    ceilings = ceilings_of(commits, found, True)
     value = train_entries(number, value, measured, ceilings)
     wrong = [row for row in agent_differences(value, measured, ceilings) if not row.startswith("obsolete agent ")]
     if wrong:
