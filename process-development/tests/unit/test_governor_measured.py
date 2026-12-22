@@ -28,7 +28,7 @@ class GovernorCaseMeasuredTests(unittest.TestCase):
 
     def case(self, measured):
         words = lambda cfg, key: json.dumps(dict(thread=1, path="a", line=1, comment="c", reason="r"))
-        return stop_rulings.case(self.helper.cfg, self.state, 12, self.task, self.task["ownerDecision"], words=words,
+        return stop_rulings.case(dict(self.helper.cfg, project="o/r"), self.state, 12, self.task, self.task["ownerDecision"], words=words,
                                  load=lambda action: dict(observed="x"), measured=measured)
 
     def test_the_case_for_a_delivery_review_stop_carries_the_fresh_section_and_the_last_findings(self):
