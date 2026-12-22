@@ -834,6 +834,34 @@ def hold_forward(cfg,state,issue,row,packet,now):
                 heldAsDefect=said,debt=identity)
 
 
+def return_plan(cfg,state,issue,task,own,row,now):
+    """Carry out the Governor's return of the approved plan to its architect to correct an operation of it: the plan is
+    withdrawn, the review's finding goes to the architect in the draft brief, and the Task's criteria, files, start and
+    published head stay as they are. The corrected plan is reviewed like any plan and the held verdicts are measured again."""
+    from .owner_stop import resume
+    from .plans import extract_scope,read_plan
+    from .repeated_refusal import digest
+    gate=own["repeatedGate"]
+    packet=json.loads(read_plan(Path(cfg["witness"]).with_suffix(".pr-evidence"),own["correction"]))
+    findings=[line for line in packet.get("findings") or [] if isinstance(line,str)]
+    plan=task["approvedPlan"]
+    try:
+        files=extract_scope(read_plan(Path(cfg["witness"]).with_suffix(".plans"),plan).decode("utf-8"),task.get("criteria") or [])
+    except (OSError,ValueError,Refused):
+        files=None
+    brief=dict(gate="delivery-review",issue=issue,pr=packet.get("pr"),head=gate["head"],receipt=own["receipt"],findings=findings,
+               statement=row["statement"],plan=plan)
+    answer=save_bytes(Path(cfg["witness"]).with_suffix(".pr-evidence"),canonical(brief))
+    resume(state,issue,task,grant=1)
+    task.update(stage="plan",active=None,correction=None,
+                planReturn=dict(kind="operation",answer=answer,
+                                receipt=hashlib.sha256(canonical([issue,"plan-operation",gate["head"],gate["digest"]])).hexdigest()),
+                planOperation=dict(head=gate["head"],digest=gate["digest"],plan=plan,files=files,case=row["case"],at=now))
+    task.pop("slotResumed",None)
+    for name in ("approvedPlan","reviewPermit","reviewStop","adjudicatedCandidate","reviewRoute"):
+        task.pop(name,None)
+
+
 def apply_task(cfg,store,epoch,issue,packet,result,now,*,parent=None):
     """Carry one ruling out for a registered Task, once, while its case is still the open one."""
     from .owner_stop import resume
@@ -890,7 +918,12 @@ def apply_task(cfg,store,epoch,issue,packet,result,now,*,parent=None):
             else:
                 # No candidate plan stands to approve: the ruling is the ordinary one, more turns with its statement.
                 row.update(choice=RESUME_TURNS,fallbackFrom=row["choice"])
-        if row.get("choice") in (APPROVE_PLAN,APPROVE_CHANGES):
+        if row.get("choice")==RETURN_PLAN and not (returnable_plan(task,own,False) and own.get("correction")):
+            # Nothing to return: the ruling is the ordinary one, more turns with its statement.
+            row.update(choice=RESUME_TURNS,fallbackFrom=RETURN_PLAN)
+        if row.get("choice")==RETURN_PLAN:
+            return_plan(cfg,state,issue,task,own,row,now)
+        elif row.get("choice") in (APPROVE_PLAN,APPROVE_CHANGES):
             pass
         elif row.get("choice") in (RESUME_TURNS,GRANT_SCOPE):
             stage=own.get("resume",own["stage"])
