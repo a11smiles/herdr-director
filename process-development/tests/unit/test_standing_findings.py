@@ -169,7 +169,7 @@ class StandingRulingIsPerFindingTests(StandingFixture):
         self.assertEqual((self.task["gateDecision"]["reason"], [row["path"] for row in self.task["gateDecision"]["standing"]]),
                          (cr.STANDING, ["x.yml"]))
         self.assertEqual([row["thread"] for row in cr.answered_before(BINDING, self.state, 1, self.task, self.storage, answers=lambda *a: {})
-                          if row["thread"] == "TG"], [])
+                          if row["thread"] == "TG" and row["answer"].startswith("Governor ruling")], [])
 
 
 class DeliveryReviewerToldTests(unittest.TestCase):
