@@ -144,7 +144,9 @@ class GitHub:
 
     # -- state ----------------------------------------------------------------------------------------------------
     def state(self):
-        return json.loads(self.state_path.read_text())
+        with open(self.state_path) as handle:
+            fcntl.flock(handle, fcntl.LOCK_SH)                                  # wait for a write in progress: never half a file
+            return json.load(handle)
 
     def edit(self, change):
         with open(self.state_path, "r+") as handle:
