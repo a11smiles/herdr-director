@@ -7,8 +7,9 @@ class _Snapshot:
     temporary folder removes files nobody has read for three days, which gutted the code of a broker that ran
     longer; nothing but the kit removes a folder here."""
 
-    def __init__(self, name):
+    def __init__(self, name, root=None):
         self.name = name
+        self.root = root  # the installed kit this snapshot copies: what a program that outlives this process starts from
 
     def cleanup(self):
         import shutil
@@ -36,7 +37,7 @@ def _installed_snapshot():
         # The name carries the release and the process that runs it, in the form the kit's cleanup reads its maker from.
         made = folder/f"{release}-p{os.getpid()}-{os.urandom(4).hex()}"
         made.mkdir(mode=0o700)
-        snapshot = _Snapshot(str(made))
+        snapshot = _Snapshot(str(made), root)
         try:
             export = runpy.run_path(str(root/"runtime/update.py"))["_export_worker_payload"]
             export(root, made/"kit", soft=True)
@@ -54,6 +55,13 @@ if _snapshot is not None:
     _kit = Path(_snapshot.name)/"kit"
     __path__ = [str(_kit/"runtime")]
     sys.path.insert(0, str(_kit))
+
+def kit_root():
+    """The kit a program started from here runs: the installed kit when this process runs on its private snapshot (the
+    snapshot is removed when this process exits, so a program that outlives it must start from the installed kit and take
+    its own), else the folder this package is in."""
+    return Path(_snapshot.root) if _snapshot is not None and _snapshot.root else Path(__file__).resolve().parents[1]
+
 
 try:
     # Every temporary folder this process makes from here on is named and recorded as ours, so that a sweep can
