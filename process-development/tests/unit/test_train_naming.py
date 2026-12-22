@@ -66,7 +66,7 @@ class RenameTests(unittest.TestCase):
         run = runner()
         train_naming.rename_train(BINDING, pull(50, OLD), "train/2026-12-21-2231", run=run)
         first, second = run.calls
-        self.assertEqual(first[0][:5], ["gh", "api", "--method", "POST", f"repos/o/r/branches/{OLD}/rename"])
+        self.assertEqual(first[0][:5], ["gh", "api", "--method", "POST", f"repos/o/r/branches/{OLD.replace('/', '%2F')}/rename"])
         self.assertIn("new_name=train/2026-12-21-2231", first[0])
         sent = json.loads(second[1]["input"])
         self.assertEqual(sent["title"], "[train] 2026-12-21-2231: 1 PRs")
@@ -84,7 +84,7 @@ class BringForwardTests(unittest.TestCase):
         run, said = runner(), []
         slot = train_naming.bring_forward(BINDING, {}, COMING, RUN, read=host(pull(50, OLD)), run=run, say=said.append)
         self.assertEqual(slot, PREFIX + "2026-12-22T03:31:00+00:00")
-        self.assertIn("/branches/train/2026-12-22-0130/rename", run.calls[0][0][4])
+        self.assertIn("/branches/train%2F2026-12-22-0130/rename", run.calls[0][0][4])
         self.assertIn("new_name=train/2026-12-21-2231", run.calls[0][0])
         self.assertEqual(len(said), 1)
         self.assertIn("renamed train/2026-12-22-0130 to train/2026-12-21-2231", said[0])

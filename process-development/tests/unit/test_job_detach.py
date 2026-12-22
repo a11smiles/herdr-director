@@ -67,6 +67,22 @@ class Answer(Fixture):
         rows = job_detach.answer(self.rt, args(since_ms=self.since()), ["x"], spawn=lambda *_: dead, now=AT)
         self.assertIn(SLOT, [row["slot"] for row in rows])
 
+    def test_a_promotion_still_waiting_for_the_host_says_so_instead_of_that_the_process_did_not_answer(self):
+        self.store.state["project"] = "r"
+        alive = Mock(poll=Mock(return_value=None))
+        rows = job_detach.answer(self.rt, args("train-promotion", now=True), ["x"], spawn=lambda *_: alive, wait=0, now=AT)
+        self.assertFalse(rows[0]["started"])
+        self.assertIn("waiting for GitHub", rows[0]["reason"])
+        self.assertNotIn("did not answer", rows[0]["reason"])
+
+    def test_a_promotion_run_ahead_of_its_slot_is_answered_with_the_slot_it_took(self):
+        early = "r/train-promotion/2026-12-21T00:17:00+00:00"
+        self.store.state["project"] = "r"
+        self.store.state["jobs"][early] = dict(job="train-promotion", slot=early, state="reserved", epoch=1)
+        alive = Mock(poll=Mock(return_value=None))
+        rows = job_detach.answer(self.rt, args("train-promotion", now=True), ["x"], spawn=lambda *_: alive, wait=0, now=AT)
+        self.assertEqual((rows[0]["slot"], rows[0]["started"], rows[0]["running"]), (early, True, True))
+
     def test_a_failed_worker_is_raised_with_its_words(self):
         def spawn(argv, log):
             Path(argv[argv.index("--worker") + 1]).write_text(json.dumps(dict(fault="train-build could not be collected: KeyError")))

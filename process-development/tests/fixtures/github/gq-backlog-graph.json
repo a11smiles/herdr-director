@@ -1,0 +1,60 @@
+{
+ "recorded": "2026-12-22",
+ "how": "read-only call through the rate-limited gateway; anonymised to key structure (strings become class tokens, lists keep two elements)",
+ "kind": "graphql",
+ "call": "backlog_structure.QUERY",
+ "answer": {
+  "data": {
+   "repository": {
+    "issues": {
+     "pageInfo": {
+      "hasNextPage": true,
+      "endCursor": "<node-id>"
+     },
+     "nodes": [
+      {
+       "number": 1,
+       "issueType": {
+        "name": "<text>"
+       },
+       "parent": null,
+       "blockedBy": {
+        "nodes": []
+       }
+      },
+      {
+       "number": 2,
+       "issueType": {
+        "name": "<text>"
+       },
+       "parent": null,
+       "blockedBy": {
+        "nodes": [
+         {
+          "number": 1,
+          "state": "OPEN"
+         }
+        ]
+       }
+      },
+      {
+       "number": 3,
+       "issueType": {
+        "name": "<text>"
+       },
+       "parent": null,
+       "blockedBy": {
+        "nodes": [
+         {
+          "number": 1,
+          "state": "OPEN"
+         }
+        ]
+       }
+      }
+     ]
+    }
+   }
+  }
+ }
+}

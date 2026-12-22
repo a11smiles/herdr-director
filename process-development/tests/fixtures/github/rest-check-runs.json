@@ -1,0 +1,121 @@
+{
+ "recorded": "2026-12-22",
+ "how": "read-only call through the rate-limited gateway; anonymised to key structure (strings become class tokens, lists keep two elements)",
+ "kind": "rest",
+ "call": "GET repos/{o}/{r}/commits/{sha}/check-runs",
+ "answer": {
+  "total_count": 12,
+  "check_runs": [
+   {
+    "id": 1,
+    "name": "<text>",
+    "node_id": "<node-id>",
+    "head_sha": "<sha>",
+    "external_id": "<text>",
+    "url": "<url>",
+    "html_url": "<url>",
+    "details_url": "<url>",
+    "status": "<text>",
+    "conclusion": "<text>",
+    "started_at": "<time>",
+    "completed_at": "<time>",
+    "output": {
+     "title": null,
+     "summary": null,
+     "text": null,
+     "annotations_count": 0,
+     "annotations_url": "<url>"
+    },
+    "check_suite": {
+     "id": 1
+    },
+    "app": {
+     "id": 1,
+     "client_id": "<text>",
+     "slug": "<text>",
+     "node_id": "<node-id>",
+     "owner": {
+      "login": "<text>",
+      "id": 1,
+      "node_id": "<node-id>",
+      "avatar_url": "<url>",
+      "gravatar_id": "<text>",
+      "url": "<url>",
+      "html_url": "<url>",
+      "followers_url": "<url>",
+      "following_url": "<url>",
+      "gists_url": "<url>",
+      "starred_url": "<url>",
+      "subscriptions_url": "<url>",
+      "organizations_url": "<url>",
+      "repos_url": "<url>",
+      "events_url": "<url>",
+      "received_events_url": "<url>",
+      "type": "<text>",
+      "user_view_type": "<text>",
+      "site_admin": false
+     },
+     "name": "<text>",
+     "description": "<text>",
+     "external_url": "<url>",
+     "html_url": "<url>",
+     "created_at": "<time>",
+     "updated_at": "<time>",
+     "permissions": {
+      "actions": "<text>",
+      "administration": "<text>",
+      "artifact_metadata": "<text>",
+      "attestations": "<text>",
+      "checks": "<text>",
+      "code_quality": "<text>",
+      "contents": "<text>",
+      "copilot_requests": "<text>",
+      "deployments": "<text>",
+      "discussions": "<text>",
+      "drives": "<text>",
+      "issues": "<text>",
+      "merge_queues": "<text>",
+      "metadata": "<text>",
+      "models": "<text>",
+      "packages": "<text>",
+      "pages": "<text>",
+      "pull_requests": "<text>",
+      "repository_hooks": "<text>",
+      "repository_projects": "<text>",
+      "security_events": "<text>",
+      "statuses": "<text>",
+      "vulnerability_alerts": "<text>"
+     },
+     "events": [
+      "<text>"
+     ]
+    },
+    "pull_requests": [
+     {
+      "url": "<url>",
+      "id": 1,
+      "number": 965,
+      "head": {
+       "ref": "<text>",
+       "sha": "<sha>",
+       "repo": {
+        "id": 1,
+        "url": "<url>",
+        "name": "<text>"
+       }
+      },
+      "base": {
+       "ref": "<text>",
+       "sha": "<sha>",
+       "repo": {
+        "id": 1,
+        "url": "<url>",
+        "name": "<text>"
+       }
+      }
+     }
+    ]
+   }
+  ]
+ }
+}

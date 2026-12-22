@@ -1,0 +1,26 @@
+{
+ "recorded": "2026-12-22",
+ "how": "read-only call through the rate-limited gateway; anonymised to key structure (strings become class tokens, lists keep two elements)",
+ "kind": "cli",
+ "call": "gh project view N --owner O --format json",
+ "answer": {
+  "closed": false,
+  "fields": {
+   "totalCount": 19
+  },
+  "id": "<node-id>",
+  "items": {
+   "totalCount": 877
+  },
+  "number": 5,
+  "owner": {
+   "login": "<text>",
+   "type": "<text>"
+  },
+  "public": false,
+  "readme": "<text>",
+  "shortDescription": "<text>",
+  "title": "<text>",
+  "url": "<url>"
+ }
+}
