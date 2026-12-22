@@ -58,6 +58,10 @@ class Gone(Unreadable):
     evidence about the item."""
 
 
+class Deleted(Gone):
+    """GitHub answered 410: the issue was deleted. Definite on its own, unlike a 404, which an account without access to the repository also gets."""
+
+
 def query(argv):
     """One read of GitHub. An answer that does not come, or does not parse into JSON data, is Unreadable: the
     transport failed, which says nothing about the Task read for."""
@@ -74,6 +78,8 @@ def query(argv):
             said = json.loads(result.stdout)
         except (TypeError,ValueError):
             said = None
+        if isinstance(said,dict) and str(said.get("status"))=="410":
+            raise Deleted("GitHub says it was deleted")
         if isinstance(said,dict) and str(said.get("status"))=="404":
             raise Gone("GitHub does not have it")
         if isinstance(said,dict) and said.get("errors"):
