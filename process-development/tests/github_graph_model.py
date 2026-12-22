@@ -267,7 +267,8 @@ class Model:
             for rows in m["threads"].values():
                 for t in rows:
                     if t["id"] == args["pullRequestReviewThreadId"]:
-                        t["comments"].append(dict(author="bot", body=args["body"], id="PRRC_%s_%d" % (t["id"], len(t["comments"]))))
+                        t["comments"].append(dict(author="bot", body=args["body"], id="PRRC_%s_%d" % (t["id"], len(t["comments"])),
+                                                  **({"createdAt": m["replyAt"]} if m.get("replyAt") else {})))
                         return {"comment": {"__typename": "PullRequestReviewComment", "id": t["comments"][-1]["id"], "body": args["body"]}}
             return Missing("Could not resolve to a node with the global id of '%s'" % args["pullRequestReviewThreadId"])
 

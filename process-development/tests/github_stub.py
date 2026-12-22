@@ -285,6 +285,10 @@ class GitHub:
         self.mutate(work)
         return out[0]
 
+    def reply_time(self, at):
+        """The time (as GitHub writes it) the stub stamps on every reply made to a review thread from now on."""
+        self.mutate(lambda m: m.__setitem__("replyAt", at))
+
     def close_pull(self, number, merged=False):
         """The pull request closed: merged, or (the default) closed without merging, as the host shows each."""
         def work(m):

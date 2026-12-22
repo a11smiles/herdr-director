@@ -1,0 +1,104 @@
+"""A review comment of a closed draft train is never closed unread: what a reviewer wrote after the developer's answer is
+read by the developer, and a comment is closed only by an answer made after it was carried.
+
+Every packet is built by the process (`route_registered` on the comment the member owes), the turn's settling time is the
+clock of the pass, and the time of each reply on the train's thread is the one the stub is given."""
+import datetime
+import json
+from pathlib import Path
+
+from kit.runtime import comment_rounds, review_threads
+from kit.runtime.plans import read_plan
+from test_dead_train_comments import World, A_PATCH, REVIEWER, change
+
+HUNK = "@@ -10,3 +13,4 @@\n const a = 1;\n+const token = read();"
+REMARK = "[R1] Handle the empty token."
+
+
+def iso(epoch):
+    return datetime.datetime.fromtimestamp(epoch, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+class Settled(World):
+    """Task 123 owes a train comment; its developer is sent the packet the process builds, answers it, and conformance approves."""
+    def storage(self):
+        return Path(self.tmp) / "evidence.pr-evidence"
+
+    def observe(self, step=1000, **more):
+        return super().observe(step, storage=self.storage(), **more)
+
+    def route(self):
+        state = self.store.read()[1]
+        return review_threads.route_registered(self.binding, state, "123", state["tasks"]["123"], self.storage())
+
+    def close(self, head):
+        state = self.store.read()[1]
+        closed = review_threads.close_registered(self.binding, state, 123, state["tasks"]["123"], self.storage(), lambda: None, head)
+        if closed:
+            state["tasks"]["123"].update({k: v for k, v in closed.items() if k != "closedThreads"})
+            review_threads.forget(state, 456, closed["closedThreads"])
+        return closed
+
+    def send(self, name):
+        """The process routes the comments the Task owes to its developer: the turn `name` is out on the packet it built."""
+        changes = self.route()
+        self.assertIsNotNone(changes, "the comment the Task owes is routed to its developer")
+        state = self.store.state
+        state["tasks"]["123"].update(changes, active=None)
+        state["actions"][name] = dict(id=name, issue=123, stage="development", status="running", gateEvidence=changes["correction"],
+                                      inputHead=self.heads[456], head=self.heads[456])
+        state["stages"].setdefault("123/development", []).append(name)
+        return changes["correction"]
+
+    def settle(self, name, said):
+        """The developer's correcting commit carries `said`; the turn settles at the clock of the pass and conformance approves it."""
+        base = self.heads[456]
+        head = self.gh.commit("m1", said, files=[change("src/a.ts", A_PATCH)])
+        state = self.store.state
+        state["actions"][name].update(status="settled", disposition="approved", head=head, inputHead=base, settledAt=int(self.now))
+        state["actions"]["conf" + name] = dict(id="conf" + name, issue=123, stage="conformance", status="settled",
+                                               disposition="approved", inputHead=head)
+        state["stages"].setdefault("123/conformance", []).append("conf" + name)
+        state["tasks"]["123"].update(stage="complete", active=None, correction=None, gateCorrection=None, artifact=name,
+                                     publication=dict(pr=456, head=head, handoff="h", pushed=head))
+        self.heads[456] = head
+        return head
+
+    def reply(self, dead, body, later):
+        """The reviewer writes on the train's thread `later` seconds after the pass that last ran."""
+        at = iso(self.now + later)
+        self.gh.mutate(lambda m: next(t for t in m["threads"][str(self.train)] if t["id"] == dead)["comments"].append(
+            dict(author=REVIEWER, body=body, id="r%d" % later, dbid=900 + later, createdAt=at)))
+
+    def rounds(self):
+        state = self.store.read()[1]
+        return comment_rounds.rounds(state, 123, state["tasks"]["123"], self.storage())
+
+
+class Renewed(Settled):
+    def test_a_reviewer_reply_after_the_answer_is_sent_to_the_developer_and_only_an_answer_made_after_the_carrying_closes_it(self):
+        dead = self.remark("src/a.ts", 14, REMARK, hunk=HUNK)
+        self.observe()
+        self.send("first")
+        old = self.settle("first", "Thread 1: corrected - guarded the token")
+        self.reply(dead, "[R1] Still unguarded: the retry path is empty.", 300)
+        self.die()
+        self.observe()
+        self.observe()
+        thread, = self.carried(456)
+        self.assertEqual([row["thread"] for row in self.owed(456)], [thread["id"]])
+        # the old answer does not close the carried thread: it answered what was written before the reply
+        closed = self.close(old)
+        self.assertNotIn(thread["id"], (closed or {}).get("closedThreads", []))
+        self.assertFalse([t for t in self.carried(456) if t["id"] == thread["id"]][0]["isResolved"])
+        # the developer is sent it, once, with the reviewer's reply
+        packet = json.loads(read_plan(self.storage(), self.send("second")))
+        self.assertEqual([row["thread"] for row in packet["threads"]], [thread["id"]])
+        self.assertIn("Still unguarded", packet["threads"][0]["body"])
+        self.assertIsNone(self.route(), "routed once")
+        # and only the answer made after it closes it
+        new = self.settle("second", "Thread 1: corrected - guarded the retry path")
+        closed = self.close(new)
+        self.assertEqual(closed["closedThreads"], [thread["id"]])
+        self.assertTrue([t for t in self.carried(456) if t["id"] == thread["id"]][0]["isResolved"])
+        self.assertEqual(self.rounds(), 2)
