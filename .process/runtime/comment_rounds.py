@@ -155,8 +155,12 @@ def rounds(state,issue,task,storage,*,load=read_plan):
     """How many rounds of review comments this Task has had: the development turns that were sent comments, and the
     Governor cases that answered a round without a turn. The cases of one chain of standing findings are one round: the
     case that started the chain counts, the cases chained after it (each its own finding's ruling) do not."""
-    return (len(answering_turns(state,issue,storage,load=load))
-            +len([row for row in task.get("commentCases",[]) if row.get("choice")==ANSWER and not row.get("chained")]))
+    # One reviewer round is one packet of comments: the case that closed some of them names the rest (`rest`), and the
+    # developer's turn for that rest, or a later case's, is part of the same round and counts nothing more.
+    rested={row["rest"] for row in task.get("commentCases",[]) if row.get("rest")}
+    turns=[turn for turn,packet in answering_turns(state,issue,storage,load=load)
+           if not {turn.get("gateEvidence"),turn.get("threadEvidence")}&rested]
+    return len(turns)+len([row for row in task.get("commentCases",[]) if row.get("choice")==ANSWER and not row.get("chained")])
 
 
 def answered_before(binding,state,issue,task,storage,*,answers=None,load=read_plan):
@@ -385,7 +389,7 @@ def unclosed(cfg,decision,closed,*,load=read_plan):
     return save_bytes(_storage(cfg),canonical(dict(packet,threads=left)))
 
 
-def record(task,decision,result,count,now,*,closed=None):
+def record(task,decision,result,count,now,*,closed=None,rest=None):
     """Keep what was decided for this round on the Task."""
     ruled=result.get("route")=="implement" and result.get("choice") in (ANSWER,CORRECT) and bool(result.get("closure"))
     row=dict(digest=decision["digest"],head=decision["head"],round=(decision["round"] if decision.get("chained") and decision.get("round") else count),at=now)
@@ -402,6 +406,8 @@ def record(task,decision,result,count,now,*,closed=None):
         row["unruled"]=True
     if closed is not None:
         row["closed"]=closed
+    if rest:
+        row["rest"]=rest
     if decision.get("standing"):
         row["standing"]=[found["key"] for found in decision["standing"]]
     task.setdefault("commentCases",[]).append(row)

@@ -49,10 +49,10 @@ class OldWriterBlockTests(unittest.TestCase):
         self.assertEqual([owners.kind(line)[1] for line in lines], ["process", "process"])
         member = dict(pr=11, issue=9, head="a" * 40, reasons=lines)
         repair = Mock(return_value="rewritten")
-        first = owners.settle({}, {}, None, dict(blockedMembers=[member], invalidMetadata=[11]), {}, repair=repair)
+        first = owners.settle({}, {}, None, dict(next="repair-included-metadata", blockedMembers=[member], invalidMetadata=[11]), {}, repair=repair)
         self.assertEqual((repair.call_count, first.get("failedMembers")), (1, None))
-        again = owners.settle({}, {}, None, dict(blockedMembers=[member], invalidMetadata=[11]),
-                              dict(next="repair-included-metadata", invalidMetadata=[11], metadataPasses=1), repair=repair)
+        again = owners.settle({}, {}, None, dict(next="repair-included-metadata", blockedMembers=[member], invalidMetadata=[11]),
+                              first, repair=repair)
         self.assertEqual(again["failedMembers"]["11"]["owner"], "author")
 
 

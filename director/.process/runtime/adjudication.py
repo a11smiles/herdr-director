@@ -260,7 +260,10 @@ def adjudicate_gate(cfg,store,state,issue,authority,evaluate,*,repair=repair_pub
             return
         if result.get("choice")=="retain-delivery-hold":
             result=dict(route="hold",reason=GATE_HELD[2]+": "+str(result.get("closure") or "no reason given"))
-        elif result["route"]!="implement" and cases+1<GATE_CASES:
+        elif result["route"]!="implement" and (cases+1<GATE_CASES or (decision.get("standing")
+                                                                       and (decision.get("round") or count+1)>comment_rounds.LIMIT)):
+            # A Governor that could not be reached has not ruled: a standing finding past the round limit stays open and
+            # is put again, and the limit never closes it for want of an answer.
             again=dict(decision,cases=cases+1,caseAt=int(clock()))
         elif result["route"]!="implement":
             # The Governor could not be reached or could not decide: the correction within the approved scope is the
@@ -298,7 +301,7 @@ def adjudicate_gate(cfg,store,state,issue,authority,evaluate,*,repair=repair_pub
         elif closed is not None and left and more:
             current["gateDecision"]=dict(gate="threads",head=decision["head"],digest=left,receipt=current.get("prReceipt"),exhausted=[],
                                          reason=comment_rounds.STANDING,round=decision.get("round") or count+1,standing=more,chained=True)
-            said=comment_rounds.record(current,decision,result,count,int(clock()),closed=closed)
+            said=comment_rounds.record(current,decision,result,count,int(clock()),closed=closed,rest=left)
         elif closed is not None and left:
             # The ruling closed only the findings it was asked about: the other comments of the round are open and go the
             # ordinary way, to the developer for a correction or a reason.
@@ -308,7 +311,7 @@ def adjudicate_gate(cfg,store,state,issue,authority,evaluate,*,repair=repair_pub
             current["gateFindings"]=[*current.get("gateFindings",[]),left]
             current["ownerTurns"]={**current.get("ownerTurns",{}),
                                    **{stage:current.get("ownerTurns",{}).get(stage,0)+1 for stage in STAGES}}
-            said=comment_rounds.record(current,decision,result,count,int(clock()),closed=closed)
+            said=comment_rounds.record(current,decision,result,count,int(clock()),closed=closed,rest=left)
         elif closed is not None:
             # Every comment of the round has its reason and is resolved; the head did not change, so the completion
             # check goes on from where it stood and no review is made again.

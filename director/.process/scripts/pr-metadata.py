@@ -896,9 +896,10 @@ def moment(text):
         return None
 
 
-def ceilings_of(commits, found):
+def ceilings_of(commits, found, ledger=False):
     """{agent id: the most seconds of wall or active time its notes allow, or None when a session's start or a note's time
-    is not readable}: for each session the span from its start to its last note, plus SPAN_TOLERANCE."""
+    is not readable}: for each session the span from its start to its last note, plus SPAN_TOLERANCE. With `ledger` it is never
+    below the time the ledger gives the agent (agents_of): the writer's own value is always within its bound."""
     groups = {}
     for commit in commits:
         entry = found.get(commit)
@@ -916,6 +917,10 @@ def ceilings_of(commits, found):
             low, high = spans.get(session["id"], (start, end))
             spans[session["id"]] = (min(low, start), max(high, end))
         ceilings[ident] = sum(max(0, high - low) + SPAN_TOLERANCE for low, high in spans.values()) if readable else None
+    if ledger:
+        for ident, agent in agents_of(commits, found, True).items():
+            if ceilings.get(ident) is not None:
+                ceilings[ident] = max(ceilings[ident], *(seconds(agent.get(key)) or 0 for key in ("wallSeconds", "activeSeconds")))
     return ceilings
 
 
@@ -994,7 +999,7 @@ def retained_from(counts, commits, agentic, enforce):
     return retained, files, by_commit, signal or enforce
 
 
-def contribution(pr, head, default_branch, found, settings, ledger=True):
+def contribution(pr, head, default_branch, found, settings, ledger=True, bound=None):
     """The agents, attribution and attribution evidence of a PR at `head`."""
     commits, base = pr_commits(pr, head, default_branch)
     ranges, excluded, globs = split_excluded(added_ranges(base, head), settings)
@@ -1012,7 +1017,7 @@ def contribution(pr, head, default_branch, found, settings, ledger=True):
                    "contributionScope": SCOPE + (" except " + ", ".join(globs) if globs else ""),
                    "basis": BASIS % head[:12], "limitations": "; ".join(limitations),
                    "retained": retained}
-    return {"commits": commits, "base": base, "agents": agents, "ceilings": ceilings_of(commits, found), "attribution": attribution, "files": files,
+    return {"commits": commits, "base": base, "agents": agents, "ceilings": ceilings_of(commits, found, ledger if bound is None else bound), "attribution": attribution, "files": files,
             "excluded": excluded, "squashed": squashed, "share": round(share, 4)}
 
 
@@ -2010,7 +2015,7 @@ def check_description(pr, default_branch, found, settings):
     if value is None:
         raise Stale("#%d has no pr-metadata block" % pr["number"])
     head = pr["headRefOid"]
-    computed = contribution(pr, head, default_branch, found, settings, ledger=False)
+    computed = contribution(pr, head, default_branch, found, settings, ledger=False, bound=True)
     stale = differences(value, computed["agents"], computed["attribution"], computed["ceilings"])
     if stale:
         raise Stale("#%d's pr-metadata block is stale at %s: %s" % (pr["number"], head, ", ".join(stale)))
@@ -2126,6 +2131,9 @@ def block_failures(value, computed, settings):
         elif computed["lane"] == "High":
             failures.append("the High lane needs a completed security review; securityReview is %s" % review)
     listed = [a.get("id") for a in agent_list(value) if isinstance(a, dict) and isinstance(a.get("id"), str)]
+    failures += ["agent %s has a role, model or harness that is not text (%s)" % (json.dumps(a["id"]), ", ".join(odd))
+                 for a in agent_list(value) if isinstance(a, dict) and isinstance(a.get("id"), str)
+                 for odd in [[k for k in ("role", "model", "harness") if a.get(k) is not None and not isinstance(a.get(k), str)]] if odd]
     failures += ["agents has an entry whose id is not text: %s" % json.dumps(a.get("id"))[:80]
                  for a in agent_list(value) if isinstance(a, dict) and not isinstance(a.get("id"), str)]
     failures += ["agents has %d entries with the id %s; an id names one agent" % (listed.count(i), json.dumps(i))
@@ -2449,7 +2457,9 @@ def recorded_contribution(pr, commits, found, settings, train_head, train_counts
     for ident, agent in author_agents(commits, found, settings).items():
         measured.setdefault(ident, agent)
     # An entry the notes do not credit is the member's own refusal (--validate); the train takes no credit from it.
-    wrong = [row for row in agent_differences(value, measured, ceilings_of(commits, found)) if not row.startswith("obsolete agent ")]
+    ceilings = ceilings_of(commits, found, True)
+    value = train_entries(number, value, measured, ceilings)
+    wrong = [row for row in agent_differences(value, measured, ceilings) if not row.startswith("obsolete agent ")]
     if wrong:
         raise Stale("#%d's agents differ from the notes at the train head: %s" % (number, ", ".join(wrong)))
     agents = {}
@@ -2470,6 +2480,40 @@ def recorded_contribution(pr, commits, found, settings, train_head, train_counts
                 agent.setdefault(key, default)
             agents[agent["id"]] = agent
     return agents, actual
+
+
+def finite(value, where="metadata"):
+    """The value with every number that is not finite (NaN, Infinity) blanked to null, each named on stderr: the JSON the
+    process publishes never carries one, whatever a member's block held."""
+    if isinstance(value, float) and not math.isfinite(value):
+        print("pr-metadata: %s holds %r; it is published as null" % (where, value), file=sys.stderr)
+        return None
+    if isinstance(value, dict):
+        return {key: finite(item, "%s.%s" % (where, key)) for key, item in value.items()}
+    if isinstance(value, list):
+        return [finite(item, "%s[%d]" % (where, index)) for index, item in enumerate(value)]
+    return value
+
+
+def train_entries(number, value, measured, ceilings):
+    """The member's block as a train reads it: an entry's role, model or harness that is not text, and a time beyond what
+    its notes allow, are each replaced by what the notes say (the writer's value, as --validate's refusal asks the
+    author for), and the member is named. A member validated before those refusals existed still rides the train."""
+    if not isinstance(value.get("agents"), list):
+        return value
+    entries = []
+    for entry in value["agents"]:
+        if isinstance(entry, dict) and isinstance(entry.get("id"), str):
+            noted = measured.get(entry["id"]) or {}
+            wrong = [key for key in ("role", "model", "harness") if entry.get(key) is not None and not isinstance(entry.get(key), str)]
+            wrong += beyond_notes(entry, (ceilings or {}).get(entry["id"]))
+            if wrong:
+                entry = dict(entry, **{key: noted.get(key) if key in noted else ("unknown" if key in ("role", "model", "harness") else None)
+                                       for key in wrong})
+                print("pr-metadata: #%d's agent %s records %s the notes do not allow; the train takes the notes' value"
+                      % (number, json.dumps(entry["id"]), ", ".join(wrong)), file=sys.stderr)
+        entries.append(entry)
+    return dict(value, agents=entries)
 
 
 def read_findings(path):
@@ -2635,7 +2679,7 @@ def main(argv):
             write(slug, number, pr["body"] or "", body, pr["headRefOid"])
             print("pr-metadata: wrote #%d's %s block" % (number, "train-metadata" if options["train"] else "pr-metadata"))
         elif "--json" in flags:
-            print(json.dumps(meta, indent=2, ensure_ascii=False))
+            print(json.dumps(finite(meta), indent=2, ensure_ascii=False, allow_nan=False))
         else:
             sys.stdout.write(body)
         for dropped, summaries in drops:
