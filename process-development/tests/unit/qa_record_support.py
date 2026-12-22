@@ -34,7 +34,7 @@ def completion(body,tmp,*,status="In Progress",task=None,unresolved=(),**extra):
     record = dict(publication=dict(pr=77,head=HEAD),qaReceipt="approval",approvedPlan="p",**(task or {}))
     state = dict(tasks={"7":record},actions={"approval":dict(stage="qa",disposition="approved",assessment=digest)})
     binding = dict(branch="main",slug="o/r",project=dict(tracker=dict(completion=dict(status="Complete",finished=["Complete","Ready"]),
-                                                                      openStatuses=["In Progress"])))
+                                                                      openStatuses=["In Progress","Not Ready"])))
     pull = dict(base="main",baseOid="b"*40,state="OPEN",body=body,head=HEAD,unresolved=list(unresolved),pendingChecks=[],
                 reviewedHead=True,mergeable="MERGEABLE",checkRollup="SUCCESS")
     source = dict(criteria=[dict(number=1,text="Met")],criterionProblems=[],qaRecords={})
