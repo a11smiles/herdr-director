@@ -216,8 +216,12 @@ def cleanup_settings(project, shared_kinds):
     return cleanup
 
 
-def schedule_settings(project):
+def schedule_settings(project, slug=None):
+    """The job schedules of a project's settings. With `slug`, the schedule the owner set in the automation window."""
     effective = project_settings(project)
+    if slug:
+        from .schedule_overrides import apply
+        effective = apply(effective, slug)
     schedules = effective["schedules"]
     schedules.setdefault("timezone", effective["train"]["timeZone"])
     promotion = schedules["jobs"]["train-promotion"]

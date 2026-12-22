@@ -540,6 +540,7 @@
   "skills/requirement-selection/SKILL.md",
   "runtime/blocked_seat.py",
   "runtime/manual_job.py",
+  "runtime/schedule_overrides.py",
   "runtime/spend_brake.py",
   "runtime/validator_threads.py"
 ]

@@ -248,7 +248,7 @@ class ManagedRegistrationTests(unittest.TestCase):
             installed = home / ".process"
             (installed / "runtime").mkdir(parents=True)
             source = PROGRAM.parents[2] / ".process"
-            for name in ("config.json", "runtime/settings.py"):
+            for name in ("config.json", "runtime/settings.py", "runtime/schedule_overrides.py"):
                 (installed / name).write_bytes((source / name).read_bytes())
             project = repo / ".process"
             (project / "project").mkdir(parents=True)

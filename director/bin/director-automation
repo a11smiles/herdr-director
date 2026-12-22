@@ -22,9 +22,9 @@ screen, exit code and agent session are kept, the terminal is removed (so the se
 and the worktree is removed unless the run changed something. Its branch stays, so the run can be
 resumed in the same folder later. The newest 20 runs are kept.
 """
-import functools, json, os, re, shutil, subprocess, sys, time, uuid
+import functools, json, os, re, shlex, shutil, subprocess, sys, time, uuid
 import hashlib
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 HOME = os.environ.get("HERDR_APP_HOME") or os.path.expanduser("~/.config/herdr-app")
 DIR = os.path.join(HOME, "director")
@@ -337,7 +337,6 @@ def register_process(repo, selected=None):
                 baseline["qaMatrix"] = "@process"
             # An empty object enables baseline comparison with the shared defaults.
             config["baselineCompare"] = overrides(defaults["baselineCompare"], baseline)
-        slots = schedule_settings(config)["jobs"]
         path = os.path.join(DIR,"automations.json")
         registry = read_json(path, None) if os.path.exists(path) else {"items":[]}
         if not isinstance(registry,dict) or not isinstance(registry.get("items"),list):
@@ -346,32 +345,99 @@ def register_process(repo, selected=None):
             aid = process_job_id(repo,job)
             same = [a for a in registry["items"] if a.get("id") == aid or
                     (a.get("repo") == repo and a.get("processJob") == job)]
-            slot = slots[job]
-            times = slot.get("times")
-            minutes = ",".join(map(str,sorted({int(t[3:]) for t in times}) if times else slot["minutes"]))
-            hours = (",".join(map(str,sorted({int(t[:2]) for t in times}))) if times else
-                     ",".join(map(str,slot["hours"])) if "hours" in slot else "*")
-            schedule = {"cron":f"{minutes} {hours} * * *"}
-            if times:
-                schedule["times"] = times
             if same:
                 if len(same) != 1 or same[0].get("id") != aid or same[0].get("repo") != repo or same[0].get("processJob") != job:
                     raise ValueError("ambiguous managed automation")
                 row = same[0]
-                row["schedule"] = schedule
             else:
                 now = now_ms()
                 row = dict(id=aid,repo=repo,name=job,processJob=job,active=True,activeSince=now,
-                           created=now,kind="script",script="exit 3",schedule=schedule)
+                           created=now,kind="script",script="",schedule={})
                 registry["items"].append(row)
             if selected:
                 row["checkout"] = clone
+        sync_managed(registry["items"],repo,clone,config)
         if initial != json.dumps(config,sort_keys=True):
             write_json(config_path,config)
         install_start_hook(clone)
         write_json(path,registry)
         if legacy:
             os.unlink(schedule_path)
+
+
+def process_script(a, clone):
+    """What a managed row shows as its script: the command Run now runs for this job and project."""
+    argv = [expand("~/.process/bin/process"), "job-tick", "--project", clone, "--job", a["processJob"], "--now"]
+    return ("#!/bin/bash\n# The process broker runs this job for the project on this row's schedule: change the schedule here.\n"
+            "# Run now starts it once, with this command.\n" + shlex.join(argv) + "\n")
+
+
+def sync_managed(items, repo, clone, config):
+    """Bring the managed rows of one project to what the process holds: take the owner's edit of a row's schedule (the
+    process keeps it, and says so or says why not), then write each row's schedule, script and note from the process's
+    settings. Returns True when a row changed. Call under the lock; `config` is the project's settings file."""
+    sys.path.insert(0, os.path.expanduser("~/.process"))
+    from runtime.schedule_overrides import apply, kept_times, load, reconcile, retiring_note, row_schedule
+    from runtime.settings import project_settings, schedule_settings
+    rows = [a for a in items if a.get("repo") == repo and a.get("processJob") in PROCESS_JOBS
+            and a.get("id") == process_job_id(repo,a["processJob"])]
+    edits = {}
+    for a in rows:
+        written = a.get("scheduleWritten")
+        cron = (a.get("schedule") or {}).get("cron")
+        if isinstance(written,dict) and cron != written.get("cron"):
+            edits[a["processJob"]] = cron
+    answers = reconcile(repo, apply(project_settings(config),repo), edits) if edits else {}
+    schedules = schedule_settings(config,repo)
+    slots = schedules["jobs"]
+    note = retiring_note(repo)
+    kept = kept_times(load(repo), datetime.now(timezone.utc))
+    changed = False
+    for a in rows:
+        job = a["processJob"]
+        slot = slots[job]
+        if slot.get("times"):
+            slot = dict(slot, times=[t for t in slot["times"] if t not in kept])
+        schedule = row_schedule(slot)
+        fields = dict(schedule=schedule, scheduleWritten=schedule, scheduleZone=schedules["timezone"], script=process_script(a,clone))
+        why = answers[job] if job in edits else a.get("scheduleError")
+        if why:
+            fields["scheduleError"] = why
+        if job == "train-promotion" and note:
+            fields["scheduleNote"] = note
+        for key in ("scheduleError","scheduleNote"):
+            if key not in fields and key in a:
+                del a[key]
+                changed = True
+        for key,value in fields.items():
+            if a.get(key) != value:
+                a[key] = value
+                changed = True
+    return changed
+
+
+def sync_schedules():
+    """Every tick: take the owner's edit of a managed row's schedule. Only a row that differs from what was written (or
+    that was never written) costs more than a comparison. A fault in one project is said once per tick and leaves the
+    others and the tick itself alone."""
+    items = automations()
+    stale = [a for a in items if a.get("processJob") in PROCESS_JOBS and (
+        not isinstance(a.get("scheduleWritten"),dict)
+        or (a.get("schedule") or {}).get("cron") != a["scheduleWritten"].get("cron")
+        or "scheduleNote" in a or not a.get("script","").startswith("#!"))]
+    for repo in sorted({a["repo"] for a in stale if a.get("repo")}):
+        try:
+            row = next(a for a in stale if a["repo"] == repo)
+            clone = process_clone(repo, row.get("checkout"))
+            with open(os.path.join(clone,".process","project.json"),encoding="utf-8") as data:
+                config = json.load(data)
+            with Lock():
+                path = os.path.join(DIR,"automations.json")
+                registry = read_json(path, None)
+                if isinstance(registry,dict) and isinstance(registry.get("items"),list) and sync_managed(registry["items"],repo,clone,config):
+                    write_json(path,registry)
+        except Exception as error:
+            print(repo, "schedule sync pending:", str(error), file=sys.stderr)
 
 
 def director_window(repo):
@@ -762,6 +828,7 @@ def tick():
     managed = []
     failed = False
     windows = {}
+    sync_schedules()
     for a in automations():
         if a.get("repo") and a["repo"] not in windows:
             try:
