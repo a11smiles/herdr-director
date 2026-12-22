@@ -1009,8 +1009,8 @@ def _select_next(cfg,store,binding,queue,claimed,epoch,enabled,*,swept=None,obse
         from . import coverage_wait
         carried=ctx.coverage
         parents={row["issue"]:row.get("parent") for field in ("issues","others","existing") for row in queue.get(field,[])}
-        # A Task that a held Task waits on (blocker) is waited for: its kept seat is never lent for a review that is slow.
-        ctx.coverage=lambda issue:coverage_wait.bounded(binding.get("slug"),issue,carried,None if getattr(ctx,"patient",False) else COVERAGE_WAIT,
+        # A review still being prepared holds nothing: not even for a Task a held Task waits on (blocker), whose seat stays kept for it.
+        ctx.coverage=lambda issue:coverage_wait.bounded(binding.get("slug"),issue,carried,COVERAGE_WAIT,
                                                         group=parents.get(issue))
     for name in ("observe","ready","coverage","blockers"):
         if getattr(ctx,name,None):
@@ -1081,17 +1081,17 @@ def _select_next(cfg,store,binding,queue,claimed,epoch,enabled,*,swept=None,obse
         # included.
         seen.add(number)
         asked,passed=len(ctx.pending),len(ctx.passed)
-        ctx.patient=True
-        try:
-            result=measured(ctx,number,lambda:consider_row(ctx,listed[number]) or work_blockers(ctx,listed[number],seen))
-        finally:
-            ctx.patient=False
+        result=measured(ctx,number,lambda:consider_row(ctx,listed[number]) or work_blockers(ctx,listed[number],seen))
         if result and not waiting(result):
             lend_slot(ctx,number,None)
             return result
         # It cannot be seated in this pass: its slot is lent to the next Task in the queue instead of sitting
         # empty, and it is considered first again on every later pass.
         review=ctx.pending[asked] if len(ctx.pending)>asked else {}
+        if review.get("preparing"):
+            # Its Requirement review is being prepared beside the pass: nothing is waited for and its seat is not lent; it
+            # keeps the seat, and the pass goes on to the next candidate. The first pass after the review ends takes it.
+            return None
         reason=next((why for issue,why in ctx.passed[passed:] if issue==number),None) or review.get("next") or "not ready"
         lend_slot(ctx,number,reason)
         return None
