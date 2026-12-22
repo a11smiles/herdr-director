@@ -2,7 +2,7 @@
 import io
 import unittest
 
-from kit.runtime import review_threads
+from kit.runtime import dead_train, review_threads
 from test_effects import MemoryStore
 
 HEAD = "a" * 40
@@ -35,20 +35,21 @@ class FakeGitHub:
                 return dict(data=dict(addPullRequestReviewThreadReply=dict(comment=dict(id="C"))))
             pr = int(args["number"])
             pull = self.pulls[pr]
-            nodes = [dict(id=r["id"], isResolved=r["isResolved"], path=r["path"], line=r["line"], originalLine=r["originalLine"],
+            c = lambda r: dict(fullDatabaseId='9' + r['id'], url='u', body=r['body'], author=dict(login='reviewer'))
+            nodes = [dict(first=dict(nodes=[c(r)]), last=dict(nodes=[c(r)]), id=r["id"], isResolved=r["isResolved"], path=r["path"], line=r["line"], originalLine=r["originalLine"],
                           comments=dict(nodes=[dict(author=dict(login="reviewer"), body=r["body"])])) for r in self.threads[pr]]
             return dict(data=dict(repository=dict(pullRequest=dict(
                 headRefOid=HEAD, state=pull["state"].upper(), reviewThreads=dict(pageInfo=dict(hasNextPage=False, endCursor=None), nodes=nodes)))))
         if "--method POST" in text and "/comments" in text:
             fields = {a.split("=", 1)[0]: a.split("=", 1)[1] for a in argv if "=" in a and not a.startswith("api")}
             self.posted.append(fields)
-            pr = int(next(a for a in argv if a.startswith("repos/")).split("/")[3])
+            pr = int(next(a for a in argv if a.startswith("repos/")).split("/")[4])
             self.threads[pr].append(dict(id="N%d" % len(self.threads[pr]), isResolved=False, path=fields["path"], line=int(fields["line"]),
                                          originalLine=int(fields["line"]), body=fields["body"]))
             return dict(id=1)
         if argv[:3] == ["api", "--paginate", "--slurp"]:
             return [self.files[int(argv[3].split("/")[4])]]
-        pr = int(argv[1].split("/")[3])
+        pr = int(argv[1].split("/")[4])
         if pr in self.unreadable:
             raise OSError("502")
         return dict(self.pulls[pr], number=pr)
@@ -63,7 +64,8 @@ class DeadTrainTests(unittest.TestCase):
         out = io.StringIO()
         read = lambda binding, pr: review_threads.read_threads(binding, pr, read=github)
         review_threads.observe(store, BINDING, store.read()[1], lambda: True, {}, read=read, clock=lambda: 1000, out=out,
-                               extra=lambda binding, state: {})
+                               extra=lambda binding, state: {},
+                               settle=lambda b, pr, head, rows: dead_train.settle(b, pr, head, rows, read=github))
         return store.read()[1], out.getvalue()
 
     def test_a_comment_on_a_train_closed_unmerged_that_is_in_the_members_own_change_is_raised_on_the_members_pull_request(self):
