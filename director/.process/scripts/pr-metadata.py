@@ -177,6 +177,15 @@ HUMAN = re.compile(r"human:@[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?")
 NOTES = ("refs/notes/agent", "refs/notes/agent-remote")
 REMOTE_NOTES = ("refs/notes/agent-remote",)
 RECORDED = ("wallSeconds", "activeSeconds", "tokens")
+# The bounds of what a member's block may record: a time is finite and at most a year (366 days) of seconds, a token
+# count at most 10**13. Nothing a session measures is larger; a value beyond them is a forgery or an error, never data.
+MAX_SECONDS = 366 * 24 * 3600
+MAX_TOKENS = 10 ** 13
+# The notes give each session's start and every commit's time. An agent's recorded wall or active time is at most the
+# span from each of its sessions' start to that session's last note, plus this tolerance for each session (the ledger
+# keeps day rows, so a session's last day may run on after its last commit). What a note cannot show stays unverifiable:
+# the lower bound of any time, and any token count (only MAX_TOKENS bounds it).
+SPAN_TOLERANCE = 24 * 3600
 DERIVED = ("role", "harness", "model", "sessions", "commits", "lines")
 ATTRIBUTION_KEYS = ("contributionBand", "contributionScope", "basis", "limitations", "retained")
 HARNESS_NAMES = {"claude-code": "Claude Code", "codex": "Codex", "copilot-cli": "GitHub Copilot CLI"}
@@ -828,7 +837,15 @@ def add_tokens(into, more):
 
 
 def add(a, b):
-    return b if a is None else a if b is None else a + b
+    """The sum of two recorded numbers (None is no measure). A sum that would not be finite is not taken: the train
+    carries what it had, so no arithmetic of a train can raise or write Infinity."""
+    if a is None or b is None:
+        return b if a is None else a
+    try:
+        total = a + b
+    except OverflowError:
+        return a
+    return total if math.isfinite(total) else a
 
 
 def agents_of(commits, found, ledger=True):
@@ -869,6 +886,44 @@ def agents_of(commits, found, ledger=True):
                          "sessions": sessions, "commits": len(entries), "wallSeconds": wall, "activeSeconds": active,
                          "tokens": tokens, "lines": lines}
     return agents
+
+
+def moment(text):
+    """Seconds since the epoch of an ISO time in a note, or None."""
+    try:
+        return datetime.fromisoformat(str(text).replace("Z", "+00:00")).timestamp()
+    except (ValueError, TypeError, OverflowError, OSError):
+        return None
+
+
+def ceilings_of(commits, found):
+    """{agent id: the most seconds of wall or active time its notes allow, or None when a session's start or a note's time
+    is not readable}: for each session the span from its start to its last note, plus SPAN_TOLERANCE."""
+    groups = {}
+    for commit in commits:
+        entry = found.get(commit)
+        if entry is not None:
+            groups.setdefault(agent_id(entry), []).append(entry)
+    ceilings = {}
+    for ident, entries in groups.items():
+        spans, readable = {}, True
+        for entry in entries:
+            session = entry.get("session") or {}
+            start, end = moment(session.get("started")), moment(entry.get("recordedAt"))
+            if session.get("id") is None or start is None or end is None:
+                readable = False
+                break
+            low, high = spans.get(session["id"], (start, end))
+            spans[session["id"]] = (min(low, start), max(high, end))
+        ceilings[ident] = sum(max(0, high - low) + SPAN_TOLERANCE for low, high in spans.values()) if readable else None
+    return ceilings
+
+
+def beyond_notes(entry, ceiling):
+    """The time fields of an agent entry that exceed what its notes allow (ceilings_of)."""
+    if ceiling is None or not isinstance(entry, dict):
+        return []
+    return [key for key in ("wallSeconds", "activeSeconds") if (seconds(entry.get(key)) or 0) > ceiling]
 
 
 def numstat(commit):
@@ -957,7 +1012,7 @@ def contribution(pr, head, default_branch, found, settings, ledger=True):
                    "contributionScope": SCOPE + (" except " + ", ".join(globs) if globs else ""),
                    "basis": BASIS % head[:12], "limitations": "; ".join(limitations),
                    "retained": retained}
-    return {"commits": commits, "base": base, "agents": agents, "attribution": attribution, "files": files,
+    return {"commits": commits, "base": base, "agents": agents, "ceilings": ceilings_of(commits, found), "attribution": attribution, "files": files,
             "excluded": excluded, "squashed": squashed, "share": round(share, 4)}
 
 
@@ -1679,10 +1734,13 @@ def attributed(entry):
 
 
 def seconds(value):
-    """A recorded time as a number: None when it is missing, negative, not finite or not a number."""
+    """A recorded time as a number: None when it is missing, negative, not finite, beyond MAX_SECONDS or not a number."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
-    return value if (isinstance(value, int) or math.isfinite(value)) and value >= 0 else None
+    try:
+        return value if 0 <= value <= MAX_SECONDS and (isinstance(value, int) or math.isfinite(value)) else None
+    except OverflowError:
+        return None
 
 
 def token_counts(value):
@@ -1690,7 +1748,7 @@ def token_counts(value):
     if not isinstance(value, dict) or not value or set(value) - set(agent_logs.TOKEN_KEYS):
         return None
     counts = {key: whole(value.get(key)) for key in agent_logs.TOKEN_KEYS}
-    return counts if all(value.get(key) is None or value.get(key) == counts[key] for key in agent_logs.TOKEN_KEYS) else None
+    return counts if all(count <= MAX_TOKENS for count in counts.values()) and all(value.get(key) is None or value.get(key) == counts[key] for key in agent_logs.TOKEN_KEYS) else None
 
 
 def odd_fields(entry):
@@ -1755,7 +1813,7 @@ def uncredited(entry):
     return out
 
 
-def merge_agents(existing, computed, keep_recorded=False):
+def merge_agents(existing, computed, keep_recorded=False, ceilings=None):
     """The block's agents with the computed ones merged in. With `keep_recorded` (notes-only) recorded wall time,
     active time and tokens that aren't null are kept, and an attributed agent the notes no longer give has its
     notes-derived fields zeroed."""
@@ -1765,8 +1823,12 @@ def merge_agents(existing, computed, keep_recorded=False):
         if ident in computed:
             merged = dict(entry)
             merged.update(computed[ident])
+            beyond = beyond_notes(entry, (ceilings or {}).get(ident)) if keep_recorded else []
+            if beyond:
+                print("pr-metadata: agent %s records %s beyond the span its notes give its sessions; the recorded value is replaced by the notes'"
+                      % (json.dumps(ident), ", ".join(beyond)), file=sys.stderr)
             for key in RECORDED if keep_recorded else ():
-                if entry.get(key) is not None:
+                if entry.get(key) is not None and key not in beyond:
                     merged[key] = entry[key]
             kept.append(merged)
             seen.add(ident)
@@ -1900,7 +1962,7 @@ def pr_description(slug, pr, default_branch, found, settings, notes_only=False, 
         meta["narrowCorrection"] = assess["narrowCorrection"]
         pr = dict(pr, narrowCorrection=assess["narrowCorrection"])
     computed = evaluate(slug, pr, default_branch, found, settings, notes_only)
-    meta["agents"] = merge_agents(meta.get("agents"), computed["agents"], keep_recorded=notes_only)
+    meta["agents"] = merge_agents(meta.get("agents"), computed["agents"], keep_recorded=notes_only, ceilings=computed.get("ceilings"))
     attribution = meta.get("attribution") if isinstance(meta.get("attribution"), dict) else {}
     attribution.update(computed["attribution"])
     meta["attribution"] = attribution
@@ -1920,7 +1982,7 @@ def pr_description(slug, pr, default_branch, found, settings, notes_only=False, 
     return meta, body
 
 
-def agent_differences(meta, agents):
+def agent_differences(meta, agents, ceilings=None):
     """What in a block's agents differs from the notes: a repeated id, a missing or obsolete attributed agent, and an
     attributed agent's notes-derived fields."""
     listed = [e["id"] for e in agent_list(meta) if isinstance(e, dict) and isinstance(e.get("id"), str)]
@@ -1931,14 +1993,15 @@ def agent_differences(meta, agents):
     found += ["obsolete agent " + ident for ident in sorted(held - set(agents))]
     for ident in sorted(held & set(agents)):
         found += ["agent %s %s" % (ident, key) for key in DERIVED if entries[ident].get(key) != agents[ident][key]]
+        found += ["agent %s %s" % (ident, key) for key in beyond_notes(entries[ident], (ceilings or {}).get(ident))]
     return found
 
 
-def differences(meta, agents, attribution):
+def differences(meta, agents, attribution, ceilings=None):
     """What in a block differs from the notes: attribution keys and agents' notes-derived fields."""
     old = meta.get("attribution") if isinstance(meta.get("attribution"), dict) else {}
     return ["attribution " + key for key in ATTRIBUTION_KEYS if old.get(key) != attribution[key]] \
-        + agent_differences(meta, agents)
+        + agent_differences(meta, agents, ceilings)
 
 
 def check_description(pr, default_branch, found, settings):
@@ -1948,7 +2011,7 @@ def check_description(pr, default_branch, found, settings):
         raise Stale("#%d has no pr-metadata block" % pr["number"])
     head = pr["headRefOid"]
     computed = contribution(pr, head, default_branch, found, settings, ledger=False)
-    stale = differences(value, computed["agents"], computed["attribution"])
+    stale = differences(value, computed["agents"], computed["attribution"], computed["ceilings"])
     if stale:
         raise Stale("#%d's pr-metadata block is stale at %s: %s" % (pr["number"], head, ", ".join(stale)))
     return "pr-metadata: #%d's pr-metadata block is current at %s" % (pr["number"], head)
@@ -2062,7 +2125,9 @@ def block_failures(value, computed, settings):
                             % (effective, review))
         elif computed["lane"] == "High":
             failures.append("the High lane needs a completed security review; securityReview is %s" % review)
-    listed = [a.get("id") for a in agent_list(value) if isinstance(a, dict)]
+    listed = [a.get("id") for a in agent_list(value) if isinstance(a, dict) and isinstance(a.get("id"), str)]
+    failures += ["agents has an entry whose id is not text: %s" % json.dumps(a.get("id"))[:80]
+                 for a in agent_list(value) if isinstance(a, dict) and not isinstance(a.get("id"), str)]
     failures += ["agents has %d entries with the id %s; an id names one agent" % (listed.count(i), json.dumps(i))
                  for i in sorted({i for i in listed if listed.count(i) > 1}, key=str)]
     failures += ["agent %s has a count that is negative or not a whole number (commits, lines.added, lines.removed)"
@@ -2080,6 +2145,11 @@ def block_failures(value, computed, settings):
     failures += ["agent %s carries commits or lines the notes do not credit to it" % json.dumps(a["id"])
                  for a in agent_list(value) if isinstance(a, dict) and isinstance(a.get("id"), str)
                  and attributed(a) and a["id"] not in credited]
+    ceilings = (computed.get("ceilings") or {}) if isinstance(computed, dict) else {}
+    failures += ["agent %s records %s beyond the span the notes give its sessions (%d seconds)"
+                 % (json.dumps(a["id"]), key, ceilings[a["id"]]) for a in agent_list(value)
+                 if isinstance(a, dict) and isinstance(a.get("id"), str) and attributed(a) and ceilings.get(a["id"]) is not None
+                 for key in beyond_notes(a, ceilings[a["id"]])]
     ids = set(listed)
     for name in ("assessments.confidence.assessor", "assessments.risk.assessor"):
         assessor = get(name)
@@ -2379,7 +2449,7 @@ def recorded_contribution(pr, commits, found, settings, train_head, train_counts
     for ident, agent in author_agents(commits, found, settings).items():
         measured.setdefault(ident, agent)
     # An entry the notes do not credit is the member's own refusal (--validate); the train takes no credit from it.
-    wrong = [row for row in agent_differences(value, measured) if not row.startswith("obsolete agent ")]
+    wrong = [row for row in agent_differences(value, measured, ceilings_of(commits, found)) if not row.startswith("obsolete agent ")]
     if wrong:
         raise Stale("#%d's agents differ from the notes at the train head: %s" % (number, ", ".join(wrong)))
     agents = {}
@@ -2390,6 +2460,10 @@ def recorded_contribution(pr, commits, found, settings, train_head, train_counts
             agent = json.loads(json.dumps(entry))
             if attributed(agent) and agent["id"] not in measured:
                 agent.update(commits=0, lines={"added": 0, "removed": 0})
+            beyond = [key for key in odd_fields(agent) if key in RECORDED]
+            if beyond:
+                print("pr-metadata: #%d's agent %s records %s beyond its bound; the train counts it as zero"
+                      % (number, json.dumps(agent["id"]), ", ".join(beyond)), file=sys.stderr)
             agent = sound(agent)
             for key, default in (("sessions", []), ("commits", 0), ("wallSeconds", None), ("activeSeconds", None),
                                  ("tokens", None), ("lines", {"added": 0, "removed": 0})):
