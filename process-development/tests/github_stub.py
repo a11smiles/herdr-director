@@ -752,7 +752,7 @@ def compare(sv, v, m, query, body, spec):
     commit_template = template["commits"][0]
     file_template = template["files"][0]
     return 200, expand(template, dict(status=status, ahead_by=len(ahead), behind_by=len(behind), total_commits=len(ahead),
-                                      commits=[dict(sha=s) for s in ahead[: int(query.get("per_page", 250))]],
+                                      commits=[dict(sha=s, commit=dict(message=v["commits"][s].get("message", "commit"))) for s in ahead[: int(query.get("per_page", 250))]],
                                       files=[{k: f.get(k, file_template[k]) for k in file_template} for f in files]))
 
 
@@ -945,7 +945,8 @@ def read_git(m):
         m["branches"][name] = dict(sha=sha)
     for line in out("log", "--all", "--format=%H %P").splitlines():
         sha, *parents = line.split()
-        m["commits"].setdefault(sha, dict(parents=parents, message="commit", files=[]))
+        if sha not in m["commits"]:
+            m["commits"][sha] = dict(parents=parents, message=out("log", "-1", "--format=%B", sha).rstrip("\n"), files=[])
     # GitHub keeps refs/pull/N/head at the head of each pull request, which the process fetches to verify a head
     for number, p in m["pulls"].items():
         head = m["branches"].get(p["head"], {}).get("sha")
