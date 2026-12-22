@@ -1103,6 +1103,13 @@ def parked_tasks(environ=None):
     return {int(part) for part in text.split(",") if part.strip().isdigit()}
 
 
+def returned_tasks(environ=None):
+    """The Tasks the broker's journal shows returned to development after a delivery (task_start.returned): the one
+    kind of Task whose board Status Ready, left from the delivery review that passed, a start may leave."""
+    text = (os.environ if environ is None else environ).get("PROCESS_RETURNED_TASKS", "")
+    return {int(part) for part in text.split(",") if part.strip().isdigit()}
+
+
 def cap_refusal(number, timeout=None):
     """None when Task #number may start, otherwise the refusal text: TASK_CAP other Tasks, not counting
     this repository's #number, are already In Progress. It names that count and the TASK_CAP lowest-numbered of them.
@@ -1336,6 +1343,16 @@ def timed(step):
                 pass
 
 
+def returned_from(number):
+    """("Ready",) for a Task the journal returned to development, else (): Done and Merged are never in it."""
+    return ("Ready",) if number in returned_tasks() else ()
+
+
+def start_from(number):
+    """The board Statuses a start of Task #number may leave."""
+    return ("Todo", "Planned", "Not Ready", IN_PROGRESS, *returned_from(number))
+
+
 def start_registered_task(number):
     """Advance a planned Task and eligible ancestors after its native plan gate passes."""
     targets = []
@@ -1351,7 +1368,7 @@ def start_registered_task(number):
         current = (item or {}).get("status")
         kind = type_name(record, target)
         if target == number:
-            if kind != TASK_TYPE or record["state"] != "open" or current not in ("Todo", "Planned", "Not Ready", IN_PROGRESS):
+            if kind != TASK_TYPE or record["state"] != "open" or current not in start_from(number):
                 raise Failure("#%d has no startable Task status" % number)
             if current != IN_PROGRESS:
                 with timed("cap read"):
@@ -1401,14 +1418,14 @@ def start_registered_task(number):
             raise Failure("#%d left the registered board before starting" % target)
         current = item.get("status")
         if target == number:
-            if current not in ("Todo", "Planned", "Not Ready", IN_PROGRESS):
+            if current not in start_from(number):
                 raise Failure("Task #%d changed status before starting" % number)
             if current != IN_PROGRESS:
                 with timed("cap read (second)"):
                     refusal = cap_refusal(number)
                 if refusal:
                     raise Failure(refusal)
-        if record["state"] == "open" and (current in STARTABLE or (target == number and current == "Not Ready")):
+        if record["state"] == "open" and (current in STARTABLE or (target == number and current in ("Not Ready", *returned_from(number)))):
             with timed("status write"):
                 code = set_status(target, IN_PROGRESS)
             if code:

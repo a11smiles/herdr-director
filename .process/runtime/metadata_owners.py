@@ -212,7 +212,13 @@ def settle(cfg, state, binding, preparation, previous, *, fence=lambda: None, re
                 held[str(member["pr"])] = dict(head=member["head"], owner=PROCESS, reason="; ".join(lines)[:600])
                 raise_defect(cfg, member, lines, passes)
                 continue
-            said, words = (member["head"], PROCESS, outcome), "the process rewrote its block: %s; it leaves this train at pass %d if still refused" % (outcome, BOUND)
+            said = (member["head"], PROCESS, outcome)
+            if outcome == "not written" or outcome.startswith("not rewritten ("):
+                # Nothing was written: the block is as it was, and the next pass tries again.
+                words = "the process could not write its block: %s; tried again next pass" % (
+                    outcome[len("not rewritten ("):-1] if outcome.startswith("not rewritten (") else "the project writer did not write")
+            else:
+                words = "the process rewrote its block: %s; it leaves this train at pass %d if still refused" % (outcome, BOUND)
         if SAID.get(member["pr"]) != said:
             SAID[member["pr"]] = said
             print("Train member PR #%d metadata refused: %s; %s" % (member["pr"], lines[0][:300], words), file=sys.stderr, flush=True)

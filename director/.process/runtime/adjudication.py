@@ -84,6 +84,10 @@ def overdue_review(cfg,store,receipt,*,clock=time.time):
 
 GATE_CASES=3       # Governor cases for one delivery gate before the process takes its own forward default
 GATE_RETRY=600     # seconds between them
+OUTAGE_LONGEST=3600  # the longest wait between asks of a Governor that cannot be reached
+OUTAGE_DEFECT=6      # failures running after which the wait is named a process defect
+OUTAGE_SAME=3        # the same unusable answer this many times running will not change by being asked again
+UNUSABLE=("invalid-response",)  # the Governor answered and the answer cannot be read; any other failure is an outage
 GATE_HELD=("A required stage has spent its turns", "Independent remeasurement confirmed the same PR metadata finding",
            "The Governor kept the delivery hold")
 
@@ -91,6 +95,32 @@ GATE_HELD=("A required stage has spent its turns", "Independent remeasurement co
 GATE_FOUND_AGAIN="The delivery gate found again what a correction had answered, or a fourth finding after three corrections"
 GATE_AGAIN="The delivery gate found again what a correction had answered"
 GATE_FOURTH="The delivery gate found a fourth distinct finding after three corrections"
+
+
+def outage_wait(count):
+    """Seconds before a Governor that failed `count` times running is asked again: ten minutes, doubling, at most an hour."""
+    return min(GATE_RETRY*2**max(count-1,0),OUTAGE_LONGEST) if count else GATE_RETRY
+
+
+def failure_text(result):
+    """The words of how a case got no ruling, from the process's own record of the failure (never the provider's text)."""
+    diagnostic=dict(result.get("diagnostic") or {})
+    diagnostic.pop("answers",None)
+    return ", ".join(f"{key} {value}" for key,value in sorted(diagnostic.items()))
+
+
+def same_failure(decision,result):
+    """How many times running the Governor answered with the same unreadable text. A command that exits, a timeout and a
+    failure of the operating system are outages: they say nothing about the next ask and are never counted."""
+    text=failure_text(result)
+    kind=(result.get("diagnostic") or {}).get("kind")
+    if result.get("reason")!=NO_ANSWER or not text or kind not in UNUSABLE or (result.get("diagnostic") or {}).get("empty"):
+        return 0
+    return decision.get("sameFailure",0)+1 if decision.get("lastFailure")==text else 1
+
+
+def stuck(decision,result):
+    return result.get("reason")==NO_ANSWER and same_failure(decision,result)>=OUTAGE_SAME
 
 
 def gate_cause(task,decision):
@@ -205,7 +235,7 @@ def adjudicate_gate(cfg,store,state,issue,authority,evaluate,*,repair=repair_pub
                 criteria=task["criteria"],risk="unknown",options=options,
                 nextActors=["application-architect"] if metadata else ["developer","application-architect"],
                 evidence=evidence,measurement=hashlib.sha256(evidence.encode()).hexdigest())
-    again=None
+    again=defect=None
     if decision.get("held"):
         return
     from .gate_findings import STOOD,measured_before,release
@@ -249,22 +279,38 @@ def adjudicate_gate(cfg,store,state,issue,authority,evaluate,*,repair=repair_pub
     elif decision.get("gate")=="provenance":
         result=dict(route="hold",reason="The delivery provenance gate failed")
     else:
-        if cases and clock()-decision.get("caseAt",0)<GATE_RETRY:
+        if cases and clock()-decision.get("caseAt",0)<outage_wait(decision.get("outages",0)):
             return
         past_limit=bool(decision.get("standing")) and (decision.get("round") or count+1)>comment_rounds.LIMIT
+        spent=False
         try:
+            # A case already put and failed for want of a provider is put again as the same case, not as a new one.
             result=decide_case(store,cfg["machine"],state["epoch"],packet,authority,cfg["governorEvidence"],evaluate,
-                               target=governor_target(cfg))
+                               target=governor_target(cfg),**(dict(retry=True) if cases>=GATE_CASES else {}))
         except BudgetExhausted:
+            # A budget that is spent is not refilled by waiting: the route after the kit's cases is taken at once.
+            spent=True
             result=dict(route="owner",reason="governor-stage-exhausted")
         if result["route"]=="await-evidence":
             return
         if result.get("choice")=="retain-delivery-hold":
             result=dict(route="hold",reason=GATE_HELD[2]+": "+str(result.get("closure") or "no reason given"))
-        elif result["route"]!="implement" and (cases+1<GATE_CASES or (past_limit and result.get("reason")==NO_ANSWER)):
+        elif result["route"]!="implement" and past_limit and not spent and stuck(decision,result):
+            # The same unreadable answer three times running will be the same a fourth time.
+            result=dict(route="hold",reason=f"{GATE_HELD[0]}: the Governor gave no ruling on a standing review finding "
+                                            f"({result.get('reason')} the same way {OUTAGE_SAME} times running: {failure_text(result)})")
+        elif result["route"]!="implement" and not spent and (cases+1<GATE_CASES or (past_limit and result.get("reason")==NO_ANSWER)):
             # A Governor that could not be reached has not ruled: a standing finding past the round limit stays open and
             # is put again when the provider is back, and the limit never closes it for want of an answer.
-            again=dict(decision,cases=cases+1,caseAt=int(clock()))
+            outages=decision.get("outages",0)+1 if past_limit and result.get("reason")==NO_ANSWER else 0
+            again=dict(decision,cases=min(cases+1,GATE_CASES),caseAt=int(clock()),outages=outages,
+                       lastFailure=failure_text(result),sameFailure=same_failure(decision,result))
+            if outages>=OUTAGE_DEFECT and not decision.get("defect"):
+                again["defect"]=True
+                defect=(f"Task #{issue} delivery gate process defect: the Governor could not be reached {outages} times running "
+                        f"on {', '.join(str(found.get('path')) for found in decision.get('standing') or []) or 'the finding'}; "
+                        f"the last failure was {again['lastFailure'] or result.get('reason')}. It is asked again every "
+                        f"{outage_wait(outages)} seconds and no comment is closed unread")
         elif result["route"]!="implement" and past_limit:
             # A spent budget or a case settled without a ruling will not change by being put again, and the limit must not
             # close the finding unread: the gate is held as one whose Governor cannot rule is, said once.
@@ -363,6 +409,8 @@ def adjudicate_gate(cfg,store,state,issue,authority,evaluate,*,repair=repair_pub
                   file=sys.stderr,flush=True)
         try:
             store.append(tip,fresh)
+            if defect:
+                print(defect,file=sys.stderr,flush=True)
             if said:
                 comment_rounds.announce(issue,(current.get("publication") or {}).get("pr"),said)
             return

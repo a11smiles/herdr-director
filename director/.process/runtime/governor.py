@@ -1,6 +1,6 @@
 """Validate a signed, attributable implementation ruling against its original packet."""
 
-from .dispatch import Refused, acknowledge, check_epoch, reserve, settle, turns_used
+from .dispatch import Refused, acknowledge, check_epoch, reopen, reserve, settle, turns_used
 from .authority import canonical
 from .journal import Conflict
 import hashlib
@@ -45,6 +45,13 @@ def invocation_failure(error):
         found["refused"]=str(error)[:200]
     if getattr(error,"reasked",False):
         found["reasked"]=True
+    answers=getattr(error,"answers",None)
+    if hasattr(error,"answers") and not any(str(text).strip() for text in answers or []):
+        # An answer with no content in it is what a provider outage looks like, not a text that will read the same again.
+        found["empty"]=True
+    elif answers:
+        # What the provider said, kept as a digest: an unreadable answer is the same as another only when its content is.
+        found["digest"]=hashlib.sha256(json.dumps([str(text)[:ANSWER_LIMIT] for text in answers[:4]]).encode()).hexdigest()[:16]
     return found
 
 
@@ -56,6 +63,30 @@ def say_failure(packet,diagnostic):
           else "the provider did not answer ("+", ".join(f"{key} {value}" for key,value in sorted(diagnostic.items()))+")")
     print(f"Governor case {str(packet.get('action'))[:80]} of #{packet.get('issue')} got no ruling: {what}",
           file=sys.stderr,flush=True)
+
+
+TOLD=set()
+
+
+def blocking_case(state,action_id):
+    """The case of the Task's Governor stage that a try again of `action_id` waits for: the newest other one, while it is
+    not settled (dispatch.reopen refuses a case while it stands). None when nothing blocks."""
+    row=state["actions"][action_id]
+    others=[key for key in state["stages"].get(f"{row['issue']}/{row['stage']}",[]) if key!=action_id]
+    return others[-1] if others and state["actions"][others[-1]]["status"]!="settled" else None
+
+
+def unsettled_waits(state):
+    """[(Task, blocking case)] for each case waiting to be tried again behind another that is not settled."""
+    found=[]
+    for key,history in (state.get("stages") or {}).items():
+        for action_id in history if str(key).endswith("/governor") else ():
+            row=state["actions"].get(action_id) or {}
+            if row.get("status")=="settled" and row.get("disposition")=="referred-to-owner" and row.get("failure")=="governor-invocation":
+                blocking=blocking_case(state,action_id)
+                if blocking and (row["issue"],blocking) not in found:
+                    found.append((row["issue"],blocking))
+    return found
 
 
 def read_case(state,digest,directory,authority):
@@ -479,7 +510,7 @@ def provider_answer(cwd,target,prompt,contract,*,run=subprocess.run,timeout=120,
     return provider_verdict(reply.stdout,target,classify,native=native)
 
 
-def decide_case(store, machine, epoch, packet, authority, evidence_dir, evaluate, *, target=DEFAULT_TARGET, successor=None):
+def decide_case(store, machine, epoch, packet, authority, evidence_dir, evaluate, *, target=DEFAULT_TARGET, successor=None, retry=False):
     """Use a preauthenticated case. Journal identifiers only. A private signed record carries the ruling."""
     validate_packet(packet)
     digest = hashlib.sha256(canonical(packet)).hexdigest()
@@ -497,13 +528,14 @@ def decide_case(store, machine, epoch, packet, authority, evidence_dir, evaluate
                 raise Refused("governor case belongs to another broker")
             check_epoch(state,epoch)
             return {"route":"await-evidence","receipt":state.get("governorCases",{}).get(digest)}
-        return settle_case(store,machine,epoch,packet,authority,artifact,evaluate,target,successor=successor)
+        return settle_case(store,machine,epoch,packet,authority,artifact,evaluate,target,successor=successor,retry=retry)
 
 
-def settle_case(store,machine,epoch,packet,authority,artifact,evaluate,target,*,successor=None):
+def settle_case(store,machine,epoch,packet,authority,artifact,evaluate,target,*,successor=None,retry=False):
     digest = artifact.name
     diagnostic=None
     for _ in range(8):
+        reopened=False
         base, state = store.read()
         if (not state or state["project"] != packet["project"] or
                 (state.get("owner") or {}).get("machine") != machine):
@@ -538,18 +570,40 @@ def settle_case(store,machine,epoch,packet,authority,artifact,evaluate,target,*,
                 if rec.get("evidence"):
                     raise Refused("missing settled governor evidence")
                 if rec.get("disposition") == "referred-to-owner":
-                    return no_ruling(packet["action"],rec.get("diagnostic"))
+                    if not (retry and rec.get("failure")=="governor-invocation" and not (rec.get("diagnostic") or {}).get("refused")):
+                        return no_ruling(packet["action"],rec.get("diagnostic"))
+                    # A provider that did not answer is asked again as the same case: its one action keeps the number of
+                    # tries and the last failure, and no action is added for each try.
+                    reopened=True
                 # The prior executor released its lock without leaving a signed ruling.
-            break
+            if not reopened:
+                break
         if packet["action"].startswith("implementation/") and packet["action"]!="implementation/"+str(task.get("active")):
             raise Refused("implementation case no longer belongs to the assigned worker")
-        measurement_key = str(packet["issue"]) + "/" + packet["measurement"]
-        measurements = state.setdefault("governorMeasurements", {})
-        if measurement_key in measurements:
-            raise Refused("existing governor case already owns this measurement")
         repair_worker = worker if state["actions"].get(worker, {}).get("repairPr") else None
-        action = reserve(state, packet["issue"], "governor", digest, epoch, new_governor_measurement=True,
-                         repair_worker=repair_worker, process_case=bool(adopted))
+        if reopened:
+            before=dict(state["actions"][action_id])
+            try:
+                action=reopen(state,action_id,epoch,repair_worker=repair_worker,process_case=bool(adopted))
+            except Refused as error:
+                if str(error)!="prior delivery needs reconciliation":
+                    raise
+                # Another case of the Task is still open: its settlement comes first, and this one is tried when it has.
+                # Said once for each pair; after 30 minutes the wait-fault check lists it (wait_faults.unsettled_faults).
+                blocking=blocking_case(state,action_id)
+                if (packet["issue"],blocking) not in TOLD:
+                    TOLD.add((packet["issue"],blocking))
+                    print(f"Governor case for Task #{packet['issue']} waits for its earlier case {blocking} to settle",
+                          file=sys.stderr,flush=True)
+                return dict(route="await-evidence",issue=packet["issue"],receipt=action_id)
+            action.update(attempts=before.get("attempts",1)+1,lastDiagnostic=before.get("diagnostic"))
+        else:
+            measurement_key = str(packet["issue"]) + "/" + packet["measurement"]
+            measurements = state.setdefault("governorMeasurements", {})
+            if measurement_key in measurements:
+                raise Refused("existing governor case already owns this measurement")
+            action = reserve(state, packet["issue"], "governor", digest, epoch, new_governor_measurement=True,
+                             repair_worker=repair_worker, process_case=bool(adopted))
         action["assignedAgent"]={key:target[key] for key in ("harness","model")}
         if packet["action"].startswith("implementation/"):
             action["workerReceipt"]=task["active"]
@@ -557,9 +611,10 @@ def settle_case(store,machine,epoch,packet,authority,artifact,evaluate,target,*,
             stage=task["stage"]
             action["conditionalTask"]=dict(stage=stage,active=task["active"],plan=task.get("approvedPlan"),
                 artifact=task.get("artifact"),turns=turns_used(state,f"{packet['issue']}/{stage}"))
-        action_id = action["id"]
-        cases[digest] = action_id
-        measurements[measurement_key] = action_id
+        if not reopened:
+            action_id = action["id"]
+            cases[digest] = action_id
+            measurements[measurement_key] = action_id
         try:
             store.append(base, state)
         except Conflict:

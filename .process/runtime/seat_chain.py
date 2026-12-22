@@ -125,7 +125,7 @@ def contested(state, waiter, files):
     task = (state.get("tasks") or {}).get(str(waiter))
     if isinstance(task, dict) and answers_comments(state, task):
         from .admission import claimed_files
-        return names - set(claimed_files(task))
+        return names - set(claimed_files(task, state, waiter))
     return names
 
 
@@ -140,7 +140,7 @@ def claim_edges(state, strict=False):
     for key, task in (state.get("tasks") or {}).items():
         if isinstance(task, dict) and str(key).isdigit() and unlanded(state, key):
             try:
-                names = set(claimed_files(task))
+                names = set(claimed_files(task, state, key))
             except (TypeError, AttributeError):
                 names = set()
             if names:
