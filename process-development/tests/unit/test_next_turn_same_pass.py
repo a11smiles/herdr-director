@@ -59,5 +59,44 @@ class SamePassTests(unittest.TestCase):
         self.assertEqual(self.store.state["tasks"]["345"]["securityReview"], dict(head=HEAD))
 
 
+class LostMeasurementTests(unittest.TestCase):
+    """The journal moves faster than a measurement that took minutes can be read back and written: #345's 05:44 step ended
+    "PR publication readback needs journal reconciliation" and its minutes of work were thrown away for the next pass."""
+
+    def test_a_measurement_the_busy_journal_refused_every_time_lands_once_the_other_writers_are_held(self):
+        from contextlib import contextmanager
+        from kit.runtime.journal import Conflict
+        from test_effects import MemoryStore
+
+        class Busy(MemoryStore):
+            held = False
+
+            def append(self, base, state):
+                if not self.held:
+                    raise Conflict()
+                return super().append(base, state)
+
+            @contextmanager
+            def hold(self, limit=None):
+                self.held = True
+                try:
+                    yield
+                finally:
+                    self.held = False
+        store = Busy()
+        with tempfile.TemporaryDirectory() as folder:
+            store.state.update(owner=dict(machine="m"), project="o/r",
+                               tasks={"345": dict(stage="verify-task-completion", active=None, publication=dict(pr=836, head=HEAD),
+                                                  completionCheck=dict(head=OLD, next="complete", pr=836))})
+            cfg = dict(machine="m", witness=folder + "/head", worktree=folder, targets={})
+            answer = dict(next="await-task-checks", head=HEAD, pr=836, checks=["pr-metadata"])
+            with patch.object(tp, "project_binding", return_value=dict(slug="o/r")), patch.object(tp, "advance_migrations"), \
+                    patch.object(tp, "RECORD_PAUSE", 0), patch.object(tp.gate_findings, "resolve_threads", return_value=None):
+                job = tp.TaskPublication(cfg, store, lambda: True, lane="steps")
+                self.addCleanup(job.close)
+                job.advance(complete=lambda *args: dict(answer))
+            self.assertEqual(store.state["tasks"]["345"]["completionCheck"], answer)
+
+
 if __name__ == "__main__":
     unittest.main()
