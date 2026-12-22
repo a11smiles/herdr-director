@@ -145,8 +145,8 @@ def issue_grant(cfg, action, argv, *, base=None, plan=None, criteria=(), correct
     if plan is not None:
         (grant/"plan.md").write_bytes(plan)
         (grant/"plan.md").chmod(0o444)
-        if action["stage"] in {"plan","conformance","qa"}:
-            steps=grant/"review-steps.json"
+        if action["stage"] in {"plan","conformance","qa","completion"}:
+            stepsgrant/"review-steps.json"
             steps.write_text(json.dumps(review_steps(plan.decode(),criteria)))
             steps.chmod(0o444)
         if action["stage"]=="plan" and criteria:
