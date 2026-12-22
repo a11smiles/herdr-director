@@ -40,6 +40,19 @@ def review_holder(state,issue):
     return state.get("tasks",{}).get(str(issue)) or state.get("migrationInventory",{}).get(str(issue)) or {}
 
 
+def issue_registered(state,issue):
+    return str(issue) in state.get("tasks",{})
+
+
+def ruled_since(state,issue,review):
+    """Whether the Governor ruled on a stop of this registered Task after this review settled: the review was the
+    ground of that stop, and a Task the ruling resumed is judged by a new review of its then-current state."""
+    task=state.get("tasks",{}).get(str(issue)) or {}
+    settled=review.get("settledAt") or 0
+    return any(row.get("stage")=="stop" and row.get("choice") and (row.get("at") or 0)>=settled
+               for row in task.get("governorRulings",[]))
+
+
 def review_runs(state,issue,cause):
     """Every review admitted for this evidence, in order: the first and the ones the process ran again."""
     base=cause.split(AGAIN)[0]
@@ -59,7 +72,9 @@ def rerun_owed(state,issue,last,slot):
                                        {"interrupted","not-delivered","referred-to-owner","exhausted"}):
         return "it ended without a verdict"
     own=review_holder(state,issue)
-    done=(own.get("completionCheck") or {}).get("next")=="complete" or own.get("stage")=="complete"
+    # A registered Task is awaiting its review only at `complete`: a ruling that sent it back to development leaves the
+    # completion check it had, and that stale `complete` is not a Task waiting for a review.
+    done=own.get("stage")=="complete" if issue_registered(state,issue) else (own.get("completionCheck") or {}).get("next")=="complete"
     if (last.get("disposition") in {"revision-required","exhausted"} and own.get("gateRechecked")==last["id"] and done
             and last.get("slot")!=slot):
         return "the gates its Not Ready named were measured again and hold"

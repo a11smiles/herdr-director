@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import re
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -78,6 +79,47 @@ def ungrounded(rationale,files):
                    for path in files)
         if not inside and "migration "+number not in named:
             named.append("migration "+number)
+    return named
+
+
+NEGATION=re.compile(r"\b(?:no|not|none|without|neither|nor|never|n't)\b",re.IGNORECASE)
+KNOWN={}
+
+
+def risk_areas(cfg):
+    """{area: [path globs]}: the areas the project's prMetadata riskPaths (with the shared policy's) configure, and the paths
+    that belong to each. This is the only definition of which paths ground a risk area; {} when the project's
+    configuration cannot be read, so that nothing is flagged on a guess."""
+    try:
+        root=Path(cfg["worktree"]).resolve()
+        found=next(base/".process/project.json" for base in (root,*root.parents) if (base/".process/project.json").is_file())
+        raw=found.read_bytes()
+        key=hashlib.sha256(raw).hexdigest()
+        if key not in KNOWN:
+            tools=runpy.run_path(str(Path(__file__).resolve().parents[1]/"scripts/pr-metadata.py"))
+            rules=tools["expand_metadata"](tools["effective_project"](json.loads(raw)).get("prMetadata",{}))["riskRules"]
+            areas={}
+            for rule in rules:
+                for domain in rule["domains"]:
+                    areas.setdefault(domain,[]).extend(rule["paths"])
+            KNOWN[key]=(areas,tools["any_match"])
+        return KNOWN[key]
+    except (OSError,ValueError,KeyError,TypeError,AttributeError,StopIteration,SystemExit,RuntimeError):
+        return {},None
+
+
+def ungrounded_areas(rationale,files,areas):
+    """The risk areas a rationale names that the project configures paths for and no changed file belongs to. A clause that
+    denies the area ('no auth change') claims nothing. An area with no configured paths is never named, and neither is a
+    claim made in other words than the area's name. `areas` is risk_areas(cfg). Empty when the change's files are not known."""
+    table,match=areas
+    files=[path for path in files if isinstance(path,str)]
+    clauses=[part for part in re.split(r"[.;\n]",rationale or "") if part.strip() and not NEGATION.search(part)]
+    named=[]
+    for area,paths in sorted(table.items()):
+        claim=r"(?<![\w-])"+r"[-\s/]?".join(re.escape(word) for word in area.split("-"))+r"(?![\w-])"
+        if files and any(re.search(claim,part,re.IGNORECASE) for part in clauses) and not any(match(path,paths) for path in files):
+            named.append(f"the {area} area")
     return named
 
 
@@ -217,6 +259,26 @@ def approvals(state,issue,head):
     return found
 
 
+def block_risk(body):
+    """The risk level and rationale a description's pr-metadata block states, or None."""
+    found=re.search(r"<!-- pr-metadata:[ \t]*\r?\n(.*?)\r?\n[ \t]*-->",body or "",re.DOTALL)
+    try:
+        risk=json.loads(found.group(1))["assessments"]["risk"]
+        return dict(level=risk["level"],rationale=risk["rationale"])
+    except (AttributeError,ValueError,KeyError,TypeError):
+        return None
+
+
+def conformance_risk(state,issue,head,archive,*,load=read_plan):
+    """The risk level and rationale the Task's newest approved conformance turn on this head gave, or None."""
+    held=approvals(state,issue,head).get("conformance") or {}
+    try:
+        verdict=json.loads(load(archive,held["assessment"]))["risk"]
+        return dict(level=verdict["level"],rationale=verdict["rationale"])
+    except (OSError,ValueError,KeyError,TypeError):
+        return None
+
+
 def approver(cfg,stage,action):
     """The identity of the role that approved: its registered stage target, with the harness the turn ran on."""
     target=dict(cfg["targets"][stage])
@@ -253,6 +315,11 @@ def recorded(cfg,state,issue,head,evidence,*,load=read_plan):
         attribution=evidence.get("attribution") or {}
         changed=[*(attribution.get("files") or []),*(attribution.get("excluded") or [])]
         named=ungrounded(risk["rationale"],changed) if risk and changed else []
+        task=state.get("tasks",{}).get(str(issue)) or {}
+        if (risk and changed and not named and (task.get("riskRecheck") or {}).get("head")!=head
+                and LEVELS.index(risk["level"])>LEVELS.index(floor)):
+            # A level raised above the floor on areas no changed file belongs to is asked for again, once for a head.
+            named=ungrounded_areas(risk["rationale"],changed,risk_areas(cfg))
         if named:
             # A rationale about files this pull request does not change is never published; nor is its level.
             risk=dict(level=floor,rationale=OUTSIDE_RISK)
@@ -491,6 +558,13 @@ def assess_task(cfg,state,issue,binding,pr,head,measurement,body,fence,*,write=w
     task=state.get("tasks",{}).get(str(issue)) or {}
     if named and task and (task.get("riskRecheck") or {}).get("head")!=head:
         return dict(next="recheck-task-risk",named=named)
+    held=task.get("deliveryRisk") or {}
+    if (held.get("state")=="asked" and held.get("head")==head and held.get("published") and not noted
+            and block_risk(body)==held["published"] and not needs_writing(measurement,assess,body,notes)):
+        # The conformance reviewer, asked again for the risk verdict the delivery review faulted, leaves the published
+        # rationale as it is: both positions go to the Governor as one case.
+        return dict(next="confirm-task-risk",finding=held["findings"],review=held["review"],published=held["published"],
+                    confirmed=dict(level=assess["risk"]["level"],rationale=assess["risk"]["rationale"]))
     if not noted and not needs_writing(measurement,assess,body,notes):
         return False
     try:
