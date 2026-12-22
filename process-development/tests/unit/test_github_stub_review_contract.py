@@ -109,6 +109,18 @@ class ReviewContract(unittest.TestCase):
         states = self.graph("""{repository(owner:"o",name:"r"){a:pullRequest(number:%d){state} b:pullRequest(number:%d){state}}}""" % (self.pr, other))
         self.assertEqual(states["data"]["repository"], {"a": {"state": "CLOSED"}, "b": {"state": "MERGED"}})
 
+    def test_a_fault_can_name_one_mutation_so_a_reply_succeeds_while_the_resolve_of_the_same_thread_fails(self):
+        thread = self.gh.thread(self.pr, path="a.ts", line=2)
+        reply = "mutation($id:ID!,$body:String!){addPullRequestReviewThreadReply(input:{pullRequestReviewThreadId:$id,body:$body}){comment{id}}}"
+        resolve = "mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{id isResolved}}}"
+        self.gh.fault(r"MUTATION resolveReviewThread", status=502)
+        say = lambda text, *more: self.call("graphql", "-f", "query=" + text, "-f", "id=" + thread, *more)
+        self.assertEqual(say(reply, "-f", "body=carried")[0], 0)
+        self.assertEqual(say(resolve)[0], 1)
+        self.assertFalse(self.gh.model()["threads"][str(self.pr)][0]["isResolved"])
+        self.assertEqual(say(resolve)[0], 0)
+        self.assertTrue(self.gh.model()["threads"][str(self.pr)][0]["isResolved"])
+
 
 if __name__ == "__main__":
     unittest.main()
