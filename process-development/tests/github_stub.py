@@ -777,7 +777,7 @@ def compare(sv, v, m, query, body, spec):
     commit_template = template["commits"][0]
     file_template = template["files"][0]
     return 200, expand(template, dict(status=status, ahead_by=len(ahead), behind_by=len(behind), total_commits=len(ahead),
-                                      commits=[dict(sha=s) for s in ahead[: int(query.get("per_page", 250))]],
+                                      commits=[dict(sha=s, commit=dict(message=v["commits"][s]["message"])) for s in ahead[: int(query.get("per_page", 250))]],
                                       files=[{k: f.get(k, file_template[k]) for k in file_template} for f in files]))
 
 
