@@ -123,24 +123,62 @@ class BlockerSeatTests(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
-    def test_a_blocker_whose_review_is_slow_is_waited_for_and_seated_and_its_kept_seat_is_not_lent(self):
+    def run_pass(self, store, coverage, sibling=71):
+        rows = [dict(issue=601, status="Todo", parent=70, iteration="week"), dict(issue=602, status="Todo", parent=sibling, iteration="week")]
+        with tempfile.TemporaryDirectory() as root, patch("sys.stderr", io.StringIO()):
+            return scope_intake._select_next(dict(witness=root + "/head", machine="m"), store, dict(slug="r", root=root),
+                                             dict(issues=rows, iteration="week", starts={"week": "2026-12-01"}), [], 1, lambda: True,
+                                             observe=lambda *_: (TASK, ["AC1"]), ready=lambda *a, **k: True, blockers=lambda *_: [],
+                                             coverage=coverage)
+
+    def test_a_blocker_whose_review_is_slow_is_neither_waited_for_nor_lent_and_the_pass_goes_on_to_the_next_Task(self):
         store = MemoryStore()
         store.state.update(owner=dict(machine="m"), scopeIntake=dict(issue=15, since="2026-12-01T00:00:00+00:00"))
         store.state.setdefault("tasks", {})["157"] = dict(
             stage="owner-decision", active=None, slotEpoch=1, scope_evidence="e" * 64, criteria=["It works."],
             ownerDecision=dict(ask=False, at=1, noticed=True, resume="qa", stage="qa", waitsOnTasks=[601], reason="Task #601 blocks it"))
-        rows = [dict(issue=601, status="Todo", parent=70, iteration="week"), dict(issue=602, status="Todo", parent=70, iteration="week")]
+        release = threading.Event()
+        self.addCleanup(release.set)
         def coverage(issue):
             if issue == 601:
-                time.sleep(0.5)    # slower than the wait
+                release.wait(5)
             return dict(issue=issue, ready=True, next="ready")
-        with tempfile.TemporaryDirectory() as root, patch("sys.stderr", io.StringIO()) as said:
-            result = scope_intake._select_next(dict(witness=root + "/head", machine="m"), store, dict(slug="r", root=root),
-                                              dict(issues=rows, iteration="week", starts={"week": "2026-12-01"}), [], 1, lambda: True,
-                                              observe=lambda *_: (TASK, ["AC1"]), ready=lambda *a, **k: True, blockers=lambda *_: [],
-                                              coverage=coverage)
-        self.assertEqual((result["next"], result["issue"]), ("dispatch", 601))
-        self.assertNotIn("601", store.state.get("slotLent", {}))
+        began = time.monotonic()
+        first = self.run_pass(store, coverage)
+        took = time.monotonic() - began
+        self.assertEqual((first["next"], first["issue"]), ("dispatch", 602))
+        self.assertLess(took, 2)
+        self.assertNotIn("601", store.state.get("slotLent", {}))      # its seat stays reserved for it
+        release.set()
+        deadline = time.monotonic() + 5
+        from kit.runtime import coverage_wait
+        while not coverage_wait.settled(("r", 601)) and time.monotonic() < deadline:
+            time.sleep(0.01)
+        second = self.run_pass(store, coverage)
+        self.assertEqual((second["next"], second["issue"]), ("dispatch", 601))
+
+    def test_a_sibling_of_the_blockers_slow_review_waits_for_it_too_and_the_blocker_is_seated_when_it_ends(self):
+        store = MemoryStore()
+        store.state.update(owner=dict(machine="m"), scopeIntake=dict(issue=15, since="2026-12-01T00:00:00+00:00"))
+        store.state.setdefault("tasks", {})["157"] = dict(
+            stage="owner-decision", active=None, slotEpoch=1, scope_evidence="e" * 64, criteria=["It works."],
+            ownerDecision=dict(ask=False, at=1, noticed=True, resume="qa", stage="qa", waitsOnTasks=[601], reason="Task #601 blocks it"))
+        release = threading.Event()
+        self.addCleanup(release.set)
+        def coverage(issue):
+            if issue == 601:
+                release.wait(5)
+            return dict(issue=issue, ready=True, next="ready")
+        began = time.monotonic()
+        first = self.run_pass(store, coverage, sibling=70)       # the same Requirement: its review is the one being prepared
+        self.assertEqual((first["next"], time.monotonic() - began < 2, "601" in store.state.get("slotLent", {})), ("await-requirement-review", True, False))
+        release.set()
+        deadline = time.monotonic() + 5
+        from kit.runtime import coverage_wait
+        while not coverage_wait.settled(("r", 601)) and time.monotonic() < deadline:
+            time.sleep(0.01)
+        second = self.run_pass(store, coverage, sibling=70)
+        self.assertEqual((second["next"], second["issue"]), ("dispatch", 601))
 
 
 if __name__ == "__main__":

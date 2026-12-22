@@ -65,7 +65,8 @@ def iteration_capacity(binding,iteration,tasks,read):
     if type(limit)!=int or limit<1:
         raise Refused("invalid registered iteration Task cap")
     done=str(tracker.get("doneStatus","Done")).casefold()
-    project=read(["project","view",str(tracker["number"]),"--owner",tracker["owner"],"--format","json"])["id"]
+    from .pass_reads import project_view
+    project=project_view(binding,read)["id"]
     durations=set()
     def page(after=None):
         response=read(page_arguments(tracker,project,after))

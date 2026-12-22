@@ -887,6 +887,8 @@ def edit(binding,verb,task,question,*,text=None,answer=False,run=subprocess.run)
     """Write through the project's registered issue editor: the blocked-by relationship, or a Question's text."""
     from .config import registered_program
     from .pull_review import review_checkout
+    from .coverage_wait import check
+    check()     # a Requirement review step that was abandoned and started again writes nothing
     with review_checkout(binding) as source:
         root=Path(source["root"])
         result=run([*argv_for(registered_program(source,"editIssue")),verb,str(task),str(question)],cwd=root,
