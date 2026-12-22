@@ -422,8 +422,11 @@ def assign_default_lane(root,issue,*,run=subprocess.run,lane=DEFAULT_LANE):
     else:
         lines+=["",f"- Lane: {lane}"]
     options.pop("stdin")
+    from .coverage_wait import check
+    check()     # a Requirement review step that was abandoned and started again writes nothing
     if run(["gh","issue","edit",str(issue),"--body-file","-"],input="\n".join(lines),**options).returncode:
         return False
+    check()
     run(["gh","issue","comment",str(issue),"--body",LANE_NOTE % lane],stdin=subprocess.DEVNULL,**options)
     return True
 

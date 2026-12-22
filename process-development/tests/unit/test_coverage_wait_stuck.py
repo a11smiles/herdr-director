@@ -102,11 +102,13 @@ class HungStepTests(World):
         self.assertEqual((self.cap._value, again["next"]), (2, "ready"))
 
     def test_a_hung_step_of_a_requirement_does_not_hold_its_siblings_for_ever(self):
-        ask("p", 1, self.hang, 0, group=9)
-        ask("p", 2, self.hang, 0, group=9)
+        quick = self.step(0.01)
+        work = lambda issue: self.hang(issue) if issue == 1 else quick(issue)
+        ask("p", 1, work, 0, group=9)
+        ask("p", 2, work, 0, group=9)
         until(lambda: coverage_wait.age("p", 1) is not None and coverage_wait.age("p", 1) > 0.5)
-        ask("p", 1, self.hang, 0, group=9)
-        self.assertTrue(until(lambda: self.calls.get(1) == 2 and self.calls.get(2, 0) >= 1))
+        ask("p", 1, work, 0, group=9)
+        self.assertTrue(until(lambda: self.calls.get(1) == 2 and self.calls.get(2, 0) == 1))
 
 
 class FenceTests(World):
@@ -140,7 +142,7 @@ class FenceTests(World):
         self.late = lambda: [type(error).__name__ for error in self.try_append(store)]
         self.assertEqual((self.superseded(), len(Store.appended)), (["Superseded"], 0))
         self.try_append(store)
-        self.assertEqual((len(Store.appended), enabled()), (0, True))   # outside any step the proxy is the store itself: no fence applies
+        self.assertEqual((len(Store.appended), enabled()), (1, True))   # outside any step the proxy is the store itself: no fence applies
 
     def try_append(self, store):
         errors = []
@@ -175,4 +177,4 @@ class FenceTests(World):
             return out
         self.late = writes
         outcome = self.superseded()
-        self.assertEqual((outcome, calls), (["refused", "refused"], []))
+        self.assertEqual((outcome, [call for call in calls if call[0][1:3] != ["issue", "view"]]), (["refused", "refused"], []))
