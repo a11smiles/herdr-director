@@ -2,6 +2,8 @@
 rehearsal's recording `hc`, each role by StubWorker). Each hand-off between a turn settling and the next turn being reserved is
 timed and counted in broker ticks; the table is printed at the end of the run."""
 import json
+import os
+from unittest.mock import patch
 import time
 import unittest
 from pathlib import Path
