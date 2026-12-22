@@ -33,9 +33,6 @@ def repair_owed(state,issue):
 
 RERUNS=2
 AGAIN="/again/"
-# The one review a finished Task is given, once for its head, when the installed reruns are spent and its reviewer judged a record
-# of the QA analyst that waits on gates the process has since measured (measured_facts); it is outside RERUNS.
-FACTS="facts"
 
 
 def review_holder(state,issue):
@@ -48,19 +45,6 @@ def review_runs(state,issue,cause):
     base=cause.split(AGAIN)[0]
     rows=[state["actions"][key] for key in state.get("stages",{}).get(f"{issue}/delivery-review",[])]
     return [row for row in rows if row["cause"]==base or row["cause"].startswith(base+AGAIN)]
-
-
-def facts_owed(state,issue,runs,passed):
-    """Whether this finished Task is owed its one review shown the process's measurements: its installed reruns are spent, the
-    last of them settled Not Ready for this head with every criterion passed, and no such review has been admitted for it."""
-    own=review_holder(state,issue)
-    last=runs[-1] if runs else {}
-    head=own.get("head") or (own.get("publication") or {}).get("head")
-    done=own.get("stage")=="complete" or (own.get("completionCheck") or {}).get("next")=="complete" or (
-        (own.get("ownerDecision") or {}).get("stage")=="delivery-review")
-    return bool(len(runs)>RERUNS and done and last.get("status")=="settled" and last.get("assessment") and head
-                and last.get("head")==head and last.get("disposition") in {"revision-required","exhausted"}
-                and not any(row["cause"].endswith(AGAIN+FACTS) for row in runs) and passed(last))
 
 
 def rerun_owed(state,issue,last,slot):
@@ -139,15 +123,8 @@ def admit_review(state,issue,stage,cause,epoch,*,slot,evidence):
         raise Refused("three hourly reviews already admitted")
     if history:
         last=state["actions"][history[-1]]
-        facts=cause.endswith(AGAIN+FACTS)
-        if facts:
-            # One turn of its own, outside the installed reruns: it is not recorded as one of them.
-            own=review_holder(state,issue)
-            own.update(ownerTurns=dict(own.get("ownerTurns",{}),**{stage:own.get("ownerTurns",{}).get(stage,0)+1}))
-        else:
-            extend_review(state,issue,stage,last,slot)
-        if (last.get("disposition")=="exhausted" and not facts
-                and last["id"] not in review_holder(state,issue).get("reviewExtensions",())):
+        extend_review(state,issue,stage,last,slot)
+        if last.get("disposition")=="exhausted" and last["id"] not in review_holder(state,issue).get("reviewExtensions",()):
             # The stage's last turn stands and the process has no further review of its own to give.
             raise BudgetExhausted("stage limit reached")
     action = reserve(state,issue,stage,cause,epoch,verified_delivery_head=bool(history))

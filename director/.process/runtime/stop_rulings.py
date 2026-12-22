@@ -677,7 +677,28 @@ def approve_plan(state,issue,task,own,row,now):
                 criterion=row["criterion"],statement=row["statement"],at=now,kind=STOP))
 
 
-def case(cfg,state,issue,record,own,*,entry=False,words=worker_words,load=None,thread=referred_thread):
+MEASURED_QUESTION=(" This stop is a delivery review the process ran again to its limit. measuredByTheProcess is the section \"%s\", "
+                   "measured now for the head under review (the delivery check run read-only, hosted checks by name, review threads, "
+                   "mergeability, the recorded security verdict); lastFindings is what the last review found. A finding about a "
+                   "QA row that waits for publication is answered by that section: resume-with-turns when it shows the gate the "
+                   "row waits for passed and the finding stands on nothing else (closure says so), or when a finding is a real "
+                   "defect (closure names it); hold-for-process-repair when the section is wrong or cannot be measured.")
+
+
+def delivery_measured(cfg,state,issue,record,own):
+    """The section of what the process measures NOW at the head of a stopped delivery review, built exactly as a review's
+    preparation builds it (measured_facts.prepared_section) so that the Governor and the reviewer read the same thing."""
+    from .config import project_binding
+    from .measured_facts import prepared_section
+    from .pull_review import review_packet
+    published=record.get("publication") or {}
+    pr=own.get("pr") or published.get("pr") or record.get("pr")
+    head=own.get("head") or published.get("head") or record.get("head")
+    binding=project_binding(cfg["worktree"])
+    return prepared_section(binding,state,dict(issue=issue,pr=pr,head=head),review_packet(binding,issue,pr,head))
+
+
+def case(cfg,state,issue,record,own,*,entry=False,words=worker_words,load=None,thread=referred_thread,measured=None):
     """The Governor case for one stop, assembled from the journal."""
     told=history(cfg,state,issue,words=words,load=load)
     criteria=list(record.get("criteria") or next((state["actions"][key]["criteria"] for key in
@@ -746,6 +767,19 @@ def case(cfg,state,issue,record,own,*,entry=False,words=worker_words,load=None,t
         facts["pullRequest"]=dict(number=own["pr"],head=own["head"],
                                   openComments=[{key:row.get(key) for key in ("path","line","author")}
                                                 for row in recorded(state,own["pr"],own["head"])])
+    if own.get("stage")=="delivery-review":
+        from .measured_facts import SECTION
+        try:
+            facts["measuredByTheProcess"]=dict((measured or delivery_measured)(cfg,state,issue,record,own),section=SECTION)
+        except Exception as error:
+            # The Governor is never held up by a measurement that cannot be made: it is told so, and rules on what it has.
+            facts["measuredByTheProcess"]=dict(section=SECTION,head=own.get("head"),gates=[],
+                                              reason=f"the section could not be measured now ({fault(error)})")
+        try:
+            facts["lastFindings"]=review_words(cfg,state["actions"][own["receipt"]])[0]
+        except (OSError,ValueError,KeyError,TypeError):
+            facts["lastFindings"]=own.get("stopped")
+        facts["question"]+=MEASURED_QUESTION%SECTION
     text=json.dumps(facts,sort_keys=True,ensure_ascii=False)
     asked=own.get("asked") or f"{own['pr']}-{own['head']}"
     return dict(project=cfg["project"],issue=issue,action=f"stop/{'pr' if entry else 'task'}/{asked}/{len(rows(record))}",
