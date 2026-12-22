@@ -322,6 +322,7 @@ class Journal:
             "Record transition " + receipt,
         )
         proposal = self._run(*args).stdout.strip()
+        self._pushed = (proposal, payload)
         # Expected-old lease also rejects stale initialization/rollback; the proposed commit's sole
         # parent is exactly that old ID. This cannot replace an unrelated successful writer.
         target, environment = self.writer_transport()
@@ -342,6 +343,13 @@ class Journal:
             raise RuntimeError("journal write refused")
         self._record_head(proposal)
         return proposal
+
+    _pushed = None
+
+    def pushed(self, head):
+        """The exact bytes committed as `head` by this process's latest write, else None (a write since, or a head not written here)."""
+        pushed = self._pushed
+        return pushed[1] if pushed and pushed[0] == head else None
 
 
 def _refused(self, *args, **kwargs):
@@ -505,9 +513,10 @@ class SignedJournal:
         except (OSError, ValueError, AttributeError):
             return False
 
-    def _remember(self, head, state):
+    def _remember(self, head, held):
+        """Share `head` with this process's other readers for `share_reads` seconds: `held` is the canonical parse of that head (None for
+        an empty journal). Nothing else is ever remembered: a caller's own object differs from what every other process parses."""
         if self.share_reads:
-            held = None if state is None else self._held(head) or Held(state)
             self._shared = (time.monotonic(), head, held)
 
     def read(self):
@@ -537,7 +546,7 @@ class SignedJournal:
             if hit:
                 return hit
             head, state = self._read_verified(view=True) if view else self._read_verified()
-            self._remember(head, state)
+            self._remember(head, None if state is None else self._held(head) or Held(state))
             return head, state
 
     def read_fresh(self):
@@ -563,6 +572,14 @@ class SignedJournal:
         except (OSError, TypeError, ValueError, AttributeError):
             return None
 
+    def _trust_stamp(self):
+        """When and how the trust file was last written, or None: two equal stamps and digests mean it was not rewritten in between."""
+        try:
+            seen = Path(self.authority.allowed_signers).stat()
+            return seen.st_mtime_ns, seen.st_ino, seen.st_size
+        except (OSError, TypeError, ValueError, AttributeError):
+            return None
+
     def _held(self, head, trusted=None):
         """The kept parse of `head` verified against the trust file as it is now (or `trusted`), else None."""
         trusted = self._trusted() if trusted is None else trusted
@@ -584,6 +601,7 @@ class SignedJournal:
                 self._heads.popitem(last=False)
 
     def _read_verified(self, view=False, want=True):
+        stamp = self._trust_stamp()
         trusted = self._trusted()
         current = self.journal.head() if trusted is not None else None
         held = self._held(current, trusted) if trusted is not None else None
@@ -610,7 +628,10 @@ class SignedJournal:
         if trusted is None:
             return head, (None if not want else _freeze(event["state"]) if view else event["state"])
         held = Held(event["state"])
-        self._keep(head, trusted, held)
+        # Kept only under the trust file this verification really ran against: one that was rewritten meanwhile (even back to
+        # what it was) may have vouched for another file, so the head is verified again at the next read.
+        if self._trust_stamp() == stamp and self._trusted() == trusted:
+            self._keep(head, trusted, held)
         return head, (None if not want else held.shown() if view else event["state"])
 
     def append(self, parent, state):
@@ -624,18 +645,23 @@ class SignedJournal:
     def _append(self, parent, state):
         try:
             with self.hold(), self._observation_order():
-                head = self._append_verified(parent,state)
+                head, held = self._append_verified(parent,state)
         except BaseException:
             # A refused write means the shared read is out of date: the retry observes the journal again.
             self._shared = None
             raise
-        self._remember(head, state)
+        # Without the canonical parse of what was pushed nothing is remembered: the next read verifies from the remote.
+        if held is None:
+            self._shared = None
+        else:
+            self._remember(head, held)
         return head
 
     def _append_verified(self, parent, state):
         if not self.signing_key or state.get("project") != self.project:
             raise ValueError("journal signing authority required")
         # Never sign state on top of an untrusted or unrelated predecessor.
+        stamp = self._trust_stamp()
         trusted = self._trusted()
         observed, _ = self._read_verified(want=False)
         if observed != parent:
@@ -648,7 +674,12 @@ class SignedJournal:
         self.authority.verify(event,signature,"process-journal")
         head = self.journal.append(parent, {"event": event, "signature": signature})
         self._observe(head, commission=parent is None)
-        if trusted is not None:
-            # This process has just signed, verified and pushed exactly this event on the parent it verified: the head is as good as one read.
-            self._keep(head, trusted, Held(json.loads(json.dumps(state, sort_keys=True, allow_nan=False, separators=(",", ":")))))
-        return head
+        # This process has just signed, verified and pushed exactly this event on the parent it verified: the head is as good as one
+        # read, and what is kept is the parse of the very bytes that were committed (never the caller's object, never a second
+        # serialisation of it). With no such bytes, or a trust file rewritten meanwhile, nothing is kept.
+        pushed = getattr(self.journal, "pushed", lambda _: None)(head)
+        if pushed is None or trusted is None or self._trust_stamp() != stamp or self._trusted() != trusted:
+            return head, None
+        held = Held(json.loads(pushed)["event"]["state"])
+        self._keep(head, trusted, held)
+        return head, held

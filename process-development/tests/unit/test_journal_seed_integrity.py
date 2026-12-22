@@ -73,7 +73,8 @@ class SeedIntegrityTests(unittest.TestCase):
         state["n"] = 1
         observe = self.writer._observe
         def observe_while_caller_edits(head, **kwargs):
-            state["n"] = 999
+            if kwargs:  # the observation that follows the push
+                state["n"] = 999
             return observe(head, **kwargs)
         self.writer._observe = observe_while_caller_edits
         head = self.writer.append(tip, state)
@@ -105,5 +106,5 @@ class SeedIntegrityTests(unittest.TestCase):
         tip, state = self.writer.read()
         state["n"] = 6
         self.change_trust_and_back_while_verifying(self.writer)
-        self.writer.append(tip, state)
-        self.assertEqual(self.writer._heads or {}, {})
+        head = self.writer.append(tip, state)
+        self.assertNotIn(head, [kept[0] for kept in self.writer._heads or {}])

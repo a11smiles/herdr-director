@@ -77,7 +77,7 @@ class WriterHoldTests(unittest.TestCase):
             store = SignedJournal(None, "r", None, witness=SimpleNamespace(path=Path(tmp)/"head"))
             order = []
             store._observation_order = lambda: store.__class__.hold(SimpleNamespace(witness=None))
-            store._append_verified = lambda parent, state: order.append(state) or state
+            store._append_verified = lambda parent, state: order.append(state) or (state, None)
             def rival():
                 store.append(0, "rival")
             with store.hold():
