@@ -125,6 +125,25 @@ class PipelineStubTests(unittest.TestCase):
             code, body, error = self.call("api", "repos/o/r/branches/pushed")
             self.assertEqual(body["commit"]["sha"], sha)
 
+    def test_compare_answers_the_messages_of_pushed_commits_when_the_stub_is_backed_by_git(self):
+        import os, subprocess as sp, tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            bare, work = os.path.join(tmp, "o.git"), os.path.join(tmp, "w")
+            env = dict(os.environ, GIT_AUTHOR_NAME="x", GIT_AUTHOR_EMAIL="x@x", GIT_COMMITTER_NAME="x", GIT_COMMITTER_EMAIL="x@x")
+            run = lambda *a: sp.run(a, check=True, capture_output=True, text=True, env=env).stdout.strip()
+            run("git", "init", "-q", "-b", "main", work)
+            run("git", "-C", work, "commit", "-q", "--allow-empty", "-m", "base")
+            first = run("git", "-C", work, "rev-parse", "HEAD")
+            run("git", "clone", "-q", "--bare", work, bare)
+            self.gh.attach_git(bare)
+            self.gh.switch(live_git=True)
+            run("git", "-C", work, "commit", "-q", "--allow-empty", "-m", "Fix the thing\n\nThread 1: corrected - done")
+            run("git", "-C", work, "push", "-q", bare, "main")
+            code, body, error = self.call("api", "repos/o/r/compare/%s...main" % first)
+            self.assertEqual(code, 0, error)
+            self.assertEqual([c["commit"]["message"] for c in body["commits"]], ["Fix the thing\n\nThread 1: corrected - done"])
+            self.assertEqual(body["status"], "ahead")
+
     def test_pr_create_opens_a_pull_request_for_the_pushed_current_branch_and_reads_back_its_closing_issues(self):
         import subprocess as sp, tempfile
         # `gh pr create` prints the new pull request's URL (https://cli.github.com/manual/gh_pr_create)
