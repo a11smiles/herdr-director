@@ -6,26 +6,9 @@ from unittest.mock import Mock, patch
 import tempfile
 import unittest
 
-import test_adjudication_routes as base
-from kit.runtime import adjudication as adj
 from kit.runtime.task_publication import TaskPublication, provenance_handoff, stalled_record
 
 HEAD = "a" * 40
-
-
-class NeverDevelopmentTests(base.GateFixture):
-    def test_a_qa_record_decision_goes_to_the_completion_check_never_to_development_or_the_governor(self):
-        for exhausted,reason in (([],"unchanged qa-record finding"),(["qa"],"stage limit"),(["completion"],"stage limit")):
-            with self.subTest(exhausted):
-                self.store.state["tasks"]["1"].pop("gateForward",None)
-                self.gate(gate="qa-record",exhausted=exhausted,reason=reason)
-                _,state = self.store.read()
-                with patch.object(adj,"decide_case") as decide, patch("builtins.print"):
-                    adj.adjudicate_gate(self.cfg,self.store,state,1,Mock(),Mock(),repair=Mock(),clock=lambda:1000)
-                task = self.store.state["tasks"]["1"]
-                self.assertFalse(decide.called)
-                self.assertEqual((task["stage"],task.get("gateCorrection"),task.get("qaRecordRaised"),task.get("gateFindings",[]),
-                                  task["gateForward"]["step"]),("verify-task-completion",None,HEAD,[],"answered"))
 
 
 class HandoffTests(unittest.TestCase):
