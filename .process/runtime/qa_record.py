@@ -24,17 +24,40 @@ def cells_of(line):
     return [cell.strip() for cell in line.strip("|").split("|")]
 
 
-def rows_of(body):
-    """(id, result cell, whole row) of every data row of every table of `body`, outside code fences, in order. The
-    result cell is the column headed Result; a table without one has no rows here."""
-    found,fenced,header,column=[],False,None,None
-    lines=str(body or "").splitlines()
-    for number,line in enumerate(lines):
-        if line.strip().startswith("```"):
-            fenced=not fenced
-            header=None
+def literal_lines(body):
+    """The (number, line) pairs of `body` that Markdown reads as text: not inside a ``` or ~~~ fence, an HTML comment or an
+    indented code block."""
+    fence,comment=None,False
+    for number,line in enumerate(str(body or "").splitlines()):
+        stripped=line.strip()
+        if fence:
+            if stripped.startswith(fence):
+                fence=None
             continue
-        cells=None if fenced else cells_of(line)
+        if comment:
+            comment="-->" not in line
+            continue
+        if stripped.startswith(("```","~~~")):
+            fence=stripped[:3]
+            yield number,None
+            continue
+        if stripped.startswith("<!--"):
+            comment="-->" not in line
+            yield number,None
+            continue
+        if line.startswith(("    ","\t")):
+            yield number,None
+            continue
+        yield number,line
+
+
+def rows_of(body):
+    """(id, result cell, whole row) of every data row of every table of `body`, outside code and comments, in order. The
+    result cell is the column headed Result; a table without one has no rows here."""
+    found,header,column=[],None,None
+    lines=str(body or "").splitlines()
+    for number,line in literal_lines(body):
+        cells=cells_of(line) if line is not None else None
         if cells is None:
             header=None
             continue
