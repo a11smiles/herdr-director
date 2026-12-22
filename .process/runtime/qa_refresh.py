@@ -7,7 +7,7 @@ def refresh_finding(binding,issue,task,pull,qa,raise_now,changed=None,packet=Non
     """(finding, stale rows) for a published Task whose record needs QA again, or None. `raise_now` is the caller's
     decision that this head's record may still be raised."""
     pr,head = (task["publication"][k] for k in ("pr","head"))
-    stale=stale_rows(pull["body"]) if raise_now else []
+    stale=stale_rows(pull["body"],pr) if raise_now else []
     review=task.get("reviewFindings") or {}
     said=[]
     if raise_now and review.get("head")==head and not stale:

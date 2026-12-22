@@ -5,8 +5,15 @@ checks have run, a row that still says so is a stale record, not a measurement."
 import re
 
 TOKEN="PENDING-PUBLICATION"
-OWN=re.compile(r"(?i)\b(?:pending|awaits?|awaiting|after)\s+(?:the\s+)?(?:publication|hosted)\b|\bhosted\b[^|]*\bpending\b")
-ELSEWHERE=re.compile(r"(?i)#\d+|\b(?:owner|decision|subscription|environment|credentials?)\b")
+# A row waiting for this pull request's publication says so in so many words; one waiting for "hosted" work or CI may be
+# waiting for an environment the project lacks, which is not a stale record.
+PUBLISHED=re.compile(r"(?i)\b(?:pending|awaits?|awaiting|after|until|before)\s+(?:the\s+)?(?:pull request\s+|pr\s+)?publication\b"
+                     r"|\bnot\s+yet\s+(?:been\s+)?published\b|\bunpublished\b")
+HOSTED=re.compile(r"(?i)\b(?:pending|awaits?|awaiting|after)\s+(?:the\s+)?hosted\b|\bhosted\b[^|]*\bpending\b"
+                  r"|\b(?:pending|awaits?|awaiting)\s+(?:the\s+)?(?:ci|checks|run)\b")
+ELSEWHERE=re.compile(r"(?i)\b(?:owner|decision|subscription|credentials?)\b")
+ENVIRONMENT=re.compile(r"(?i)\benvironment\b")
+TASK=re.compile(r"#(\d+)")
 SEPARATOR=re.compile(r"^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$")
 
 
@@ -44,7 +51,15 @@ def rows_of(body):
     return found
 
 
-def stale_rows(body):
+def waits_for_own_publication(reason,pr=None):
+    """Whether the reason a row is blocked is this pull request's own publication or hosted run: not another Task (a #N
+    that is not this pull request), an owner decision, or an environment or access the project lacks."""
+    if ELSEWHERE.search(reason) or any(int(number)!=pr for number in TASK.findall(reason)):
+        return False
+    return bool(PUBLISHED.search(reason) or (HOSTED.search(reason) and not ENVIRONMENT.search(reason)))
+
+
+def stale_rows(body,pr=None):
     """The ids (matrix row or gate) of the table rows of `body` whose result cell is PENDING-PUBLICATION, or BLOCKED for
     this pull request's own publication or hosted run, in the order they stand. A row blocked for another Task, an
     environment the project lacks or an owner decision is not stale."""
@@ -54,8 +69,7 @@ def stale_rows(body):
         if plain.upper().startswith(TOKEN):
             found.append(name)
         elif plain.casefold().startswith("blocked"):
-            reason=" ".join(cells[1:])
-            if OWN.search(reason) and not ELSEWHERE.search(reason):
+            if waits_for_own_publication(" ".join(cells[1:]),pr):
                 found.append(name)
     return found
 
