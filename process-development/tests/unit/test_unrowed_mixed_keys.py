@@ -49,11 +49,8 @@ class MixedKeyTests(unittest.TestCase):
         self.assertEqual((started, done), ([(140, 7)], [140]))
         self.assertIn("Requirement #15 review not read for its correction", err.getvalue())
 
-    def test_a_requirement_run_once_is_not_run_again_until_its_review_turn_changes(self):
+    def test_a_requirement_offered_but_not_yet_given_a_correction_row_is_offered_again_next_pass(self):
         memory = {}
         self.run_pass(memory)
-        _, started, _ = self.run_pass({k: v for k, v in memory.items() if not isinstance(k, int)})
-        self.assertEqual(started, [], "nothing it reads changed")
-        self.store.state["stages"]["140/requirement-review"].append("next")
         _, started, _ = self.run_pass({k: v for k, v in memory.items() if not isinstance(k, int)})
         self.assertEqual(started, [(140, 7)])

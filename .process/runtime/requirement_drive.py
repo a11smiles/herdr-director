@@ -57,13 +57,6 @@ def unrowed(cfg,state,memory):
                 memory[("unrowed",number)]=history[-1]
                 continue
             context,_=found
-            # What the review of this Requirement reads: its turn, the criteria of its Tasks and the Questions' state. A Requirement
-            # whose last run found them the same is not run again.
-            reads=hashlib.sha256(canonical([history[-1],[(r["number"],r["criteria"]) for r in context["tasks"]],
-                                            state.get("productQuestions") or {}])).hexdigest()
-            memory[("unrowed","reads",number)]=reads
-            if memory.get(("unrowed","ran",number))==reads:
-                continue
             held=[n for n in unstarted_tasks(state,context)
                   if not unheld(cfg,state,int(number),n,hashlib.sha256(canonical(next(r["criteria"] for r in context["tasks"] if r["number"]==n))).hexdigest())]
         except (*FAILURES,StopIteration) as error:
@@ -234,7 +227,6 @@ def drive(cfg,store,binding,enabled,capacity,*,memory,review=None,clock=time.tim
         memory[requirement]=clock()+EVERY
         try:
             result=review(cfg,store,binding,anchor,enabled,capacity)
-            memory[("unrowed","ran",str(requirement))]=memory.get(("unrowed","reads",str(requirement)))
             if isinstance(result,dict):
                 # task_review answers for the anchor Task, and its answer always names the Requirement (requirement_review.evaluate
                 # sets it), so the Requirement is carried here whatever the Task's own answer: a standing verdict that asks a

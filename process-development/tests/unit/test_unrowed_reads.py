@@ -51,25 +51,6 @@ class UnrowedReadTests(unittest.TestCase):
 
 
 class DriveUnrowedTests(unittest.TestCase):
-    def test_a_requirement_waiting_on_an_owner_question_is_reviewed_again_only_when_what_it_reads_changed(self):
-        store = MemoryStore()
-        store.state.update(stages={"140/requirement-review": ["r1"]}, requirementCorrections={}, actions={"r1": {}},
-                           productQuestions={"1": dict(status="open")})
-        seen, now, memory = [], [1000], {}
-        a, b, c = reading(lambda cfg, st, n: (CONTEXT, VERDICT))
-        with a, b, c:
-            for _ in range(10):
-                drive.drive({}, store, BINDING, lambda: True, None, memory=memory,
-                            review=lambda *x: seen.append(x) or dict(ready=False), step=lambda *x: None, clock=lambda: now[0])
-                now[0] += drive.EVERY + 1
-            self.assertEqual(len(seen), 1)
-            store.state["productQuestions"]["1"]["status"] = "answered"
-            for _ in range(3):
-                drive.drive({}, store, BINDING, lambda: True, None, memory=memory,
-                            review=lambda *x: seen.append(x) or dict(ready=False), step=lambda *x: None, clock=lambda: now[0])
-                now[0] += drive.EVERY + 1
-        self.assertEqual(len(seen), 2)
-
     def drive_passes(self, store, passes, step, memory, start=5000):
         seen, now = [], [start]
         a, b, c = reading(lambda cfg, st, n: (CONTEXT, VERDICT))
