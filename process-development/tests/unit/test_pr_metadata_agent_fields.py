@@ -59,17 +59,25 @@ class AgentFieldTests(unittest.TestCase):
                 self.assertEqual(held[2]["agents"], clean[2]["agents"])
 
     def test_no_value_of_any_type_in_any_field_of_an_unmeasured_entry_stops_a_train_or_goes_unrefused(self):
+        # The matrix runs in one process on one block: the member's checks and the train's reading of the entry. One
+        # end to end cases through the real train entry point are the other tests of this class.
+        meta = json.loads(self.member(9).get("body").split("<!-- pr-metadata:\n", 1)[1].rsplit("\n-->", 1)[0])
+        meta["attribution"]["retained"] = dict.fromkeys(meta["attribution"]["retained"], 0)
+        meta["agents"] = []
+        settings = META["settings_of"](PROJECT)
         for field in ("wallSeconds", "activeSeconds", "tokens", "sessions", "commits", "lines"):
-            for value in BAD:
-                if (value is None and field != "sessions") or (value == 10 ** 40 and field in ("commits", "lines")):
-                    continue  # a whole positive count is credit the notes do not show: the member's block is stale, as always
+            for value in BAD + (-100000, float("inf"), 10 ** 40, {"added": -1}, {"added": 1.5, "removed": 0}, [], {}):
+                if value is None and field != "sessions":
+                    continue
                 with self.subTest(field=field, value=repr(value)):
-                    member = self.member(11, self.ghost(**{field: value}))
-                    code, said = self.refused(member)
-                    self.assertEqual(bool([row for row in said if "ghost" in row]), value is not None, said)
-                    result = self.train({10: self.member(10), 11: member})
-                    self.assertEqual(result[:2], (0, ""))
-                    row = next(row for row in result[2]["agents"] if row["id"] == "ghost")
+                    entry = self.ghost(**{field: value})
+                    refused = bool(META["unwhole"](entry) or META["odd_fields"](entry) or META["unearned"](entry) or META["attributed"](entry))
+                    fine = value is None or (field, value) in (("sessions", []), ("lines", {}))
+                    self.assertEqual(refused, not fine)
+                    body = "Lane: Standard\n<!-- pr-metadata:\n%s\n-->" % json.dumps(dict(meta, agents=[entry]), allow_nan=True)
+                    agents, _ = META["recorded_contribution"](pull(self.fixture, number=11, body=body), {self.fixture.head: "x"}, {},
+                                                              settings, self.fixture.head, {})
+                    row = agents["ghost"]
                     self.assertEqual((row["commits"], row["lines"], row["sessions"], row["wallSeconds"], row["activeSeconds"], row["tokens"]),
                                      (0, ZERO, [], None, None, None))
 
