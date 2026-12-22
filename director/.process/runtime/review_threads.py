@@ -20,7 +20,7 @@ from .plans import read_plan,save_bytes
 from .seat_yield import fault
 
 
-EVERY=120
+EVERY=60
 TRIES=3
 REVIEW_WAIT=1200
 FAILURES=(Refused,OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError)

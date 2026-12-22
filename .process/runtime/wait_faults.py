@@ -14,7 +14,7 @@ from .seat_yield import fault
 # Bounds in minutes by kind of wait.
 BOUNDS={
     "queued":10,           # head of the slot queue while a seat has been free, continuously, for the whole bound
-    "process-step":30,     # the process owns the step: publish, verify, adjudicate, criterion write, admission
+    "process-step":1,      # the process owns the step: publish, verify, adjudicate, criterion write, admission (the owner's bound: one minute)
     "process-repair":30,   # held for process repair, or waiting for the Governor on a process defect
     "hosted-checks":45,    # hosted checks or the train are pending
     "owner-no-alert":5,    # waits for the owner and no live Alert is recorded for it

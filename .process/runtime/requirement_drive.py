@@ -18,7 +18,7 @@ from .dispatch import Refused
 from .journal import Conflict
 
 DRIVEN=("written","dispatched","failed","stale","question")
-EVERY=120
+EVERY=60
 FAILURES=(Conflict,Refused,OSError,ValueError,KeyError,TypeError,RuntimeError,subprocess.SubprocessError)
 
 
