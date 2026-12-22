@@ -23,7 +23,9 @@ differ from the project's development model, the strictest rule a Task's own dif
 assessment identity is recorded as any assessor's is. Every turn is seatless: it runs beside the teams.
 
 A step that fails waits RETRY seconds before its next try and is tried at most TRIES times; a wait for a free seat
-or an owner direction is no failure."""
+or an owner direction is no failure. An architect turn that settles with no readable assessment (interrupted, idle,
+refused, exhausted) is no failure either: it did not deliver, and a fresh turn is assigned, TRIES turns to a round;
+when a round is spent the job says why and starts the next round after BACKOFF seconds, doubling to BACKOFF_LIMIT."""
 import hashlib
 import sys
 import time
@@ -35,6 +37,8 @@ KIND = "validator-update"
 EVERY = 120
 TRIES = 2
 RETRY = 300
+BACKOFF = 60
+BACKOFF_LIMIT = 1800
 
 
 def slot_of(project, pr, head):
@@ -151,14 +155,28 @@ def advance(director, slot, enabled, *, clock=time.time, say=None):
         return
     step = ["published"]
     try:
-        turn(director, slot, tip, state, job, enabled, step, say)
+        turn(director, slot, tip, state, job, enabled, step, say, clock)
     except (LaunchHeld, CapacityFull, Conflict):
         return
     except Exception as error:
         fail(store, slot, step[0], error, clock, say)
 
 
-def turn(director, slot, tip, state, job, enabled, step, say):
+def _delivered(archive, action):
+    """(packet, report) of a settled architect turn that delivered a readable assessment, else None."""
+    import json
+    from .plans import read_plan
+    if action.get("disposition") != "approved" or not action.get("evidence") or not action.get("assessment"):
+        return None
+    try:
+        packet = json.loads(read_plan(archive, action["evidence"]))
+        report = json.loads(read_plan(archive, action["assessment"]))
+    except (ValueError, OSError, Refused):
+        return None
+    return (packet, report) if isinstance(packet, dict) and isinstance(report, dict) else None
+
+
+def turn(director, slot, tip, state, job, enabled, step, say, clock=time.time):
     from .coaching_metadata import has_assessment, launch_metadata, verify_metadata
     from .config import project_binding
     from .journal import Conflict
@@ -249,18 +267,33 @@ def turn(director, slot, tip, state, job, enabled, step, say):
                 if security_record(pull["body"]) != "completed" or not observed["current"]:
                     raise Refused("the validator update metadata did not record the verified security review")
         action_id = job.get("metadataAction")
+        rounds = job.get("metadataRounds", 0)
         if not action_id:
+            spent = state["stages"].get(slot + "/metadata", [])
+            if len(spent) >= TRIES * (rounds + 1):
+                # Every turn of this round ended without an assessment: say why, and try a new round after a wait.
+                wait = min(BACKOFF_LIMIT, BACKOFF * 2 ** rounds)
+                why = ", ".join(job.get("undelivered") or ["unknown"])
+                record(metadataRounds=rounds + 1, undelivered=[], retryAt=int(clock()) + wait)
+                say(f"Process fault: validator update PR #{pr}: {len(spent) - TRIES * rounds} assessment turns ended without "
+                    f"an assessment: {why}; a new round of turns follows in {wait} s")
+                return
             base = git(source["root"], "rev-parse", "HEAD")
             patch = review_patch(source["root"], pr, head, base, None, lambda raw: save_bytes(archive, raw))
             text = read_plan(archive, patch["sha256"]).decode(errors="replace")
             launch_metadata(director, binding, slot, state, pull, observed, archive, text, fence, enabled,
-                            kind=KIND, limit=TRIES)
+                            kind=KIND, limit=TRIES * (rounds + 1))
             return
         action = state["actions"][action_id]
         if action["status"] != "settled":
             return
-        packet = json.loads(read_plan(archive, action["evidence"]))
-        report = json.loads(read_plan(archive, action["assessment"]))
+        delivered = _delivered(archive, action)
+        if delivered is None:
+            # An interrupted, idle, refused or exhausted turn settles with no assessment: it did not deliver. The next
+            # pass assigns a fresh turn, as many as the round allows.
+            record(metadataAction=None, undelivered=list(job.get("undelivered") or []) + [str(action.get("disposition"))])
+            return
+        packet, report = delivered
         proposed = verify_metadata(packet, action, report, action["disposition"])
         if not job.get("appliedMetadata"):
             step[0] = "apply"
