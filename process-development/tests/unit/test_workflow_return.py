@@ -106,7 +106,7 @@ class ReregisteredTaskTests(unittest.TestCase):
         self.planned_then_returned()
         self.state["epoch"] = 2
         self.register()
-        self.assertIsNone(self.cause())
+        self.assertEqual(self.cause(), "initial")
         self.assertNotIn("returnedPlan", self.state["tasks"]["31"])
         with self.assertRaisesRegex(Refused, "already supplied"):
             self.draft(2)
