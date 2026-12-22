@@ -859,15 +859,19 @@ class TaskPublication:
         # wait noted while the step runs does not undo it.
         def work(record):
             return {name:value for name,value in (record or {}).items() if name not in SEAT}
-        def fence():
-            tip,live = self.store.read()
+        def check(live):
             check_epoch(live,state["epoch"])
             if (not self.enabled() or live["owner"]!=state["owner"] or key in live.get("landedTasks",{})
                     or key not in live.get("tasks",{})):
                 raise Refused("PR publication lost its current task or owner")
             if work(live["tasks"].get(key))!=work(task):
                 raise RecordMoved("PR publication's Task record moved while the step ran; the next pass takes it from the record as it is")
+        def fence():
+            tip,live = self.store.read()
+            check(live)
             return tip,live
+        # What the change queue asks again of the record as it then is, when it applies this step's change in order.
+        fence.check = check
         return fence
 
     def _review_comments(self,turn,*,push=push_answer):
@@ -1512,50 +1516,22 @@ class TaskPublication:
         raise Conflict("PR publication readback needs journal reconciliation")
 
     def _record(self,turn,changes):
-        """Append the changes to the journal unless they are already recorded; ownership loss drops them silently."""
+        """Record the changes unless they are already recorded: the step's change is queued to the one sequencer of this
+        journal (change_queue), which applies it, in order with every other worker's, to the Task's row as it then is and
+        appends once for the batch. Ownership loss or a moved record drops them silently, as before."""
         key,task = turn.key,turn.task
         if all(task.get(name)==value for name,value in changes.items()):
             return
+        from .change_queue import queue_for
         from .dispatch import transient
-        for attempt in range(RECORD_TRIES):
-            try:
-                tip,live = turn.fence()
-            except Refused:
-                return
-            except Exception as error:
-                # A read of the journal that failed is made again at once; nothing was written.
-                if not transient(error) or attempt==RECORD_TRIES-1:
-                    raise
-                continue
-            if turn.measured_tip is not None and tip!=turn.measured_tip:
-                return
-            live["tasks"][key].update(changes)
-            try:
-                self.store.append(tip,live)
-                return
-            except Conflict:
-                # Other writers moved the journal between this read and the write. A step that took minutes is not
-                # thrown away for them: the next reading waits a little longer, so it lands between their writes.
-                time.sleep(RECORD_PAUSE*(attempt+1))
-                continue
-            except Exception as error:
-                if not transient(error) or attempt==RECORD_TRIES-1:
-                    raise
-        # Twelve readings moved under it: the minutes the step took are not thrown away for a pass that measures them
-        # again. The other writers of this host wait for one last reading and write.
-        hold = getattr(self.store,"hold",None)
-        if hold:
-            with hold():
-                try:
-                    tip,live = turn.fence()
-                except Refused:
-                    return
-                if turn.measured_tip is not None and tip!=turn.measured_tip:
-                    return
-                live["tasks"][key].update(changes)
-                self.store.append(tip,live)
-                return
-        raise Conflict("PR publication readback needs journal reconciliation")
+        check = turn.fence.check
+        future = queue_for(self.store).submit(key,lambda live,k:check(live),lambda live,k:live["tasks"][k].update(changes))
+        try:
+            future.result()
+        except Refused:
+            return
+        except Conflict:
+            raise Conflict("PR publication readback needs journal reconciliation")
 
     def _follow_up(self,binding,state):
         try:

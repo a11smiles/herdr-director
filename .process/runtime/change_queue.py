@@ -18,6 +18,7 @@ from .journal import Conflict
 
 WINDOW = 0.05   # seconds the sequencer waits after the first change for others to arrive: a change waits well under a second
 TRIES = 12
+IDLE = 2.0   # seconds with nothing to write after which the sequencer's thread ends (the next change starts another)
 PAUSE = 0.05
 
 
@@ -26,8 +27,10 @@ class QueueClosed(RuntimeError):
 
 
 class ChangeQueue:
-    def __init__(self, store, *, window=WINDOW, tries=TRIES, pause=PAUSE):
-        self.store, self.window, self.tries, self.pause = store, window, tries, pause
+    def __init__(self, store, *, window=None, tries=None, pause=None):
+        self.store = store
+        self.window, self.tries, self.pause = (WINDOW if window is None else window, TRIES if tries is None else tries,
+                                               PAUSE if pause is None else pause)
         self.items = _queue.Queue()
         self.lock = threading.Lock()
         self.thread = None
@@ -75,7 +78,14 @@ class ChangeQueue:
     def _run(self):
         try:
             while True:
-                row = self.items.get()
+                try:
+                    row = self.items.get(timeout=IDLE)
+                except _queue.Empty:
+                    with self.lock:
+                        if self.items.empty():
+                            self.thread = None   # nothing to write: no thread stays behind
+                            return
+                    continue
                 if row is None or self.closed:
                     if row is not None:
                         self._fail([row], QueueClosed("the journal's change queue was closed before the change was written"))
@@ -139,13 +149,14 @@ class ChangeQueue:
                 future.set_exception(failure or Conflict("journal parent changed"))
 
 
-_QUEUES, _GUARD = {}, threading.Lock()
+import weakref
+_QUEUES, _GUARD = weakref.WeakKeyDictionary(), threading.Lock()
 
 
 def queue_for(store):
     """The one queue of this store: every lane of the process writes a Task's rows through it, in one order."""
     with _GUARD:
-        found = _QUEUES.get(id(store))
-        if found is None or found.closed or found.store is not store:
-            found = _QUEUES[id(store)] = ChangeQueue(store)
+        found = _QUEUES.get(store)
+        if found is None or found.closed:
+            found = _QUEUES[store] = ChangeQueue(store)
         return found

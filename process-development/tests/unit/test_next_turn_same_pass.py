@@ -61,28 +61,20 @@ class SamePassTests(unittest.TestCase):
 
 class LostMeasurementTests(unittest.TestCase):
     """The journal moves faster than a measurement that took minutes can be read back and written: #345's 05:44 step ended
-    "PR publication readback needs journal reconciliation" and its minutes of work were thrown away for the next pass."""
+    "PR publication readback needs journal reconciliation" and its minutes of work were thrown away for the next pass.
+    The change goes to the journal's one sequencer, which applies it again on the head the other writers left."""
 
-    def test_a_measurement_the_busy_journal_refused_every_time_lands_once_the_other_writers_are_held(self):
-        from contextlib import contextmanager
+    def run_with(self, refusals):
         from kit.runtime.journal import Conflict
+        from kit.runtime import change_queue
         from test_effects import MemoryStore
 
         class Busy(MemoryStore):
-            held = False
-
             def append(self, base, state):
-                if not self.held:
+                if refusals:
+                    refusals.pop()
                     raise Conflict()
                 return super().append(base, state)
-
-            @contextmanager
-            def hold(self, limit=None):
-                self.held = True
-                try:
-                    yield
-                finally:
-                    self.held = False
         store = Busy()
         with tempfile.TemporaryDirectory() as folder:
             store.state.update(owner=dict(machine="m"), project="o/r",
@@ -91,11 +83,19 @@ class LostMeasurementTests(unittest.TestCase):
             cfg = dict(machine="m", witness=folder + "/head", worktree=folder, targets={})
             answer = dict(next="await-task-checks", head=HEAD, pr=836, checks=["pr-metadata"])
             with patch.object(tp, "project_binding", return_value=dict(slug="o/r")), patch.object(tp, "advance_migrations"), \
-                    patch.object(tp, "RECORD_PAUSE", 0), patch.object(tp.gate_findings, "resolve_threads", return_value=None):
+                    patch.object(change_queue, "PAUSE", 0), patch.object(tp.gate_findings, "resolve_threads", return_value=None):
                 job = tp.TaskPublication(cfg, store, lambda: True, lane="steps")
                 self.addCleanup(job.close)
                 job.advance(complete=lambda *args: dict(answer))
-            self.assertEqual(store.state["tasks"]["345"]["completionCheck"], answer)
+            return store.state["tasks"]["345"]["completionCheck"], answer
+
+    def test_a_measurement_the_busy_journal_refused_eleven_times_lands(self):
+        found, answer = self.run_with([1] * 11)
+        self.assertEqual(found, answer)
+
+    def test_a_journal_that_never_takes_it_leaves_the_record_as_it_was_and_the_next_pass_measures_again(self):
+        found, answer = self.run_with([1] * 10000)
+        self.assertNotEqual(found, answer)
 
 
 if __name__ == "__main__":
