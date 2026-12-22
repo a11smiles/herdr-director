@@ -1,12 +1,46 @@
 """The review slots as the on-demand request reads them: a slot with a reviewer still out is never closed, a slot that only
 waits does not hold up another Task's review, a worker that is gone frees its slot, and every refusal is said."""
+import json
+import tempfile
+import types
 import unittest
+from datetime import timedelta
+from pathlib import Path
 from unittest.mock import Mock, patch
 
+from kit.runtime import broker_cli, job_cli, job_detach
+from kit.runtime.delivery_review import review_cause
+from kit.runtime.dispatch import Refused
+from kit.runtime.jobs import building
+from kit.runtime.review_on_demand import blocking_slot
 from kit.runtime.scheduled_review import ScheduledReview
 from test_effects import MemoryStore
-from test_review_on_demand import JOB, Inline
+from test_review_on_demand import HEAD, JOB, Inline, complete
+from test_review_on_demand_repairs import NOW, RepairBase, open_slot
 from test_review_slot_progress import H345, row, stale_journal
+
+CFG = dict(machine="host", worktree="/nowhere", witness="/nowhere/w", project="o/r", trainEnabled=True)
+EVIDENCE = dict(next="review-evidence", pr=105, head=HEAD, evidence="e" * 8, inputs="i" * 8)
+WAITING = dict(next="await-ci", pr=120, head=HEAD, checks="c" * 8, count=1)
+
+
+def run_worker(db, cfg=CFG):
+    """The worker of `inventory-due --now --on-demand` over a review queue that lists every Complete Task, as it runs."""
+    rows = [row(int(k), t["publication"]["pr"], HEAD) for k, t in sorted(db.state["tasks"].items()) if t["stage"] == "complete"]
+    rt = types.SimpleNamespace(cfg=cfg, store=db)
+    args = types.SimpleNamespace(now=True, on_demand=True, job=JOB, slot=None, since_ms=None)
+    with patch.object(job_cli, "project_binding", return_value=dict(slug="o/r", project={})), \
+            patch.object(job_cli, "schedules", return_value=dict(jobs={JOB: dict(group="train", minutes=[0, 30])})), \
+            patch.object(job_cli, "review_inventory", Mock(return_value=dict(scanned=len(rows), items=rows, left=0))), \
+            patch.dict(job_cli.collect_now.__kwdefaults__, director_window=lambda cfg_, state: dict(sinceMs=0)):
+        return broker_cli._collect_inline(rt, args, NOW)
+
+
+def out(db, issue, prepared):
+    """A reviewer admitted for this evidence and not yet settled."""
+    db.state["actions"]["r%d" % issue] = dict(id="r%d" % issue, issue=issue, stage="delivery-review", head=HEAD,
+                                              status="launched", cause=review_cause(prepared))
+    db.state["stages"]["%d/delivery-review" % issue] = ["r%d" % issue]
 
 
 class ReviewerOutTests(unittest.TestCase):
@@ -51,6 +85,134 @@ class ReviewerOutTests(unittest.TestCase):
         self.passes(2)
         self.assertEqual(self.db.state["jobs"][self.slot]["state"], "complete")
         self.assertEqual(self.launched, [self.slot])
+
+
+class OneAnswerTests(unittest.TestCase):
+    """Whether a slot blocks a request is one answer, the broker's and the worker's."""
+
+    def scenes(self):
+        waiting = MemoryStore()
+        open_slot(waiting, NOW - timedelta(minutes=3), issues=(20,), prepared={"20": WAITING})
+        running = MemoryStore()
+        open_slot(running, NOW - timedelta(minutes=3), issues=(5,), prepared={"5": dict(EVIDENCE)})
+        out(running, 5, EVIDENCE)
+        unprepared = MemoryStore()
+        open_slot(unprepared, NOW - timedelta(minutes=3), issues=(5,))
+        old = MemoryStore()
+        open_slot(old, NOW - timedelta(hours=3), inventory=False)
+        return dict(waiting=(waiting, False), running=(running, True), unprepared=(unprepared, True), old=(old, False))
+
+    def test_the_worker_refuses_exactly_the_slots_that_block_the_broker_and_no_others(self):
+        for name, (db, blocks) in self.scenes().items():
+            with self.subTest(name):
+                db.state.update(project="o/r", owner=dict(machine="host", terminal="t1"))
+                db.state.setdefault("tasks", {})
+                complete(db.state, 19)
+                self.assertEqual(bool(blocking_slot(db.state, NOW)), blocks)
+                (made,) = run_worker(db)
+                self.assertEqual(made["started"], not blocks, made)
+
+
+class DeadWorkerTests(RepairBase):
+    """A review slot reserved by a collecting worker that is gone is cleared at once, whatever its age."""
+
+    def setUp(self):
+        super().setUp()
+        self.clock = Mock(return_value=1000.0)
+        for patcher in (patch("kit.runtime.scheduled_review.time.monotonic", self.clock),):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.when = NOW
+        self.job.now = lambda: self.when
+        self.job.collect = self.collect
+        self.cache = tempfile.TemporaryDirectory()
+        self.addCleanup(self.cache.cleanup)
+        self.job.cfg = dict(self.job.cfg, cache=self.cache.name, project="o/r", trainEnabled=True)
+        complete(self.db.state, 19)
+
+    def collect(self):
+        self.collected.append(1)
+        return run_worker(self.db, dict(self.job.cfg))
+
+    def passes(self, count):
+        for _ in range(count):
+            self.step()
+            self.clock.return_value += 61
+            self.when += timedelta(seconds=61)
+
+    def reserved(self):
+        return [s for s, r in self.db.state["jobs"].items() if r.get("onDemand") and 19 in r.get("issues", [])]
+
+    def test_a_slot_older_than_two_hours_with_no_inventory_costs_one_worker_and_the_review_is_reserved(self):
+        old = open_slot(self.db, NOW - timedelta(hours=3), inventory=False)
+        self.passes(5)
+        self.assertEqual(len(self.collected), 1)
+        self.assertEqual(len(self.reserved()), 1)
+        self.assertNotIn(old, self.db.state["jobs"])
+
+    def test_a_worker_killed_minutes_ago_frees_its_slot_within_a_pass_and_it_is_said(self):
+        dead = open_slot(self.db, NOW - timedelta(minutes=10), inventory=False)
+        self.passes(2)
+        self.assertEqual(len(self.reserved()), 1)
+        self.assertNotIn(dead, self.db.state["jobs"])
+        said = [line for line in self.said if dead.rsplit("/", 1)[-1] in line]
+        self.assertTrue(any("worker" in line and "gone" in line for line in said), self.said)
+
+    def test_a_slot_whose_worker_still_holds_the_job_lock_is_waited_for(self):
+        live = open_slot(self.db, NOW - timedelta(seconds=30), inventory=False)
+        with building(job_detach.lock_path(self.job.cfg, JOB)) as mine:
+            self.assertTrue(mine)
+            self.passes(3)
+        self.assertEqual((self.collected, list(self.db.state["jobs"])), ([], [live]))
+
+    def test_a_worker_that_hangs_past_its_own_timeout_frees_its_slot_even_with_the_lock_held(self):
+        hung = open_slot(self.db, NOW - timedelta(seconds=job_detach.LIFE + 130), inventory=False)
+        with building(job_detach.lock_path(self.job.cfg, JOB)):
+            self.passes(2)
+        self.assertNotIn(hung, self.db.state["jobs"])
+        self.assertEqual(len(self.collected), 1)
+
+
+class RefusalSaidTests(RepairBase):
+    """Every refusal of a request is said once for its slot and reason; the same one again is not said again."""
+
+    def setUp(self):
+        super().setUp()
+        self.clock = Mock(return_value=1000.0)
+        patcher = patch("kit.runtime.scheduled_review.time.monotonic", self.clock)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.why = "not started: already running: completed-work-review 06:00 (reserved)"
+        self.job.collect = lambda: [dict(job=JOB, slot=None, started=False, reason=self.why)]
+        complete(self.db.state, 19)
+
+    def passes(self, count):
+        for _ in range(count):
+            self.step()
+            self.clock.return_value += 61
+
+    def test_a_refusal_is_said_once_however_often_it_is_met_and_again_when_its_reason_changes(self):
+        self.passes(4)
+        self.assertEqual(len([line for line in self.said if self.why in line]), 1, self.said)
+        self.why = "not started: project Director is stopped"
+        self.passes(3)
+        self.assertEqual(len([line for line in self.said if self.why in line]), 1, self.said)
+
+
+class KilledWorkerTests(unittest.TestCase):
+    """The worker of an on-demand request that ends without an answer leaves its fault on the slot it reserved."""
+
+    def test_a_worker_ended_without_an_answer_is_a_fault_the_broker_reads_on_the_slot(self):
+        db = MemoryStore()
+        db.state.update(project="o/r", owner=dict(machine="host", terminal="t1"))
+        slot = open_slot(db, NOW, inventory=False)
+        with tempfile.TemporaryDirectory() as cache:
+            rt = types.SimpleNamespace(cfg=dict(cache=cache), store=db)
+            args = types.SimpleNamespace(job=JOB, now=True, on_demand=True, slot=None, since_ms=None)
+            gone = Mock(poll=Mock(return_value=-9))
+            with patch("builtins.print"), self.assertRaises(Refused):
+                job_detach.answer(rt, args, ["worker"], spawn=Mock(return_value=gone), now=NOW)
+        self.assertIn("without an answer", db.state["jobs"][slot]["fault"])
 
 
 if __name__ == "__main__":
