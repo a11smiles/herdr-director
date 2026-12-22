@@ -921,6 +921,11 @@ def read_git(m):
     for line in out("log", "--all", "--format=%H %P").splitlines():
         sha, *parents = line.split()
         m["commits"].setdefault(sha, dict(parents=parents, message="commit", files=[]))
+    # GitHub keeps refs/pull/N/head at the head of each pull request, which the process fetches to verify a head
+    for number, p in m["pulls"].items():
+        head = m["branches"].get(p["head"], {}).get("sha")
+        if head and p["state"] == "open":
+            subprocess.run(git + ["update-ref", "refs/pull/%s/head" % number, head], capture_output=True)
 
 
 def dispatch(state, argv):

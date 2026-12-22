@@ -106,12 +106,20 @@ class Pipeline(unittest.TestCase):
         print("stage after completion:", stage(state))
         state = self.hand.until("publish -> next", time.time(), lambda s: stage(s) != "publish-task-pr", 200)
         print("stage after publish:", stage(state), [w[:2] for w in rh.gh.writes() if w[0] not in ("ISSUE EDIT", "PROJECT ITEM-EDIT")])
-        # from here the broker launches the next turns itself: watch what it launches and what the Task's stage does
-        seen, deadline = [], time.time() + 240
-        while time.time() < deadline:
+        # from here the broker launches the next turns itself: answer each with its stub role and record what the Task's stage does
+        handlers = dict(security=worker.security, **{"delivery-review": worker.delivery_review})
+        done, seen, started = set(), [], time.time()
+        while time.time() - started < 300:
             s = rh.journal()
             now = (stage(s), sorted((a["stage"], a["status"]) for a in s["actions"].values() if a["issue"] == ISSUE and a["status"] in ("launched", "reserved")))
             if not seen or seen[-1][1:] != now:
-                seen.append((round(time.time() - deadline + 240), *now))
+                seen.append((round(time.time() - started), *now))
+            for a in s["actions"].values():
+                if a["issue"] == ISSUE and a["status"] == "launched" and a["id"] not in done and a["stage"] in handlers:
+                    done.add(a["id"])
+                    handlers[a["stage"]](a)
+            if stage(s) in ("ready", "train", "merged"):
+                break
             time.sleep(1)
         print("stages after publish:", seen)
+        print("broker log tail:\n" + "\n".join((rh.root / "broker.err").read_text().splitlines()[-12:]))
