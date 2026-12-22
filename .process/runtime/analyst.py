@@ -24,6 +24,30 @@ from .seat_yield import fault
 from .journal import look
 
 
+def _file_edges(cfg,store,binding,enabled,requirement,edges):
+    """File each unsupported dependency edge that is still recorded once for the architect. An edge no longer recorded is dropped (the
+    correction step notes it); an unreadable tracker files it, the filing being idempotent. Nothing here can stop the review."""
+    from .blockers import blocker_report
+    from .correction_release import file_edges
+    from .requirement_correction import FAILURES,typed_edge
+    recorded={}
+    live=[]
+    for gap in edges:
+        task,blocker=typed_edge(gap)
+        try:
+            if task not in recorded:
+                recorded[task]={row["number"] for row in blocker_report(binding,task)["relationships"] if row["state"]=="open"}
+        except FAILURES:
+            recorded[task]={blocker}
+        if blocker in recorded[task]:
+            live.append(gap)
+    try:
+        file_edges(cfg,store,binding,enabled,requirement,live)
+    except (Conflict,OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError) as error:
+        import sys
+        print(f"Requirement #{requirement} dependency edge not filed for the architect: {error}",file=sys.stderr,flush=True)
+
+
 def task_review(cfg,store,binding,issue,enabled,capacity,*,ready=task_readiness,review=None,correct=None,file=None,conflict=None,observe=None,clock=time.time):
     from .scope_reconciliation import pending_scope
     def amendment(state):
@@ -123,6 +147,11 @@ def task_review(cfg,store,binding,issue,enabled,capacity,*,ready=task_readiness,
         from .correction_release import holds_nothing,release
         from .requirement_correction import architect_gaps
         owed_architect=architect_gaps(look(store)[1],verdict)
+        from .requirement_correction import typed_edge
+        edges=[gap for gap in owed_architect if typed_edge(dict(gap,reason=gap["origin"]))]
+        owed_architect=[gap for gap in owed_architect if gap not in edges]
+        if edges:
+            _file_edges(cfg,store,binding,enabled,parent["requirement"],edges)
         if owed_architect:
             # A dependency or duplicate-owner conflict no description settles: filed once for the architect, holding no Task.
             try:

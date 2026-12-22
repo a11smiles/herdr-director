@@ -105,6 +105,18 @@ def unstarted_tasks(state,context):
                   and (str(row["number"]) not in state.get("tasks",{}) or untouched(state,row["number"])))
 
 
+def finished(state,number):
+    """Whether this Task is complete: merged and landed, or past its last stage. It has no lead any more; only its description can
+    still be written, and that changes neither its code nor its delivery state."""
+    return (str(number) in state.get("landedTasks",{})
+            or (state.get("tasks",{}).get(str(number)) or {}).get("stage") in ("complete","done"))
+
+
+def complete_tasks(state,context):
+    """The Requirement's Tasks that are complete: their written criteria are the analyst's to correct like any description."""
+    return sorted(row["number"] for row in context["tasks"] if finished(state,row["number"]))
+
+
 def withdraw(cfg,store,binding,enabled,numbers,*,out=None):
     """Take back the registration of each Task that is registered and nothing more, before its criteria are
     rewritten. Its registered criteria would no longer be the written ones, and a registered Task is never selected
@@ -132,7 +144,7 @@ def correction_items(state,context,result):
     """What the analyst is asked to correct, from the signed review: the Requirement's own criteria, the recorded
     owner answers no criterion carries, and the criteria of its Tasks that have not started."""
     number=context["requirement"]["number"]
-    open_tasks=set(unstarted_tasks(state,context))
+    open_tasks=set(unstarted_tasks(state,context))|set(complete_tasks(state,context))
     findings=result.get("findings",[])
     items=[dict(issue=number,reason=UNWRITTEN) for gap in result.get("gaps",[])
            if gap.get("issue")==number and gap.get("reason")==UNWRITTEN][:1]
@@ -259,7 +271,8 @@ def observe(binding,anchor,context,items,answers,receipt,state=None,*,read=query
     tasks=[]
     for task in sorted({row["issue"] for row in items}-{number}):
         row=read(["api",prefix+str(task)])
-        if row.get("number")!=task or row.get("state")!="open" or "<!-- criteria-ledger" in (row.get("body") or ""):
+        if (row.get("number")!=task or row.get("state")!=("open" if not finished(state or {},task) else row.get("state"))
+                or "<!-- criteria-ledger" in (row.get("body") or "")):
             raise Refused(f"Task #{task} changed before its criteria were corrected")
         tasks.append(shape(row))
     questions=[]
@@ -408,11 +421,12 @@ def typed_edge(row):
 
 
 def dependency_split(items,recorded):
-    """(items the analyst can write, moot items). An item that is structurally about one dependency edge is moot when that edge is
+    """(items the analyst can write, moot items, routed items). An item that is structurally about one dependency edge is moot when that edge is
     no longer recorded: the project manager already ended it, and no description would change that. The tracker is read once for
-    each Task; an unreadable tracker decides nothing and the item stands as it was, as does every other item."""
+    each Task. An edge that is still recorded (or cannot be read) is routed: it is the architect's to end (architect_gaps), never the
+    analyst's, and it counts against no turn. Every other item is the analyst's as it was."""
     moot,read=[],{}
-    kept=[]
+    kept,routed=[],[]
     for row in items:
         edge=typed_edge(row)
         if edge is None:
@@ -422,10 +436,10 @@ def dependency_split(items,recorded):
             if edge[0] not in read:
                 read[edge[0]]=recorded(edge[0])
         except FAILURES:
-            kept.append(row)
+            routed.append(row)  # an unreadable tracker decides nothing: the edge is the architect's, never the analyst's
             continue
-        (kept if edge[1] in read[edge[0]] else moot).append(row)
-    return kept,moot
+        (routed if edge[1] in read[edge[0]] else moot).append(row)
+    return kept,moot,routed
 
 
 def brief(items):
@@ -544,7 +558,7 @@ def advance(cfg,store,binding,requirement,enabled,result=None,*,read=query,revie
     row=dict(state.get("requirementCorrections",{}).get(str(requirement)) or {})
     def current(issue):
         live=read(["api",f"repos/{binding['slug']}/issues/{issue}"])
-        if live.get("number")!=issue or live.get("state")!="open":
+        if live.get("number")!=issue or (live.get("state")!="open" and not finished(state,issue)):
             raise Refused(f"#{issue} changed before its criteria were corrected")
         return live.get("body") or ""
     def apply(packet,report,receipt):
@@ -643,6 +657,9 @@ def advance(cfg,store,binding,requirement,enabled,result=None,*,read=query,revie
                     result["receipt"],out)
     candidates=unstarted_tasks(state,context)
     if not candidates:
+        # Only the text of complete Tasks is left to correct: one of them carries the turn.
+        candidates=[i for i in complete_tasks(state,context) if any(row["issue"]==i for row in items)]
+    if not candidates:
         return idle(requirement,"no open Task of it is left whose criteria may still be corrected",result["receipt"],out)
     # The turn is recorded on a Task nobody registered when there is one, else on a registered Task the review
     # names: a registered Task that only waits for its seat is not withdrawn to carry somebody else's correction.
@@ -656,7 +673,10 @@ def advance(cfg,store,binding,requirement,enabled,result=None,*,read=query,revie
     if recorded is None:
         from .blockers import blocker_report
         recorded=lambda issue:{r["number"] for r in blocker_report(binding,issue,read=read)["relationships"] if r["state"]=="open"}
-    items,moot=dependency_split(items,recorded)
+    items,moot,routed=dependency_split(items,recorded)
+    if routed and not items and not moot:
+        return idle(requirement,"its only gap is an unsupported dependency edge, which is filed once for the architect (it holds no Task and "
+                    "is no turn of the business analyst)",result["receipt"],out)
     if moot:
         lines=[[row["issue"],row["reason"]] for row in moot]
         said="; ".join(f"#{i} {' '.join(str(t).split())[:110]}" for i,t in lines)
@@ -726,8 +746,20 @@ def advance(cfg,store,binding,requirement,enabled,result=None,*,read=query,revie
         if new:
             update(cfg,store,binding,enabled,requirement,lambda r:r.update(reviewAfresh=result["receipt"]))
         return OWNER
-    from .undelivered import counted
+    from .undelivered import counted,kept
     daily=counted(row,clock(),DAY)
+    # The bound counts one set of items at a time: turns spent on a set that was itself given its full bound (and so is stopped) never
+    # starve a different set, while a reviewer that finds something new each time still stops at the bound (no such set is spent).
+    sets=row.get("turnKeys") or {}
+    per={}
+    for at,turn in kept(row):
+        if clock()-at<DAY and turn in sets:
+            per[sets[turn]]=per.get(sets[turn],0)+1
+    if per.get(key,0)>=ROUNDS:
+        daily=[None]*per[key]
+    else:
+        spent_sets={k for k,n in per.items() if n>=ROUNDS}
+        daily=[at for at,turn in kept(row) if clock()-at<DAY and sets.get(turn) not in spent_sets]
     if len(daily)>=ROUNDS and not owed:
         # Turns of one Requirement are bounded whatever the reviewer words next: the items of a reviewer that finds something
         # new each time are a new set each time, and no set would ever be spent. The gaps are released and filed once.
@@ -780,7 +812,8 @@ def advance(cfg,store,binding,requirement,enabled,result=None,*,read=query,revie
                      dispatches=[*(at for at,_ in recent),int(clock())],dispatchActions=[*(turn for _,turn in recent),receipt],
                      lost=[at for at in r.get("lost",[]) if clock()-at<DAY],
                      lostActions=[turn for turn in r.get("lostActions",[]) if turn in {t for _,t in recent}],
-                     rulingTried=[str(a["question"]) for a in answers])
+                     rulingTried=[str(a["question"]) for a in answers],
+                     turnKeys={**{t:k for t,k in (r.get("turnKeys") or {}).items() if t in {t for _,t in recent}},receipt:key})
         update(cfg,store,binding,enabled,requirement,dispatched)
         print(f"Requirement #{requirement} correction dispatched: {problem}",file=out,flush=True)
     return CORRECTING
@@ -859,6 +892,18 @@ def started(state,number):
     return str(number) in taken or (str(number) in state.get("tasks",{}) and not untouched(state,number))
 
 
+def edge_gaps(verdict):
+    """The review's unsupported dependency edges, each worded by its edge alone (a rewording of the same edge is the same gap): the
+    architect ends the edge, and the native link already orders its two Tasks."""
+    found=[]
+    for gap in verdict.get("gaps",[]):
+        edge=typed_edge(gap)
+        if edge is not None:
+            found.append(dict(gap,origin=gap["reason"],reason=f"unsupported dependency #{edge[0]} -> #{edge[1]}: the architect ends the "
+                                                              "edge; the native link already orders the two Tasks"))
+    return found
+
+
 def architect_gaps(state,verdict):
     """The gaps no analyst turn can write, which go to the architect in the first pass: a dependency or duplicate-owner conflict,
     and a contradiction of Task text against its Requirement (`task-text`) whose Tasks have all started. The finding names the
@@ -869,7 +914,7 @@ def architect_gaps(state,verdict):
           and (gap.get("resolution")=="task-text" or (gap.get("resolution")=="owner-answer" and gap.get("requirementMatches")))
           and any(i!=number for i in gap.get("affected",[]))
           and not any(i!=number and not started(state,i) for i in gap.get("affected",[]))]
-    return unsupported(verdict)+[dict(gap,origin=gap["reason"],reason=f"{gap['reason']} The Requirement's written criteria win: the started Task(s) "
+    return unsupported(verdict)+edge_gaps(verdict)+[dict(gap,origin=gap["reason"],reason=f"{gap['reason']} The Requirement's written criteria win: the started Task(s) "
                                       +", ".join(f"#{i}" for i in gap.get("affected",[]) if i!=number)
                                       +" must be corrected to match it, and the Task's own lead applies that text change inside the Task.")
                                  for gap in owed]
