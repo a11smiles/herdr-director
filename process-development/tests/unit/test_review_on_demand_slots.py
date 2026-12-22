@@ -215,5 +215,102 @@ class KilledWorkerTests(unittest.TestCase):
         self.assertIn("without an answer", db.state["jobs"][slot]["fault"])
 
 
+class WaitingSlotTests(RepairBase):
+    """A slot that only waits (for checks, or after a refused launch) holds up no other Task's review; one whose reviewer is
+    out does, so that two reviewers never run at once."""
+
+    def setUp(self):
+        super().setUp()
+        self.clock = Mock(return_value=1000.0)
+        patcher = patch("kit.runtime.scheduled_review.time.monotonic", self.clock)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.job.now = lambda: NOW
+        complete(self.db.state, 19)
+
+    def test_a_task_that_completes_while_another_waits_for_its_checks_is_requested_in_the_next_pass(self):
+        open_slot(self.db, NOW - timedelta(minutes=7), issues=(20,), prepared={"20": dict(WAITING)})
+        self.step()
+        self.assertEqual(len(self.collected), 1)
+
+    def test_a_task_that_completes_while_a_reviewer_is_out_waits_and_is_requested_in_the_pass_after_the_slot_closes(self):
+        slot = open_slot(self.db, NOW - timedelta(minutes=7), issues=(5,), prepared={"5": dict(EVIDENCE)})
+        out(self.db, 5, EVIDENCE)
+        for _ in range(3):
+            self.step()
+        self.assertEqual(self.collected, [])
+        self.db.state["jobs"][slot]["state"] = "complete"
+        self.step()
+        self.assertEqual(len(self.collected), 1)
+
+    def test_a_task_that_completes_while_a_launch_is_refused_is_requested_in_the_next_pass(self):
+        open_slot(self.db, NOW - timedelta(minutes=7), issues=(5,), prepared={"5": dict(EVIDENCE)})
+        del self.job.continue_prepared
+        self.job.launch = Mock(side_effect=OSError("the terminal refused"))
+        with self.assertRaises(OSError):
+            self.step()
+        self.step()
+        self.assertEqual(len(self.collected), 1)
+
+
+class FollowUpTests(RepairBase):
+    """The Task that waits for its checks in its slot and the Task that completed meanwhile are each reviewed once."""
+
+    def test_each_cause_is_launched_once_across_the_waiting_slot_and_the_on_demand_slot(self):
+        clock = Mock(return_value=1000.0)
+        patcher = patch("kit.runtime.scheduled_review.time.monotonic", clock)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.job.now = lambda: NOW
+        complete(self.db.state, 20)
+        complete(self.db.state, 19)
+        open_slot(self.db, NOW - timedelta(minutes=7), issues=(20,), prepared={"20": dict(WAITING)})
+        launched = []
+        def launch(slot, row_, prepared, cause):
+            name = "a%d" % len(launched)
+            self.db.state["actions"][name] = dict(id=name, issue=row_["issue"], stage="delivery-review", head=row_["head"],
+                                                  status="launched", cause=cause, slot=slot)
+            self.db.state["stages"].setdefault("%d/delivery-review" % row_["issue"], []).append(name)
+            launched.append((row_["issue"], cause))
+            return True
+        checks = dict(green=False)
+        def prepare(state, slot, job, row_, prepared, key, observe, inventory):
+            if not checks["green"]:
+                return False                       # the checks are still running
+            ready = dict(EVIDENCE, pr=row_["pr"], head=row_["head"])
+            self.job.record(state, slot, job, row_["issue"], ready, prepared)
+            return True
+        del self.job.continue_prepared
+        self.job.launch, self.job.prepare_row = launch, prepare
+        self.job.collect = lambda: self.collected.append(1) or run_worker(self.db)
+        self.step()
+        self.assertEqual(len(self.collected), 1)             # the Task that completed meanwhile is requested at once
+        checks["green"] = True
+        for _ in range(12):
+            self.step()
+            clock.return_value += 61
+        self.assertEqual(sorted(issue for issue, _ in launched), [19, 20])
+        self.assertEqual(len(set(launched)), 2)
+
+
+class RefusedRequestTests(RepairBase):
+    """A request the worker cannot answer is tried again within the minute, not after the failure back-off."""
+
+    def test_a_worker_that_ended_without_an_answer_is_asked_again_after_a_minute(self):
+        clock = Mock(return_value=1000.0)
+        complete(self.db.state, 19)
+        def gone():
+            self.collected.append(1)
+            raise Refused("completed-work-review worker ended without an answer (exit -9)")
+        self.job.collect = gone
+        with patch("kit.runtime.scheduled_review.time.monotonic", clock):
+            with self.assertRaises(Refused):
+                self.step()
+            clock.return_value += 61
+            with self.assertRaises(Refused):
+                self.step()
+        self.assertEqual(len(self.collected), 2)
+
+
 if __name__ == "__main__":
     unittest.main()
