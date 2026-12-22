@@ -117,3 +117,72 @@ class General(World):
         self.observe()
         self.assertIsNone(self.route())
         self.assertEqual(len(self.general(456)), 1, "the answer is the correction: nothing more is posted for it")
+
+
+class Killed(BaseException):
+    """The broker dies here: not an error the carrier may catch."""
+
+
+def dies_before(step):
+    from kit.runtime import dead_train
+    original = dead_train.Carrier.write
+
+    def write(self, dead, **fields):
+        if step in fields:
+            raise Killed()
+        return original(self, dead, **fields)
+    return patch.object(dead_train.Carrier, "write", write)
+
+
+class Exactly(World):
+    def restart(self):
+        self.read_at = {}
+        from kit.runtime import train_threads
+        self.drafts = train_threads.DraftThreads(clock=lambda: self.now, out=self.out)
+
+    def test_a_general_comment_posted_before_the_kill_is_found_by_its_marker_and_never_posted_a_second_time_on_any_path(self):
+        from test_dead_train_comments import REFUSED, SHIFTED_HUNK
+        self.remark("src/a.ts", 14, "[R1] Handle the empty token.", hunk=SHIFTED_HUNK)
+        self.observe()
+        self.die()
+        self.gh.fault(r"POST repos/o/r/pulls/456/comments", status=422, body=REFUSED, times=2)
+        with dies_before("posted"), self.assertRaises(Killed):
+            self.observe()
+        self.assertEqual(len(self.general(456)), 1, "line, then file, were refused: the general comment was posted before the kill")
+        self.restart()
+        self.observe()
+        self.observe()
+        self.assertEqual((len(self.general(456)), self.carried(456)), (1, []))
+        self.assertEqual([row["general"] for row in self.owed(456)], [True])
+
+
+class Quiet(World):
+    def reads(self, suffix):
+        return [row for row in self.gh.log() if row["method"] == "GET" and row["path"].endswith(suffix)]
+
+    def test_a_pass_reads_the_files_of_another_member_once_however_many_comments_it_carries(self):
+        self.remark("src/a.ts", 14, "[R1] Handle the empty token.", hunk="@@ -10,3 +13,4 @@\n const a = 1;\n+const token = read();")
+        self.remark("src/a.ts", 15, "[R2] Name the token.", hunk="@@ -10,3 +13,5 @@\n const a = 1;\n+const token = read();\n const b = 2;")
+        self.gh.mutate(lambda m: m["commits"].__setitem__(self.heads[789], dict(m["commits"][self.heads[789]],
+                       files=[change("src/b.ts", "@@ -1,1 +1,2 @@\n x\n+y"), change("src/a.ts", "@@ -1,1 +1,2 @@\n x\n+y")])))
+        self.observe()
+        self.die()
+        self.gh.clear_log()
+        self.observe()
+        self.assertEqual(len(self.carried(456)), 2)
+        self.assertEqual(len(self.reads("pulls/789/files?per_page=100")), 1)
+
+    def test_a_carried_thread_that_was_resolved_already_is_not_owed_during_the_wait_after_a_failed_reply(self):
+        dead = self.remark("src/a.ts", 14, "[R1] Handle the empty token.", hunk="@@ -10,3 +13,4 @@\n const a = 1;\n+const token = read();")
+        self.observe()
+        self.die()
+        self.gh.thread(456, path="src/a.ts", line=11, author="bot", resolved=True,
+                       body="Carried from train #%d, by x: [R1] Handle the empty token.\n\n<!-- carried-from:%s -->" % (self.train, dead))
+        self.gh.fault(r"MUTATION addPullRequestReviewThreadReply", status=502, times=3)
+        for step in (1000, 130, 130):
+            self.observe(step=step)
+            self.assertEqual(self.owed(456), [])
+        before = len(self.gh.attempted_writes())
+        self.observe(step=130)
+        self.assertEqual(len(self.gh.attempted_writes()), before, "the fourth pass is inside the wait: nothing is tried")
+        self.assertEqual(self.owed(456), [], "inside the wait the finding is still not owed: its thread is resolved")
