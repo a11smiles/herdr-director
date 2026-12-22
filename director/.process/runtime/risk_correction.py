@@ -106,5 +106,6 @@ def sweep(cfg,store,snapshot,enabled,*,write=None,clock=None,out=None):
                 changed=True
                 say(f"Task #{key} {done[0]}")
         except FAULTS as error:
-            say(f"Task #{key} risk-rationale correction left as it is: {type(error).__name__} {str(error)[:200]}")
+            from .seat_yield import fault
+            say(f"Task #{key} risk-rationale correction left as it is: {fault(error)} {str(error)[:200]}")
     return changed
