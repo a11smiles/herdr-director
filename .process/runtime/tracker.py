@@ -3,6 +3,7 @@ import json
 import os
 import re
 import subprocess
+import time
 from datetime import date,timedelta
 from pathlib import Path
 
@@ -51,10 +52,14 @@ query($project:ID!, $field:String!, $iteration:String!, $cursor:String) {
 def query(argv):
     """One read of GitHub. An answer that does not come, or does not parse into JSON data, is Unreadable: the
     transport failed, which says nothing about the Task read for."""
+    begun=time.monotonic()
     try:
         result = subprocess.run(["gh",*argv],capture_output=True,text=True,timeout=60)
     except Exception:
         raise Unreadable("GitHub could not be read") from None
+    finally:
+        from .step_clock import charge
+        charge("GitHub reads",time.monotonic()-begun)
     if result.returncode:
         raise Unreadable("GitHub Project inventory unavailable")
     try:
@@ -425,9 +430,14 @@ def assign_default_lane(root,issue,*,run=subprocess.run,lane=DEFAULT_LANE):
 def task_readiness(root,issue,*,assign=assign_default_lane,ancestors=False,ancestor_reason=None):
     executable = Path(__file__).resolve().parents[1] / "scripts/ready-check"
     def measure():
-        return subprocess.run([*argv_for(executable), str(issue)], cwd=root,
-                              env=dict(os.environ, PROCESS_PROJECT_ROOT=str(root)),
-                              stdin=subprocess.DEVNULL, capture_output=True, timeout=180)
+        from .step_clock import charge
+        begun=time.monotonic()
+        try:
+            return subprocess.run([*argv_for(executable), str(issue)], cwd=root,
+                                  env=dict(os.environ, PROCESS_PROJECT_ROOT=str(root)),
+                                  stdin=subprocess.DEVNULL, capture_output=True, timeout=180)
+        finally:
+            charge("programs",time.monotonic()-begun)
     result = measure()
     if (result.returncode==1 and any(re.match(rb"Condition 6 failed: .*found 0\.?$",line) for line in result.stdout.splitlines())
             and assign(root,issue)):
@@ -452,7 +462,8 @@ def task_readiness(root,issue,*,assign=assign_default_lane,ancestors=False,ances
                 if not sizing["ready"]:
                     # The shape of an existing Requirement is the analyst's to tidy. It never holds its Tasks back.
                     notes.append(dict(issue=parent,reason=f"Requirement sizing failed ({sizing['proposedCount']} Tasks; other iteration {sizing['otherIteration']})"))
-                dependencies=blocker_report(binding,parent)["relationships"]
+                from .pass_reads import once
+                dependencies=once("blockers",binding,parent,query,lambda:blocker_report(binding,parent))["relationships"]
                 for edge in dependencies:
                     if edge["state"]=="open":
                         if edge["rule"] in {"question","same-parent-peer"}:

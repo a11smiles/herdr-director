@@ -23,7 +23,8 @@ def task_sizing(binding,issue,*,read=query):
         return None
     if kind!="Requirement":
         raise Refused("Task must belong to a Requirement or Bug")
-    result=requirement_size(binding,parent["number"],read=read)
+    from .pass_reads import once
+    result=once("size",binding,parent["number"],read,lambda:requirement_size(binding,parent["number"],read=read))
     if issue not in result["tasks"]:
         raise Refused("Task and Requirement disagree on parentage")
     return result

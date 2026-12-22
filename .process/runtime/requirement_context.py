@@ -1,10 +1,12 @@
 """Measure the tracker evidence used by requirement preparation and pre-start coverage."""
 from functools import cache
 import copy
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 from pathlib import Path
 import re
 import runpy
+import threading
 import time
 
 from .authority import canonical
@@ -96,8 +98,30 @@ def recent_context(binding,number,*,clock=time.time):
     return context
 
 
+PREFETCH=6   # reads of one Requirement's Tasks that are in flight together (the gateway spaces their starts)
+
+
+def deduplicated(read):
+    """`read` that asks for each request once while one measurement lasts: a second asker, in any thread, waits for the first
+    and is given a copy of its answer. An answer that failed is not kept: its asker meets the same failure on its own."""
+    answers,turns,lock={},{},threading.Lock()
+    def ask(argv):
+        key=tuple(argv)
+        with lock:
+            turn=turns.setdefault(key,threading.Lock())
+        with turn:
+            if key in answers:
+                return copy.deepcopy(answers[key])
+            answer=read(argv)
+            answers[key]=copy.deepcopy(answer)
+            return answer
+    return ask
+
+
 def requirement_context(binding,number,*,read=query,size=requirement_size):
     slug=binding["slug"]
+    raw=read
+    read=deduplicated(raw)
     if type(number)!=int or number<1:
         raise Refused("expected a positive Requirement number")
     prefix=f"repos/{slug}/issues/"
@@ -139,26 +163,57 @@ def requirement_context(binding,number,*,read=query,size=requirement_size):
             # Criteria written out of order are numbered by the process itself, through the registered issue writer, and read
             # again once; a body it may not renumber (a ticked box, a ledger) keeps the refusal that names it.
             from .scope_reconciliation import number_criteria
-            if not number_criteria(binding,row["number"],read=read):
+            if not number_criteria(binding,row["number"],read=raw):
                 raise
-            scope=written_scope(issue(read(["api",prefix+str(row["number"])])))
+            scope=written_scope(issue(raw(["api",prefix+str(row["number"])])))
         return dict(scope,ownerComments=owner_comments(comments(row["number"])))
     def children(n):
         return [issue(row) for row in pages(n,"sub_issues")]
-    root=issue(read(["api",prefix+str(number)]))
+    pool=ThreadPoolExecutor(max_workers=PREFETCH+1)
+    # The reads that need nothing of each other start together; what they answer is judged in the order it always was.
+    asked_root=pool.submit(lambda:issue(read(["api",prefix+str(number)])))
+    asked_feature=pool.submit(lambda:issue(read(["api",prefix+str(number)+"/parent"])))
+    asked_size=pool.submit(size,binding,number,read=read)
+    asked_rows=pool.submit(children,number)
+    root=asked_root.result()
     if root["number"]!=number or (root.get("type") or {}).get("name")!="Requirement":
         raise Refused(f"#{number} is not the requested Requirement")
-    feature=issue(read(["api",prefix+str(number)+"/parent"]))
+    feature=asked_feature.result()
     if (feature.get("type") or {}).get("name")!="Feature":
         raise Refused(f"Requirement #{number} needs its native Feature parent")
     feature_rows=children(feature["number"])
     if not any(row["number"]==number and row["id"]==root["id"] for row in feature_rows):
         raise Refused(f"Feature and Requirement #{number} disagree on parentage")
-    sizing=size(binding,number,read=read)
-    rows=children(number)
+    sizing=asked_size.result()
+    def warm(n):
+        # What the loop below asks of each Task is read here, several Tasks at once; the loop then finds every answer in hand,
+        # and anything that failed here fails there as it always did.
+        try:
+            for row in children(n):
+                if ready["is_question"](row,labels):
+                    comments(row["number"])
+            comments(n)
+            blocker_report(binding,n,read=read)
+        except Exception:
+            pass
+    def warm_question(n):
+        try:
+            comments(n)
+        except Exception:
+            pass
+    measuring_capacity=bool(sizing.get("iteration") and binding["project"].get("tracker",{}).get("iterationTaskCap") is not None)
+    # The board scan (many pages, one after another) runs beside the other reads, not after them.
+    scan=pool.submit(iteration_capacity,binding,sizing["iteration"],sizing["tasks"],raw) if measuring_capacity else None
+    rows=asked_rows.result()
     tasks=sorted((row for row in rows if (row.get("type") or {}).get("name")=="Task"),key=lambda r:r["number"])
     if sizing["tasks"]!=[row["number"] for row in tasks] or sizing["requirement"]!=number:
         raise Refused(f"Requirement #{number} Task inventory changed during measurement")
+    for row in [*rows,*feature_rows]:
+        if ready["is_question"](row,labels):
+            pool.submit(warm_question,row["number"])
+    for row in tasks:
+        pool.submit(warm,row["number"])
+    pool.shutdown(wait=False)   # the scan, if it is still reading, is waited for where its answer is used
     questions={}
     def collect(parent,children):
         for row in children:
@@ -192,8 +247,8 @@ def requirement_context(binding,number,*,read=query,size=requirement_size):
     if template:
         result["filing"]["taskTemplate"]=template
     semantic=dict(result)
-    if sizing.get("iteration") and binding["project"].get("tracker",{}).get("iterationTaskCap") is not None:
-        capacity=iteration_capacity(binding,sizing["iteration"],sizing["tasks"],read)
+    if measuring_capacity:
+        capacity=scan.result()
         result["capacity"]=capacity
         # Traffic elsewhere on the board warrants a fresh assessment only when it changes this scope's fit.
         semantic["capacity"]={key:capacity[key] for key in FIT}

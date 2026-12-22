@@ -274,8 +274,9 @@ class EarliestIterationFirst(unittest.TestCase):
 
     def test_a_pass_that_measures_past_its_budget_gives_the_free_seat_to_the_queued_pull_request(self):
         import tempfile
-        from kit.runtime import scope_intake
+        from kit.runtime import scope_intake, step_clock
         from liveness_world import seated, two_iterations
+        self.addCleanup(step_clock.SPENT.clear)
         with tempfile.TemporaryDirectory() as root:
             world = two_iterations(root, ready=False)
             world.seats = 2
@@ -284,13 +285,17 @@ class EarliestIterationFirst(unittest.TestCase):
             def slow(*args, **kwargs):
                 def unstartable(*_):
                     clock[0] += 90    # every candidate costs ninety seconds to measure
+                    step_clock.charge("GitHub reads", 7)
                     return False
                 return select(*args, **dict(kwargs, ready=unstartable, clock=lambda: clock[0]))
             scope_intake.select_next = slow
             self.addCleanup(lambda: (setattr(scope_intake, "select_next", select), swept.clear()))
             with world.installed():
                 world.step(60)
-                self.assertIn("candidates, slowest step ready 90 s; seat given to #451 meanwhile", world.heard.getvalue())
+                self.assertIn("candidates, slowest step ready 90 s on candidate #", world.heard.getvalue())
+                self.assertIn("); seat given to #451 meanwhile", world.heard.getvalue())
+                self.assertIn("7 s in 1 GitHub reads)", world.heard.getvalue())
+                self.assertIn("; the pass spent ", world.heard.getvalue())
                 # the seat is filled in the pass that ran out of time, and the candidates it measured are kept
                 self.assertEqual(seated(world), (2, {451}))
                 self.assertTrue(swept["o/r"])
