@@ -544,5 +544,6 @@
   "runtime/manual_job.py",
   "runtime/schedule_overrides.py",
   "runtime/spend_brake.py",
+  "runtime/step_clock.py",
   "runtime/validator_threads.py"
 ]
