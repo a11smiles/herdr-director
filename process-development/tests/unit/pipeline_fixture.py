@@ -71,9 +71,39 @@ class PipelineRehearsal(Rehearsal):
         self.watcher = threading.Thread(target=run, daemon=True)
         self.watcher.start()
 
+    REVIEWER = "copilot-pull-request-reviewer[bot]"
+
+    def automated_reviewer(self, comment="Please name this constant more clearly.", path="src/feature_11.py", every=.5):
+        """The hosted code reviewer, played by the test: whenever it has been requested on a pull request and has not reviewed its current
+        head it submits a review of that head; the first review carries one inline comment on `path`."""
+        self.reviews, self.stop_reviewer, first = [], threading.Event(), [True]
+        def run():
+            while not self.stop_reviewer.is_set():
+                try:
+                    m = self.gh.model()
+                    for number, p in m["pulls"].items():
+                        head = m["branches"].get(p["head"], {}).get("sha")
+                        asked = self.REVIEWER in p.get("requested_reviewers", [])
+                        reviewed = {r["commit"] or head for r in m["reviews"].get(number, []) if r["author"] == self.REVIEWER}
+                        if p["state"] == "open" and head and asked and head not in reviewed:
+                            self.gh.review(int(number), author=self.REVIEWER, state="COMMENTED", commit=head)
+                            if first[0]:
+                                first[0] = False
+                                self.gh.thread(int(number), path=path, line=1, author=self.REVIEWER, body=comment)
+                            self.reviews.append((time.time(), int(number), head))
+                            self.gh.mutate(lambda m, n=number: m["pulls"][n].update(requested_reviewers=[]))
+                except Exception:
+                    pass
+                self.stop_reviewer.wait(every)
+        self.reviewer_thread = threading.Thread(target=run, daemon=True)
+        self.reviewer_thread.start()
+
     def unwatch(self):
         self.stop_watch.set()
         self.watcher.join(5)
+        if getattr(self, "stop_reviewer", None):
+            self.stop_reviewer.set()
+            self.reviewer_thread.join(5)
 
     def passes(self, start, end):
         """Broker ticks and service polls (by name) written between two wall times."""

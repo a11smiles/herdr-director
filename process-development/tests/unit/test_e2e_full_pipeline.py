@@ -62,6 +62,7 @@ class Pipeline(unittest.TestCase):
         rh.serve()
         self.addCleanup(rh.stop)
         rh.watch()
+        rh.automated_reviewer()
         self.addCleanup(rh.unwatch)
         self.worker = StubWorker(rh)
         self.hand = Handoffs(rh)
