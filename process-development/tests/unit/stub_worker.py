@@ -238,3 +238,30 @@ def _settle_file(self, action, verdict, file):
 StubWorker.security = _security
 StubWorker.delivery_review = _delivery_review
 StubWorker.settle_file = _settle_file
+
+
+def _step_lead(self, lead, head, correction=None):
+    """What the architect of a relaunched team asks for next, by the Task's stage; None while a turn it asked for is still open.
+    Returns (what it asked, the head that turn delivered)."""
+    state = self.rh.journal()
+    issue = lead["issue"]
+    stage = state["tasks"][str(issue)]["stage"]
+    if any(a["issue"] == issue and a["stage"] != "issue-team" and a["status"] in ("reserved", "launched", "acknowledged")
+           for a in state["actions"].values()):
+        return None, head
+    if stage == "development":
+        change = correction or {"src/feature_%d.py" % issue: "RENAMED_VALUE = %d\n" % issue}
+        _, new = self.developer(lead, files=change, message="Rename the constant\n\nRefs #%d\nLane: Standard\n" % issue)
+        return stage, new
+    if stage == "conformance":
+        self.conformance(lead, head)
+    elif stage == "qa":
+        self.qa(lead, head)
+    elif stage == "completion":
+        self.completion(lead, head)
+    else:
+        return None, head
+    return stage, head
+
+
+StubWorker.step_lead = _step_lead

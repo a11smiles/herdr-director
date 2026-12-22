@@ -85,6 +85,9 @@ class PipelineRehearsal(Rehearsal):
                         head = m["branches"].get(p["head"], {}).get("sha")
                         asked = self.REVIEWER in p.get("requested_reviewers", [])
                         reviewed = {r["commit"] or head for r in m["reviews"].get(number, []) if r["author"] == self.REVIEWER}
+                        for t in m["threads"].get(number, []):
+                            if head and not t["isOutdated"] and reviewed and head not in reviewed and t["comments"][0]["author"] == self.REVIEWER:
+                                self.gh.mutate(lambda m, n=number: [t.update(isOutdated=True, line=None) for t in m["threads"][n]])
                         if p["state"] == "open" and head and asked and head not in reviewed:
                             self.gh.review(int(number), author=self.REVIEWER, state="COMMENTED", commit=head)
                             if first[0]:
