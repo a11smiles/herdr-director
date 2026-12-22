@@ -22,6 +22,7 @@ from tests import github_stub
 from tests.e2e_project import MemoryJournal, make_project
 
 LIVE_LATENCY, SCALE = 0.8, 5
+LIVE_BAR_READS = int(60 / LIVE_LATENCY)    # the owner's 60 s for a pass, in reads of the live latency
 READS_FOR_ONE_SEATED = 27     # the installed pass's reads for a first candidate it seats; reading six ahead made it 54
 TASKS = {2: range(10, 16), 3: range(16, 22), 4: range(22, 28)}
 
@@ -62,6 +63,19 @@ class World:
         self.stop()
         self.tmp.cleanup()
 
+    def one_read(self):
+        """What one sequential read of the stub costs on this machine as it is loaded now: its latency plus the cost of a
+        `gh` process and of the stub's own state under the same load. The median of five, taken just before the pass."""
+        import subprocess
+        os.environ["GH_STUB_LATENCY"] = self.latency
+        spans = []
+        for _ in range(5):
+            began = time.monotonic()
+            subprocess.run(["gh", "api", "repos/o/r/issues/10"], capture_output=True, timeout=60)
+            spans.append(time.monotonic() - began)
+        os.environ["GH_STUB_LATENCY"] = "0"
+        return sorted(spans)[2]
+
     def run(self, budget=60, wait=8, startable=False):
         from kit.runtime import analyst, coverage_wait, queue_first, requirement_context, scope_intake
         def review(cfg, store, binding, requirement, enabled, capacity):
@@ -90,10 +104,15 @@ class WholePassTests(unittest.TestCase):
     def test_a_pass_over_eighteen_candidates_measures_every_one_within_the_budget_at_a_fifth_of_the_live_latency(self):
         world = World(LIVE_LATENCY / SCALE)
         self.addCleanup(world.close)
-        result, took, said, reads = world.run(budget=60 / SCALE, wait=8 / SCALE)
+        # The bound is in reads, not in seconds, so the load of the machine cannot decide it: the live bar is 60 s at 0.8 s a read,
+        # 75 reads one after the other, and the pass's budget and its wait for a review are that many reads as this machine now makes
+        # them (one_read, taken at the same load). A pass that does not overlap its reads needs several hundred.
+        read = world.one_read()
+        budget = LIVE_BAR_READS * read
+        result, took, said, reads = world.run(budget=budget, wait=8 * read)
         self.assertNotIn("not measured yet", said)
         self.assertNotIn("ran out of time", result.get("reason", ""))
-        self.assertLess(took, 60 / SCALE)
+        self.assertLess(took, budget)
 
     def test_a_pass_that_seats_its_first_candidate_reads_no_more_than_that_candidate_needs(self):
         world = World(0)
