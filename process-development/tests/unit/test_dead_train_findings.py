@@ -353,6 +353,30 @@ class Repointed(Developing):
         self.assertEqual(comment_rounds.rounds(state, 123, state["tasks"]["123"], self.storage()), 1)
 
 
+class Unreadable(World):
+    """One packet of a Task names a thread GitHub no longer serves: the answers of its other packets are still closed."""
+    def test_a_packet_whose_thread_cannot_be_read_does_not_hold_back_the_answer_of_a_later_packet(self):
+        from kit.runtime.authority import canonical
+        from kit.runtime.plans import save_bytes
+        storage = Path(self.tmp) / "evidence.pr-evidence"
+        real = self.gh.thread(456, path="src/a.ts", line=11, author="copilot-pull-request-reviewer", body="Name the token.")
+        base = self.heads[456]
+        head = self.gh.commit("m1", "Thread 1: corrected - named", files=[change("src/a.ts", A_PATCH)])
+        state = self.store.read()[1]
+        stages = []
+        for index, thread in enumerate(("PRRT_gone", real)):
+            row = dict(thread=thread, path="src/a.ts", line=11, author="copilot-pull-request-reviewer", body="x", number=1)
+            digest = save_bytes(storage, canonical(dict(gate="threads", issue=123, pr=456, head=base, checks=[], threads=[row], numbered=True)))
+            state["actions"]["turn%d" % index] = dict(id="turn%d" % index, issue=123, stage="development", status="settled",
+                                                      disposition="approved", head=head, inputHead=base, gateEvidence=digest)
+            stages.append("turn%d" % index)
+        state["stages"]["123/development"] = stages
+        closed = review_threads.close_registered(self.binding, state, 123, state["tasks"]["123"], storage, lambda: None, head)
+        self.assertEqual(closed["closedThreads"], [real])
+        self.assertTrue([t for t in self.threads(456) if t["id"] == real][0]["isResolved"])
+        self.assertEqual(len(closed["threadsResolved"]), 1, "the unreadable packet stays owed and is tried again")
+
+
 class Ruled(World):
     """The Governor's closing paths reach a general carried comment as they reach a thread."""
     carry = General.carry
