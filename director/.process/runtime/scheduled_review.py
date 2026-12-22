@@ -14,7 +14,7 @@ from .delivery_review import review_cause
 from .journal import Conflict,waited
 from .process_text import exempt_recorded
 from .job_cli import review_inventory
-from .review_on_demand import blocking_slot, close_stuck, owed_reviews, record_requests, stuck_reasons
+from .review_on_demand import blocking_slot, close_stuck, entry_for, forget_requests, owed_reviews, record_requests, spent, stuck_reasons
 from .jobs import finish_review_inventory
 from .plans import read_plan, save_bytes
 from .pull_review import review_inputs,review_packet,ReviewTargetChanged,ReviewEvidenceChanged,ReviewChecksPending
@@ -68,7 +68,6 @@ class ScheduledReview:
         self.launch = launch
         self.publish = publish
         self.request_after = 0
-        self.unlisted = {}
         self.now = lambda:datetime.datetime.now(datetime.timezone.utc)
 
     def prepare(self,binding,row,observe,inventory,exempt=None):
@@ -155,6 +154,9 @@ class ScheduledReview:
         """Bring the delivery review of Tasks that reached Complete forward from the next :00/:30 slot to this pass: one
         manual slot over the whole queue, never beside a review job that is still open, and not again for a request
         already made. A failed request waits as long as a failed review does; True when a slot was started, else None."""
+        if spent(state):
+            forget_requests(self.store,state["epoch"])
+            _,state = self.store.read()
         owed = owed_reviews(state)
         if not owed or time.monotonic() < self.request_after:
             return None
@@ -181,15 +183,10 @@ class ScheduledReview:
             return None
         _,live = self.store.read()
         listed = set(((live.get("jobs") or {}).get(started[0]["slot"]) or {}).get("issues",()))
-        made = {}
-        for issue,mark in owed.items():
-            self.unlisted[(issue,mark)] = self.unlisted.get((issue,mark),0)+1
-            # A Task the board does not list yet is asked for again next pass; after three tries the next slot takes it.
-            if int(issue) in listed or self.unlisted[(issue,mark)] >= 3:
-                made[issue] = mark
-        self.request_after = time.monotonic()+60
-        if made:
-            record_requests(self.store,state["epoch"],made)
+        entries = {issue:entry_for(live,issue,mark,int(issue) in listed) for issue,mark in owed.items()}
+        # Only a request still to be tried again waits a minute; a follow-up after a review that closed starts at once.
+        self.request_after = time.monotonic()+(0 if all(row["made"] for row in entries.values()) else 60)
+        record_requests(self.store,state["epoch"],entries)
         return True
 
     def continue_prepared(self,state,slot,job,row,prepared,key):

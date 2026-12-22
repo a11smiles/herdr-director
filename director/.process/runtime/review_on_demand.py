@@ -27,13 +27,50 @@ def owed_reviews(state):
         if runs and not (len(runs) <= RERUNS and rerun_owed(state, key, runs[-1], "")):
             continue
         mark = f"{head}/{len(runs)}"
-        if asked.get(key) != mark:
+        entry = asked.get(key) or {}
+        if not (entry.get("mark") == mark and entry.get("made")):
             found[key] = mark
     return found
 
 
+TRIES = 3
+
+
+def entry_for(state, issue, mark, listed):
+    """The journal entry of a request just made for this Task: its mark, how many times the queue was read for it, and
+    whether it is made. A Task the board does not list yet is asked for again next pass; after TRIES the next slot takes it."""
+    before = (state.get("reviewRequests") or {}).get(issue) or {}
+    tries = (before.get("tries", 0) if before.get("mark") == mark else 0) + 1
+    return dict(mark=mark, tries=tries, made=bool(listed) or tries >= TRIES)
+
+
+def spent(state):
+    """The Tasks whose entry the journal need not keep: they are no longer Complete (merged, closed, back in development)."""
+    return [key for key in state.get("reviewRequests", {})
+            if (state.get("tasks", {}).get(key) or {}).get("stage") != "complete" or key in state.get("landedTasks", {})]
+
+
+def forget_requests(store, epoch):
+    """Drop the entries of Tasks that left Complete, so the journal holds only what is still owed or just made."""
+    for _ in waited():
+        tip, state = store.read()
+        check_epoch(state, epoch)
+        gone = spent(state)
+        if not gone:
+            return
+        for key in gone:
+            del state["reviewRequests"][key]
+        try:
+            store.append(tip, state)
+            return
+        except Conflict:
+            continue
+    raise Conflict("the spent review requests could not be dropped: the journal was busy for every try; they are dropped on the next pass")
+
+
 def record_requests(store, epoch, marks):
-    """Write the requests that were made, so a restart of the broker does not make them again."""
+    """Write the requests that were made or tried (entry_for), so a restart of the broker neither makes them again nor forgets
+    how often they were tried."""
     for _ in waited():
         tip, state = store.read()
         check_epoch(state, epoch)
