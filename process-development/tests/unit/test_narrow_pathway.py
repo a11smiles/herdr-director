@@ -70,7 +70,7 @@ class Pathway(qg.Fixture):
         task = self.settle()
         self.assertEqual(task["stage"], "completion")
         self.assertEqual(task["rechecks"], {"completion": "d1"})
-        worker_receipts.verify_pr_handoff(self.state, dict(issue=7, inputHead=self.head), self.handoff())
+        getattr(worker_receipts, "verify_pr_handoff")(self.state, dict(issue=7, inputHead=self.head), self.handoff())
         qa_report = dict(issue=7, head=self.approved, plan="P", report="the QA report", criteria=[])
         plans = lambda storage, digest: json.dumps(self.handoff() if digest == "h" else qa_report).encode()
         self.state["actions"]["pr"] = dict(id="pr", stage="completion", status="settled", disposition="approved", assessment="h",
@@ -90,7 +90,7 @@ class Pathway(qg.Fixture):
         self.assertNotIn("narrow", task)
         self.assertEqual(task["stage"], "conformance")
         with self.assertRaises(Refused):
-            worker_receipts.verify_pr_handoff(self.state, dict(issue=7, inputHead=self.head), self.handoff())
+            getattr(worker_receipts, "verify_pr_handoff")(self.state, dict(issue=7, inputHead=self.head), self.handoff())
         measure = lambda *a, **kw: kw
         self.assertIs(nc.measuring(self.state, 7, self.head, measure), measure)
 
