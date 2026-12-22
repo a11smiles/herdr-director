@@ -435,6 +435,13 @@ def draft_brief(cfg,action,*,read=None):
         return ("\nThe process held this Task on a draft that was referred, and returned it for this turn after a kit "
                 "release. Read the drafting rules above again before you refer it: a plan may now say what an earlier "
                 "release refused, such as a ## Scope that declares no repository change.",None)
+    if back.get("kind")=="operation":
+        found=json.loads((read or read_plan)(Path(cfg["witness"]).with_suffix(".pr-evidence"),back["answer"]))
+        return (f"\nThe delivery review of this Task's published head found every written criterion passed and faulted the approved "
+                f"plan's own operation {found['operation']}: that operation as the plan wrote it cannot pass, and nothing in the "
+                "Task's scope changes that. Correct the operation in the plan so that it can pass on the head as delivered, "
+                "keeping every other part of the plan. The review's finding, verbatim, and the measured gate rows are in "
+                "/run/process-grant/correction.json.",dict(kind="plan-operation",**{key:found[key] for key in ("operation","head","findings","gateRows")}))
     if back.get("kind")=="owner":
         words=(read or read_plan)(Path(cfg["witness"]).with_suffix(".alerts"),back["answer"]).decode("utf-8","replace")
         return ("\nThe product owner checked this Task by hand against the plan at /run/process-grant/plan.md and answered "
