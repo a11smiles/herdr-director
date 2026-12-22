@@ -117,7 +117,8 @@ class StubWorker:
         def git(*args):
             done = subprocess.run(["git", "-c", "user.name=dev", "-c", "user.email=dev@example.test", *args], cwd=checkout,
                                   capture_output=True, text=True)
-            assert done.returncode == 0, (args, done.stderr)
+            assert done.returncode == 0, (args, done.stdout, done.stderr, subprocess.run(["git", "status", "--short", "--branch"], cwd=checkout, capture_output=True, text=True).stdout,
+                                          subprocess.run(["git", "log", "--oneline", "-3"], cwd=checkout, capture_output=True, text=True).stdout)
             return done.stdout.strip()
         for name, content in (files or {"src/feature_%d.py" % issue: "VALUE = %d\n" % issue}).items():
             (checkout / name).parent.mkdir(parents=True, exist_ok=True)
