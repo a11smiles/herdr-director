@@ -162,7 +162,11 @@ class Pipeline(unittest.TestCase):
             if job_started and ready_at is None and any(w[0] == "MUTATION" and w[2].get("variables", {}).get("option") == READY for w in rh.gh.writes()):
                 ready_at = time.time()
                 counts = rh.passes(job_at, ready_at)
-                self.hand.rows.append(("review job started -> Ready", ready_at - job_at, counts.get("tick", 0), counts, rh.lane_runs(job_at, ready_at)))
+                review = next(a for a in rh.journal()["actions"].values() if a["stage"] == "delivery-review")
+                reserved = rh.seen[review["id"]]["reserved"]
+                for name, begin, end in (("review job started -> reviewer reserved", job_at, reserved), ("reviewer settled -> Ready written", worker.settled_at, ready_at)):
+                    counts = rh.passes(begin, end)
+                    self.hand.rows.append((name, end - begin, counts.get("tick", 0), counts, rh.lane_runs(begin, end)))
                 break
             time.sleep(1)
         print("stages after publish:", seen)
