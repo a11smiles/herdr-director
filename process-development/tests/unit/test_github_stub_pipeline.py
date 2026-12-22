@@ -273,6 +273,32 @@ class PipelineStubTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("Could not resolve to an issue or pull request with the number of 404", error)       # GitHub's NOT_FOUND error
 
+    def test_the_status_writers_own_queries_and_the_delivery_checks_pull_view_are_answered(self):
+        import sys
+        import kit
+        sys.path.insert(0, str(Path(list(kit.__path__)[0]) / "scripts"))
+        import set_status
+        sha = self.gh.model()["branches"]["work"]["sha"]
+        self.gh.review(self.pr, author="copilot-pull-request-reviewer[bot]", state="COMMENTED")
+        self.gh.thread(self.pr, path="a.py", line=1, body="please")
+        self.gh.mutate(lambda m: m["pulls"][str(self.pr)].update(closes=[7], body="Closes #7"))
+        def graph(query, **variables):
+            argv = ["api", "graphql", "-f", "query=" + query] + [x for k, v in variables.items() for x in ("-f" if isinstance(v, str) else "-F", "%s=%s" % (k, v))]
+            code, body, error = self.call(*argv)
+            self.assertEqual(code, 0, error)
+            return body["data"]["repository"]
+        got = graph(set_status.review_query([self.pr], set_status.REVIEW_FIELDS, "$reviewer: String!"), owner="o", name="r", reviewer="copilot-pull-request-reviewer[bot]")
+        pull = got["pr%d" % self.pr]
+        self.assertEqual((pull["headRefOid"], len(pull["reviewThreads"]["nodes"]), pull["reviews"]["nodes"][0]["commit"]["oid"]), (sha, 1, sha))
+        closing = graph(set_status.CLOSING_QUERY, owner="o", name="r", number=7)
+        self.assertEqual([n["number"] for n in closing["issue"]["closedByPullRequestsReferences"]["nodes"]], [self.pr])
+        opened = graph(set_status.OPEN_PR_QUERY, owner="o", name="r")["pullRequests"]
+        self.assertEqual((opened["totalCount"], opened["nodes"][0]["number"], opened["nodes"][0]["headRefName"]), (1, self.pr, "work"))
+        done = subprocess.run(["gh", "pr", "view", str(self.pr), "--repo", "o/r", "--json", "number,body,headRefName,headRefOid,closingIssuesReferences"],
+                              capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual([r["number"] for r in json.loads(done.stdout)["closingIssuesReferences"]], [7])
+
 
 if __name__ == "__main__":
     unittest.main()
