@@ -61,10 +61,9 @@ class OnePullRequestFailing(unittest.TestCase):
 
 class SweepRecords(Base):
     def sweep_with(self, delivered, ready):
-        self.state["project"] = "o/r"
         done = bs.Structure(dict(machine="m", worktree="w"), self.store, lambda: True, read=graph, ready=ready,
                             link=lambda a, b: None, unlink=lambda a, b: None, delivered=delivered)
-        with patch("kit.runtime.config.project_binding", lambda root: dict(slug="o/r", root=self.root, project={})):
+        with patch("kit.runtime.config.project_binding", lambda root: dict(slug="r", root=self.root, project={})):
             done.sweep()
 
     def test_a_merged_pull_request_flips_the_row_and_frees_the_returned_task_in_the_same_sweep(self):
@@ -79,7 +78,7 @@ class SweepRecords(Base):
             raise Unreadable("GitHub could not be read")
         self.tasks(**{"481": task("complete", pr=847), "100": task("plan")})
         self.state["backlogReturns"] = {"484": dict(at=1, waitsOn=[481], blockers=[481], files=MINE, held=[])}
-        ready = lambda root, number, ancestors=False: dict(gaps=[BLOCKER_GAP] if number == 100 else [])
+        ready = lambda root, number, ancestors=False: dict(gaps=[BLOCKER_GAP])
         self.sweep_with(refuse, ready)
         self.assertFalse(self.state["tasks"]["481"]["publication"]["merged"])
         self.assertIn("484", self.state["backlogReturns"])
@@ -88,11 +87,10 @@ class SweepRecords(Base):
 
 class BlockerRemovedOnGithub(Base):
     def sweep_with(self, gaps):
-        self.state["project"] = "o/r"
         done = bs.Structure(dict(machine="m", worktree="w"), self.store, lambda: True, read=graph,
                             ready=lambda root, number, ancestors=False: dict(gaps=gaps), link=lambda a, b: None, unlink=lambda a, b: None,
                             delivered=lambda state, rows: set())
-        with patch("kit.runtime.config.project_binding", lambda root: dict(slug="o/r", root=self.root, project={})):
+        with patch("kit.runtime.config.project_binding", lambda root: dict(slug="r", root=self.root, project={})):
             done.sweep()
 
     def returned(self):
