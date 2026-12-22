@@ -186,11 +186,10 @@ class HostedPrincipalTest(unittest.TestCase):
             raise namespace["Failure"]("project journal unavailable")
         overrides = {"train_description": lambda *args: (metadata, body, []), "gh": unavailable,
                      "changed_paths": lambda *args: {"file"}, "risk_floor": lambda *args: ("R2", [], [])}
-        with patch.dict(validate.__globals__, overrides):
-            code, messages = validate("fixture/project", pr, "main", {},
-                                      {"trainPrefix": "train/", "security": {"principalMinLevel": "R2"}})
-        self.assertEqual(code, 1, messages)
-        self.assertIn("principal evidence", " ".join(messages))
+        with patch.dict(validate.__globals__, overrides), patch("time.sleep"):
+            with self.assertRaisesRegex(namespace["JournalUnreadable"], "principal evidence unavailable"):
+                validate("fixture/project", pr, "main", {},
+                         {"trainPrefix": "train/", "security": {"principalMinLevel": "R2"}})
 
     def test_whole_train_risk_requires_principal_review_when_listed_members_appear_low_risk(self):
         module = runpy.run_path(str(METADATA))
@@ -302,7 +301,7 @@ class HostedPrincipalTest(unittest.TestCase):
 
     def test_the_signed_journal_is_read_again_when_github_failed_a_request_but_not_when_its_head_moved(self):
         module = runpy.run_path(str(METADATA))
-        read, failed, bad = module["signed_project_state"], module["Failure"], module["BadInput"]
+        read, failed, bad = module["signed_project_state"], module["Failure"], (module["JournalUnreadable"], module["BadInput"])
         signed = ("b" * 40, {"tasks": {}})
         def attempt(*replies):
             replies, waits = list(replies), []
