@@ -436,9 +436,9 @@ def issue_answer(m, n, shape="rest-issue"):
     template = fixture(shape)
     if isinstance(template, list):
         template = template[0]
-    over = dict(number=i["number"], title=i["title"], body=i["body"], state=i["state"], id=i["iid"], node_id=i["node"],
+    over = dict(url="https://api.github.com/repos/%s/issues/%d" % (m["slug"], i["number"]), number=i["number"], title=i["title"], body=i["body"], state=i["state"], id=i["iid"], node_id=i["node"],
                 labels=[dict(name=name) for name in i["labels"]], type=dict(name=i["type"]),
-                parent_issue_url=("https://api.github.example/%s/issues/%d" % (m["slug"], i["parent"])) if i["parent"] else None,
+                parent_issue_url=("https://api.github.com/repos/%s/issues/%d" % (m["slug"], i["parent"])) if i["parent"] else None,
                 issue_dependencies_summary=dict(blocked_by=len([b for b in i["blocked_by"] if m["issues"].get(str(b), {}).get("state") == "open"]),
                                                 total_blocked_by=len(i["blocked_by"]), blocking=0, total_blocking=0),
                 sub_issues_summary=dict(total=len([x for x in m["issues"].values() if x["parent"] == n]), completed=0, percent_completed=0))
@@ -790,6 +790,8 @@ from github_graphql import graphql  # noqa: E402  (the executor lives beside thi
 
 
 def main(argv):
+    if os.environ.get("GH_STUB_LATENCY"):
+        time.sleep(float(os.environ["GH_STUB_LATENCY"]))   # the service's answer time, outside the model's lock: requests overlap
     path = os.environ["GH_STUB_STATE"]
     with open(path, "r+") as handle:
         fcntl.flock(handle, fcntl.LOCK_EX)

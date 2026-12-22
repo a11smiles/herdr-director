@@ -147,6 +147,7 @@ class Model:
         return {"__typename": "Issue", "id": i["node"], "number": number, "state": i["state"].upper(), "title": i["title"],
                 "issueType": {"name": i["type"]} if i["type"] else None,
                 "repository": {"__typename": "Repository", "nameWithOwner": m["slug"]},
+                "projectItems": lambda a: Conn(self.item(str(number)) for _ in [0] if str(number) in m["project"]["items"]),
                 "parent": self.issue_ref(i["parent"]) if i["parent"] and i["parent"] != number else None,
                 "blockedBy": Conn({"__typename": "Issue", "number": b, "state": m["issues"][str(b)]["state"].upper()}
                                   for b in i["blocked_by"] if str(b) in m["issues"])}
@@ -184,7 +185,9 @@ class Model:
                 return {"__typename": "ProjectV2ItemFieldSingleSelectValue", "name": it["status"], "updatedAt": it.get("status_at", "2026-01-01T00:00:00Z"),
                         "creator": login(it["status_by"]), "optionId": m["project"]["options"].get(it["status"])}
             if args["name"] == "Iteration":
-                return {"__typename": "ProjectV2ItemFieldIterationValue", "iterationId": it["iteration"]} if it.get("iteration") else None
+                found = next((x for x in m["project"]["iterations"] if x["id"] == it.get("iteration")), {})
+                return {"__typename": "ProjectV2ItemFieldIterationValue", "iterationId": it["iteration"], "startDate": found.get("startDate"),
+                        "duration": found.get("duration")} if it.get("iteration") else None
             return None
         return {"__typename": "ProjectV2Item", "id": it["id"], "isArchived": it["archived"], "fieldValueByName": field,
                 "content": lambda a: self.issue(int(number)), "project": {"__typename": "ProjectV2", "number": m["project"]["number"],
