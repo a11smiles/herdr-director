@@ -45,3 +45,13 @@ class ReviewerRowTests(unittest.TestCase):
                     ["unit","`pnpm test`",HEAD,"none","not measured","**REVIEWER**: run by the delivery reviewer"]):
             with self.subTest(row):
                 self.assertEqual(check(table(row),HEAD,["unit"]),["G13: row unit is REVIEWER but its own text does not say the delivery reviewer runs it"])
+
+
+class GateDefinitionTests(unittest.TestCase):
+    def test_the_binding_gate_text_does_not_contradict_its_own_token_sentence(self):
+        text = " ".join((KIT/"definitions/qa-gate.md").read_text().split())
+        self.assertIn("Each row is PASS, FAIL, BLOCKED, `PENDING-PUBLICATION` or `REVIEWER`, with its evidence;",text)
+        self.assertIn("every non-exempt row is PASS (or `REVIEWER`) at the PR's exact head",text)
+        self.assertIn("a row whose own text says the delivery reviewer runs it at review time is `REVIEWER`, and on any other row "
+                      "`REVIEWER` fails like an unexecuted row.",text)
+        self.assertNotIn("Each row is PASS, FAIL or BLOCKED",text)
