@@ -2,7 +2,9 @@
 import unittest
 
 from kit.runtime import merged_status
-from test_merged_status import AUTO, BINDING
+from test_merged_status import BINDING
+
+AUTO = "github-project-automation"
 
 BINDING = dict(BINDING)
 BINDING["project"] = dict(BINDING["project"], train=dict(mergedStatus="Merged", readyStatus="Ready"))
@@ -16,13 +18,13 @@ class SettleClosedTests(unittest.TestCase):
                                     write=lambda *a: wrote.append(a) or "Merged", fields=lambda p, n: ("F", {"Merged": "O"}))
         return wrote, said
 
-    def test_a_ready_or_workflow_done_status_is_written_merged(self):
-        for status, writer in (("Ready", "a11smiles"), ("Done", AUTO)):
+    def test_a_ready_status_is_written_merged(self):
+        for status, writer in (("Ready", "a11smiles"), ("Ready", AUTO)):
             with self.subTest(status=status):
                 self.assertEqual(len(self.settle(status, writer)[0]), 1)
 
     def test_an_owners_done_merged_or_other_status_and_an_unmerged_pull_request_are_left(self):
-        for status, writer, landed in (("Done", "a11smiles", True), ("Merged", AUTO, True), ("In progress", "x", True), ("Ready", "x", False)):
+        for status, writer, landed in (("Done", "a11smiles", True), ("Done", AUTO, True), ("Merged", AUTO, True), ("In progress", "x", True), ("Ready", "x", False)):
             with self.subTest(status=status, landed=landed):
                 self.assertEqual(self.settle(status, writer, landed), ([], []))
 
