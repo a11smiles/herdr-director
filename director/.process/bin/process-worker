@@ -314,8 +314,10 @@ try {
     try { fs.writeFileSync(file, data, {flag:"wx", mode:0o644}); }
     catch (error) { if (error.code !== "EEXIST" || !fs.readFileSync(file).equals(data)) throw error; }
   }
-  if (!existingQa && outcome === "revision-required" && ["plan","conformance","qa"].includes(assignment.stage)) {
-    if (!findingPath) throw Error("supply the written review finding as a JSON file");
+  if (!existingQa && outcome === "revision-required" && ["plan","conformance","qa","completion"].includes(assignment.stage)) {
+    if (!findingPath) throw Error(assignment.stage === "completion"
+      ? "a completion that is not approved needs its finding: settle revision-required <finding.json> naming what on which files must change under the written criterion (kind criterion-gap, criterion, expected, observed), or settle approved, or settle referred-to-owner"
+      : "supply the written review finding as a JSON file");
     const data = fs.readFileSync(findingPath);
     if (data.length > 32768) throw Error("review finding exceeds its size limit");
     const finding = JSON.parse(data);
