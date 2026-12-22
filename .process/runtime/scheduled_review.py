@@ -14,7 +14,7 @@ from .journal import Conflict,waited
 from .process_text import exempt_recorded
 from .job_cli import review_inventory
 from .manual_job import in_flight
-from .review_on_demand import owed_reviews, record_requests
+from .review_on_demand import close_stuck, owed_reviews, record_requests, stuck_reasons
 from .jobs import finish_review_inventory
 from .plans import read_plan, save_bytes
 from .pull_review import review_inputs,review_packet,ReviewTargetChanged,ReviewEvidenceChanged,ReviewChecksPending
@@ -108,6 +108,12 @@ class ScheduledReview:
         for slot,job in sorted(state.get("jobs",{}).items()):
             if job["job"] != "completed-work-review" or job["state"] == "complete" or "inventory" not in job:
                 continue
+            if stuck_reasons(state,slot):
+                closed = close_stuck(self.store,state["epoch"],slot)
+                if closed:
+                    print(f"Delivery review slot {slot.rsplit('/',1)[-1]} closed: no candidate left can progress "
+                          f"({', '.join(f'#{issue}' for issue in closed)} stopped for the Governor)",file=sys.stderr,flush=True)
+                    return True
             for row in job["candidates"]:
                 key = (slot,row["issue"])
                 if self.retry.get(key,0) > time.monotonic():

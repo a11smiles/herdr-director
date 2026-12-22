@@ -1,7 +1,10 @@
 """A delivery review requested on demand: the Tasks that have reached Complete and are owed a review now, and the record
 that the request was made. The :00/:30 slots stay as the safety net; this only brings the review forward, so what is
 reviewed (the head, the inputs, the rerun limit) is decided where it always was (delivery_review, scheduled_review)."""
-from .delivery_review import RERUNS, repair_owed, rerun_owed
+import hashlib
+import json
+
+from .delivery_review import RERUNS, repair_owed, rerun_owed, review_cause, review_holder, review_runs
 from .dispatch import check_epoch
 from .journal import Conflict, waited
 
@@ -43,3 +46,50 @@ def record_requests(store, epoch, marks):
         except Conflict:
             continue
     raise Conflict("the review request could not be recorded: the journal was busy for every try; it is made again on the next pass")
+
+
+# What ends a candidate's part of a slot without a verdict (jobs.finish_review_inventory).
+FINISHED = {"superseded", "review-limit", "inspect-pr-link"}
+
+
+def stuck_reasons(state, slot):
+    """{issue: reason} when no candidate left in this review slot can progress, else {}. A candidate is stuck when its
+    review was admitted and the Task is stopped on that review for the Governor: only the Governor's ruling moves it, and
+    a later slot takes it up when that state changes, exactly as a new slot would."""
+    from .stop_rulings import STOP
+    job = state["jobs"][slot]
+    if job.get("state") == "complete" or "inventory" not in job:
+        return {}
+    prepared, found, remaining = job.get("preparations", {}), {}, 0
+    for row in job.get("candidates", []):
+        key = str(row["issue"])
+        step = prepared.get(key) or {}
+        if key in job.get("verdicts", {}) or step.get("next") in FINISHED:
+            continue
+        remaining += 1
+        stopped = review_holder(state, row["issue"]).get("ownerDecision") or {}
+        if (step.get("next") == "review-evidence" and review_runs(state, row["issue"], review_cause(step))
+                and stopped.get("governor") == STOP and stopped.get("stage") == "delivery-review"):
+            found[key] = "stopped on its delivery review for the Governor: its ruling moves it, a later slot takes it up then"
+    return found if remaining and len(found) == remaining else {}
+
+
+def close_stuck(store, epoch, slot):
+    """Close a slot none of whose remaining candidates can progress, with the reason per candidate; the reasons, or {}."""
+    for _ in waited():
+        tip, state = store.read()
+        check_epoch(state, epoch)
+        reasons = stuck_reasons(state, slot) if slot in state.get("jobs", {}) else {}
+        if not reasons:
+            return {}
+        job = state["jobs"][slot]
+        data = json.dumps([job["inventory"], job.get("preparations", {}), job.get("verdicts", {}), reasons],
+                          sort_keys=True, separators=(",", ":")).encode()
+        job.update(state="complete", receipt=hashlib.sha256(data).hexdigest(), result="no candidate can progress",
+                   stuck=reasons)
+        try:
+            store.append(tip, state)
+            return reasons
+        except Conflict:
+            continue
+    raise Conflict("the stuck review slot could not be closed: the journal was busy for every try; it is closed on the next pass")
