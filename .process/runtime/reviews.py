@@ -77,7 +77,7 @@ def record_stop(state, task, action):
         # The finding was rejected twice on one head with the developer disputing it: the Governor rules, no third lap.
         task["disputeCase"]=dict(state="pending",receipt=action["id"],first=dispute["receipt"],
                                  development=dispute["development"],head=dispute["head"],stage=action["stage"])
-    if action["stage"] not in {"plan","conformance"} or not action.get("finding"):
+    if action["stage"] not in {"plan","conformance","completion"} or not action.get("finding"):
         return
     history = state["stages"][str(action["issue"])+"/"+action["stage"]]
     if action["stage"]=="plan" and action.get("disposition")=="exhausted" and not action.get("reviewAuthorization"):
