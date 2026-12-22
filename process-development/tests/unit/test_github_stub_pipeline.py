@@ -169,6 +169,25 @@ class PipelineStubTests(unittest.TestCase):
             files = body["data"]["repository"]["pullRequest"]["files"]
             self.assertEqual((files["totalCount"], [n["path"] for n in files["nodes"]], files["pageInfo"]["hasNextPage"]), (1, ["src/a.py"], False))
 
+    def test_gh_issue_comment_and_pr_comment_add_a_comment_and_print_its_url_https_cli_github_com_manual_gh_issue_comment(self):
+        import tempfile
+        gh_run = lambda *a: subprocess.run(["gh", *a], capture_output=True, text=True)
+        self.gh.issue(9, title="Nine", body="b")
+        with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False) as handle:
+            handle.write("<!-- review-verdict head=%s verdict=ready at=x -->\n" % ("a" * 40))
+        out = gh_run("issue", "comment", "9", "-R", "o/r", "--body-file", handle.name)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertRegex(out.stdout.strip(), r"^https://\S+/issues/9#issuecomment-\d+$")
+        code, body, error = self.call("api", "repos/o/r/issues/9/comments")
+        self.assertEqual([c["body"] for c in body], ["<!-- review-verdict head=%s verdict=ready at=x -->\n" % ("a" * 40)])
+        out = gh_run("pr", "comment", str(self.pr), "--body", "thanks")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        code, body, error = self.call("api", "repos/o/r/issues/%d/comments" % self.pr)
+        self.assertEqual([c["body"] for c in body], ["thanks"])
+        refused = gh_run("issue", "comment", "999", "--body", "x")
+        self.assertEqual(refused.returncode, 1)
+        self.assertIn("Could not resolve to an issue or pull request with the number of 999", refused.stderr)
+
     def test_pr_create_opens_a_pull_request_for_the_pushed_current_branch_and_reads_back_its_closing_issues(self):
         import subprocess as sp, tempfile
         # `gh pr create` prints the new pull request's URL (https://cli.github.com/manual/gh_pr_create)
