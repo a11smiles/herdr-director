@@ -13,6 +13,8 @@ from .delivery_review import review_cause
 from .journal import Conflict,waited
 from .process_text import exempt_recorded
 from .job_cli import review_inventory
+from .manual_job import in_flight
+from .review_on_demand import owed_reviews, record_requests
 from .jobs import finish_review_inventory
 from .plans import read_plan, save_bytes
 from .pull_review import review_inputs,review_packet,ReviewTargetChanged,ReviewEvidenceChanged,ReviewChecksPending
@@ -64,6 +66,8 @@ class ScheduledReview:
         self.retry = {}
         self.launch = launch
         self.publish = publish
+        self.request_after = 0
+        self.unlisted = {}
 
     def prepare(self,binding,row,observe,inventory,exempt=None):
         archive = Path(self.cfg["witness"]).with_suffix(".review-evidence")
@@ -122,6 +126,47 @@ class ScheduledReview:
                     continue
                 if self.prepare_row(state,slot,job,row,prepared,key,observe,inventory):
                     return True
+        return self.request_review(state)
+
+    def collect(self):
+        """Start the review job by hand, as the panel's Run now does: one manual slot over the whole queue."""
+        import datetime
+        from .job_cli import collect_now
+        return collect_now(self.cfg,self.store,datetime.datetime.now(datetime.timezone.utc),"completed-work-review")
+
+    def request_review(self,state):
+        """Bring the delivery review of Tasks that reached Complete forward from the next :00/:30 slot to this pass: one
+        manual slot over the whole queue, never beside a review job that is still open, and not again for a request
+        already made. A failed request waits as long as a failed review does; True when a slot was started, else None."""
+        owed = owed_reviews(state)
+        if not owed or in_flight(state,"completed-work-review") or time.monotonic() < self.request_after:
+            return None
+        said = self.__dict__.setdefault("requestsSaid",set())
+        for issue,mark in owed.items():
+            if (issue,mark) not in said:
+                said.add((issue,mark))
+                print(f"Delivery review of Task #{issue} requested on demand: it reached Complete",file=sys.stderr,flush=True)
+        try:
+            rows = self.collect()
+        except Exception:
+            self.request_after = time.monotonic()+300
+            raise
+        started = [row for row in rows or () if row.get("started")]
+        if not started:
+            self.request_after = time.monotonic()+60
+            return None
+        _,live = self.store.read()
+        listed = set(((live.get("jobs") or {}).get(started[0]["slot"]) or {}).get("issues",()))
+        made = {}
+        for issue,mark in owed.items():
+            self.unlisted[(issue,mark)] = self.unlisted.get((issue,mark),0)+1
+            # A Task the board does not list yet is asked for again next pass; after three tries the next slot takes it.
+            if int(issue) in listed or self.unlisted[(issue,mark)] >= 3:
+                made[issue] = mark
+        self.request_after = time.monotonic()+60
+        if made:
+            record_requests(self.store,state["epoch"],made)
+        return True
 
     def continue_prepared(self,state,slot,job,row,prepared,key):
         """Launch or publish the review for evidence already prepared; True when the journal progressed."""
