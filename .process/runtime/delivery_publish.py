@@ -1,9 +1,10 @@
 """Publish a settled review through the project's head-checked, idempotent status writer."""
 import fcntl
+import hashlib
 import json
 import os
-import re
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 
@@ -32,6 +33,56 @@ def failed_gate_rows(packet):
         if found:
             rows.append(dict(row=found.group(1),result=found.group(2),evidence=found.group(3).strip()))
     return rows
+
+
+# A finding of the delivery review about the pull request's risk rationale carries the gate it was raised under (the PR's
+# description, G20) and the field it is about (the metadata block's assessments.risk): the identifiers, not the words.
+RISK_FINDING=re.compile(r"^\s*G20\b.*\bassessments\.risk\.(?:rationale|level)\b")
+RISK_NAMED="the pull request's risk rationale, as its delivery review found it"
+
+
+def risk_findings(findings):
+    """The findings of a delivery review that are about the risk rationale or level of the pull request's metadata."""
+    return [line for line in findings or [] if isinstance(line,str) and RISK_FINDING.search(line) and "securityReview" not in line]
+
+
+def risk_case(task,*,pr,head,review,findings,published,confirmed,storage):
+    """The changes that put the delivery reviewer's finding and the conformance reviewer's position to the Governor as one
+    case, once: the head is decided there and no other turn is asked."""
+    packet=save_bytes(storage,canonical(dict(gate="risk",pr=pr,head=head,receipt=review,findings=findings,
+        deliveryReview="the delivery reviewer finds the risk rationale of the pull request's metadata wrong, in these words",
+        published=published,conformance=confirmed,
+        conformanceReview="the conformance reviewer, asked again for the risk verdict on this head, gave this rationale and level")))
+    return dict(stage="adjudicate-delivery-gate",gateRechecked=review,
+                gateDecision=dict(gate="risk",head=head,receipt=review,digest=packet,exhausted=[],
+                                  reason=f"the delivery review of PR #{pr} faults the risk rationale and the conformance reviewer, asked "
+                                         "again on the same head, confirms it: a developer turn cannot settle which is right"),
+                deliveryRisk=dict(task.get("deliveryRisk") or {},head=head,review=review,findings=findings,state="governor"))
+
+
+def route_risk_finding(state,task,receipt,assessment,storage,packet):
+    """Send a Not Ready about the pull request's risk rationale to the risk recheck of its conformance reviewer, once for a
+    head and finding; when that reviewer already gave its verdict on this head, to the Governor as one case. True when routed."""
+    found=risk_findings(assessment.get("findings"))
+    if not found:
+        return False
+    from .metadata_assessment import block_risk,conformance_risk
+    head=receipt["head"]
+    digest=hashlib.sha256(canonical(found)).hexdigest()
+    held=task.get("deliveryRisk") or {}
+    if (held.get("head"),held.get("digest"))==(head,digest):
+        return False
+    published=block_risk(((packet or {}).get("pull") or {}).get("body"))
+    mark=dict(head=head,digest=digest,review=receipt["action"],findings=found,published=published)
+    if (task.get("riskRecheck") or {}).get("head")==head:
+        task.update(risk_case(dict(deliveryRisk=mark),pr=receipt["pr"],head=head,review=receipt["action"],findings=found,
+                              published=published,storage=storage,
+                              confirmed=conformance_risk(state,receipt["issue"],head,storage.with_suffix(".review-evidence"))))
+        return True
+    from .task_publication import risk_recheck
+    task.update(risk_recheck(task,dict(pr=receipt["pr"],head=head,named=[RISK_NAMED]),storage),gateRechecked=receipt["action"],
+                deliveryRisk=dict(mark,state="asked"))
+    return True
 
 
 def route_rejected_delivery(state,receipt,assessment,storage,packet=None):
@@ -86,6 +137,8 @@ def route_rejected_delivery(state,receipt,assessment,storage,packet=None):
             task.update(stage="adjudicate-delivery-gate",gateDecision=dict(gate="delivery-review",head=receipt["head"],
                         receipt=receipt["action"],digest=digest,reason="stage limit",exhausted=closed))
             return
+    if not failed and not unverified and not gates and route_risk_finding(state,task,receipt,assessment,storage,packet):
+        return
     if failed or gates:
         brief=dict(gate="delivery-review",issue=receipt["issue"],pr=receipt["pr"],head=receipt["head"],
                    receipt=receipt["action"],assessment=receipt["assessment"],criteria=failed)
