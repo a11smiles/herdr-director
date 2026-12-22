@@ -435,11 +435,14 @@ def returned_gate(state,key,task):
 def stalled_record(state,key,task):
     """The finished Task whose last delivery verdict was Not Ready on its published head and whose gates were already
     measured again for it (before a stale record was raised), and whose head has not had its record raised. Never a Task
-    whose last verdict is Ready, or that has no verdict."""
+    whose last verdict is Ready, or that has no verdict. The lead keeps the last verdict it was told; a review of the
+    current head recorded since, that approved it, is the verdict that stands."""
     lead=state.get("actions",{}).get(state.get("issueTeams",{}).get(key)) or {}
     verdict=lead.get("reviewVerdict") or {}
     published=task.get("publication") or {}
-    return bool(verdict.get("action") and verdict.get("status") not in (None,"Ready") and published.get("pr")
+    approved=any(state["actions"].get(row,{}).get("disposition")=="approved" and state["actions"][row].get("head")==published.get("head")
+                 for row in state.get("stages",{}).get(f"{key}/delivery-review",[]))
+    return not approved and bool(verdict.get("action") and verdict.get("status") not in (None,"Ready") and published.get("pr")
                 and (verdict.get("pr"),verdict.get("head"))==(published["pr"],published.get("head"))
                 and verdict["action"]==task.get("gateRechecked") and task.get("qaRecordRaised")!=published.get("head"))
 
@@ -460,10 +463,11 @@ def provenance_handoff(state,task,issue,result,gate="provenance"):
     repeated=any(state["actions"][entry].get("gateEvidence")==digest for entry in history)
     closed=exhausted_stages(state,task,issue,("qa","completion"))
     if gate=="qa-record":
-        # Raised once for a head. QA's answer, or a spent stage, ends it: the Task completes with the record as written.
+        # Raised once for a head. QA's accepted answer marks the head raised (worker_receipts.assess_qa); a spent stage ends
+        # it here: the Task completes with the record as written.
         if repeated or closed:
             return dict(stage="verify-task-completion",qaRecordRaised=result["head"])
-        return dict(stage="qa",qaRecordRaised=result["head"],rechecks=dict(task.get("rechecks",{}),qa=digest,completion=digest))
+        return dict(stage="qa",rechecks=dict(task.get("rechecks",{}),qa=digest,completion=digest))
     if repeated or closed:
         return dict(stage="adjudicate-delivery-gate",gateDecision=dict(
             gate=gate,head=result["head"],digest=digest,receipt=task["qaReceipt"],exhausted=closed,
@@ -1264,8 +1268,9 @@ class TaskPublication:
         result = turn.funcs["complete"](binding,state,issue,witness.with_suffix(".pr-evidence"),
                                         witness.with_suffix(".qa-evidence"),turn.fence,**asked)
         changes = dict(completionCheck=result)
-        if stalled and result["next"]!="refresh-qa-record":
-            # Asked once for the head: the record needed nothing, or the check is waiting on something else first.
+        if asked and (result["next"]=="complete" or (result["next"]=="resolve-task-gates" and result.get("failed") in ([],["qa"]))):
+            # Asked once for the head: the check reached the record decision and the record needed nothing. A check still
+            # waiting on something else (checks pending, another gate failing) has not decided, and is asked again.
             changes["qaRecordRaised"] = (task.get("publication") or {}).get("head")
         try:
             # The review comments a correction answered are closed once it is the published head.

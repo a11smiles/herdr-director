@@ -24,8 +24,9 @@ def hosted_checks_failed(pull):
 
 
 def pull_facts(pull):
-    """GitHub can advance updatedAt while all measured review facts stay identical."""
-    return {key:value for key,value in pull.items() if key != "updatedAt"}
+    """GitHub can advance updatedAt while all measured review facts stay identical. The named list of checks is carried
+    beside the facts (a completion packet reads it): it is not one of them, so a pull request's digest is what it was."""
+    return {key:value for key,value in pull.items() if key not in ("updatedAt","checks")}
 
 
 def review_inputs(packet):

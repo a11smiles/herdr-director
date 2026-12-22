@@ -363,7 +363,8 @@ def complete_task(binding,state,issue,storage,qa_storage,fence,*,inspect=inspect
         # head: a finished Task another caller measures again keeps its Complete, and a record QA answered stands. The
         # QA gate check faults a pending row too, so a record that fails only that gate goes to QA before the gates.
         from .qa_refresh import refresh_finding
-        raise_now=(not already_written or qa_record) and task.get("qaRecordRaised")!=head
+        # A Task the tracker shows as Ready on this head has been reviewed and approved: it is never pulled back.
+        raise_now=(not already_written or (qa_record and (starting!="Ready" or old is not None))) and task.get("qaRecordRaised")!=head
         found=refresh_finding(binding,issue,task,pull,qa,raise_now,changed,packet,review["verdict"]) if failed in ([],["qa"]) else None
         if found:
             finding,stale=found

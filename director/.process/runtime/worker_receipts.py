@@ -475,19 +475,15 @@ def assess_refinement(env):
     return result
 
 
-def refuse_other_rows(cfg,digest,report):
-    """A QA record refreshed for a stale-record finding changes only the rows the finding names."""
-    from .qa_record import changed_rows
+def record_finding(cfg,action):
+    """The stale-record finding a QA turn carries as its correction, or None."""
+    if not action.get("gateEvidence"):
+        return None
     try:
-        finding=json.loads(read_plan(witness_area(cfg,".pr-evidence"),digest))
+        finding=json.loads(read_plan(witness_area(cfg,".pr-evidence"),action["gateEvidence"]))
     except (OSError,ValueError,Refused):
-        return
-    if not isinstance(finding,dict) or finding.get("gate")!="qa-record" or not finding.get("rows") or not finding.get("report"):
-        return
-    other=changed_rows(finding["report"],report,finding["rows"])
-    if other:
-        raise Refused("the refreshed QA record changed rows it was not asked to update: "+", ".join(other)
-                      +". Update only "+", ".join(finding["rows"])+" and leave every other row as it was.")
+        return None
+    return finding if isinstance(finding,dict) and finding.get("gate")=="qa-record" and finding.get("report") else None
 
 
 def assess_qa(env):
@@ -505,13 +501,21 @@ def assess_qa(env):
     from .metadata_assessment import CONFIDENCE_FILE
     from .carried_checks import unrunnable
     report=json.loads(raw)
+    finding=record_finding(cfg,action)
+    # A stale-record turn may say, beside its report, why the process measured nothing for a row it left (qa_record).
+    notes=report.pop("unmeasured",None) if finding and isinstance(report,dict) else None
     known={row["check"] for row in carried(cfg,state,action["issue"],task)}
     fresh=unrunnable(task,report,known)
     verify_qa_report(state,action,report,json.loads(case_file.read_bytes()) if case_file.exists() else None,
                      known|{row["check"] for row in fresh},
                      confidence=(env.area/"grant"/CONFIDENCE_FILE).exists())
-    if action.get("gateEvidence"):
-        refuse_other_rows(cfg,action["gateEvidence"],report["report"])
+    if finding:
+        from .qa_record import refresh_problems
+        problem=refresh_problems(finding,report["report"],notes)
+        if problem:
+            raise Refused(problem)
+        # QA settled what the packet measured, or named why it could not: this head's record is answered, once.
+        task["qaRecordRaised"]=state["actions"][task["artifact"]]["head"]
     if fresh:
         # Recorded with the report that is accepted, so every later reviewer is told and the delivery says it.
         head=state["actions"][task["artifact"]]["head"]
