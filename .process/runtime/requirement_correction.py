@@ -800,7 +800,7 @@ def standing(cfg,state,requirement):
     return None
 
 
-def unheld(cfg,state,requirement,issue,digest):
+def unheld(cfg,state,requirement,issue,digest,now=None):
     """Whether the last settled verdict leaves this Task unheld, while a newer review of its Requirement is out: its own
     written criteria are the ones that review read (their digest), no correction under way may rewrite it, and no open gap
     names it, a criterion it delivers or a Question that governs one. The newer review answers for the rest."""
@@ -815,7 +815,8 @@ def unheld(cfg,state,requirement,issue,digest):
                 or issue in rewriting(cfg,state,requirement)):
             return False
         verdict=blocking(result,issue,{str(r["number"]):1 for r in context["tasks"]},
-                         fault_pairs(state,requirement)|holds_nothing(state,requirement,result))
+                         fault_pairs(state,requirement)|holds_nothing(state,requirement,result),
+                         stopped(state,requirement,time.time() if now is None else now))
         return bool(verdict["ready"])
     except (Refused,OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError):
         return False
@@ -878,7 +879,7 @@ def architect_gaps(state,verdict):
 OWNED={}
 
 
-def say_owner(requirement,issue,verdict,held,step,*,out=None,routed=()):
+def say_owner(requirement,issue,verdict,held,step,*,out=None,routed=(),ended=False):
     """One line, once for each review and Task, that names who owns the next move on what holds the Task: the business analyst
     (a criterion it writes), the architect (a dependency or duplicate owner no description settles) or the owner (a product
     contradiction, asked as a Question). Nothing waits on a step nobody is told about."""
@@ -886,7 +887,8 @@ def say_owner(requirement,issue,verdict,held,step,*,out=None,routed=()):
     who={}
     for gap in held.get("gaps",[]):
         kind=gap.get("conflict")
-        name=("the architect, who decides the dependency or duplicate owner (filed once)" if kind in KINDS else
+        name=("the architect, whose filing turn is owed for the gap the stopped correction could not land (filed once)" if ended else
+              "the architect, who decides the dependency or duplicate owner (filed once)" if kind in KINDS else
               "the architect, whose finding has the started Task's own lead correct its text to match the Requirement"
               if kind=="contradiction" and " ".join(str(gap.get("reason","")).split()) in routed else
               "the business analyst, who resolves it from the written record (the Requirement's criteria, the owner's recorded answer)"
@@ -969,11 +971,20 @@ def answered_wording(gap,result):
                 and any(f"#{n}" in reason for n in result.get("resolvedQuestions",[])))
 
 
-def blocking(result,issue,tasks,clerical=()):
+def stopped(state,requirement,now):
+    """Whether the Requirement's correction has ended at its bound (ROUNDS delivered turns in a day): no further turn is sent."""
+    from .undelivered import counted
+    row=(state.get("requirementCorrections") or {}).get(str(requirement))
+    return isinstance(row,dict) and len(counted(row,now,DAY))>=ROUNDS
+
+
+def blocking(result,issue,tasks,clerical=(),stopped=False):
     """The verdict as it holds this Task. A Task is held for what is wrong with itself, with the Requirement
     criteria it delivers, with a Question that governs them, and by a Requirement that has no usable criteria at
     all. A criterion nobody owns, a finding about another Task, and work that does not fit the iteration hold the
-    Requirement from being complete, never a Task that delivers something else."""
+    Requirement from being complete, never a Task that delivers something else. Once the correction has stopped at its bound
+    (`stopped`), no turn will rewrite anything: a gap that names the Tasks it concerns holds only those, not every Task
+    that delivers a criterion of the Requirement it is written against."""
     findings=result.get("findings",[])
     requirement=result.get("requirement")
     others={int(n) for n in tasks}-{issue}
@@ -984,6 +995,8 @@ def blocking(result,issue,tasks,clerical=()):
         # A clerical gap (a missing budget, wording the correction could not land) is carried and holds no Task.
         if (str(gap.get("reason","")).startswith(BUDGET_GAP) or (number,gap.get("reason")) in clerical or gap.get("clerical")
                 or answered_wording(gap,result)):
+            return False
+        if stopped and gap.get("affected") and number!=issue and issue not in gap["affected"]:
             return False
         if number==issue or issue in gap.get("affected",()):
             return True

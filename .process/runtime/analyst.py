@@ -144,10 +144,21 @@ def task_review(cfg,store,binding,issue,enabled,capacity,*,ready=task_readiness,
                 import sys
                 print(f"Requirement #{parent['requirement']} contradiction not filed as a Question: {error}",file=sys.stderr,flush=True)
         _,live=look(store)
-        result=blocking(verdict,issue,digests,fault_pairs(live,parent["requirement"])|holds_nothing(live,parent["requirement"],verdict))
+        from .requirement_correction import stopped
+        ended=stopped(live,parent["requirement"],clock())
+        result=blocking(verdict,issue,digests,fault_pairs(live,parent["requirement"])|holds_nothing(live,parent["requirement"],verdict),ended)
+        if not result["ready"] and ended:
+            # The correction sends no more turns, so a gap that names this Task's own criteria has no owner but the architect:
+            # it is filed once (the finding is the architect's backlog filing turn) and the Task waits for it.
+            try:
+                release(cfg,store,binding,enabled,parent["requirement"],issue,[],[g for g in result["gaps"] if isinstance(g.get("issue"),int)],
+                        "a gap in the written criteria of the Task it holds")
+            except (Conflict,OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError) as error:
+                import sys
+                print(f"Requirement #{parent['requirement']} stopped correction not filed for the architect: {error}",file=sys.stderr,flush=True)
         if not result["ready"]:
             from .requirement_correction import say_owner
-            say_owner(parent["requirement"],issue,verdict,result,step,routed={" ".join(g.get("origin",g["reason"]).split()) for g in owed_architect})
+            say_owner(parent["requirement"],issue,verdict,result,step,routed={" ".join(g.get("origin",g["reason"]).split()) for g in owed_architect},ended=ended)
         if step and not result["ready"]:
             result=dict(result,next=step)
             from .requirement_correction import QUESTION,conflicts,file_conflicts
