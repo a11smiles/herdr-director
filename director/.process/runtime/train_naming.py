@@ -65,7 +65,9 @@ def bring_forward(binding, state, coming, now, *, read=query, run=subprocess.run
     that merges now says the time it merges. The coming slot is then served by the train the next build makes of
     whatever is Ready, or ends empty; nothing it carried is left Ready, so nothing can merge twice."""
     say = say or (lambda line: print(line, file=sys.stderr, flush=True))
-    config, prefix = binding["project"]["train"], binding["slug"] + "/train-promotion/"
+    config, prefix = (binding.get("project") or {}).get("train") or {}, binding["slug"] + "/train-promotion/"
+    if "branchPrefix" not in config or "timeZone" not in config:
+        return coming
     due = datetime.fromisoformat(coming[len(prefix):])
     at = now.astimezone(timezone.utc).replace(second=0, microsecond=0)
     if due <= at:
@@ -86,6 +88,21 @@ def bring_forward(binding, state, coming, now, *, read=query, run=subprocess.run
 
 
 def correct_names(binding, state, slot, *, read=query, run=subprocess.run, say=None):
+    """The check of `check_names`, which never fails or changes a build: a project whose train assembly is off (the
+    assembler's Exit with code 0) or whose train settings are incomplete has nothing to check and says nothing; any other
+    failure says one "Train name check pending" line and returns what was said."""
+    config = (binding.get("project") or {}).get("train") or {}
+    if not all(key in config for key in ("branchPrefix", "timeZone", "promotions")):
+        return []
+    try:
+        return check_names(binding, state, slot, read=read, run=run, say=say)
+    except Exception as error:
+        if getattr(error, "code", None) != 0:
+            print("Train name check pending", str(error)[:300], file=sys.stderr, flush=True)
+        return []
+
+
+def check_names(binding, state, slot, *, read=query, run=subprocess.run, say=None):
     """Report and correct each open train whose name is not the promotion at which it can merge: the build of this slot
     names the next promotion under the schedule in force. A draft named for a later time than the next, or for a time
     that is on no schedule, with no promotion at work on it, is renamed to the next. One "Train fault:" line for each says

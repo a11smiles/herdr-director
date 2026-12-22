@@ -89,12 +89,6 @@ class BringForwardTests(unittest.TestCase):
         self.assertEqual(len(said), 1)
         self.assertIn("renamed train/2026-12-22-0130 to train/2026-12-21-2231", said[0])
 
-    def test_a_promotion_at_its_own_slot_is_left_exactly_as_it_was(self):
-        run = runner()
-        at = datetime(2026, 12, 22, 6, 30, 5, tzinfo=timezone.utc)
-        self.assertEqual(train_naming.bring_forward(BINDING, {}, COMING, at, read=Mock(), run=run), COMING)
-        self.assertEqual(run.calls, [])
-
     def test_a_minute_already_taken_or_a_train_not_in_draft_is_refused_before_anything_is_renamed(self):
         run = runner()
         taken = {"jobs": {PREFIX + "2026-12-22T03:31:00+00:00": dict(state="complete")}}
@@ -137,6 +131,34 @@ class CorrectNamesTests(unittest.TestCase):
         self.assertIn("not renamed (", lines[0])
         self.assertIn("closed so that the next build carries its members", lines[0])
         self.assertEqual(run.calls[-1][0][:3], ["gh", "pr", "close"])
+
+
+class NeverFailsABuildTests(unittest.TestCase):
+    SLOT = "o/r/train-build/2026-12-22T01:12:00+00:00"
+
+    def test_a_project_with_assembly_off_or_incomplete_settings_is_checked_in_silence(self):
+        class Exit(Exception):
+            code = 0
+        said = io.StringIO()
+        with patch.object(train_naming, "build_branch", side_effect=Exit(["assembly is off"])), contextlib.redirect_stderr(said):
+            self.assertEqual(train_naming.correct_names(BINDING, {}, self.SLOT, read=host(), run=runner()), [])
+            self.assertEqual(train_naming.correct_names(dict(slug="o/r", project={}), {}, self.SLOT), [])
+        self.assertEqual(said.getvalue(), "")
+
+    def test_any_other_failure_says_one_line_and_the_build_goes_on(self):
+        said = io.StringIO()
+        with patch.object(train_naming, "build_branch", side_effect=RuntimeError("boom")), contextlib.redirect_stderr(said):
+            self.assertEqual(train_naming.correct_names(BINDING, {}, self.SLOT, read=host(), run=runner()), [])
+        self.assertEqual(said.getvalue().count("Train name check pending boom"), 1)
+
+    def test_an_early_run_on_a_project_without_train_settings_keeps_its_slot_and_reads_nothing(self):
+        read, run = Mock(), runner()
+        self.assertEqual(train_naming.bring_forward(dict(slug="o/r", project={}), {}, COMING, RUN, read=read), COMING)
+        # and a promotion at its own slot is left exactly as it was
+        at = datetime(2026, 12, 22, 6, 30, 5, tzinfo=timezone.utc)
+        self.assertEqual(train_naming.bring_forward(BINDING, {}, COMING, at, read=read, run=run), COMING)
+        read.assert_not_called()
+        self.assertEqual(run.calls, [])
 
 
 class SlotsTests(unittest.TestCase):
