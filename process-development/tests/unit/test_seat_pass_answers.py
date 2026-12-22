@@ -7,6 +7,7 @@ import io
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from test_seats_fill_in_one_pass import waiting
 
@@ -86,6 +87,19 @@ class PassAnswerTests(unittest.TestCase):
     def test_without_a_measured_capacity_the_pass_seats_one_entry_and_not_the_whole_queue(self):
         answer, teams, said, _ = self.run_pass(None, entries=(451, 452, 453), capacity=False)
         self.assertEqual(teams, ["451"])
+
+    def test_a_journal_blip_while_deciding_on_another_seat_leaves_the_seat_given_in_the_answer(self):
+        from kit.runtime import director_channel
+        with patch.object(director_channel.DirectorChannel, "queued_pulls", side_effect=OSError("journal blip")):
+            answer, teams, said, _ = self.run_pass(None, entries=(451, 452))
+        self.assertEqual((answer["next"], answer["issue"], teams), ("dispatched", 451, ["451"]))
+        self.assertIn("after seating #451", said)
+
+    def test_a_pass_seats_no_more_than_its_bound(self):
+        from kit.runtime import director_channel
+        with patch.object(director_channel, "SEATS_PER_PASS", 2):
+            answer, teams, said, _ = self.run_pass(None, entries=(451, 452, 453, 454), seats=6)
+        self.assertEqual(teams, ["451", "452"])
 
 
 if __name__ == "__main__":
