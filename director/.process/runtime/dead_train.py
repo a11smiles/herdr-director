@@ -495,8 +495,8 @@ class Carrier:
         return found
 
     def known(self,state,dead,sig):
-        """Whether the train of this named thread was read already for this packet and head: an open one is read again after
-        RECHECK seconds, one closed without merging whose thread owes nothing is not read again."""
+        """Whether the train of this named thread was read already for this packet and head: a thread not resolved is read again
+        after RECHECK seconds, one resolved, or on a train closed without merging that owes nothing, is not read again."""
         seen=(state.get("deadTrainSeen") or {}).get(dead) or {}
         return seen.get("sig")==sig and bool(seen.get("done") or self.clock()-seen.get("at",0)<RECHECK)
 
@@ -508,7 +508,13 @@ class Carrier:
         closed=pull.get("state")=="closed" and not pull.get("merged") and not pull.get("merged_at")
         carried=dead in (self.store.read()[1].get("deadTrainCarry") or {})
         if not closed:
-            self.put("deadTrainSeen",dead,sig=sig,at=self.clock(),done=False)
+            # A thread already resolved on a train that is open owes nothing and is never read again for this packet; one
+            # that is not resolved (and not among the draft's open threads) is read again after RECHECK seconds.
+            try:
+                resolved=original_of(dead) is None
+            except FAILURES:
+                resolved=False
+            self.put("deadTrainSeen",dead,sig=sig,at=self.clock(),done=resolved)
         elif not carried:
             self.put("deadTrainSeen",dead,sig=sig,at=self.clock(),done=True)
 

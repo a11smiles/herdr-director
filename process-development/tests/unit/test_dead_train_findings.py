@@ -514,7 +514,7 @@ class Adopted(GeneralBase):
 
 
 class Reads(DevelopingBase):
-    """A packet that names a resolved thread of a draft train costs one read of the train per ten minutes, not one per pass."""
+    """A packet that names a resolved thread of a draft train costs one read of the train, not one per pass."""
     def train_reads(self):
         return len([r for r in self.gh.log() if r["method"] == "GET" and r["path"].endswith("pulls/%d" % self.train)])
 
@@ -525,11 +525,11 @@ class Reads(DevelopingBase):
         self.gh.clear_log()
         return dead
 
-    def test_a_packet_naming_a_resolved_thread_of_an_open_train_reads_the_train_once_in_ten_minutes_over_ten_passes(self):
+    def test_a_packet_naming_a_resolved_thread_of_an_open_train_reads_the_train_once_over_ten_passes(self):
         self.resolved_on_train()
         for _ in range(10):
             self.observe(step=121)
-        self.assertEqual(self.train_reads(), 2, "passes at 121 s: the first, then the first one ten minutes later")
+        self.assertEqual(self.train_reads(), 1, "passes at 121 s: the first reads it, the thread is resolved, no later pass reads it")
 
     def test_a_packet_naming_a_resolved_thread_of_a_closed_train_reads_the_train_and_the_thread_once_over_ten_passes(self):
         from kit.runtime import dead_train
