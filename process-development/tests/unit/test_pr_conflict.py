@@ -112,3 +112,20 @@ class ConflictTests(unittest.TestCase):
             self.assertEqual(case.store.tip, tip)
             case.mark("MERGEABLE")
             self.assertNotIn("prConflict", case.store.state["tasks"]["123"])
+
+
+class AuditTests(unittest.TestCase):
+    def test_the_place_audit_sweep_records_the_conflict_it_reads_and_the_place_row_says_the_task_is_in_work(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            case = Case(tmp)
+            audit = places.PlaceAudit(dict(machine="m", worktree="/r"), case.store, lambda: True)
+            with patch("kit.runtime.config.project_binding", return_value=dict(BINDING, project={})):
+                audit.sweep(pulls=lambda _: [row(77, "CONFLICTING", case.world.head)], hosted=lambda *a: None,
+                            update=lambda *a, **k: None, threads=lambda *a, **k: None, job=lambda *a, **k: None)
+            task = case.store.state["tasks"]["123"]
+            self.assertEqual(task["prConflict"]["pr"], 77)
+            case.run()
+            state = case.store.state
+            found = next(r for r in places.places(BINDING, state, [row(77, "CONFLICTING", case.world.head)], cap=3))
+            self.assertFalse(found["defect"])
+            self.assertIn("resolve its merge with main", found["detail"])
