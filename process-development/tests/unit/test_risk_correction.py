@@ -27,7 +27,7 @@ def world(root, findings=(RISK,), *, parked=None, criteria=()):
     """Task #7 as the live record holds it: at development (or parked), the brief of its delivery review recorded as its gate
     correction on the unchanged head, its completion check Complete."""
     storage = Path(root) / "head.pr-evidence"
-    evidence = save_bytes(storage, canonical(dict(pull=dict(body=BODY))))
+    evidence = save_bytes(storage.with_suffix(".review-evidence"), canonical(dict(pull=dict(body=BODY))))
     brief = save_bytes(storage, canonical(dict(assessment="s" * 64, criteria=list(criteria), findings=list(findings),
                                                gate="delivery-review", head=HEAD, issue=ISSUE, pr=PR, receipt="review-1")))
     state = new_state("org/repo")
@@ -71,6 +71,7 @@ class RiskCorrectionTests(unittest.TestCase):
                          ("conformance", HEAD, task["riskRecheck"]["digest"]))
         self.assertEqual((task["correction"], "gateCorrection" in task, task["deliveryRisk"]["state"]), (None, False, "asked"))
         self.assertIn("risk", said)
+        self.assertEqual(task["deliveryRisk"]["published"], dict(level="R2", rationale="Authorization and workflow changes."))
         # a pass again finds no correction and asks nothing more
         before = json.dumps(store.state, sort_keys=True)
         self.assertFalse(sweep(cfg, store)[0])
