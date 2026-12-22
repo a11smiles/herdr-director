@@ -189,7 +189,7 @@ class ScheduledReview:
             now = int(clock())
             if task:
                 own = task_stop(live,issue,task,dict(stage="delivery-review",resume="development",receipt=admitted["id"],reason=reason,
-                                                     head=row["head"],repeatedGate=dict(kind="delivery-gate",head=row["head"],gates=review_gates(self.cfg,admitted)),
+                                                     head=row["head"],repeatedGate=dict(kind="deliveryGate",head=row["head"],gates=review_gates(self.cfg,admitted)),
                                                      **(dict(correction=correction) if correction else {})),now)
                 task.update(stage="owner-decision",ownerDecision=own,active=None)
                 lead = live["actions"].get(live.get("issueTeams",{}).get(key))
