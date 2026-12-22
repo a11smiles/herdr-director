@@ -575,6 +575,24 @@ def review_words(cfg,review,*,read=None):
     return short(said,1500),save_bytes(Path(cfg["witness"]).with_suffix(".pr-evidence"),canonical(packet))
 
 
+GATE_IDS=re.compile(r"^\s*([A-Z]{1,3}\d+(?:\s*(?:/|,|&|and)\s*[A-Z]{1,3}\d+)*)")
+
+
+def review_gates(cfg,review,*,read=None):
+    """The identifiers of the gates a review's findings name at their start (G12, G3 / G4), sorted: what the stop is, not how a
+    reviewer worded it. A review that names none gives an empty list."""
+    from .plans import read_plan
+    try:
+        found=json.loads((read or read_plan)(Path(cfg["witness"]).with_suffix(".review-evidence"),review["assessment"]))
+    except (OSError,ValueError,KeyError,TypeError,Refused):
+        return []
+    names=set()
+    for line in found.get("findings",[]) if isinstance(found,dict) else []:
+        match=GATE_IDS.match(line) if isinstance(line,str) else None
+        names.update(re.findall(r"[A-Z]{1,3}\d+",match.group(1)) if match else [])
+    return sorted(names)
+
+
 def park_review_loop(state,issue,task,said,correction,now):
     """Stop a finished Task whose delivery review and QA disagree about an unchanged head: the Governor decides."""
     review=review_loop(state,issue,task)
@@ -852,8 +870,8 @@ def return_plan(cfg,state,issue,task,own,row,now):
     published head stay as they are. The corrected plan is reviewed like any plan and the held verdicts are measured again."""
     from .owner_stop import resume
     from .plans import extract_scope,read_plan
-    from .repeated_refusal import digest
     gate=own["repeatedGate"]
+    named=hashlib.sha256(canonical(gate.get("gates") or [])).hexdigest()
     packet=json.loads(read_plan(Path(cfg["witness"]).with_suffix(".pr-evidence"),own["correction"]))
     findings=[line for line in packet.get("findings") or [] if isinstance(line,str)]
     plan=task["approvedPlan"]
@@ -871,8 +889,8 @@ def return_plan(cfg,state,issue,task,own,row,now):
         task["ownerReopened"]=[*task.get("ownerReopened",[]),approval]
     task.update(stage="plan",active=None,correction=None,
                 planReturn=dict(kind="operation",answer=answer,
-                                receipt=hashlib.sha256(canonical([issue,"plan-operation",gate["head"],gate["digest"]])).hexdigest()),
-                planOperation=dict(head=gate["head"],digest=gate["digest"],plan=plan,files=files,case=row["case"],at=now))
+                                receipt=hashlib.sha256(canonical([issue,"plan-operation",gate["head"],named])).hexdigest()),
+                planOperation=dict(head=gate["head"],digest=named,plan=plan,files=files,case=row["case"],at=now))
     task.pop("slotResumed",None)
     for name in ("approvedPlan","reviewPermit","reviewStop","adjudicatedCandidate","reviewRoute"):
         task.pop(name,None)
