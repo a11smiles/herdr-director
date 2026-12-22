@@ -36,6 +36,15 @@ class RefinementHandoffTests(unittest.TestCase):
             self.assertIn("c1-signin-setuser", fixture.brief)
             self.assertIn("process-probes", fixture.brief)
 
+    def test_a_fresh_refinement_worker_is_told_what_its_predecessor_was_refused_for(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            fixture = Fixture("refinement", scratch, previousPlan="old")
+            fixture.state["stages"] = {"7/refinement": ["prior", fixture.action["id"]]}
+            fixture.state["actions"]["prior"] = dict(status="settled", lastRefusal="the revision omits 1 required probe: c1-signin-setuser")
+            fixture.send()
+            self.assertIn("c1-signin-setuser", fixture.brief)
+            self.assertIn("refused", fixture.brief)
+
     def test_the_same_refusal_three_times_for_one_refinement_turn_is_recorded_as_a_fault_of_that_turn(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
