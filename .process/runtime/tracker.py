@@ -105,7 +105,8 @@ def board_pages(binding,query_text,read,extra=(),*,status=None):
     tracker = binding["project"]["tracker"]
     if tracker["kind"] != "github-project" or type(tracker["number"]) is not int or tracker["number"] < 1:
         raise Refused("invalid GitHub Project registration")
-    metadata = read(["project","view",str(tracker["number"]),"--owner",tracker["owner"],"--format","json"])
+    from .pass_reads import project_view
+    metadata = project_view(binding,read)
     project = metadata["id"]
     if not isinstance(project,str) or not project:
         raise Refused("project identity unavailable")

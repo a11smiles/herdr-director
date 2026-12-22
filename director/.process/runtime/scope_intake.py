@@ -1145,12 +1145,18 @@ def _select_next(cfg,store,binding,queue,claimed,epoch,enabled,*,swept=None,obse
                     and entry.get("next")=="resume-existing-pr" and not parked(entry)):
                 return dict(issue=number,**{k:v for k,v in entry.items() if k!="row"})
     def rows(after):
-        for row in sorted(queue["issues"],key=lambda found:found["issue"] in swept):
-            if row["issue"] in claimed or row["issue"] in seen or later((queue.get("starts") or {}).get(row.get("iteration")))!=after:
+        order=[row for row in sorted(queue["issues"],key=lambda found:found["issue"] in swept)
+               if not (row["issue"] in claimed or row["issue"] in seen or later((queue.get("starts") or {}).get(row.get("iteration")))!=after)]
+        ahead=reading_ahead(ctx,[row for row in order if not any(kept_verdict(ctx,row,kind) for kind in ("ready","coverage"))],
+                            observe,ready) if own else None
+        for row in order:
+            if row["issue"] in claimed or row["issue"] in seen:
                 continue
             if after is False and late():
                 return None
             seen.add(row["issue"])
+            if ahead:
+                ahead.reached(row["issue"])
             result=measured(ctx,row["issue"],lambda:consider_row(ctx,row) or work_blockers(ctx,row,seen))
             if result and not waiting(result):
                 return result
@@ -1209,6 +1215,23 @@ def _select_next(cfg,store,binding,queue,claimed,epoch,enabled,*,swept=None,obse
         SWEPT.pop(binding.get("slug"),None)   # every candidate was measured: the next pass starts over in the queue's own order
     result=settle_scan(ctx)
     return selection_log(ctx,dict(next="no-eligible-task",iteration=queue["iteration"]) if waiting(result) else result)
+
+
+def reading_ahead(ctx,rows,observe,ready):
+    """Start the reads of the next candidates (read_ahead) when the pass reads GitHub itself, and make the pass's first read of
+    each Task the one made ahead. None for any other reader: a test's or a rehearsal's reads are made one at a time."""
+    if observe is not observe_scope or ready is not ready_in_checkout or not rows:
+        return None
+    from .read_ahead import Ahead
+    ahead=Ahead(ctx,rows,observe=observe_scope,readiness=lambda root,issue:task_readiness(root,issue,assign=lambda *found:False))
+    taken,counted=set(),ctx.observe
+    def first(binding,row):
+        if row["issue"] in taken:
+            return counted(binding,row)
+        taken.add(row["issue"])
+        return ahead.first(row,counted)
+    ctx.observe=first
+    return ahead
 
 
 def spent_loans(state,blockers):

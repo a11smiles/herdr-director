@@ -13,7 +13,7 @@ import threading
 import time
 from concurrent.futures import Future
 
-RUNNING={}      # (project, Task) -> [the step's future, when it started, when it ended or None]
+RUNNING={}      # (project, Task) -> [the step's future, when it started, when it ended or None, its Requirement or None]
 GROUPS={}       # (project, Requirement) -> the lock that lets one step of that Requirement run at a time
 LOCK=threading.Lock()
 CAP=threading.BoundedSemaphore(8)   # steps at once; a step beyond it waits in its own thread, not in the pass
@@ -51,6 +51,7 @@ def bounded(project,issue,step,wait,*,group=None,clock=time.monotonic):
     the candidate awaits its review (preparing); an interrupt of the waiting thread passes through; it is not started again while it runs. A step that ended is answered whenever the next pass
     asks, and is dropped by that answer; one that raised raises its own error to that pass (a TimeoutError of its own included)."""
     key=(project,issue)
+    busy=False
     with LOCK:
         _prune(clock)
         found=RUNNING.get(key)
@@ -64,9 +65,12 @@ def bounded(project,issue,step,wait,*,group=None,clock=time.monotonic):
                         return step(number)
                     with lock:
                         return step(number)
-            found=RUNNING[key]=[_submit(work,issue),clock(),None]
+            busy=group is not None and any(row[3]==group and not row[0].done() for (name,_),row in RUNNING.items() if name==project)
+            found=RUNNING[key]=[_submit(work,issue),clock(),None,group]
             found[0].add_done_callback(lambda _,row=found:row.__setitem__(2,clock()))
     future=found[0]
+    if busy:
+        wait=0      # a step of its Requirement is running: the review it waits for is that step's, which this pass does not wait for
     try:
         try:
             answer=future.result(timeout=wait)

@@ -100,3 +100,11 @@ def once(what,binding,issue,read,measure,*,clock=time.time,keep=None):
             elif keep is None or keep(answer):
                 MEMO[key]=(clock(),copy.deepcopy(answer))
         return answer
+
+
+def project_view(binding,read):
+    """The Project's own record (its id), asked of GitHub once in a pass: it is one answer for every Task and Requirement of the pass."""
+    tracker=binding["project"]["tracker"]
+    return once("project-view",binding,tracker["number"],read,
+                lambda:read(["project","view",str(tracker["number"]),"--owner",tracker["owner"],"--format","json"]),
+                keep=lambda found:isinstance(found,dict) and bool(found.get("id")))

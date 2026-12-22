@@ -13,6 +13,7 @@ def ask(project, issue, step, wait, **kwargs):
 
 
 class Ctx:
+    observe = staticmethod(lambda binding, row: dict(number=row["issue"]))
     binding = dict(slug="r", root="/nowhere", project=dict(tracker=dict(kind="github-project", number=1, owner="org")))
 
 
