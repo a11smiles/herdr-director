@@ -35,7 +35,7 @@ def brief(cfg,task,*,load=read_plan):
         return None
     findings=found.get("findings") if isinstance(found,dict) else None
     if (not findings or not isinstance(findings,list) or len(risk_findings(findings))!=len(findings)
-            or found.get("gate")!="delivery-review" or found.get("criteria") or found.get("checks") or found.get("threads")
+            or found.get("gate")!="delivery-review" or found.get("criteria") or found.get("gateRows") or found.get("checks") or found.get("threads")
             or not (found.get("receipt") and found.get("pr") and found.get("head")==gate.get("head")==published.get("head"))):
         return None
     return found
