@@ -89,7 +89,9 @@ class DriveEndToEndTests(unittest.TestCase):
                 mock.patch("kit.runtime.requirement_correction.unstarted_tasks", lambda st, ctx: [7]), \
                 mock.patch("kit.runtime.requirement_correction.unheld", lambda *a: False):
             self.passes(3, lambda *a: dict(requirement=140), lambda cfg, store, binding, requirement, anchor, *a: steps.append((requirement, anchor)))
-        self.assertEqual(steps, [(140, 7)], "driven once for its receipt")
+        # Its step is tried on every bound until the step itself records the correction's row (the stub step records none):
+        # a step that failed once is tried again, as the installed scan does.
+        self.assertEqual(steps, [(140, 7)] * 3, "driven on every bound while no row exists")
 
 
 if __name__ == "__main__":
