@@ -25,38 +25,56 @@ jobs:
           PROCESS_PROJECT_ROOT: ${{ github.workspace }}
         shell: python
         run: |
-          import hashlib, json, os, runpy, subprocess
+          import hashlib, json, os, re, runpy, secrets, subprocess
           from pathlib import Path
-          event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes())
-          pull = event["pull_request"]
-          tool = runpy.run_path(".github/process-validator/pr-metadata.py")
-          slug, default, settings = tool["project"]()
-          base = os.environ["GITHUB_SHA"]
-          if (slug != os.environ["GITHUB_REPOSITORY"] or default != pull["base"]["ref"]
-                  or os.environ["GITHUB_REF"] != "refs/heads/" + default
-                  or subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip() != base):
-              raise SystemExit("trusted checkout differs from the configured base")
-          if not settings["trainPrefix"] or not pull["head"]["ref"].startswith(settings["trainPrefix"]):
-              raise SystemExit(0)
-          if pull["base"]["sha"] != base:
-              raise SystemExit("trusted checkout differs from the train event base")
-          pr = tool["pulls"](slug, [pull["number"]])[pull["number"]]
-          if (pr["body"], pr["headRefOid"], pr["headRefName"]) != (pull["body"], pull["head"]["sha"], pull["head"]["ref"]):
-              raise SystemExit("superseded train event")
-          _, record = tool["blocks"](pr["body"], tool["RECORD_BLOCK"], "train-record")
-          if not isinstance(record, dict):
-              raise SystemExit("train description is missing its build record")
-          if record.get("base") != base:
-              raise SystemExit("train was built for a different base")
-          tool["fetch_notes"](strict=True)
-          code, messages = tool["validate_train"](slug, pr, default, tool["notes"](tool["REMOTE_NOTES"]), settings)
-          if code:
-              print("\n".join(messages), flush=True)
-              raise SystemExit("train metadata validation failed: " + "; ".join(messages))
-          digest = hashlib.sha256(pr["body"].encode()).hexdigest()
-          receipt = f"train-{pr['number']}-{base}-{pr['headRefOid']}-{digest}"
-          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
-              print("receipt=" + receipt, file=output)
+          # Member-controlled text (the description, attribution fields, branch names) can reach this log through the
+          # validator's messages or an error. The runner recognises its commands (::error::, ::add-mask::, ...) even
+          # mid-line, so the whole step runs with command processing stopped by a fresh random token the member cannot
+          # know. Each diagnostic is printed once and the exit message is fixed.
+          token = secrets.token_hex(16)
+          print("::stop-commands::" + token, flush=True)
+          try:
+              event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes())
+              pull = event["pull_request"]
+              tool = runpy.run_path(".github/process-validator/pr-metadata.py")
+              slug, default, settings = tool["project"]()
+              base = os.environ["GITHUB_SHA"]
+              if (slug != os.environ["GITHUB_REPOSITORY"] or default != pull["base"]["ref"]
+                      or os.environ["GITHUB_REF"] != "refs/heads/" + default
+                      or subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip() != base):
+                  raise SystemExit("trusted checkout differs from the configured base")
+              if not settings["trainPrefix"] or not pull["head"]["ref"].startswith(settings["trainPrefix"]):
+                  raise SystemExit(0)
+              if pull["base"]["sha"] != base:
+                  raise SystemExit("trusted checkout differs from the train event base")
+              pr = tool["pulls"](slug, [pull["number"]])[pull["number"]]
+              if (pr["body"], pr["headRefOid"], pr["headRefName"]) != (pull["body"], pull["head"]["sha"], pull["head"]["ref"]):
+                  raise SystemExit("superseded train event")
+              _, record = tool["blocks"](pr["body"], tool["RECORD_BLOCK"], "train-record")
+              if not isinstance(record, dict):
+                  raise SystemExit("train description is missing its build record")
+              if record.get("base") != base:
+                  raise SystemExit("train was built for a different base")
+              tool["fetch_notes"](strict=True)
+              code, messages = tool["validate_train"](slug, pr, default, tool["notes"](tool["REMOTE_NOTES"]), settings)
+              if code:
+                  print("\n".join(messages), flush=True)
+                  raise SystemExit("train metadata validation failed")
+              # The receipt is one GITHUB_OUTPUT line: only a plain number, two commit ids and a hex digest may form it.
+              if (type(pr["number"]) is not int or pr["number"] < 1
+                      or not all(re.fullmatch("[0-9a-f]{40}", commit) for commit in (base, pr["headRefOid"]))):
+                  raise SystemExit("train identity is not a pull request number and commit ids")
+              digest = hashlib.sha256(pr["body"].encode()).hexdigest()
+              receipt = f"train-{pr['number']}-{base}-{pr['headRefOid']}-{digest}"
+              with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+                  print("receipt=" + receipt, file=output)
+          except SystemExit:
+              raise
+          except Exception as error:
+              print("trusted train check failed: %s: %s" % (type(error).__name__, error), flush=True)
+              raise SystemExit("train metadata validation failed") from None
+          finally:
+              print("::" + token + "::", flush=True)
   receipt:
     needs: validate
     if: needs.validate.outputs.receipt != ''
