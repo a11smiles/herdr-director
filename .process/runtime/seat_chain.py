@@ -136,15 +136,16 @@ def repairs_base(task):
 def edited_now(state, waiter):
     """{Task: its files} for every other Task that has a worker or dispatch of its own out now (admission.turn_out), and the
     files of a repair of a pull request still out: the files someone is editing this moment."""
-    from .admission import claimed_files, turn_out
+    from .admission import claimed_files, repair_files, turn_out, written_files
     found = {}
     for key, task in (state.get("tasks") or {}).items():
         if isinstance(task, dict) and key != str(waiter) and str(key).isdigit() and unlanded(state, key) and turn_out(state, key):
             found[int(key)] = set(claimed_files(task) if task.get("launchAdmission") else task.get("declaredFiles") or [])
+            found[int(key)].update(written_files(state, task))
     for action in (state.get("actions") or {}).values():
         if (action.get("repairPr") and action.get("status") != "settled" and action.get("issue") != waiter
                 and unlanded(state, action.get("issue"))):
-            found.setdefault(action["issue"], set()).update(action.get("repairFiles") or [])
+            found.setdefault(action["issue"], set()).update(repair_files(action))
     return found
 
 
@@ -152,7 +153,7 @@ def contested(state, waiter, files):
     """The files of `files` that `waiter` waits for other Tasks' claims over: all of them, except that a Task which answers
     review comments on its own published branch (answers_comments) does not wait over what its claim already carries
     (a new file it writes still waits), and a Task that repairs its own published pull request's conflict with the moved
-    base (repairs_base) waits over what its claim carries only while another Task has a turn out on a file the merge leaves in conflict (edited_now). The
+    base (repairs_base) waits over what its claim carries only while another Task has a writer out on any file its claim carries (edited_now). The
     one place that says whether a Task waits for another's files: the seat order
     (claim_edges), the admission of its dispatch (admission.claim_conflict, admission.check_files) and the wait text and
     queue view built on them all ask it."""
@@ -164,8 +165,8 @@ def contested(state, waiter, files):
     if isinstance(task, dict) and repairs_base(task):
         from .admission import claimed_files
         busy = set().union(*edited_now(state, waiter).values())
-        # The repair writes only the files left in conflict: only a turn out on one of those is a second writer.
-        return (names - set(claimed_files(task))) | (names & busy & set(task["baseMerge"]["files"]))
+        # The repair turn is accepted against the whole claim: a writer out on any claimed file is a second writer.
+        return (names - set(claimed_files(task))) | (names & busy)
     return names
 
 
@@ -196,15 +197,15 @@ def claim_edges(state, strict=False):
         if not names:
             continue
         busy = edited_now(state, waiter) if repairs_base(task) else {}
-        if busy:
-            busy = {number: held for number, held in busy.items() if held & set(task["baseMerge"]["files"])}
+        busy = {number: held for number, held in busy.items() if held & names}
         earlier = set()
         for other in holders:
             if other != waiter and names & claims[other]:
                 first, decided = goes_first(state, other, waiter, graph, order)
-                # A Task that repairs its own base conflict comes after whoever is editing its files now.
-                if (first and (decided or not strict)) or other in busy:
+                if first and (decided or not strict):
                     earlier.add(other)
+        # A Task that repairs its own base conflict comes after whoever is editing its files now, whatever that writer's recorded claim.
+        earlier |= set(busy) - {waiter}
         if earlier:
             out[waiter] = earlier
     return resolved(out)[0]

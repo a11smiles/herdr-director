@@ -295,6 +295,25 @@ def declared_files(body):
     return resource_scope(dict(files=sorted(set(paths)),sql=False,heavy=False))["files"]
 
 
+def written_files(state,task,resolve=list):
+    """The files this Task's developer may write now, as the dispatch gate reads them: its recorded write files, or, for a
+    launch-rules claim that recorded none with a development turn out, the files of its resources."""
+    prior=task.get("launchAdmission") or {}
+    active=state.get("actions",{}).get(task.get("active"),{})
+    if ("writeFiles" not in prior and prior.get("policy")=="launch-rules" and active.get("stage")=="development"
+            and active.get("status")!="settled"):
+        return resolve(task["resources"]["files"])
+    return prior.get("writeFiles",[])
+
+
+def repair_files(action,resolve=list):
+    """The files a repair of a pull request writes: those recorded on its action, else the files its rejection drops."""
+    claimed=action.get("repairFiles")
+    if claimed is None:
+        claimed=resolve(((action.get("trainRejection") or {}).get("drop") or {}).get("files") or [])
+    return claimed
+
+
 def check_files(binding,state,issue,names):
     root=Path(binding["root"]).resolve(strict=True)
     def resolved(names):
@@ -309,9 +328,7 @@ def check_files(binding,state,issue,names):
     for action in state.get("actions", {}).values():
         if (action.get("repairPr") and action["status"] != "settled" and action["issue"] != issue
                 and str(action["issue"]) not in state.get("landedTasks", {})):
-            claimed = action.get("repairFiles")
-            if claimed is None:
-                claimed = resolved(action["trainRejection"]["drop"]["files"])
+            claimed = repair_files(action,resolved)
             if files.intersection(claimed):
                 raise FilesHeld(f"write scope overlaps repair for task #{action['issue']}",files)
     for number, task in state.get("tasks", {}).items():
@@ -322,11 +339,7 @@ def check_files(binding,state,issue,names):
             continue
         if files.intersection(prior.get("hotFiles",[])):
             raise FilesHeld(f"hot-file claim held by task #{number}",files)
-        prior_files=prior.get("writeFiles",[])
-        active=state.get("actions",{}).get(task.get("active"),{})
-        if ("writeFiles" not in prior and prior.get("policy")=="launch-rules" and active.get("stage")=="development"
-                and active.get("status")!="settled"):
-            prior_files=resolved(task["resources"]["files"])
+        prior_files=written_files(state,task,resolved)
         if files.intersection(prior_files):
             raise FilesHeld(f"write scope overlaps task #{number}",files)
         if not prior and files.intersection(resolved(task.get("declaredFiles",[]))):
