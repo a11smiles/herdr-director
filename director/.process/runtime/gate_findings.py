@@ -329,7 +329,7 @@ def thread_comments(binding,unresolved,*,read=None):
     rows=[]
     for row in unresolved[:30]:
         entry=dict(thread=row["thread"],path=row.get("path"),line=row.get("line"),author=None,body="",
-                   **{name:row[name] for name in ("start","outdated") if row.get(name) is not None})
+                   **{name:row[name] for name in ("start","outdated","left") if row.get(name) is not None})
         if row.get("train"):
             entry["train"]=row["train"]
         try:

@@ -1200,11 +1200,30 @@ def qa_columns(header):
     return tuple(header.index(name) for name in QA_COLUMNS)
 
 
+def narrow_base(pr, head):
+    """[the head whose QA rows stand for `head`] when the block records `head` as a narrow correction of an ancestor
+    (the process writes it with --assess from its sealed record: narrow_correction), else []. The rows are the QA
+    analyst's own table in the description, so this takes no more on trust than they do."""
+    record = pr.get("narrowCorrection")
+    if record is None:
+        try:
+            _, meta = blocks(pr.get("body") or "", PR_BLOCK, "pr-metadata")
+        except BadInput:
+            return []
+        record = (meta or {}).get("narrowCorrection")
+    if (not isinstance(record, dict) or record.get("head") != head or not isinstance(record.get("base"), str)
+            or not SHA.fullmatch(record["base"]) or record["base"] == head
+            or not is_ancestor(record["base"], head, pr.get("number") or 0)):
+        return []
+    return [record["base"]]
+
+
 def qa_rows(pr, head):
     """{row id: result} of the QA tables' rows at `head`, in the description, then the comments and reviews in time
     order (a comment's createdAt, a review's submittedAt); the newest wins. A row counts only with as many cells as
     its table's header."""
     rows = {}
+    heads = {head, *narrow_base(pr, head)}
     posted = [(str(node.get("createdAt") or ""), node) for node in nodes(pr, "comments")] + \
         [(str(node.get("submittedAt") or ""), node) for node in nodes(pr, "reviews")]
     texts = [pr.get("body") or ""] + [node.get("body") or "" for _, node in sorted(posted, key=lambda pair: pair[0])]
@@ -1220,7 +1239,7 @@ def qa_rows(pr, head):
             while index < len(lines) and cells(lines[index]) is not None:
                 row = cells(lines[index])
                 index += 1
-                if len(row) == len(header) and row[columns[1]].strip("`") == head:
+                if len(row) == len(header) and row[columns[1]].strip("`") in heads:
                     rows[row[columns[0]]] = outcome(row[columns[2]])
     return rows
 
@@ -1655,8 +1674,13 @@ def read_assessment(path):
     except (OSError, ValueError) as error:
         raise BadInput("the --assess file can't be read as JSON: %s" % error)
     shapes = (("risk", LEVELS, ("level", "rationale", "assessor")), ("confidence", CEILINGS, ("level", "assessor")))
-    if not isinstance(value, dict) or set(value) - {"risk", "confidence"}:
-        raise BadInput("the --assess file holds only risk and confidence")
+    if not isinstance(value, dict) or set(value) - {"risk", "confidence", "narrowCorrection"}:
+        raise BadInput("the --assess file holds only risk, confidence and narrowCorrection")
+    narrow = value.get("narrowCorrection")
+    if narrow is not None and (not isinstance(narrow, dict) or set(narrow) != {"base", "head", "digest"}
+                               or not all(isinstance(narrow[key], str) and SHA.fullmatch(narrow[key]) for key in ("base", "head"))
+                               or not isinstance(narrow["digest"], str) or not re.fullmatch("[0-9a-f]{64}", narrow["digest"])):
+        raise BadInput("the --assess file's narrowCorrection needs a base head, a head and a digest")
     for name, levels, keys in shapes:
         entry = value.get(name)
         if entry is None:
@@ -1734,6 +1758,10 @@ def raise_lane(body, risk, computed):
 def pr_description(slug, pr, default_branch, found, settings, notes_only=False, assess=None):
     match, value = blocks(pr["body"] or "", PR_BLOCK, "pr-metadata")
     meta = json.loads(json.dumps(PLACEHOLDER)) if value is None else value
+    if (assess or {}).get("narrowCorrection"):
+        # The process's record that conformance and QA approved the base head and this head is its narrow correction.
+        meta["narrowCorrection"] = assess["narrowCorrection"]
+        pr = dict(pr, narrowCorrection=assess["narrowCorrection"])
     computed = evaluate(slug, pr, default_branch, found, settings, notes_only)
     meta["agents"] = merge_agents(meta.get("agents"), computed["agents"], keep_recorded=notes_only)
     attribution = meta.get("attribution") if isinstance(meta.get("attribution"), dict) else {}

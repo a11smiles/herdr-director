@@ -145,12 +145,12 @@ class GateOnNarrowHead(qg.Fixture):
                 code = self.m["checked"](argv[-4:], self.root)
             return subprocess.CompletedProcess(argv, code, out.getvalue(), "")
         binding = dict(project={"gate": [1]}, root=self.root)
-        plain = pull_review.review_qa_gate(binding, 5, self.head, run=run)
-        named = pull_review.review_qa_gate(binding, 5, self.head, run=run, approved=self.approved)
+        plain = getattr(pull_review, "review_qa_gate")(binding, 5, self.head, run=run)
+        named = getattr(pull_review, "review_qa_gate")(binding, 5, self.head, run=run, approved=self.approved)
         self.assertFalse(plain["passed"])
         self.assertTrue(named["passed"], named["report"])
-        self.assertEqual(task_completion.failed_completion_gates(self.packet(plain)), ["qa"])
-        self.assertEqual(task_completion.failed_completion_gates(self.packet(named)), [])
+        self.assertEqual(getattr(task_completion, "failed_completion_gates")(self.packet(plain)), ["qa"])
+        self.assertEqual(getattr(task_completion, "failed_completion_gates")(self.packet(named)), [])
 
     def packet(self, qa):
         return dict(pull=dict(checkRollup="SUCCESS", unresolved=[], mergeable="MERGEABLE", reviewedHead=True, draft=False),

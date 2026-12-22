@@ -265,13 +265,13 @@ def cells(line):
     return [cell.strip() for cell in row]
 
 
-def check_lines(text, head):
+def check_lines(text, head, approved=None):
     """G1, G16, G20: the Head, closing, Refs and Lane lines and local paths. Returns (problems, closed numbers)."""
     problems = []
     heads = HEAD_LINE.findall(text)
     if len(heads) != 1:
         problems.append("G20: the body has %d Head: lines, not 1" % len(heads))
-    elif heads[0] != head:
+    elif heads[0] != head and heads[0] != approved:
         problems.append("G1: Head: %s is not the PR head %s" % (heads[0], head))
     closed = [match.group("number") or match.group("url_number") for match in CLOSING.finditer(text)]
     if len(closed) != 1:
@@ -285,7 +285,7 @@ def check_lines(text, head):
     return problems, closed
 
 
-def check_tables(lines, head, required):
+def check_tables(lines, head, required, approved=None):
     """G2, G12, G13, DoC 4: the QA tables' rows, Head cells and Result words."""
     problems, seen, tables, in_table = [], {}, 0, False
     for line in lines:
@@ -298,7 +298,7 @@ def check_tables(lines, head, required):
             name = row[0].strip("`").split(" ")[0]
             seen[name] = seen.get(name, 0) + 1
             cell = row[2].strip("`") if len(row) > 2 else ""
-            if cell != head:
+            if cell != head and cell != approved:
                 kind = "short SHA" if SHORT_SHA.fullmatch(cell) else "Head"
                 problems.append("G2: row %s: %s %s is not the PR head %s" % (name, kind, cell or "(empty)", head))
             result = row[5] if len(row) > 5 else ""
@@ -703,6 +703,20 @@ def check_runners(root, branch, head):
                 shutil.rmtree(tree, True)
 
 
+def approved_head(root, head):
+    """The head whose QA rows the process names for this PR head (PROCESS_QA_APPROVED_HEAD), or None. The process sets it
+    only for a head that carries its sealed narrow-correction record (narrow_correction.base_for); the rows of that head
+    count for this one only when it is a full SHA that is an ancestor of the PR head."""
+    named = os.environ.get("PROCESS_QA_APPROVED_HEAD")
+    if not named or named == head:
+        return None
+    if not SHA.fullmatch(named):
+        raise BadInput("PROCESS_QA_APPROVED_HEAD is not a full SHA")
+    if subprocess.run(["git", "-C", root, "merge-base", "--is-ancestor", named, head], capture_output=True).returncode:
+        raise BadInput("PROCESS_QA_APPROVED_HEAD is not an ancestor of the PR head")
+    return named
+
+
 def check(number, red, root, delivery=True, expected=None):
     slug, branch = repository(root)
     pr = need(gh("pr", "view", number, "--repo", slug, "--json",
@@ -719,9 +733,10 @@ def check(number, red, root, delivery=True, expected=None):
                            "origin/%s:.process/project.json" % branch)
     text = need(pr.get("body"), str, "the PR body")
     lines = text.splitlines()
-    problems, closed = check_lines(text, head)
+    approved = approved_head(root, head)
+    problems, closed = check_lines(text, head, approved)
     problems += check_added_paths(root, branch, head)
-    problems += check_tables(lines, head, qa_matrix_ids(project, closed, slug) + ids(project, "gate"))
+    problems += check_tables(lines, head, qa_matrix_ids(project, closed, slug) + ids(project, "gate"), approved)
     problems += check_closing(pr, closed, branch)
     problems += check_merge(root, head, branch, pr.get("mergeable"))
     problems += check_queue(root, int(number), head)
