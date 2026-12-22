@@ -530,6 +530,9 @@ class TaskPublication:
                 if not starting and self._refresh_base(binding,state,key,task,witness):
                     # The Task's base was brought up to the default branch: its other steps are taken from the record as it is now.
                     return None
+                if not starting and self._pr_conflict(binding,state,key,task,witness):
+                    # The Task's pull request conflicts with the default branch and the Task was put back into work.
+                    return None
                 dropped = not starting and self._train_dropped(state,key,task)
                 # A published Task whose recorded check failed a gate is routed whatever stage it was left in.
                 parked = not starting and not dropped and gate_findings.parked(state,task)
@@ -971,6 +974,35 @@ class TaskPublication:
                         +" left to its developer"),file=sys.stderr,flush=True)
             return True
         raise Conflict("base refresh needs journal reconciliation")
+
+    def _pr_conflict(self,binding,state,key,task,witness):
+        """Put a finished Task whose published pull request GitHub reports as conflicting with the default branch back
+        into work (pr_conflict): the process merges and pushes a clean merge itself, else the Task returns to its
+        developer with the conflicting files named. True when the journal was written."""
+        from . import pr_conflict
+        if not pr_conflict.due(state,key,task) or self._paced("conflict",key) is None:
+            return False
+        try:
+            if self.main_seen is None:
+                from .base_merge import default_head
+                self.main_seen = default_head(binding)
+            changes = pr_conflict.changes(self.cfg,binding,state,int(key),witness.with_suffix(".pr-evidence"),self.main_seen)
+        except Exception as error:
+            self._paced("conflict",key,error,f"Task #{key} conflicting pull request")
+            return False
+        self._paced("conflict",key,False)
+        if not changes:
+            return False
+        turn = _Turn(binding=binding,state=state,key=key,task=task,issue=int(key),witness=witness,
+                     fence=self._fence(state,key,task),measured_tip=None)
+        self._record(turn,changes)
+        if changes.get("baseMerge"):
+            print(f"Task #{key} returns to development: PR #{task['publication']['pr']} conflicts with {binding['branch']} in "
+                  f"{', '.join(changes['baseMerge']['files'])[:300]}",file=sys.stderr,flush=True)
+        elif changes.get("stage"):
+            print(f"Task #{key}: the process merged {binding['branch']} into PR #{task['publication']['pr']} and pushed it",
+                  file=sys.stderr,flush=True)
+        return True
 
     def _base_moved(self,turn):
         """The changes that send a Task whose head conflicts with the default branch back to development, or None."""
