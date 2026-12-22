@@ -82,6 +82,14 @@ class TrainDeliveredTests(unittest.TestCase):
                 self.assertEqual(result["candidates"], [])
                 self.assertEqual(result["excluded"], [dict(issue=1, pr=12, head=self.head, reason=reason)])
 
+    def test_a_journal_that_cannot_be_read_carries_nothing_and_says_so(self):
+        said = io.StringIO()
+        with patch("sys.stderr", said):
+            result = self.queue(None)
+        self.assertEqual(result["candidates"], [])
+        self.assertEqual(result["excluded"], [dict(issue=1, pr=12, head=self.head, reason="journal-unreadable")])
+        self.assertIn("journal", said.getvalue())
+
     def test_a_built_train_whose_member_task_owes_a_correction_is_rebuilt_without_it(self):
         included = [dict(pr=12, head=self.head)]
         inventory = dict(candidates=[dict(included[0], issues=[1], created="2026-11-25T11:00:00Z")], excluded=[])
