@@ -98,14 +98,52 @@ def running_rows(state, job, args, now, at):
     return rows
 
 
+SWEEP_AFTER = 86400   # seconds: a result or a waiting mark this old was left by a caller that is gone
+
+
+def sweep(cache, *, clock=time.time):
+    """Remove the result files (and waiting marks) of checks that are a day old: the caller that would have read them is gone.
+    The job locks are kept. Whatever cannot be removed is left."""
+    for path in Path(cache).glob("job-tick-*"):
+        if path.name.endswith(".lock"):
+            continue
+        with contextlib.suppress(OSError):
+            if clock()-path.stat().st_mtime > SWEEP_AFTER:
+                path.unlink()
+
+
+def waiting_mark(name):
+    return Path(str(name)+".waiting")
+
+
+def deliver(args, payload):
+    """Write the worker's answer where its caller reads it. The process's own request (`on_demand`) makes a mark while its caller
+    waits and removes it on leaving: a worker that ends after the caller has gone writes nothing, so nothing is left to remove."""
+    if getattr(args, "on_demand", False) and not waiting_mark(args.worker).exists():
+        return
+    _write_result(args.worker, payload)
+
+
 def answer(rt, args, argv, *, wait=WAIT, spawn=spawn, sleep=time.sleep, clock=time.monotonic, now=None):
     """The check's answer: the worker's own when it finishes within `wait` seconds, else the running slot's record."""
     cfg = rt.cfg
     at = now or datetime.datetime.now(datetime.timezone.utc)
     Path(cfg["cache"]).mkdir(parents=True, exist_ok=True)
+    sweep(cfg["cache"])
     handle, name = tempfile.mkstemp(prefix=f"job-tick-{args.job}-", suffix=".json", dir=cfg["cache"])
     os.close(handle)
     os.unlink(name)
+    if getattr(args, "on_demand", False):
+        waiting_mark(name).write_text("")
+    try:
+        return _answered(rt, args, argv, name, at, wait, spawn, sleep, clock)
+    finally:
+        with contextlib.suppress(OSError):
+            waiting_mark(name).unlink()
+
+
+def _answered(rt, args, argv, name, at, wait, spawn, sleep, clock):
+    cfg = rt.cfg
     log = log_target(cfg, args.job)
     try:
         process = spawn([*argv, "--worker", name, "--worker-at", at.isoformat()], log)
@@ -215,7 +253,7 @@ def work(rt, args, collect, *, building=None, life=LIFE):
 
     with (building or hold)(lock_path(cfg, job)) as mine:
         if not mine:
-            _write_result(args.worker, dict(busy=True))
+            deliver(args, dict(busy=True))
             return
         def expire(signum, frame):
             raise TimeoutError(f"the worker was ended after {life} s")
@@ -228,11 +266,11 @@ def work(rt, args, collect, *, building=None, life=LIFE):
                 clear_faults(rt.store, job)
             except Exception:
                 pass
-            _write_result(args.worker, dict(rows=rows))
+            deliver(args, dict(rows=rows))
         except Exception as error:
             signal.alarm(0)
             words = logged[-1] if logged else failed(error)
-            _write_result(args.worker, dict(fault=f"{job} could not be collected: {words}"))
+            deliver(args, dict(fault=f"{job} could not be collected: {words}"))
         finally:
             signal.alarm(0)
             signal.signal(signal.SIGALRM, previous)
