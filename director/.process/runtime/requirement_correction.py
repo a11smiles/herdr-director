@@ -447,6 +447,18 @@ def refusal(state,requirement):
     return RETRY%reason if reason else ""
 
 
+SAID={}
+
+
+def idle(requirement,why,receipt,out):
+    """Say once for each reason and review why a correction step ended with nothing to do, so that no step is silent."""
+    key=(requirement,why,receipt)
+    if SAID.get(requirement)!=key:
+        SAID[requirement]=key
+        print(f"Requirement #{requirement} correction: nothing sent to the business analyst: {why}",file=out or sys.stderr,flush=True)
+    return None
+
+
 def advance(cfg,store,binding,requirement,enabled,result=None,*,read=query,review=None,write=None,number=None,
             waits=None,head=None,answer=None,raise_question=None,out=None,clock=time.time,comment=None):
     """Move the Requirement's correction one step. Without a verdict it only carries a correction already under way.
@@ -537,19 +549,21 @@ def advance(cfg,store,binding,requirement,enabled,result=None,*,read=query,revie
         update(cfg,store,binding,enabled,requirement,lambda r:r.update(status="failed"))
         return CORRECTING
     if not result or result.get("next")!="correct-requirement" or not result.get("receipt"):
-        return None
+        return idle(requirement,"no review verdict asks for a correction" if result else "no verdict was given to it",
+                    (result or {}).get("receipt"),out) if result else None
     if row.get("status")=="written" and row.get("review")==result["receipt"]:
         return REVIEWING  # the corrected text has not been reviewed yet
     source=state["actions"].get(result["receipt"]) or {}
     if source.get("stage")!=STAGE or source.get("issue")!=requirement or not source.get("evidence"):
-        return None
+        return idle(requirement,"the review the verdict names is not a review of this Requirement",result["receipt"],out)
     context=json.loads(read_plan(archive,source["evidence"]))["context"]
     items,answers=correction_items(state,context,result)
     if not items:
-        return None
+        return idle(requirement,"the review's gaps are none the analyst can write (conflicts, other Tasks' or started Tasks' criteria)",
+                    result["receipt"],out)
     candidates=unstarted_tasks(state,context)
     if not candidates:
-        return None
+        return idle(requirement,"no open Task of it is left whose criteria may still be corrected",result["receipt"],out)
     # The turn is recorded on a Task nobody registered when there is one, else on a registered Task the review
     # names: a registered Task that only waits for its seat is not withdrawn to carry somebody else's correction.
     unregistered=[number for number in candidates if str(number) not in state.get("tasks",{})]

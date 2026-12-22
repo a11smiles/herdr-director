@@ -92,19 +92,43 @@ def stalled(cfg,state,now):
     return lines
 
 
-def carry(cfg,store,binding,requirement,anchor,enabled,capacity,*,assess=None,advance=None):
+def carry(cfg,store,binding,requirement,anchor,enabled,capacity,*,assess=None,advance=None,release=None,file=None,update=None,out=None):
     """Move the Requirement's own correction one step, with no regard for the readiness of the Task that carries it. A
     review of the anchor Task answers first for that Task (a Task blocked by an undelivered Task is never reviewed past its
     readiness, so its Requirement's `written` correction was never reviewed again); the Requirement's text is reviewed and
-    the verdict worked here, as task_review does for a Task that is ready."""
+    the verdict worked here, as task_review does for a Task that is ready. When nothing in the verdict is the analyst's to
+    write, the verdict is still worked: its conflicts no description settles are released and filed once for the architect,
+    its product contradictions are filed as Questions, and the correction ends, so no Task waits on a step nobody owns."""
+    out=out or sys.stderr
     if assess is None:
         from .analyst import assess
     if advance is None:
         from .requirement_correction import advance
+    if release is None:
+        from .correction_release import release
+    if file is None:
+        from .requirement_correction import file_conflicts as file
     advance(cfg,store,binding,requirement,enabled)
     verdict=dict(assess(cfg,store,binding,requirement,enabled,capacity,behalf=anchor),issue=anchor)
-    if not verdict.get("ready") and verdict.get("next")=="correct-requirement":
-        advance(cfg,store,binding,requirement,enabled,verdict)
+    if verdict.get("ready") or verdict.get("next")!="correct-requirement":
+        return verdict
+    if advance(cfg,store,binding,requirement,enabled,verdict) is not None:
+        return verdict
+    from .correction_release import unsupported
+    from .requirement_correction import conflicts
+    if update is None:
+        from .requirement_correction import update
+    if unsupported(verdict):
+        release(cfg,store,binding,enabled,requirement,anchor,[],unsupported(verdict),"a conflict between Tasks it could not support")
+    owed=conflicts(verdict)
+    if owed:
+        file(cfg,store,binding,enabled,requirement,anchor,dict(verdict,gaps=owed))
+    _,state=store.read()
+    if ((state or {}).get("requirementCorrections",{}).get(str(requirement)) or {}).get("status") in DRIVEN:
+        update(cfg,store,binding,enabled,requirement,lambda r:r.update(status="closed"))
+        print(f"Requirement #{requirement} correction ended: nothing in its review is the business analyst's to write; "
+              f"{len(unsupported(verdict))} conflict(s) between Tasks are released and filed for the architect and "
+              f"{len(owed)} product contradiction(s) are Questions for the owner",file=out,flush=True)
     return verdict
 
 
