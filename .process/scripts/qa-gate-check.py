@@ -85,6 +85,7 @@ RESULTS = ("PASS", "FAIL", "BLOCKED", "EXEMPT")
 TOKENS = ("PENDING-PUBLICATION", "REVIEWER")  # PENDING-PUBLICATION: not measurable before the PR exists; REVIEWER: run at review
 HOLDS = ("FAIL", "BLOCKED")  # results that hold Complete (G13, DoC 4)
 RESULT_WORD = re.compile(r"[*`\s]*([A-Za-z]+)")  # a Result cell's first word; anything after it is allowed
+REVIEWER_TEXT = re.compile(r"(?i)\breviewer\b")  # what a REVIEWER row's own Command or Summary says
 TOKEN_WORD = re.compile(r"[*`\s]*(PENDING-PUBLICATION|REVIEWER)(?![A-Za-z0-9])")  # the two fixed tokens, matched whole
 RULING = re.compile(r"\"[^\"]+\"|“[^”]+”")  # a double-quoted ruling, in the Summary or Result cell
 SHA = re.compile(r"[0-9a-fA-F]{40}")
@@ -311,6 +312,8 @@ def check_tables(lines, head, required, published=True):
             word = token.group(1) if token else match.group(1) if match else result.strip()
             if word == "PENDING-PUBLICATION" and published:
                 problems.append("G13: row %s is PENDING-PUBLICATION: measure it now the pull request is published" % name)
+            elif word == "REVIEWER" and not REVIEWER_TEXT.search(row[1] + " " + (row[4] if len(row) > 4 else "")):
+                problems.append("G13: row %s is REVIEWER but its own text does not say the delivery reviewer runs it" % name)
             elif word in TOKENS:
                 pass
             elif word not in RESULTS:
