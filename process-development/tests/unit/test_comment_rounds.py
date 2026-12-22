@@ -407,5 +407,13 @@ class UnrulableRoundTests(RoundLimitTests):
         self.assertTrue(all(p in resolved for p in range(cr.LIMIT + 1, 30)), resolved)
 
 
+class CorrectionBriefTest(unittest.TestCase):
+    def test_the_brief_gives_one_correction_push_rule_and_not_the_old_real_defect_rule(self):
+        self.assertIn("One correction push answers every open comment. Re-run \"Before every push\" on the whole diff. "
+                      "When a comment shows a class of defect, find every other instance in the diff and fix them in the same push.", cr.BRIEF)
+        self.assertNotIn("names a real defect", cr.BRIEF)
+        self.assertNotIn("change code only where", cr.BRIEF)
+
+
 if __name__ == "__main__":
     unittest.main()

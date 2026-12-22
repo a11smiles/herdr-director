@@ -29,6 +29,10 @@ delivered head. Verify that the PR body, QA ledger, predefined risk domains,
 security assessment and hosted checks describe that same head before the
 registered Complete writer runs.
 
+## Plan contents
+
+Every plan lists, for each file type it touches (workflow YAML, shell, Terraform, SQL, HTML/SCSS), the conventions and review rules that apply, and the self-check command for each. It names every existing file or test the change breaks. It states one fact-check per platform assumption before the developer starts.
+
 Leave landing to the product owner or the project's authorized twice-daily
 [merge train](../workflows/merge-train.md). The train promotes its reviewed
 head after its configured gates pass.

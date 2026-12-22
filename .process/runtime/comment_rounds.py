@@ -43,9 +43,9 @@ BRIEF=("Every comment still open on the pull request is in this one list: answer
        "that names no defect in what the written criteria ask for (a style or naming preference, a hardening or test "
        "the criteria do not name, a case that cannot occur here) is answered with a reason and no code change. A "
        "comment that repeats a point this Task already answered, listed under answeredBefore in correction.json, is "
-       "answered 'handled elsewhere - <that answer and its head>'. Every commit you push is read by the code "
-       "reviewer again and reviewed again by conformance, QA and security, so change code only where a comment "
-       "names a real defect. "+NO_COMMIT)
+       "answered 'handled elsewhere - <that answer and its head>'. One correction push answers every open "
+       "comment. Re-run \"Before every push\" on the whole diff. When a comment shows a class of defect, find "
+       "every other instance in the diff and fix them in the same push. "+NO_COMMIT)
 QUESTION=("The pull request of this Task has review comments nobody resolved, in round %d of comments on it. Each must "
           "end resolved with a correction or a reason. Choose once for all the comments under threads. "
           +ANSWER+": none of them names a defect in what the written criteria ask for (a preference, a hardening or "
