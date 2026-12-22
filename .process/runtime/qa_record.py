@@ -94,13 +94,16 @@ POST_PUBLICATION=("The pull request is published. For each row named below, reco
                   "PASS or FAIL with the evidence named there. Do not write PENDING-PUBLICATION or BLOCKED for a row whose "
                   "measurement is in the packet. Change no other row.")
 
+REVIEWER_ROW=("A row or gate that says the delivery reviewer runs it after publication is not yours to measure: record it as "
+              "REVIEWER in the result cell (run by the delivery reviewer at review time).")
+
 
 def qa_instruction(rows,said):
     """What QA is told when the record comes back to it after publication: the post-publication text only."""
     text=POST_PUBLICATION+(" Rows: "+", ".join(rows)+"." if rows else "")
     if said:
         text+=" The delivery review's findings, word for word:\n"+"\n".join("- "+str(entry) for entry in said)+"\n"
-    return text+" The measured packet is /run/process-grant/correction.json under measured."
+    return text+" "+REVIEWER_ROW+" The measured packet is /run/process-grant/correction.json under measured."
 
 
 def architect_instruction(pr,head,rows):
