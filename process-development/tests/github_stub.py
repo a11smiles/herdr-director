@@ -395,7 +395,10 @@ def api(state, argv):
     body = json.loads(stdin) if stdin else dict(fields)
     method = (method or ("POST" if (fields or stdin) else "GET")).upper()
     if endpoint == "graphql":
-        return graphql(state, fields)
+        out, err, code, row = graphql(state, fields)
+        if slurp and out.strip() and not code:
+            out = json.dumps([json.loads(out)]) + "\n"        # --paginate --slurp: the pages (here the one) as a list
+        return out, err, code, row
     path = endpoint.lstrip("/")
     if method == "GET" and fields:
         # gh turns the fields of a GET into query parameters

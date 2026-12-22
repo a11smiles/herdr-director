@@ -70,6 +70,8 @@ class Model:
             return Missing("Could not resolve to a Repository with the name '%s/%s'." % (args.get("owner"), args.get("name")))
         return {"__typename": "Repository", "id": "R_1", "name": m["slug"].split("/")[1], "nameWithOwner": m["slug"],
                 "owner": login(m["slug"].split("/")[0]), "defaultBranchRef": {"__typename": "Ref", "name": m["default"], "target": self.commit(m["branches"][m["default"]]["sha"])},
+                "issueOrPullRequest": lambda a: self.pull(a["number"]) if str(a["number"]) in m["pulls"] else self.issue(a["number"])
+                if str(a["number"]) in m["issues"] else Missing("Could not resolve to an issue or pull request with the number of %s." % a["number"]),
                 "pullRequest": lambda a: self.pull(a["number"]) if str(a["number"]) in m["pulls"] else Missing(
                     "Could not resolve to a PullRequest with the number of %s." % a["number"]),
                 "issue": lambda a: self.issue(a["number"]) if str(a["number"]) in m["issues"] else Missing(
@@ -148,7 +150,8 @@ class Model:
                 "reviewThreads": lambda a: Conn(self.thread(t) for t in m["threads"].get(str(number), [])),
                 "closingIssuesReferences": lambda a: Conn(self.issue(i["number"]) for i in self.closing(p)),
                 "comments": Conn({"__typename": "IssueComment", "body": c["body"], "author": login(c["user"]),
-                                   "createdAt": c.get("created", "2026-01-01T00:00:00Z")}
+                                   "createdAt": c.get("created", "2026-01-01T00:00:00Z"),
+                                   "url": "https://github.example/%s/pull/%d#issuecomment-%s" % (m["slug"], number, c["id"])}
                                  for c in m["comments"].get(str(number), []))}
 
     def status_commit(self, sha):
@@ -192,7 +195,9 @@ class Model:
                "labels": Conn({"name": n} for n in i["labels"]), "issueType": {"name": i["type"]} if i["type"] else None,
                "closedByPullRequestsReferences": lambda a: Conn(pulls()),
                "assignees": Conn(), "author": login("bot"), "milestone": None,
-               "comments": Conn({"__typename": "IssueComment", "id": c["id"], "body": c["body"], "author": login(c["user"])}
+               "comments": Conn({"__typename": "IssueComment", "id": c["id"], "body": c["body"], "author": login(c["user"]),
+                                  "createdAt": c.get("created", "2026-01-01T00:00:00Z"),
+                                  "url": "https://github.example/%s/issues/%d#issuecomment-%s" % (m["slug"], number, c["id"])}
                                 for c in m["comments"].get(str(number), [])),
                "projectItems": lambda a: Conn(self.item(str(number)) for _ in [0] if str(number) in m["project"]["items"])}
         out["id"] = i["node"]
