@@ -34,3 +34,12 @@ class FindingCountTests(unittest.TestCase):
         self.assertEqual(lines[0],"- Stale rows:")
         self.assertTrue(all(line.startswith("  ") and not line.strip().startswith(("-","*")) for line in lines[1:3]))
         self.assertIn("typecheck",lines[1])
+
+
+class CheckLinesTests(unittest.TestCase):
+    def test_a_check_line_that_starts_with_a_dash_is_not_a_finding(self):
+        text = delivery_publish.verdict_comment(dict(findings=["Criterion 4 is not shown."],
+                                                     checks=["- Ran the unit tests on the head.","* Read the diff.","1. Verified the head."]))
+        self.assertEqual(counted(text),1)
+        self.assertEqual(counted("Findings:\n- one\n- two\n\nChecks:\n- ran it\n"),2)
+        self.assertEqual(counted("- legacy one\n- legacy two\n"),2)
