@@ -201,7 +201,7 @@ class Schedule(unittest.TestCase):
         """DEFECT (reported): the delivery review is launched only by the completed-work-review job, which the schedule starts at
         minutes [0, 30] (.process/config.json, "completed-work-review"): a delivered Task waits up to 30 minutes for its review."""
         config = json.loads((SOURCE / "config.json").read_text())
-        minutes = sorted(config["jobs"]["completed-work-review"]["minutes"])
+        minutes = sorted(config["schedules"]["jobs"]["completed-work-review"]["minutes"])
         gaps = [(b - a) % 60 or 60 for a, b in zip(minutes, minutes[1:] + minutes[:1])]
         self.assertLessEqual(max(gaps), 1, "the longest wait for the next slot is %d minutes" % max(gaps))
 
