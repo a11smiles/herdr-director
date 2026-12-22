@@ -77,6 +77,99 @@ class VerifiedReuseTests(unittest.TestCase):
         self.assertNotEqual(first, second)
         self.assertEqual(self.serving.read()[1]["n"], 2)
 
+    def new_key(self, name):
+        key = self.root / name
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key)], check=True)
+        return key
+
+    def trust_only(self, *keys):
+        (self.root / "trust").write_text("".join("process-journal " + key.with_suffix(".pub").read_text() for key in keys))
+
+    def test_a_head_signed_by_a_key_the_owner_removed_is_refused_at_the_next_read(self):
+        self.serving.read()
+        replacement = self.new_key("key2")
+        self.trust_only(replacement)
+        with self.assertRaises(ValueError):
+            self.serving.read()
+        fresh = SignedJournal(Journal(self.root / "cache-fresh", str(self.root / "r.git")), "fixture",
+                              Authority(self.root / "trust"), None, ObservedHead(self.root / "head2"))
+        with self.assertRaises(ValueError):
+            fresh.read()
+
+    def test_nothing_is_signed_on_top_of_a_parent_the_owner_stopped_trusting(self):
+        tip, state = self.serving.read()
+        replacement = self.new_key("key2")
+        self.trust_only(replacement)
+        self.serving.signing_key = replacement
+        state["n"] = 1
+        with self.assertRaises(ValueError):
+            self.serving.append(tip, state)
+
+    def test_a_trust_file_that_changed_and_came_back_reuses_nothing_wrongly_and_a_added_key_keeps_the_reuse_correct(self):
+        self.serving.read()
+        extra = self.new_key("key2")
+        original = (self.root / "trust").read_text()
+        self.trust_only(extra)
+        with self.assertRaises(ValueError):
+            self.serving.read()
+        (self.root / "trust").write_text(original)
+        self.assertEqual(self.serving.read()[1]["project"], "fixture")
+
+    def test_a_head_moved_back_to_an_older_one_after_this_host_saw_a_newer_one_is_refused_on_the_reuse_path(self):
+        first, _ = self.serving.read()
+        second = self.write_elsewhere(2)
+        self.assertEqual(self.serving.read()[0], second)
+        ref = subprocess.run(["git", "--git-dir", str(self.root / "r.git"), "for-each-ref", "--format=%(refname)"], capture_output=True,
+                             text=True, check=True).stdout.split()[0]
+        subprocess.run(["git", "--git-dir", str(self.root / "r.git"), "update-ref", ref, first], check=True)
+        with self.assertRaises(Exception):
+            self.serving.read()
+
+    def test_a_head_that_fails_verification_is_refused_every_time_and_leaves_what_was_remembered_alone(self):
+        good, before = self.serving.read()
+        evil = Journal(self.root / "evil", str(self.root / "r.git"))
+        evil.read()
+        evil.append(good, {"event": {"state": {"project": "fixture", "evil": 1}}, "signature": "x"})
+        for _ in range(2):
+            with self.assertRaises(Exception):
+                self.serving.read()
+        self.assertEqual(self.serving._verified[0], good)
+        self.assertNotIn("evil", self.serving._verified[1])
+
+    def test_a_change_to_a_nested_part_of_a_read_state_never_reaches_the_next_read(self):
+        self.rival.append(self.rival.read()[0], dict(project="fixture", version=1, actions={}, owner=None, nest={"l": [1]}))
+        _, state = self.serving.read()
+        state["nest"]["l"].append(2)
+        self.assertEqual(self.serving.read()[1]["nest"]["l"], [1])
+
+    def test_with_the_shared_head_record_an_unchanged_head_asks_the_remote_and_verifies_nothing(self):
+        asked = []
+        self.serving.journal.share_head = 20
+        real = self.serving.journal._run
+        def watching(*args, **kwargs):
+            asked.append(args[0])
+            return real(*args, **kwargs)
+        with patch.object(self.serving.journal, "_run", watching):
+            self.serving.read()
+            asked.clear()
+            self.serving.read()
+            self.serving.read()
+        self.assertEqual(([name for name in asked if name == "ls-remote"], len(self.verified)), ([], 1))
+
+    def test_with_the_shared_head_record_a_read_after_this_hosts_own_write_sees_it(self):
+        self.serving.journal.share_head = 20
+        tip, state = self.serving.read()
+        state["n"] = 5
+        head = self.serving.append(tip, state)
+        self.assertEqual(self.serving.read(), (head, state))
+
+    def test_a_head_a_caller_passes_in_is_used_as_given_and_never_replaced_by_asking_again(self):
+        head = self.serving.journal.head()
+        self.assertEqual(self.serving.journal.read(head)[0], head)
+        for odd in ("", "not-an-oid"):
+            with self.subTest(head=odd), self.assertRaises(Exception):
+                self.serving.journal.read(odd)
+
 
 if __name__ == "__main__":
     unittest.main()
