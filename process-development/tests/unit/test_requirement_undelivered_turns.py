@@ -102,6 +102,25 @@ class BackoffTests(StoppedCase):
         self.assertEqual(len(row["dispatches"]), len(launches) + 1)
         self.assertEqual(row["dispatches"][0], 100)
 
+    def test_a_requirement_whose_text_changes_after_every_stopped_turn_follows_the_same_backoff_and_fault(self):
+        self.prime()
+        start, stops, launches, said = self.now, 0, [0], []
+        while self.now - start < HOURS * 3600:
+            sent = len(self.sent)
+            self.pass_()
+            if len(self.sent) != sent:
+                launches.append(self.now - start)
+            if self.stop():
+                stops += 1
+                self.bodies[601] = self.bodies[601] + "\nNote %d.\n" % stops
+            found = self.undelivered_faults()
+            said.append(len(found))
+            self.assertEqual(len(found), 1 if stops >= 3 else 0, f"after {stops} stopped turns at +{self.now - start}")
+            self.now += 10
+        self.assertEqual(launches, [0, 10, 70, 190, 430, 910, 1870, 3670, 5470, 7270, 9070])
+        self.assertGreaterEqual(self.row()["undelivered"], 3)
+        self.assertNotIn("Process defect", self.out.getvalue())
+
     def test_a_turn_that_delivers_clears_the_fault_and_restarts_the_count(self):
         self.prime()
         for _ in range(4):
@@ -150,6 +169,28 @@ class DeliveredTurnTests(StoppedCase):
             self.pass_()
         self.assertEqual(self.row()["rulingTries"], {"518": 2})
         self.assertNotIn("Process defect", self.out.getvalue())
+
+
+    def test_a_delivered_dispatch_in_the_same_second_as_a_lost_one_still_counts_as_the_last_delivered_one(self):
+        self.assertEqual(self.step(verdict()), rc.CORRECTING)
+        self.stop()                                   # the first turn is lost
+        self.step()
+        self.bodies[601] = self.bodies[601] + "\nNote.\n"
+        self.assertEqual(self.step(verdict()), rc.CORRECTING)
+        self.settle(None, disposition="revision-required")   # the second, sent in the same second, is delivered
+        self.step()
+        self.bodies[601] = self.bodies[601] + "\nNote again.\n"
+        self.assertEqual(self.step(verdict()), rc.CORRECTING)
+        self.stop()                                   # the third is lost
+        self.step()
+        row = self.row()
+        self.assertEqual(row["dispatches"], [100, 100, 100])
+        self.assertEqual(row["at"], 100, "the second dispatch was delivered; the first and third were lost")
+        self.assertEqual(len(self.counted_now()), 1)
+
+    def counted_now(self):
+        from kit.runtime.undelivered import counted
+        return counted(self.row(), self.now, 86400)
 
 
 class DriverTests(StoppedCase):

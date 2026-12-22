@@ -85,6 +85,22 @@ class ReviewTests(ReviewCase):
             self.now += 10
         self.assertEqual(launches, [0, 10, 70, 190, 430, 910, 1870, 3670, 5470, 7270, 9070])
 
+    def test_a_requirement_whose_text_changes_after_every_stopped_turn_follows_the_same_backoff_and_fault(self):
+        start, launches, stops = self.now, [], 0
+        while self.now - start < HOURS * 3600:
+            sent = len(self.launches)
+            held = self.review()
+            self.assertFalse(held.get("ready"))
+            if len(self.launches) != sent:
+                launches.append(self.now - start)
+            if self.stop():
+                stops += 1
+                self.ctx["requirement"]["criteria"] = ["Return the result %d." % stops]
+                self.ctx["digest"] = hashlib.sha256(canonical({k: v for k, v in self.ctx.items() if k != "digest"})).hexdigest()
+            self.assertEqual(len(self.faults()), 1 if stops >= 3 else 0, f"after {stops} stopped turns")
+            self.now += 10
+        self.assertEqual(launches, [0, 10, 70, 190, 430, 910, 1870, 3670, 5470, 7270, 9070])
+
     def test_a_delivered_turn_ends_the_fault_and_a_stopped_one_after_it_is_sent_at_once(self):
         for _ in range(4):
             self.review()
@@ -142,6 +158,66 @@ class ReviewDriveTests(ReviewCase):
             self.stop()
             self.now += 15
         self.assertEqual(launches, [0, 15, 75, 195, 435, 915, 1875, 3675, 5475, 7275, 9075])
+
+
+class OwedRequirementTests(ReviewCase):
+    def owe(self, stops=4, gap=1000, final=1000):
+        for number in range(stops):
+            self.review()
+            self.stop()
+            self.now += gap if number < stops - 1 else final
+        self.assertEqual(len(self.faults()), 1)
+
+    def drive_for(self, seconds, read, memory=None):
+        memory = {} if memory is None else memory
+        seen, end = [], self.now + seconds
+        with patch("kit.runtime.tracker.query", read):
+            while self.now < end:
+                drive.drive(self.cfg, self.store, BINDING, lambda: True, None, memory=memory, review=lambda *a: seen.append(self.now),
+                            clock=lambda: self.now, out=io.StringIO(), step=lambda *a: None)
+                self.now += 15
+        return seen
+
+    def test_a_requirement_that_is_closed_is_dropped_its_turn_is_not_driven_again_and_its_wait_fault_clears(self):
+        self.owe()
+        reads = []
+        def read(args):
+            reads.append(args[-1])
+            return dict(state="closed")
+        self.assertEqual(self.drive_for(1800, read), [])
+        self.assertEqual(self.faults(), [])
+        self.assertEqual(len(self.launches), 4)
+        self.assertLessEqual(len(reads), 2)
+
+    def test_a_requirement_with_no_open_task_left_is_dropped_the_same_way(self):
+        self.owe()
+        read = lambda args: dict(state="open" if args[-1].endswith("/issues/2") else "closed")
+        self.assertEqual(self.drive_for(1800, read), [])
+        self.assertEqual(self.faults(), [])
+
+    def test_a_requirement_with_an_open_task_is_still_driven_when_its_wait_is_up(self):
+        self.owe()
+        seen = self.drive_for(1800, lambda args: dict(state="open"))
+        self.assertTrue(seen)
+        self.assertEqual(len(self.faults()), 1)
+
+    def test_an_owed_requirement_costs_one_evidence_read_for_each_attempt_not_one_for_each_pass(self):
+        self.owe(final=0)   # the fifth attempt is due 480 seconds after the fourth stopped
+        from kit.runtime import plans
+        counted = []
+        real = plans.read_plan
+        def counting(*a, **k):
+            counted.append(a[1])
+            return real(*a, **k)
+        with patch("kit.runtime.plans.read_plan", counting):
+            self.drive_for(450, lambda args: dict(state="open"))
+        self.assertLessEqual(len(counted), 2, "30 passes of 15 seconds while one attempt is owed")
+
+    def test_the_cleared_line_claims_nothing_a_dropped_or_delivered_turn_does_not_both_satisfy(self):
+        self.owe()
+        line = self.faults()[0]["cleared"]
+        self.assertNotIn("was delivered", line)
+        self.assertIn("no longer waits on a worker", line)
 
 
 if __name__ == "__main__":
