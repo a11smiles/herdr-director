@@ -84,15 +84,18 @@ def answered_criteria(context,rows):
     native={q["number"]:q for q in context.get("questions",[])}
     found=[]
     for row in rows if isinstance(rows,list) else []:
-        q=native.get(row.get("issue")) if isinstance(row,dict) else None
+        q=native.get(row.get("issue")) if isinstance(row,dict) and type(row.get("issue"))==int else None
         answer=row.get("answer") if q else None
-        if not q or not q.get("resolved") or not row.get("criteria") or not isinstance(answer,dict):
+        applies=row.get("criteria") if q else None
+        # A malformed report is refused where its questions are validated (question_routes), never broken here.
+        if (not q or not q.get("resolved") or not isinstance(applies,list) or not applies
+                or any(type(i)!=int for i in applies) or not isinstance(answer,dict)):
             continue
         comment=answer.get("comment")
         comment=int(comment) if isinstance(comment,str) and comment.strip().isdigit() else comment
         mine=[c for c in q.get("ownerComments",[]) if c["id"]==comment and not own_comment(c["body"])]
         if mine and isinstance(answer.get("quote"),str) and answer["quote"] in mine[0]["body"]:
-            found.append(dict(question=q["number"],criteria=set(row["criteria"]),comment=comment))
+            found.append(dict(question=q["number"],criteria=set(applies),comment=comment))
     return found
 
 
@@ -107,11 +110,13 @@ def record_resolution(found,number,answers):
             continue
         cited={g["criterion"] for g in found if g["reason"]==gap["reason"] and g["issue"]==number}
         decided=next((a for a in answers if a["criteria"]&cited),None)
-        if number in gap["affected"] and any(issue!=number for issue in gap["affected"]):
-            gap["resolution"]="task-text"
-        elif decided:
+        # The later recorded owner statement wins over the Requirement's older written text, so an answer that decides a cited
+        # criterion is looked at first: only without one does the Requirement's text decide the Task's.
+        if decided:
             gap["resolution"]="owner-answer"
             gap["answerComment"]=decided["comment"]
+        elif number in gap["affected"] and any(issue!=number for issue in gap["affected"]):
+            gap["resolution"]="task-text"
 
 
 def verify_prerequisites(dependencies, tasks, repository, verify_existing, *, delivered=(), reviewed=None):
