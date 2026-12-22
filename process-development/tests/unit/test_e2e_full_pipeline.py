@@ -109,7 +109,7 @@ class Pipeline(unittest.TestCase):
         print("stage after publish:", stage(state), [w[:2] for w in rh.gh.writes() if w[0] not in ("ISSUE EDIT", "PROJECT ITEM-EDIT")])
         # from here the broker launches the next turns itself: answer each with its stub role and record what the Task's stage does
         handlers = dict(security=worker.security, **{"delivery-review": worker.delivery_review})
-        idle = 0
+        idle, job_started = 0, False
         done, seen, started, leads, stages = set(), [], time.time(), {lead["id"]}, []
         while time.time() - started < 900:
             s = rh.journal()
@@ -144,6 +144,15 @@ class Pipeline(unittest.TestCase):
             if stage(s) in ("ready", "train", "merged"):
                 break
             idle = idle + 1 if stage(s) == "complete" and not now[1] else 0
+            if idle == 20 and not job_started:                                  # the half hour strikes: the schedule's own start of the review job
+                job_started = True
+                from kit.runtime.config import private_configuration
+                from kit.runtime.job_cli import collect_now
+                import datetime as dt
+                with patch.dict(os.environ, rh.env):
+                    rows = collect_now(private_configuration(rh.config), rh.store, dt.datetime.now(dt.timezone.utc), "completed-work-review")
+                print("completed-work-review start after", idle, "s of waiting:", rows, flush=True)
+                idle = 0
             if idle == 150:                                                     # 150 s with nothing launched: say what the Task holds
                 task = s["tasks"][str(ISSUE)]
                 print("IDLE AT complete:", {k: (str(v)[:300]) for k, v in task.items() if k not in ("history",)})
