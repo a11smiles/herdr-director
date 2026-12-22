@@ -34,6 +34,16 @@ def command(state, argv):
                 i["title"] = argv[argv.index("--title") + 1]
             row["body"] = dict(title=i["title"], body=i.get("body"))
             return "https://github.example/%s/issues/%s\n" % (m["slug"], argv[2]), "", 0, row
+        if argv[:2] in (["issue", "comment"], ["pr", "comment"]):
+            n = argv[2]
+            if n not in m["issues"] and n not in m["pulls"]:
+                return "", "GraphQL: Could not resolve to an issue or pull request with the number of %s. (repository.issue)\n" % n, 1, row
+            text = (open(argv[argv.index("--body-file") + 1], encoding="utf-8", newline="").read() if "--body-file" in argv
+                    else argv[argv.index("--body") + 1] if "--body" in argv else "")
+            m["seq"] += 1
+            m["comments"].setdefault(n, []).append(dict(id=m["seq"], body=text, user="bot"))
+            row["body"] = dict(body=text)
+            return "https://github.example/%s/%s/%s#issuecomment-%d\n" % (m["slug"], "pull" if argv[0] == "pr" else "issues", n, m["seq"]), "", 0, row
         if argv[:2] == ["project", "item-edit"]:
             return item_edit(m, argv, row)
         if argv[:2] == ["pr", "create"]:
