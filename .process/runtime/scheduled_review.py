@@ -1,5 +1,6 @@
 """Prepare the hourly reviewer's evidence without blocking interactive worker receipts."""
 from concurrent.futures import ThreadPoolExecutor
+import datetime
 from pathlib import Path
 import json
 import subprocess
@@ -13,8 +14,7 @@ from .delivery_review import review_cause
 from .journal import Conflict,waited
 from .process_text import exempt_recorded
 from .job_cli import review_inventory
-from .manual_job import in_flight
-from .review_on_demand import close_stuck, owed_reviews, record_requests, stuck_reasons
+from .review_on_demand import blocking_slot, close_stuck, owed_reviews, record_requests, stuck_reasons
 from .jobs import finish_review_inventory
 from .plans import read_plan, save_bytes
 from .pull_review import review_inputs,review_packet,ReviewTargetChanged,ReviewEvidenceChanged,ReviewChecksPending
@@ -68,6 +68,7 @@ class ScheduledReview:
         self.publish = publish
         self.request_after = 0
         self.unlisted = {}
+        self.now = lambda:datetime.datetime.now(datetime.timezone.utc)
 
     def prepare(self,binding,row,observe,inventory,exempt=None):
         archive = Path(self.cfg["witness"]).with_suffix(".review-evidence")
@@ -136,7 +137,6 @@ class ScheduledReview:
 
     def collect(self):
         """Start the review job by hand, as the panel's Run now does: one manual slot over the whole queue."""
-        import datetime
         from .job_cli import collect_now
         return collect_now(self.cfg,self.store,datetime.datetime.now(datetime.timezone.utc),"completed-work-review")
 
@@ -145,7 +145,14 @@ class ScheduledReview:
         manual slot over the whole queue, never beside a review job that is still open, and not again for a request
         already made. A failed request waits as long as a failed review does; True when a slot was started, else None."""
         owed = owed_reviews(state)
-        if not owed or in_flight(state,"completed-work-review") or time.monotonic() < self.request_after:
+        if not owed or time.monotonic() < self.request_after:
+            return None
+        blocked = blocking_slot(state,self.now())
+        if blocked:
+            waiting = self.__dict__.setdefault("waitingSaid",set())
+            if blocked[0] not in waiting:
+                waiting.add(blocked[0])
+                print(f"Delivery review on demand waits for review slot {blocked[0]}: {blocked[1]}",file=sys.stderr,flush=True)
             return None
         said = self.__dict__.setdefault("requestsSaid",set())
         for issue,mark in owed.items():

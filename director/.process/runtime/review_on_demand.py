@@ -1,6 +1,7 @@
 """A delivery review requested on demand: the Tasks that have reached Complete and are owed a review now, and the record
 that the request was made. The :00/:30 slots stay as the safety net; this only brings the review forward, so what is
 reviewed (the head, the inputs, the rerun limit) is decided where it always was (delivery_review, scheduled_review)."""
+import datetime
 import hashlib
 import json
 
@@ -93,3 +94,23 @@ def close_stuck(store, epoch, slot):
         except Conflict:
             continue
     raise Conflict("the stuck review slot could not be closed: the journal was busy for every try; it is closed on the next pass")
+
+
+def blocking_slot(state, now):
+    """The open review slot that stops a request, as (slot, why), or None: one that is running (reserved a moment ago,
+    its inventory not yet read), or that still has a candidate whose reviewer can be launched or whose verdict can be
+    published. A slot no candidate of which can progress, or whose worker is gone for longer than a tick resumes, does not."""
+    from .job_detach import RESUME_HOURS, _instant
+    for slot, job in sorted(state.get("jobs", {}).items()):
+        if job.get("job") != "completed-work-review" or job.get("state") == "complete":
+            continue
+        if "inventory" not in job:
+            when = _instant(slot)
+            if when is not None and now - when <= datetime.timedelta(hours=RESUME_HOURS):
+                return slot, "its queue is still being read"
+            continue
+        remaining = [row for row in job.get("candidates", []) if str(row["issue"]) not in job.get("verdicts", {})
+                     and (job.get("preparations", {}).get(str(row["issue"])) or {}).get("next") not in FINISHED]
+        if remaining and not stuck_reasons(state, slot):
+            return slot, "a reviewer can still be launched for it"
+    return None
