@@ -180,13 +180,15 @@ def answered_before(binding,state,issue,task,storage,*,answers=None,load=read_pl
     for case in task.get("commentCases",[]):
         if case.get("choice")==ANSWER:
             packet=_packet(storage,case.get("digest"),load)
+            # Only the comments the ruling closed are answered by it: any other comment of the round was never ruled on.
+            shut=case.get("closed")
             rows+=[dict(path=row.get("path"),line=row.get("line"),comment=short(row.get("body"),400),
                         answer=short("Governor ruling: "+(("ruled: not required, by %s - "%str(case.get("digest"))[:12])
                                                           if finding_key(row) in (case.get("standing") or []) else "")
                                      +case.get("statement",""),400),head=str(case.get("head") or "")[:12],
                         author=row.get("author"),thread=row.get("thread"),side=row.get("side"),
                         measured=packet.get("head") or case.get("head"))
-                   for row in packet.get("threads",[])]
+                   for row in packet.get("threads",[]) if not isinstance(shut,list) or row.get("thread") in shut]
     return rows[-30:]
 
 
@@ -200,11 +202,11 @@ def owed(state,issue,task,packet,digest,storage,*,load=read_plan,before=None):
     cases=task.get("commentCases",[])
     found=standing(before or [],packet["threads"],task)
     if found:
-        # A finding answered TIMES times and raised again is put once to the Governor as a standing ruling; the reviewer
+        # A finding answered TIMES times and raised again is put once, alone, to the Governor as a standing ruling; the reviewer
         # is told its ruling and nothing here closes a comment.
         return dict(stage="adjudicate-delivery-gate",gateDecision=dict(
             gate="threads",head=packet["head"],digest=digest,receipt=task.get("prReceipt"),exhausted=[],reason=STANDING,
-            round=count+1,standing=found))
+            round=count+1,standing=found[:1]))
     if count+1>LIMIT and all(automated(row) for row in packet["threads"]):
         # The round limit ends them (ending): a round of the same comments on the same head that was seen before is
         # opened again for that, or the developer's refused handoffs would stop the Task before the limit closes them.
