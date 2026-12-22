@@ -112,13 +112,22 @@ def about_the_record(findings,files):
     return bool(findings) and files is not None and not any(names_file(str(text),files) for text in findings)
 
 
+def positioned_rows(report):
+    """The rows of `report` keyed by id and by which row of that id it is, so two rows sharing an id stay two."""
+    seen,found={},{}
+    for name,_,cells in rows_of(report):
+        seen[name]=seen.get(name,0)+1
+        found[(name,seen[name])]=cells
+    return found
+
+
 def changed_rows(old,new,named):
     """The ids of the rows other than `named` that differ between two records: a row whose cells changed, one that
-    appeared and one that vanished, in the order of the earlier record and then the later."""
-    before={name:cells for name,_,cells in rows_of(old)}
-    after={name:cells for name,_,cells in rows_of(new)}
-    order=[*before,*(name for name in after if name not in before)]
-    return [name for name in order if name not in set(named) and before.get(name)!=after.get(name)]
+    appeared and one that vanished, in the order of the earlier record and then the later. Rows that share an id are
+    compared one by one."""
+    before,after=positioned_rows(old),positioned_rows(new)
+    order=[*before,*(key for key in after if key not in before)]
+    return list(dict.fromkeys(key[0] for key in order if key[0] not in set(named) and before.get(key)!=after.get(key)))
 
 
 def mentioned_rows(report,findings):
