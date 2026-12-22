@@ -1739,6 +1739,22 @@ def sound(entry):
     return agent
 
 
+def uncredited(entry):
+    """An agent entry the notes credit no commit to, as the writer keeps it: no commits, lines, sessions, time or tokens,
+    whether or not it still counts commits (the old writer kept the time of an entry it zeroed; a squash or a late note
+    leaves one attributed). One line names the agent and what was cleared: an entry that records real time loses it when
+    its commits are squashed away, and that is never silent."""
+    cleared = [key for key in RECORDED if entry.get(key) not in (None, 0)]
+    cleared += ["sessions"] * bool(entry.get("sessions")) + ["commits or lines"] * attributed(entry)
+    if not cleared:
+        return entry
+    out = dict(entry, sessions=[], commits=0, lines={"added": 0, "removed": 0}, **{key: None for key in RECORDED if key in entry})
+    if cleared:
+        print("pr-metadata: agent %s is credited no commit by the notes; cleared its %s" % (json.dumps(entry.get("id")), ", ".join(cleared)),
+              file=sys.stderr)
+    return out
+
+
 def merge_agents(existing, computed, keep_recorded=False):
     """The block's agents with the computed ones merged in. With `keep_recorded` (notes-only) recorded wall time,
     active time and tokens that aren't null are kept, and an attributed agent the notes no longer give has its
@@ -1754,11 +1770,8 @@ def merge_agents(existing, computed, keep_recorded=False):
                     merged[key] = entry[key]
             kept.append(merged)
             seen.add(ident)
-        elif keep_recorded and isinstance(entry, dict) and attributed(entry):
-            # The time and tokens it recorded were for work the notes no longer credit to it: an entry no commit or line is
-            # credited to carries none (the member's own --validate refuses it otherwise).
-            kept.append(dict(entry, sessions=[], commits=0, lines={"added": 0, "removed": 0},
-                             **{key: None for key in RECORDED if key in entry}))
+        elif isinstance(entry, dict):
+            kept.append(uncredited(entry))
         else:
             kept.append(entry)
     kept += [computed[ident] for ident in sorted(computed) if ident not in seen]

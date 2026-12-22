@@ -9,7 +9,7 @@ from unittest.mock import Mock
 
 import test_pr_metadata_train as base
 from test_pr_metadata_pipeline import META, pull
-from test_pr_metadata_agent_fields import AgentFieldTests
+import test_pr_metadata_agent_fields as fields_of
 
 TOKENS = {"input": 1, "cachedInput": 0, "cacheWrite": 0, "output": 2, "reasoning": 0}
 
@@ -18,11 +18,11 @@ class OldWriterBlockTests(unittest.TestCase):
     setUpClass = classmethod(lambda cls: base.PrMetadataTrainTests.setUpClass.__func__(cls))
     tearDownClass = classmethod(lambda cls: base.PrMetadataTrainTests.tearDownClass.__func__(cls))
     invoke = base.PrMetadataTrainTests.invoke
-    ghost = AgentFieldTests.ghost
-    member = AgentFieldTests.member
+    ghost = fields_of.AgentFieldTests.ghost
+    member = fields_of.AgentFieldTests.member
 
     def refused(self, member):
-        code, said = AgentFieldTests.refused(self, member)
+        code, said = fields_of.AgentFieldTests.refused(self, member)
         return code, [row for row in said if "ghost" in row]
 
     OLD = dict(wallSeconds=50, activeSeconds=40, tokens=TOKENS, sessions=["s-old"])
