@@ -62,7 +62,7 @@ def without_undelivered(state, observed):
         return observed
     kept, dropped = [], []
     for row in observed["candidates"]:
-        found = [(issue, undelivered(state, issue, row["pr"], row["head"])) for issue in row["issues"]]
+        found = [(issue, undelivered(state, issue, row.get("pr"), row.get("head"))) for issue in row.get("issues") or []]
         found = [(issue, reason) for issue, reason in found if reason]
         if not found:
             kept.append(row)
