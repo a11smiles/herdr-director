@@ -328,7 +328,8 @@ def thread_comments(binding,unresolved,*,read=None):
         from .tracker import query as read
     rows=[]
     for row in unresolved[:30]:
-        entry=dict(thread=row["thread"],path=row.get("path"),line=row.get("line"),author=None,body="")
+        entry=dict(thread=row["thread"],path=row.get("path"),line=row.get("line"),author=None,body="",
+                   **{name:row[name] for name in ("start","outdated") if row.get(name) is not None})
         if row.get("train"):
             entry["train"]=row["train"]
         try:
@@ -573,7 +574,7 @@ def route(binding,state,issue,storage,result,*,measure=failed_checks,rerun=rerun
     before=comment_rounds.answered_before(binding,state,issue,task,storage,answers=answers) if threads else []
     packet=dict(gate="checks" if checks else "threads",issue=issue,pr=published.get("pr"),head=head,checks=checks,
                 threads=threads,instruction=instruction(checks,threads,binding["branch"]),
-                **({"numbered":True} if threads else {}),**({"answeredBefore":before} if before else {}))
+                **({"numbered":True,"mapped":True} if threads else {}),**({"answeredBefore":before} if before else {}))
     digest=save_bytes(storage,canonical(packet))
     if checks and not threads and not any(told(row) for row in checks):
         # Hosted checks that failed with no text anywhere, and that GitHub will not run again, give a developer nothing to
