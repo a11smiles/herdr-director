@@ -1,6 +1,7 @@
 """A risk rationale that claims a risk area no changed file belongs to goes back to its reviewer, once for each head."""
 import io
 import json
+from pathlib import Path
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -18,9 +19,21 @@ CLAIM = "Authorization, persistence and deployment workflow changes."
 MEASURED = dict(risk=dict(floor="R0"), confidence=dict(ceiling="C3"), attribution=dict(files={path: {} for path in SITE}, excluded=[]))
 
 
-def recorded(rationale, level="R2", files=SITE, **task):
+CONFIGURED = dict(R2={"authorization": ["apps/api/src/auth/**"], "persistence": ["db/migrations/**"],
+                      "ci-cd": [".github/workflows/**"]})
+
+
+def project(riskPaths=CONFIGURED):
+    """A checkout whose project.json configures the risk paths: the only definition of what grounds a risk area."""
+    root = Path(tempfile.mkdtemp(dir="/private/tmp"))
+    (root / ".process").mkdir()
+    (root / ".process/project.json").write_text(json.dumps(dict(repository=dict(slug="o/n"), prMetadata=dict(riskPaths=riskPaths))))
+    return str(root)
+
+
+def recorded(rationale, level="R2", files=SITE, paths=CONFIGURED, **task):
     state = dict(actions=dict(c=approved("conformance", "risk"), q=approved("qa")), tasks={"7": dict(stage="complete", **task)})
-    cfg = dict(witness="/nowhere/head", targets=TARGETS)
+    cfg = dict(witness="/nowhere/head", targets=TARGETS, worktree=project(paths))
     load = lambda storage, digest: json.dumps(dict(risk=dict(level=level, rationale=rationale))).encode()
     evidence = dict(MEASURED, attribution=dict(files={path: {} for path in files}, excluded=[]))
     real = REAL
@@ -31,13 +44,28 @@ class RiskAreaGroundingTests(unittest.TestCase):
     def test_a_raised_level_whose_rationale_claims_areas_no_changed_file_belongs_to_is_not_published(self):
         cfg, state, (assess, notes), *_ = recorded(CLAIM)
         self.assertEqual((assess["risk"]["level"], assess["risk"]["rationale"]), ("R0", assessment.OUTSIDE_RISK))
-        self.assertEqual(len(assessment.outside(notes)), 3)
+        self.assertEqual(assessment.outside(notes), ["the authorization area", "the persistence area"])
         # areas a changed file belongs to, a negation, and a level at the floor are grounded
         for rationale, level, files in ((CLAIM, "R2", ["apps/api/src/auth/guard.ts", "db/migrations/001_users.sql",
                                                        ".github/workflows/deploy.yml"]),
                                         ("No auth, data or contract change.", "R2", SITE), (CLAIM, "R0", SITE)):
             _, _, (assess, notes), *_ = recorded(rationale, level, files)
             self.assertEqual((assess["risk"]["level"], assessment.outside(notes)), (level, []), rationale)
+
+    def test_a_claimed_area_the_project_configures_no_paths_for_is_never_flagged(self):
+        # no guessing from words: nothing is flagged without configured paths, and the words of other things are no claim
+        for rationale, paths in ((CLAIM, {}), (CLAIM, dict(R2={"ci-cd": [".github/workflows/**"]})),
+                                 ("Author-facing copy and the onboarding workflow of the JSON schema.", CONFIGURED),
+                                 ("The release signing workflow keeps its behaviour.", CONFIGURED)):
+            _, _, (assess, notes), *_ = recorded(rationale, "R2", SITE, paths)
+            self.assertEqual((assessment.outside(notes), assess["risk"]["rationale"]), ([], rationale), rationale)
+
+    def test_a_signing_workflow_pull_request_grounds_the_area_its_rationale_names(self):
+        files = [".github/workflows/release-sign.yml", "scripts/sign.sh"]
+        _, _, (assess, notes), *_ = recorded("Changes the ci-cd pipeline that signs releases.", "R2", files)
+        self.assertEqual((assessment.outside(notes), assess["risk"]["level"]), ([], "R2"))
+        _, _, (assess, notes), *_ = recorded("Changes the ci-cd pipeline that signs releases.", "R2", SITE)
+        self.assertEqual(assessment.outside(notes), ["the ci-cd area"])
 
     def test_the_task_is_asked_for_a_fresh_risk_verdict_once_for_a_head_and_then_the_verdict_stands(self):
         cfg, state, _, evidence, loaded = recorded(CLAIM)
@@ -51,7 +79,7 @@ class RiskAreaGroundingTests(unittest.TestCase):
         self.addCleanup(patched.stop)
         asked = assessment.assess_task(cfg, state, 7, dict(root="/r"), 12, HEAD, measured, held, Mock(), write=write, log=Mock())
         self.assertIsInstance(asked, dict)
-        self.assertEqual((asked["next"], len(asked["named"])), ("recheck-task-risk", 3))
+        self.assertEqual((asked["next"], len(asked["named"])), ("recheck-task-risk", 2))
         write.assert_not_called()
         state["tasks"]["7"]["riskRecheck"] = dict(head=HEAD, digest="d")
         again = assessment.assess_task(cfg, state, 7, dict(root="/r"), 12, HEAD, measured, held, Mock(), write=write, log=Mock())
