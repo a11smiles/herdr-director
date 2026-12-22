@@ -85,6 +85,51 @@ def route_risk_finding(state,task,receipt,assessment,storage,packet):
     return True
 
 
+# A finding of the delivery review that faults a required operation of the approved plan names the plan's operation (O<n>) and the
+# gate it was recorded under (G<n>): the identifiers, not the words.
+PLAN_OPERATION=re.compile(r"(?:[Pp]lan[\s-]+(?:[Oo]peration\s+)?|[Rr]equired\s+)(O\d+)\b")
+GATE_NAME=re.compile(r"\bG\d+\b")
+
+
+def plan_operation(findings,rows):
+    """{operation, findings} when the review's findings fault a plan operation and the failed QA rows (`rows`) are all gates those
+    findings name, else None. Such a fault is in the plan, which only its architect corrects: no change inside the Task's scope
+    can make the operation pass."""
+    named=[line for line in findings or [] if isinstance(line,str) and PLAN_OPERATION.search(line)]
+    if not named or any(not any(row["row"] in GATE_NAME.findall(line) for line in named) for row in rows):
+        return None
+    return dict(operation=PLAN_OPERATION.search(named[0]).group(1),findings=named)
+
+
+def route_plan_operation(task,receipt,found,storage,packet):
+    """Return the approved plan to its architect to correct the operation the review faulted, once for a head and operation,
+    through the plan return a draft turn takes (operational.draft_brief); the plan review judges the corrected plan and QA
+    measures the head again. When the plan was already corrected for this operation on this head, put it to the Governor as
+    one case."""
+    head=receipt["head"]
+    digest=hashlib.sha256(canonical(found["findings"])).hexdigest()
+    held=task.get("planOperation") or {}
+    named={name for line in found["findings"] for name in GATE_NAME.findall(line)}
+    brief=dict(gate="delivery-review",issue=receipt["issue"],pr=receipt["pr"],head=head,receipt=receipt["action"],
+               operation=found["operation"],findings=found["findings"],plan=task.get("approvedPlan"),
+               gateRows=[row for row in failed_gate_rows(packet) if row["row"] in named])
+    if (held.get("head"),held.get("operation"))==(head,found["operation"]):
+        task.update(stage="adjudicate-delivery-gate",gateDecision=dict(
+            gate="delivery-review",head=head,receipt=receipt["action"],digest=save_bytes(storage,canonical(brief)),exhausted=[],
+            reason=f"the delivery review of PR #{receipt['pr']} faults plan operation {found['operation']} on head {str(head)[:12]} "
+                   "again after its architect corrected the plan: a developer turn cannot settle it"),
+            planOperation=dict(held,state="governor"))
+        return
+    task.update(stage="plan",active=None,correction=None,
+                planReturn=dict(kind="operation",operation=found["operation"],answer=save_bytes(storage,canonical(brief)),
+                                receipt=hashlib.sha256(canonical([receipt["issue"],"plan-operation",head,digest])).hexdigest()),
+                planOperation=dict(head=head,digest=digest,operation=found["operation"],plan=task.get("approvedPlan"),
+                                   review=receipt["action"],state="asked"),
+                rechecks=dict(task.get("rechecks",{}),qa=receipt["action"],completion=receipt["action"]),gateRechecked=receipt["action"])
+    for name in ("approvedPlan","started","reviewPermit","reviewStop","adjudicatedCandidate","reviewRoute"):
+        task.pop(name,None)
+
+
 def route_rejected_delivery(state,receipt,assessment,storage,packet=None):
     task=state.get("tasks",{}).get(str(receipt["issue"]),{})
     if not task:
@@ -122,6 +167,9 @@ def route_rejected_delivery(state,receipt,assessment,storage,packet=None):
     failed=[row for row in assessment["criteria"] if row["result"]=="failed"]
     unverified=any(row["result"]=="unverified" for row in assessment["criteria"])
     gates=[] if failed or unverified else failed_gate_rows(packet)
+    operation=None if failed or unverified else plan_operation(assessment.get("findings"),gates)
+    if operation:
+        gates=[]
     if gates and (task.get("gateCorrection") or {}).get("head")==receipt["head"]:
         # This finding is already with a developer: a second brief on it would be a second turn for nothing.
         return
@@ -137,6 +185,9 @@ def route_rejected_delivery(state,receipt,assessment,storage,packet=None):
             task.update(stage="adjudicate-delivery-gate",gateDecision=dict(gate="delivery-review",head=receipt["head"],
                         receipt=receipt["action"],digest=digest,reason="stage limit",exhausted=closed))
             return
+    if operation:
+        route_plan_operation(task,receipt,operation,storage,packet)
+        return
     if not failed and not unverified and not gates and route_risk_finding(state,task,receipt,assessment,storage,packet):
         return
     if failed or gates:
