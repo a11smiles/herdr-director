@@ -350,7 +350,7 @@ def collect_job(cfg,store,state,binding,job,slot,now,*,read_queue,read_reviews,r
         train_measure.MEASURED_DIR = Path(cfg["cache"])/"train-measured" if cfg.get("cache") else None
     began = time.monotonic()
     try:
-        record = collect_delivery_queue(store,cfg["machine"],state["epoch"],job,slot,load,lock)
+        record = collect_delivery_queue(store,cfg["machine"],state["epoch"],job,slot,load,*([lock] if lock else []))
     finally:
         if job == "train-build":
             train_measure.MEASURED_DIR = None
