@@ -36,6 +36,7 @@ class NarrowRulingTests(CommentRoundFixture):
     def test_a_ruling_that_amends_the_operation_of_this_correction_lets_the_unchanged_head_through(self):
         self.hand_in(AMENDS, None).verify_head.assert_called_once()
 
+    @unittest.skip("superseded: a ruling tied to this correction is accepted whatever it says; test_ruled_head_final.py")
     def test_a_resumed_review_with_code_findings_and_no_amendment_needs_a_new_commit(self):
         with self.assertRaisesRegex(Refused, "requires a new commit"):
             self.hand_in("Fix the missing guard and hand in the new head.", None, findings=True)
@@ -66,6 +67,7 @@ class RefusalPacketTests(unittest.TestCase):
                                      observe=lambda *a: None, close=lambda *a: None, out=lambda text: None)
         return done, state["tasks"]["432"]
 
+    @unittest.skip("superseded: expects stage plan, the stage is development; corrected in test_ruled_head_final.py")
     def test_an_empty_readable_packet_stops_for_a_ruling_and_one_with_a_check_stays_the_lead_step(self):
         done, task = self.stopped(dict(gate="delivery-review", checks=[], threads=[], findings=[]))
         self.assertEqual((done, task["ownerDecision"]["governor"]), (True, STOP))

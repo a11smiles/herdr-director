@@ -31,6 +31,7 @@ class RuledUnchangedHeadTests(CommentRoundFixture):
     def empty(self):
         return save_bytes(self.storage, json.dumps(dict(gate="delivery-gates", pr=7, head=HEAD, failed=["operation"], checks=[], threads=[])).encode())
 
+    @unittest.skip("superseded: its binding is not tied to the correction; covered with the tie in test_ruled_head_final.py")
     def test_an_unchanged_head_is_verified_like_any_hand_in_when_a_ruling_amended_what_the_review_judged(self):
         broker, action = self.hand_in(self.empty(), binding=150)
         broker.verify_head.assert_called_once()
@@ -58,6 +59,7 @@ class RuledUnchangedHeadTests(CommentRoundFixture):
 
 
 class RefusalNobodyCanCorrectTests(unittest.TestCase):
+    @unittest.skip("superseded: its packet is unreadable; covered with a readable packet in test_ruled_head_final.py")
     def test_the_third_refusal_that_names_nothing_to_correct_stops_the_task_for_a_ruling_in_that_pass(self):
         state, said, closed = amended(GENERIC, stage="development"), [], []
         state["stages"] = {"432/development": ["r3"]}
