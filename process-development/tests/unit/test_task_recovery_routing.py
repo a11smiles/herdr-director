@@ -115,9 +115,8 @@ class RecoveryRoutingTests(unittest.TestCase):
         self.assertEqual(self.store.state["taskRecovery"]["44"].get("escalation"), {"state": "claimed", "at": 1810})
 
     def test_the_queue_head_is_launched_whatever_board_memory_an_earlier_test_left(self):
-        for memory in (director.WORKING, director.BOARD, director.OFFERED, director.ASKED):
-            self.addCleanup(memory.clear)
         director.WORKING["r"] = "2026-12-01"    # what a selection pass in the same process leaves behind
+        self.setUp()                            # a test starts from a process that remembers no board
         state = self.store.state
         state["tasks"]["41"]["slotWait"] = 200
         state["tasks"]["42"]["slotWait"] = 100
