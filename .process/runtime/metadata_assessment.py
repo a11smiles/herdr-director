@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import re
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -81,28 +82,44 @@ def ungrounded(rationale,files):
     return named
 
 
-# The risk areas of RISK_LEVELS a rationale can claim, each with how a claim is worded and the paths that belong to it.
-AREAS=(("the authorization area",r"\bauth\w*|\blogin\b|\bpermissions?\b|\baccess control\b",
-        r"auth|login|session|permission|policy|acl|rbac|oauth|token|credential|guard|middleware"),
-       ("the persistence area",r"\bpersistence\b|\bschema\b|\bdatabase\b|\bmigrations?\b|\bpersonal data\b",
-        r"migrat|schema|\.sql$|database|(^|/)db/|prisma|model|entit|repositor|persist|seed|store"),
-       ("the deployment workflow area",r"\bdeploy\w*|\bworkflows?\b|\bci/cd\b|\binfrastructure\b|\bterraform\b",
-        r"\.github/|workflow|deploy|docker|\.tf$|\.hcl$|terraform|helm|k8s|kube|pipeline|gitlab-ci|compose|infra"),
-       ("the cryptography and secrets area",r"\bcrypto\w*|\bsecrets?\b|\bencrypt\w*|\bsigning\b",
-        r"crypt|secret|(^|/)keys?/|cert|signing|\.env|vault|tls|ssl"))
 NEGATION=re.compile(r"\b(?:no|not|none|without|neither|nor|never|n't)\b",re.IGNORECASE)
+KNOWN={}
 
 
-def ungrounded_areas(rationale,files):
-    """The risk areas a rationale claims that no changed file belongs to. A clause that denies the area ('no auth
-    change') claims nothing. Empty when the change's files are not known."""
-    files=[path.lower() for path in files if isinstance(path,str)]
+def risk_areas(cfg):
+    """{area: [path globs]}: the areas the project's prMetadata riskPaths (with the shared policy's) configure, and the paths
+    that belong to each. This is the only definition of which paths ground a risk area; {} when the project's
+    configuration cannot be read, so that nothing is flagged on a guess."""
+    try:
+        root=Path(cfg["worktree"]).resolve()
+        found=next(base/".process/project.json" for base in (root,*root.parents) if (base/".process/project.json").is_file())
+        raw=found.read_bytes()
+        key=hashlib.sha256(raw).hexdigest()
+        if key not in KNOWN:
+            tools=runpy.run_path(str(Path(__file__).resolve().parents[1]/"scripts/pr-metadata.py"))
+            rules=tools["expand_metadata"](tools["effective_project"](json.loads(raw)).get("prMetadata",{}))["riskRules"]
+            areas={}
+            for rule in rules:
+                for domain in rule["domains"]:
+                    areas.setdefault(domain,[]).extend(rule["paths"])
+            KNOWN[key]=(areas,tools["any_match"])
+        return KNOWN[key]
+    except (OSError,ValueError,KeyError,TypeError,AttributeError,StopIteration,SystemExit,RuntimeError):
+        return {},None
+
+
+def ungrounded_areas(rationale,files,areas):
+    """The risk areas a rationale names that the project configures paths for and no changed file belongs to. A clause that
+    denies the area ('no auth change') claims nothing. An area with no configured paths is never named, and neither is a
+    claim made in other words than the area's name. `areas` is risk_areas(cfg). Empty when the change's files are not known."""
+    table,match=areas
+    files=[path for path in files if isinstance(path,str)]
     clauses=[part for part in re.split(r"[.;\n]",rationale or "") if part.strip() and not NEGATION.search(part)]
     named=[]
-    for name,claim,paths in AREAS:
-        if (files and any(re.search(claim,part,re.IGNORECASE) for part in clauses)
-                and not any(re.search(paths,path) for path in files)):
-            named.append(name)
+    for area,paths in sorted(table.items()):
+        claim=r"(?<![\w-])"+r"[-\s/]?".join(re.escape(word) for word in area.split("-"))+r"(?![\w-])"
+        if files and any(re.search(claim,part,re.IGNORECASE) for part in clauses) and not any(match(path,paths) for path in files):
+            named.append(f"the {area} area")
     return named
 
 
@@ -282,7 +299,7 @@ def recorded(cfg,state,issue,head,evidence,*,load=read_plan):
         if (risk and changed and not named and (task.get("riskRecheck") or {}).get("head")!=head
                 and LEVELS.index(risk["level"])>LEVELS.index(floor)):
             # A level raised above the floor on areas no changed file belongs to is asked for again, once for a head.
-            named=ungrounded_areas(risk["rationale"],changed)
+            named=ungrounded_areas(risk["rationale"],changed,risk_areas(cfg))
         if named:
             # A rationale about files this pull request does not change is never published; nor is its level.
             risk=dict(level=floor,rationale=OUTSIDE_RISK)
