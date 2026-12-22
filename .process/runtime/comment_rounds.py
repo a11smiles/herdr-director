@@ -240,7 +240,34 @@ def evidence(text,decision,count):
     return json.dumps(facts,sort_keys=True,ensure_ascii=False)
 
 
-def gate_owed(cfg,action,*,load=read_plan,settled=False):
+def ruled_after_review(state,issue,head,evidence):
+    """Whether the Governor ruled on this very correction after its review began to judge, by the same record the re-review reads
+    (delivery_review.ruled_since): the Task's binding answers that review, or a turn that was sent this same correction, and was
+    recorded after the latest Not Ready delivery review of this head began. The unchanged head then goes through every gate again
+    and a new delivery review is owed it; a binding with no ruling of the Task behind it is no ruling."""
+    from .delivery_review import ruled_since
+    rows=[state["actions"][key] for key in state.get("stages",{}).get(f"{issue}/delivery-review",[]) if key in state["actions"]]
+    rows=[row for row in rows if row.get("status")=="settled" and row.get("head")==head and row.get("disposition")=="revision-required"]
+    if not rows:
+        return False
+    review=rows[-1]
+    bound=(state.get("tasks",{}).get(str(issue)) or {}).get("governorBinding") or {}
+    answered=state["actions"].get(bound.get("receipt")) or {}
+    tied=bound.get("receipt")==review.get("id") or (bool(evidence) and answered.get("gateEvidence")==evidence)
+    return (tied and (bound.get("at") or 0)>(review.get("reservedAt") or review.get("settledAt") or 0)
+            and ruled_since(state,issue,review))
+
+
+def empty_packet(cfg,action):
+    """Whether the correction this turn was sent can be read and names no check and no review thread a developer could answer."""
+    try:
+        packet=_packet(_storage(cfg),action.get("gateEvidence"),read_plan)
+    except (KeyError,TypeError):
+        return False
+    return bool(packet) and not packet.get("checks") and not packet.get("threads")
+
+
+def gate_owed(cfg,action,*,load=read_plan,settled=False,ruled=False):
     """What a development turn that hands off its unchanged head still owes, from the correction it was sent: None when
     the correction cannot be read, dict(nothing=True) when it names nothing a developer can change (hosted checks that
     failed with no text anywhere: the process starts them again itself), else dict(said=the one thing missing)."""
@@ -254,7 +281,9 @@ def gate_owed(cfg,action,*,load=read_plan,settled=False):
         return dict(said=f"the head {head} is unchanged and no {CHECKS} is in your outbox: commit the fix for the failed "
                          f"hosted checks as a new commit on top of {head} and hand off that head. "+ROUTE)
     if not checks and not threads:
-        return None
+        # Nothing a developer can change or answer: after a ruling that amended what the review judged, the unchanged head
+        # is the hand-in, verified like any other and judged again by the delivery review.
+        return dict(nothing=True) if ruled and packet else None
     if checks and not threads and not any(told(row) for row in checks):
         return dict(nothing=True)
     refusal=action.get("receiptRefusal") or {}

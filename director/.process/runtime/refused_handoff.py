@@ -24,13 +24,13 @@ def refused(state):
     return [row for row in state.get("actions", {}).values()
             if row.get("receiptRefusal") and not row.get("scopeRefusal") and row.get("status") in OPEN
             and row.get("epoch") == state.get("epoch") and row.get("stage") in WORK
-            and "plan scope" not in row["receiptRefusal"]["reason"] and str(row.get("issue")) in state.get("tasks", {})]
+            and "plan scope" not in str(row["receiptRefusal"].get("reason")) and str(row.get("issue")) in state.get("tasks", {})]
 
 
 def mistaken(state, action):
     """Whether the process asked this plan reviewer for resolutions that an earlier approval had already recorded."""
     from .reviews import open_rejections
-    reason = action["receiptRefusal"]["reason"]
+    reason = str(action["receiptRefusal"].get("reason") or "")
     # A request that ran out while that refusal stood says "expired request"; the demand on the action is the same.
     return (action.get("stage") == "plan" and "priorPlanReviews" in action
             and (REVISED in reason or reason == "expired request") and not action.get("inheritedPlanReferences")
@@ -54,14 +54,26 @@ def own_step(action):
     from .issue_team import stage_packet
     refusal, packet = action["receiptRefusal"], stage_packet(action["id"])
     return (f"resolve-refused-handoff: you handed in your own {action['stage']} assignment {action['id'][:12]} and the "
-            f"process refused it {refusal['count']} times: {refusal['reason']}. Nothing of it was read. Do what that "
+            f"process refused it {refusal['count']} times: {refusal.get('reason')}. Nothing of it was read. Do what that "
             f"names in this session, with the setup lines at the end of {packet['instructions']}, and settle again; no "
             "dispatch of the next stage is accepted before that. If it cannot be corrected, do nothing more: the "
             "process stops this turn for a ruling and frees the seat")
 
 
-def beyond_team(state, action, now):
-    """Whether the lead was told of this refusal as often as a step is repeated and a grace period passed since."""
+def uncorrectable(cfg, action):
+    """Whether this third refusal names nothing the worker or its lead can correct: the correction it answers is readable and
+    holds no check and no review comment, so the lead's step only says the process stops."""
+    from .check_report import REFUSED
+    from .comment_rounds import empty_packet
+    refusal = action["receiptRefusal"]
+    return str(refusal.get("reason")).startswith(REFUSED) and refusal.get("count", 0) >= 3 and bool(cfg) and empty_packet(cfg, action)
+
+
+def beyond_team(state, action, now, cfg=None):
+    """Whether the lead was told of this refusal as often as a step is repeated and a grace period passed since, or the
+    refusal names nothing to correct."""
+    if uncorrectable(cfg, action):
+        return True
     from .issue_team import LEAD_REMINDERS, refused_receipt_step
     lead = state["actions"].get(state.get("issueTeams", {}).get(str(action["issue"]))) or {}
     if lead.get("status") != "acknowledged" or lead.get("epoch") != state.get("epoch"):
@@ -93,7 +105,7 @@ def park(state, action, now):
     issue, stage = action["issue"], action["stage"]
     task = state["tasks"][str(issue)]
     reason = (f"the process refused the handoff of the {stage} worker {action['id'][:12]} {refusal['count']} times "
-              f"({refusal['reason']}) and neither the worker nor its lead could correct it")
+              f"({refusal.get('reason')}) and neither the worker nor its lead could correct it")
     own = dict(task_stop(state, issue, task, dict(stage=stage, resume=stage, receipt=action["id"], reason=reason), now),
                noticed=True)
     if own.get("defect"):
@@ -118,13 +130,13 @@ def sweep(cfg, store, snapshot, enabled, *, write=None, clock=time.time, observe
             continue
         wrong = mistaken(snapshot, action)
         if not wrong:
-            if not beyond_team(snapshot, action, now):
+            if not beyond_team(snapshot, action, now, cfg):
                 continue
             try:
                 info = (observe or launch_info)(action["id"], worker_launch_parent(snapshot, action["id"]), cfg["worktree"])
             except (OSError, KeyError, ValueError, RuntimeError):
                 continue
-            if working(action, info):
+            if working(action, info) and not uncorrectable(cfg, action):
                 continue
 
         refusal = dict(action["receiptRefusal"])
@@ -147,7 +159,7 @@ def sweep(cfg, store, snapshot, enabled, *, write=None, clock=time.time, observe
                 "earlier approval had already recorded; its lead dispatches the plan review again")
         else:
             say(f"Task #{key} stopped for a Governor ruling: the handoff of its {worker} was refused "
-                f"{refusal['count']} times ({refusal['reason']}) and its team could "
+                f"{refusal['count']} times ({refusal.get('reason')}) and its team could "
                 "not correct it; its seat is free")
         try:
             (close or close_lead)(cfg, snapshot, action)

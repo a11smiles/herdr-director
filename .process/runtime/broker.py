@@ -608,12 +608,14 @@ class Broker:
             # A turn that answers every review comment with a reason changes no code (comment_rounds.note_answers, check_report.note_report). The head
             # of the process's own base refresh is the new commit, however little the developer changed (refreshed_handoff).
             owed=None
+            ruled=False
             if self.premise_config is not None:
                 from .comment_rounds import gate_owed
                 try:
-                    from .comment_rounds import final
+                    from .comment_rounds import final,ruled_after_review
+                    ruled=ruled_after_review(state,action.get("issue"),action["inputHead"],action["gateEvidence"])
                     owed=gate_owed(self.premise_config,action,settled=final(
-                        state["tasks"].get(str(action.get("issue")),{}),action["gateEvidence"]))
+                        state["tasks"].get(str(action.get("issue")),{}),action["gateEvidence"]),ruled=ruled)
                 except (OSError,ValueError,TypeError,KeyError,AttributeError):
                     owed=None
             # A correction that names nothing a developer can change is handed off unchanged: the process starts the
@@ -623,6 +625,10 @@ class Broker:
                               "delivery gate correction requires a new commit for independent verification; a turn that "
                               "changes no code because every review comment is answered with a reason writes each reason "
                               "to answers.json in its outbox first")
+            stops=state.get("deliveryReviewStops",{})
+            if ruled and (stops.get(str(action.get("issue"))) or {}).get("head")==action["inputHead"]:
+                # The Governor ruled on the review that stop was recorded for: its new review is not held back by it.
+                stops.pop(str(action["issue"]))
         if "attribution" in request:
             self.verify_head(state, action, request["head"],request["attribution"])
             action["attribution"]=request["attribution"]
