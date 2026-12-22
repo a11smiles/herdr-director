@@ -124,6 +124,11 @@ def park(state,action,now):
     """Park the Task for its owner's verification when the plan that was just approved changes no repository file.
     It is never started: its lead is released, and it holds no seat and no file. True when parked."""
     task=state["tasks"][str(action["issue"])]
+    operation=task.get("planOperation") or {}
+    if (action.get("stage")=="plan" and action.get("disposition")=="approved" and action.get("plan") and operation.get("plan")
+            and (task.get("started") or {}).get("plan")==operation["plan"]):
+        # The plan returned for an operation is the plan of the same start: the Task stays started, the start is not run again.
+        task["started"]=dict(task["started"],plan=action["plan"])
     why=declared(task,action.get("plan"))
     if action.get("stage")!="plan" or action.get("disposition")!="approved" or why is None:
         return False

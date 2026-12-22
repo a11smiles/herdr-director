@@ -461,7 +461,14 @@ def task_stop(state,issue,task,own,now):
     if "scopeHandoff" in own:
         # The scope a refused developer handoff asked for stays with its stop until it is decided.
         kept["scope"]=list(own.get("scope") or [])
-    ruled=unmoved(state,issue,task,f"stop/task/{asked}/") or closed_case(task,f"stop/task/{asked}/") or same_stop(task,own)
+    ruled=unmoved(state,issue,task,f"stop/task/{asked}/") or closed_case(task,f"stop/task/{asked}/")
+    if not ruled:
+        ruled=same_stop(task,own)
+        if ruled and reasked_once(task,dict(own,repeatedGate=ruled["repeatedGate"])):
+            # More turns were already tried on this head and the plan can still be returned for it: the Governor is asked once more,
+            # with the choices that remain, before the stop rests as the process's defect.
+            ruled=None
+            kept["boundAsked"]=True
     over=spent(task,f"stop/task/{asked}/") or bool(ruled)
     told={} if over or not own.get("noticed") else dict(noticed=True)
     return held(dict(kept,receipt=receipt,asked=asked,stopped=own.get("stopped") or own["reason"],at=now,ask=False,governor=STOP,
@@ -469,12 +476,22 @@ def task_stop(state,issue,task,own,now):
 
 
 def same_stop(record,own):
-    """The earlier ruling of more turns on this very stop (the same head, the same finding), or None. The turns ran and the review
+    """The earlier ruling of more turns on this very stop (the same Task, head and gates named) under the kit release that runs, or
+    None: another release is examined again like any held defect. The turns ran and the review
     found the same again on the unchanged head: another ruling of more turns would send the developer for nothing, so the stop is the
     process's defect, held for repair where the under-work report names it a process fix."""
     gate=own.get("repeatedGate")
-    done=[row for row in rows(record) if gate and row.get("repeatedGate")==gate and row.get("choice")==RESUME_TURNS]
+    done=[row for row in rows(record) if gate and row.get("repeatedGate")==gate and row.get("choice")==RESUME_TURNS
+          and row.get("kit")==kit_release()]
     return done[-1] if done else None
+
+
+def reasked_once(record,own):
+    """Whether the bound on a repeated stop is first put to the Governor: the plan can be returned for this head and no case was
+    asked for this stop on the bound yet."""
+    gate=own.get("repeatedGate")
+    return bool(returnable_plan(record,own,False) and own.get("correction")
+                and not any(row.get("boundAsked") and row.get("repeatedGate")==gate for row in rows(record)))
 
 
 def ran(state,issue):
@@ -527,7 +544,7 @@ def stop_reason(stopped,defect,count,ruled=None,issue=None):
         return dict(reason=f"{stopped}, and the Governor held it for process repair: its {ruled.get('refusalStage')} turn was refused: {ruled['refusal']}",defect=True)
     if ruled and ruled.get("choice")==HOLD:
         return dict(reason=f"{stopped}, and the Governor held it for process repair",defect=True)
-    if ruled and ruled.get("repeatedGate"):
+    if ruled and ruled.get("repeatedGate") and ruled.get("choice")==RESUME_TURNS:
         return dict(reason=f"{stopped}, and the Governor had ruled {ruled['choice']} for this same finding on the same head: the "
                            "turns ran and the review found it again, so another ruling would send the developer for nothing",defect=True)
     if ruled and not ruled.get("choice"):
@@ -573,6 +590,24 @@ def review_words(cfg,review,*,read=None):
     packet=dict(gate="delivery-review",issue=review["issue"],pr=found.get("pr"),head=review["head"],receipt=review["id"],
                 assessment=review["assessment"],criteria=open_,findings=found.get("findings",[]))
     return short(said,1500),save_bytes(Path(cfg["witness"]).with_suffix(".pr-evidence"),canonical(packet))
+
+
+GATE_IDS=re.compile(r"^\s*([A-Z]{1,3}\d+(?:\s*(?:/|,|&|and)\s*[A-Z]{1,3}\d+)*)")
+
+
+def review_gates(cfg,review,*,read=None):
+    """The identifiers of the gates a review's findings name at their start (G12, G3 / G4), sorted: what the stop is, not how a
+    reviewer worded it. A review that names none gives an empty list."""
+    from .plans import read_plan
+    try:
+        found=json.loads((read or read_plan)(Path(cfg["witness"]).with_suffix(".review-evidence"),review["assessment"]))
+    except (OSError,ValueError,KeyError,TypeError,Refused):
+        return []
+    names=set()
+    for line in found.get("findings",[]) if isinstance(found,dict) else []:
+        match=GATE_IDS.match(line) if isinstance(line,str) else None
+        names.update(re.findall(r"[A-Z]{1,3}\d+",match.group(1)) if match else [])
+    return sorted(names)
 
 
 def park_review_loop(state,issue,task,said,correction,now):
@@ -731,6 +766,10 @@ def case(cfg,state,issue,record,own,*,entry=False,words=worker_words,load=None,t
                             "that operation (its criteria and files stay as they are), then its review and the verdicts on the "
                             "published head are made again with no developer turn. Offered once for a head. Choose "
                             +RESUME_TURNS+" when the finding is a defect of the code.")
+    if own.get("boundAsked") and RESUME_TURNS in options:
+        options.remove(RESUME_TURNS)
+        facts["question"]+=(f" {RESUME_TURNS} was already tried on this head: the developer's turns ran and the delivery review found the "
+                            f"same gates again with no change. The choices that remain are {RETURN_PLAN}, a product Question, or hold.")
     from . import held_gate
     gate=None if entry else held_gate.facts(cfg,record)
     if gate:
@@ -852,8 +891,8 @@ def return_plan(cfg,state,issue,task,own,row,now):
     published head stay as they are. The corrected plan is reviewed like any plan and the held verdicts are measured again."""
     from .owner_stop import resume
     from .plans import extract_scope,read_plan
-    from .repeated_refusal import digest
     gate=own["repeatedGate"]
+    named=hashlib.sha256(canonical(gate.get("gates") or [])).hexdigest()
     packet=json.loads(read_plan(Path(cfg["witness"]).with_suffix(".pr-evidence"),own["correction"]))
     findings=[line for line in packet.get("findings") or [] if isinstance(line,str)]
     plan=task["approvedPlan"]
@@ -871,8 +910,8 @@ def return_plan(cfg,state,issue,task,own,row,now):
         task["ownerReopened"]=[*task.get("ownerReopened",[]),approval]
     task.update(stage="plan",active=None,correction=None,
                 planReturn=dict(kind="operation",answer=answer,
-                                receipt=hashlib.sha256(canonical([issue,"plan-operation",gate["head"],gate["digest"]])).hexdigest()),
-                planOperation=dict(head=gate["head"],digest=gate["digest"],plan=plan,files=files,case=row["case"],at=now))
+                                receipt=hashlib.sha256(canonical([issue,"plan-operation",gate["head"],named])).hexdigest()),
+                planOperation=dict(head=gate["head"],digest=named,plan=plan,files=files,case=row["case"],at=now))
     task.pop("slotResumed",None)
     for name in ("approvedPlan","reviewPermit","reviewStop","adjudicatedCandidate","reviewRoute"):
         task.pop(name,None)
@@ -893,6 +932,8 @@ def apply_task(cfg,store,epoch,issue,packet,result,now,*,parent=None):
         if own.get("repeatedGate"):
             # What the ruling was given for: the same finding on the same head ruled again is no new stop.
             row["repeatedGate"]=own["repeatedGate"]
+        if own.get("boundAsked"):
+            row["boundAsked"]=True
         from .repeated_refusal import latest
         refused=latest(state,issue,task)
         if row.get("choice")==HOLD and refused:
@@ -900,7 +941,8 @@ def apply_task(cfg,store,epoch,issue,packet,result,now,*,parent=None):
             row.update(refusalTurn=result.get("refusalTurn") or refused["id"],refusalStage=refused["stage"],refusal=refused["lastRefusal"],
                        ruledBy="process" if result.get("ruledBy")=="process" else "governor")
         elif row.get("choice")==HOLD:
-            row=dict(hold_forward(cfg,state,issue,row,packet,now),ran=row["ran"],kit=row["kit"])
+            row=dict(hold_forward(cfg,state,issue,row,packet,now),ran=row["ran"],kit=row["kit"],
+                     **{key:row[key] for key in ("repeatedGate","boundAsked") if row.get(key)})
         if row.get("choice")==PRODUCT and parent is None:
             row=dict(stage=STOP,case=packet["action"],at=now,reason="the Task's parent could not be read to file the product Question")
         if own.get("scope") and row.get("choice"):
