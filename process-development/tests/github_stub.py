@@ -110,7 +110,7 @@ def empty_model(slug="o/r", default="main"):
     return {"slug": slug, "default": default, "seq": 1000, "branches": {}, "commits": {}, "pulls": {}, "threads": {},
             "checks": {}, "annotations": {}, "releases": [], "tags": {}, "tag_objects": {}, "issues": {}, "comments": {},
             "project": {"id": "PVT_1", "number": 1, "owner": "org", "statusField": "Status", "items": {}, "options": {},
-                        "iterations": []}, "compare": {}, "reruns": []}
+                        "iterations": []}, "compare": {}, "reruns": [], "others": {}}
 
 
 class GitHub:
@@ -201,10 +201,21 @@ class GitHub:
         self.edit(lambda s: s.update(log=[]))
 
     # -- seeding --------------------------------------------------------------------------------------------------
-    def branch(self, name, sha=None):
-        sha = sha or sha_for("branch:" + name)
-        self.mutate(lambda m: (m["branches"].__setitem__(name, {"sha": sha}),
-                               m["commits"].setdefault(sha, {"parents": [], "message": name, "files": []})))
+    @staticmethod
+    def _repo(m, repo):
+        """The model of `repo`: the stub's own repository, or another one (an action's, a dependency's) made on first use."""
+        if repo is None or repo == m["slug"]:
+            return m
+        return m["others"].setdefault(repo, empty_model(repo))
+
+    def branch(self, name, sha=None, repo=None):
+        sha = sha or sha_for("branch:%s:%s" % (repo, name))
+
+        def work(m):
+            r = self._repo(m, repo)
+            r["branches"][name] = {"sha": sha}
+            r["commits"].setdefault(sha, {"parents": [], "message": name, "files": []})
+        self.mutate(work)
         return sha
 
     def commit(self, branch, message="change", files=(), parent=None):
@@ -260,9 +271,10 @@ class GitHub:
         def work(m):
             rows = m["threads"].setdefault(str(pr), [])
             tid = "PRRT_%d_%d" % (pr, len(rows) + 1)
-            comments = [dict(author=author, body=body, id="PRRC_%s_0" % tid)] + [
-                dict(author=a, body=b, id="PRRC_%s_%d" % (tid, i + 1)) for i, (a, b) in enumerate(replies)]
-            rows.append(dict(id=tid, isResolved=resolved, isOutdated=outdated, path=path,
+            comments = [dict(author=author, body=body, id="PRRC_%s_0" % tid, dbid=700000 + 100 * len(rows))] + [
+                dict(author=a, body=b, id="PRRC_%s_%d" % (tid, i + 1), dbid=700000 + 100 * len(rows) + i + 1)
+                for i, (a, b) in enumerate(replies)]
+            rows.append(dict(pr=pr, id=tid, isResolved=resolved, isOutdated=outdated, path=path,
                              line=None if outdated else line, startLine=None if outdated else start,
                              originalLine=original if original is not None else line, comments=comments))
             out.append(tid)
@@ -285,14 +297,20 @@ class GitHub:
             m["seq"] = max(m["seq"], number)
         self.mutate(work)
 
-    def release(self, tag, sha, annotated=False):
+    def release(self, tag, sha, annotated=False, repo=None):
         def work(m):
-            m["releases"].insert(0, dict(tag=tag))
-            self._tag(m, tag, sha, annotated)
+            r = self._repo(m, repo)
+            r["commits"].setdefault(sha, {"parents": [], "message": tag, "files": []})
+            r["releases"].insert(0, dict(tag=tag))
+            self._tag(r, tag, sha, annotated)
         self.mutate(work)
 
-    def tag(self, tag, sha, annotated=False):
-        self.mutate(lambda m: self._tag(m, tag, sha, annotated))
+    def tag(self, tag, sha, annotated=False, repo=None):
+        def work(m):
+            r = self._repo(m, repo)
+            r["commits"].setdefault(sha, {"parents": [], "message": tag, "files": []})
+            self._tag(r, tag, sha, annotated)
+        self.mutate(work)
 
     @staticmethod
     def _tag(m, tag, sha, annotated):
@@ -434,6 +452,10 @@ def route(sv, method, path, body, paginate):
     path, query = split_query(path)
     m, v = sv.m, sv.view()
     slug = m["slug"]
+    found = re.match(r"repos/([^/]+/[^/]+)/", path)
+    if found and found.group(1) != slug and found.group(1) in m["others"]:
+        slug = found.group(1)
+        m, v = m["others"][slug], (v["others"].get(slug) or m["others"][slug])
     head = "repos/%s/" % slug
     if path == "user":
         return 200, {"login": "bot", "id": 1, "type": "User"}
@@ -661,9 +683,12 @@ def latest_release(sv, v, m, query, body):
 
 def get_commit(sv, v, m, query, body, ref):
     sha = v["branches"][ref]["sha"] if ref in v["branches"] else ref
+    if ref in v["tags"] and ref not in v["branches"]:
+        t = v["tags"][ref]
+        sha = v["tag_objects"][t["sha"]]["target"] if t["type"] == "tag" else t["sha"]
     if sha not in v["commits"]:
         raise Failure(422, {"message": "No commit found for SHA: " + ref, "documentation_url": "https://docs.github.com/rest/commits/commits#get-a-commit", "status": "422"})
-    return 200, {"sha": sha, "parents": [{"sha": p} for p in v["commits"][sha]["parents"]],
+    return 200, {"sha": sha, "node_id": "C_" + sha[:8], "parents": [{"sha": p} for p in v["commits"][sha]["parents"]],
                  "commit": {"message": v["commits"][sha]["message"]}, "files": v["commits"][sha]["files"]}
 
 
@@ -742,6 +767,22 @@ def add_comment(sv, v, m, query, body, n):
     row = dict(id=m["seq"], body=body["body"], user="bot")
     m["comments"].setdefault(str(n), []).append(row)
     return 201, expand(fixture("rest-issue-comments")[0], dict(id=row["id"], body=row["body"], user=dict(login="bot")))
+
+
+def reply_comment(sv, v, m, query, body, pr, comment):
+    """https://docs.github.com/en/rest/pulls/comments#create-a-reply-for-a-review-comment : 201 the new review comment; 404 for a
+    comment that is not on that pull request; 422 for a body that is missing."""
+    for t in m["threads"].get(str(pr), []):
+        if t["comments"] and t["comments"][0]["dbid"] == comment:
+            if not body.get("body"):
+                raise invalid("Validation Failed", [dict(resource="PullRequestReviewComment", code="missing_field", field="body")])
+            t["comments"].append(dict(author="bot", body=body["body"], id="%s_r%d" % (t["id"], len(t["comments"])),
+                                      dbid=t["comments"][0]["dbid"] + len(t["comments"])))
+            c = t["comments"][-1]
+            return 201, {"id": c["dbid"], "node_id": c["id"], "pull_request_review_id": 1, "path": t["path"], "body": c["body"],
+                         "user": {"login": "bot"}, "in_reply_to_id": comment, "created_at": "2026-01-01T00:00:00Z",
+                         "updated_at": "2026-01-01T00:00:00Z", "html_url": "https://github.com/%s/pull/%d#discussion_r%d" % (m["slug"], pr, c["dbid"])}
+    raise not_found()
 
 
 def get_parent(sv, v, m, query, body, n):
@@ -827,7 +868,7 @@ ROUTES = [
     (("GET", r"compare/(.+)"), compare), (("GET", r"commits/([^/]+)/check-runs"), check_runs),
     (("GET", r"issues/(\d+)"), get_issue), (("PATCH", r"issues/(\d+)"), patch_issue),
     (("GET", r"issues/(\d+)/comments"), issue_comments), (("POST", r"issues/(\d+)/comments"), add_comment),
-    (("GET", r"issues/(\d+)/parent"), get_parent), (("GET", r"issues/(\d+)/sub_issues"), list_sub_issues),
+    (("POST", r"pulls/(\d+)/comments/(\d+)/replies"), reply_comment), (("GET", r"issues/(\d+)/parent"), get_parent), (("GET", r"issues/(\d+)/sub_issues"), list_sub_issues),
     (("POST", r"issues/(\d+)/sub_issues"), add_sub_issue), (("DELETE", r"issues/(\d+)/sub_issue"), remove_sub_issue),
     (("GET", r"issues/(\d+)/dependencies/blocked_by"), list_blocked_by),
     (("POST", r"issues/(\d+)/dependencies/blocked_by"), add_blocked_by),

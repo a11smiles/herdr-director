@@ -128,8 +128,9 @@ class Model:
         return {"__typename": "PullRequestReviewThread", "id": t["id"], "isResolved": t["isResolved"],
                 "isOutdated": t["isOutdated"], "path": t["path"], "line": t["line"], "startLine": t["startLine"],
                 "originalLine": t["originalLine"], "originalStartLine": t["startLine"],
-                "comments": Conn({"__typename": "PullRequestReviewComment", "id": c["id"], "body": c["body"],
-                                  "author": login(c["author"]), "path": t["path"]} for c in t["comments"])}
+                "pullRequest": lambda a: self.pull(t["pr"]),
+                "comments": Conn({"__typename": "PullRequestReviewComment", "id": c["id"], "body": c["body"], "fullDatabaseId": c["dbid"],
+                                  "databaseId": c["dbid"], "author": login(c["author"]), "path": t["path"]} for c in t["comments"])}
 
     def issue(self, number):
         m = self.m
