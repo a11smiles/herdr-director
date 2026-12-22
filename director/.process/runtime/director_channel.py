@@ -490,6 +490,8 @@ class DirectorChannel:
                 (out or (lambda text:print(text,file=sys.stderr,flush=True)))("Selection not run: "+reason)
 
     def close(self):
+        from . import coverage_wait
+        coverage_wait.close()
         self.team_pool.shutdown(wait=True)
         self.mailboxes.shutdown(wait=True)
         self.pool.shutdown(wait=True)
@@ -877,8 +879,12 @@ class DirectorChannel:
                 self.free_seat(None)
                 given.append(dict(next="dispatched",issue=result["issue"],receipt=assigned["id"],
                                   terminal=assigned.get("terminal"),stage=assigned["stage"]))
-                if (own and self.broker.capacity and len(given)<=SEATS_PER_PASS and self.seat_free()
-                        and self.queued_pulls(self.store.read()[1],frozenset(claimed)|{result["issue"]})):
+                try:
+                    more=bool(own and self.broker.capacity and len(given)<SEATS_PER_PASS and self.seat_free()
+                              and self.queued_pulls(self.store.read()[1],frozenset(claimed)|{result["issue"]}))
+                except Exception as error:
+                    return failed_after_seating(error,"could not look for the next queued entry")
+                if more:
                     # A seat is still free and another queued pull request waits for it: it is seated in this pass too, in the
                     # queue's order. Nothing is measured for the seat that is left over; the next pass does that. Without a
                     # measured capacity there is no count of free seats, so one entry is seated and the next pass takes the rest.

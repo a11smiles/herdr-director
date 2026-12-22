@@ -15,7 +15,7 @@ from kit.runtime import scope_intake
 from test_effects import MemoryStore
 
 TASK = dict(id="I", state="OPEN", createdAt="2026-12-05T00:00:00Z", body="", closedByPullRequestsReferences=dict(totalCount=0))
-ROWS = [dict(issue=n, status="Todo", parent=9, iteration="week") for n in (30, 31, 32)]
+ROWS = [dict(issue=n, status="Todo", parent=n - 21, iteration="week") for n in (30, 31, 32)]   # three Requirements
 
 
 class Pass:

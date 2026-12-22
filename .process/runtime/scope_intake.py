@@ -1008,7 +1008,10 @@ def _select_next(cfg,store,binding,queue,claimed,epoch,enabled,*,swept=None,obse
         # The review of a Requirement is carried on beside the pass (coverage_wait): one candidate's review never holds the rest.
         from . import coverage_wait
         carried=ctx.coverage
-        ctx.coverage=lambda issue:coverage_wait.bounded(binding.get("slug"),issue,carried,COVERAGE_WAIT)
+        parents={row["issue"]:row.get("parent") for field in ("issues","others","existing") for row in queue.get(field,[])}
+        # A Task that a held Task waits on (blocker) is waited for: its kept seat is never lent for a review that is slow.
+        ctx.coverage=lambda issue:coverage_wait.bounded(binding.get("slug"),issue,carried,None if getattr(ctx,"patient",False) else COVERAGE_WAIT,
+                                                        group=parents.get(issue))
     for name in ("observe","ready","coverage","blockers"):
         if getattr(ctx,name,None):
             setattr(ctx,name,timed(name,getattr(ctx,name)))
@@ -1078,7 +1081,11 @@ def _select_next(cfg,store,binding,queue,claimed,epoch,enabled,*,swept=None,obse
         # included.
         seen.add(number)
         asked,passed=len(ctx.pending),len(ctx.passed)
-        result=measured(ctx,number,lambda:consider_row(ctx,listed[number]) or work_blockers(ctx,listed[number],seen))
+        ctx.patient=True
+        try:
+            result=measured(ctx,number,lambda:consider_row(ctx,listed[number]) or work_blockers(ctx,listed[number],seen))
+        finally:
+            ctx.patient=False
         if result and not waiting(result):
             lend_slot(ctx,number,None)
             return result
