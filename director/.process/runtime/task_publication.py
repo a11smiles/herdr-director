@@ -636,6 +636,7 @@ class TaskPublication:
                                         and self._stop_start(turn,said,stage=task["stage"])):
                                     return None
                     self._record(turn,changes)
+                    self._reserve_review(binding,key,witness,changes)
             order = list(state.get("tasks",{}).items())
             if self.lane=="steps":
                 # Nearest to the merge first: a published Task's completion check before a pull request to publish.
@@ -1280,6 +1281,24 @@ class TaskPublication:
             # No failed gate is left to an idle lead: each has an owner (gate_findings.OWNERS).
             changes.update(self._gate_findings(turn,result) or {})
         return changes
+
+    def _reserve_review(self,binding,key,witness,changes):
+        """The review a measurement of the published head has just recorded as owed is reserved in this step. It was
+        reserved only when a later pass measured the same answer again, which cost every Task one whole pass of the
+        process lane between the answer and the turn. Every check of the first measurement stands: this reads the record
+        as it now is and goes on only when it holds exactly the measurement just made."""
+        check = changes.get("completionCheck") or {}
+        if check.get("next")!="review-task-security" or "stage" in changes or not self.security or self.restarting():
+            return
+        _,live = self.store.read()
+        task = live.get("tasks",{}).get(key)
+        if (not task or key in live.get("landedTasks",{}) or task.get("stage")!="verify-task-completion"
+                or task.get("active") or task.get("completionCheck")!=check):
+            return
+        fence = self._fence(live,key,task)
+        more = self.security(binding,live,int(key),witness.with_suffix(".pr-evidence"),fence)
+        if more:
+            self._record(_Turn(key=key,task=task,fence=fence,measured_tip=None),more)
 
     def _gate_findings(self,turn,result,stall=True):
         """The changes that give a Task's failed delivery gates an owner: a re-run of a check that failed without a
