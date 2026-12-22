@@ -62,3 +62,38 @@ class ReviewRestopTests(unittest.TestCase):
         with patch("builtins.print"):
             self.assertTrue(job.advance(Mock(), Mock()))
         self.assertEqual(state["tasks"]["12"]["ownerDecision"]["governor"], STOP)
+
+    def test_a_resumed_task_back_at_complete_with_the_same_evidence_has_its_review_run_again(self):
+        state = resumed_task(stage="complete")
+        job, store = self.job(state)
+        with patch("builtins.print"):
+            self.assertTrue(job.advance(Mock(), Mock()))
+        job.launch.assert_called_once()
+        self.assertTrue(job.launch.call_args.args[3].endswith("/again/3"))
+        self.assertNotIn("ownerDecision", state["tasks"]["12"])
+
+    def test_a_ready_verdict_settled_before_the_ruling_is_still_published(self):
+        state = resumed_task(stage="complete")
+        for key in ("r1", "r2"):
+            state["stages"]["12/delivery-review"].remove(key)
+            state["actions"].pop(key)
+        state["actions"]["r0"].update(disposition="approved")
+        state["tasks"]["12"].pop("gateRechecked")
+        job, store = self.job(state)
+        with patch("builtins.print"):
+            self.assertTrue(job.advance(Mock(), Mock()))
+        job.publish.assert_called_once()
+        self.assertEqual(job.publish.call_args.args[2], "r0")
+        job.launch.assert_not_called()
+
+    def test_reviews_after_the_ruling_count_afresh_toward_the_limit_of_runs(self):
+        state = resumed_task(stage="complete")
+        base = "review/42/" + HEAD + "/inputs"
+        state["actions"]["r3"] = dict(state["actions"]["r2"], id="r3", cause=base + "/again/3", settledAt=1100)
+        state["stages"]["12/delivery-review"].append("r3")
+        state["tasks"]["12"]["gateRechecked"] = "r3"
+        job, store = self.job(state)
+        with patch("builtins.print"):
+            self.assertTrue(job.advance(Mock(), Mock()))
+        job.launch.assert_called_once()
+        self.assertNotIn("ownerDecision", state["tasks"]["12"])
