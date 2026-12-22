@@ -149,9 +149,8 @@ class StandingRulingIsPerFindingTests(StandingFixture):
         before = cr.answered_before(BINDING, self.state, 1, self.task, self.storage, answers=lambda *a: {})
         self.assertEqual([row["thread"] for row in before if row["thread"] in ("TF", "TD")], ["TF"])
         self.assertEqual([row["path"] for row in before if cr.finding_key(row) == defect], [])
-        told = reviewer_launch.answered_findings(BINDING, self.state, 1, self.storage)
-        self.assertEqual([row["path"] for row in told if row["path"] == "auth.py"], [])
-        self.assertEqual([row["path"] for row in told if "ruled: not required" in row["answer"]], ["w.yml"])
+        # The delivery reviewer's list and the developer's answeredBefore are these rows.
+        self.assertEqual([row["path"] for row in before if "ruled: not required" in row["answer"]], ["w.yml"])
         self.assertEqual(cr.standing(before, [dict(rows[1])], self.task), [])
 
     def test_two_standing_findings_are_ruled_one_case_each_and_the_one_not_ruled_stays_open(self):
