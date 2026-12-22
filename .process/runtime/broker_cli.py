@@ -266,7 +266,7 @@ def destination(config,store,stage):
         if stage=="qa":
             brief += ("\nThis is pre-publication task QA. Verify the written criteria and applicable local gates "
                       "on the assigned commit. The architect publishes the PR after this QA receipt. "
-                      "Record hosted CI, PR metadata and mergeability as pending publication for the delivery reviewer. "
+                      "Record hosted CI, PR metadata and mergeability, and every row or gate only measurable after publication, as PENDING-PUBLICATION in the result cell (the fixed token), never BLOCKED: the process returns for it after publication and asks you to measure it. "
                       "Their absence at this stage does not require an owner decision. "
                       "For approval use settle approved <qa.json>. Include issue, head, plan, criteria and report. "
                       "The criteria array contains one {criterion,evidence} per written criterion in order. "
