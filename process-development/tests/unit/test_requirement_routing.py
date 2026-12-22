@@ -133,5 +133,31 @@ class CompleteTaskTests(base.CorrectionCase):
         self.assertEqual(self.store.state["tasks"]["157"], dict(stage="complete"), "its delivery state is untouched")
 
 
+class NextStepTests(base.CorrectionCase):
+    def test_the_fault_names_who_holds_the_next_step_for_each_open_gap(self):
+        self.bodies[32] = base.NUMBERED
+        edge = dict(issue=601, reason=REASON)
+        missing = dict(issue=32, kind="missing-task", reason="No Task verifies criterion 1.")
+        writable = dict(issue=158, reason=WRITABLE)
+        verdict = dict(base.verdict(), questionRoutes=[], findings=[edge, missing, writable], gaps=[edge, missing, writable])
+        with patch.object(rc, "ROUNDS", 1):
+            self.step(verdict, recorded=lambda issue: {701})
+            self.settle(None, disposition="interrupted")
+            self.step()
+            self.step(verdict, recorded=lambda issue: {701})
+        said = self.out.getvalue()
+        self.assertRegex(said, r"business analyst[^\n]*#158")
+        self.assertRegex(said, r"architect[^\n]*#601 -> #701")
+        self.assertRegex(said, r"reviewer[^\n]*newTasks")
+
+    def test_the_stalled_line_reader_words_each_holder_from_the_verdict(self):
+        verdict = dict(gaps=[dict(issue=601, reason=REASON), dict(issue=32, kind="missing-task", reason="No Task verifies criterion 1."),
+                             dict(issue=158, reason=WRITABLE)])
+        said = rc.next_steps(verdict)
+        self.assertIn("architect", said)
+        self.assertIn("newTasks", said)
+        self.assertEqual(rc.next_steps(dict(verdict, proposedTasks=1)).count("newTasks"), 0, "the Tasks are already proposed")
+
+
 if __name__ == "__main__":
     unittest.main()
