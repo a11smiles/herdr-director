@@ -1,11 +1,14 @@
 """The on-demand delivery review, repaired: it is blocked only by a review that can still run, and it says which."""
 import contextlib
 import threading
+import types
 import unittest
 from datetime import datetime, timedelta, timezone
 from unittest.mock import Mock, patch
 
-from kit.runtime import check_budget, job_cli, job_detach
+from kit.runtime import broker_cli, check_budget, job_cli, job_detach
+from kit.runtime.dispatch import Refused
+from kit.runtime.job_cli import slot_rows
 from kit.runtime.scheduled_review import ScheduledReview
 from test_effects import MemoryStore
 from test_review_on_demand import HEAD, JOB, Inline, complete
@@ -110,6 +113,55 @@ class OutOfProcessTests(RepairBase):
         self.assertEqual((args.job, args.now, args.slot, args.since_ms), (JOB, True, None, None))
         self.assertEqual(argv[argv.index("inventory-due"):], ["inventory-due", "--config", "/nowhere/broker.json", "--job", JOB,
                                                               "--now", "--on-demand"])
+
+
+class WorkerTests(RepairBase):
+    """The worker of `inventory-due --now [--on-demand]`, through the entry point the detached tick runs."""
+    CFG = dict(machine="host", worktree="/nowhere", witness="/nowhere/w", project="o/r", trainEnabled=True)
+
+    def run_worker(self, reads, *, on_demand=True):
+        rt = types.SimpleNamespace(cfg=self.CFG, store=self.db)
+        args = types.SimpleNamespace(now=True, on_demand=on_demand, job=JOB, slot=None, since_ms=None)
+        with patch.object(job_cli, "project_binding", return_value=dict(slug="o/r", project={})), \
+                patch.object(job_cli, "schedules", return_value=dict(jobs={JOB: dict(group="train", minutes=[0, 30])})), \
+                patch.object(job_cli, "review_inventory", reads), \
+                patch.dict(job_cli.collect_now.__kwdefaults__, director_window=lambda cfg, state: dict(sinceMs=0)):
+            return broker_cli._collect_inline(rt, args, NOW)
+
+    def queue(self, *issues):
+        return Mock(return_value=dict(scanned=len(issues), items=[row(i, i + 100, HEAD) for i in issues], left=0))
+
+    def test_an_on_demand_slot_is_marked_as_the_process_own_request_and_not_as_a_persons(self):
+        complete(self.db.state, 19)
+        (made,) = self.run_worker(self.queue(19))
+        record = self.db.state["jobs"][made["slot"]]
+        self.assertIs(record.get("onDemand"), True)
+        self.assertNotIn("manual", record)
+        self.assertEqual((made["started"], made["manual"]), (True, False))
+        (listed,) = slot_rows(self.CFG, self.db, JOB, made["slot"])
+        self.assertEqual(listed["manual"], False)
+
+    def test_a_panel_run_now_is_still_marked_as_asked_for_by_a_person(self):
+        (made,) = self.run_worker(self.queue(19), on_demand=False)
+        record = self.db.state["jobs"][made["slot"]]
+        self.assertIs(record.get("manual"), True)
+        self.assertNotIn("onDemand", record)
+        self.assertEqual(made["manual"], True)
+
+    def test_a_refused_start_leaves_no_slot_behind_and_says_why(self):
+        unavailable = Mock(side_effect=Refused("review queue unavailable (exit 1)"))
+        (made,) = self.run_worker(unavailable)
+        self.assertEqual((made["started"], self.db.state.get("jobs", {})), (False, {}))
+        self.assertIn("review queue unavailable", made["reason"])
+
+    def test_a_failed_start_leaves_no_slot_behind_and_is_raised(self):
+        with self.assertRaises(OSError):
+            self.run_worker(Mock(side_effect=OSError("disk")))
+        self.assertEqual(self.db.state.get("jobs", {}), {})
+
+    def test_a_refused_start_of_a_panel_run_now_is_left_for_the_tick_as_before(self):
+        self.run_worker(Mock(side_effect=Refused("review queue unavailable (exit 1)")), on_demand=False)
+        self.assertEqual(len(self.db.state["jobs"]), 1)
 
 
 if __name__ == "__main__":
