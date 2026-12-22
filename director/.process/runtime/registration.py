@@ -116,6 +116,12 @@ def registered_remote(binding,profile):
     raise Refused("checkout origin differs from the registered repository identity")
 
 
+# The one list of the hosted validator's scripts, written under `.github/process-validator/`. The hosted runner has
+# these files alone, so every script the validator imports belongs here; the workflow templates copy the folder's
+# files, the measurement key (train_measure.KIT_FILES) and the installation guide name this list.
+VALIDATOR_SCRIPTS = ("agent_logs.py", "narrow_check.py", "pr-metadata.py", "train_project.py")
+
+
 def previous_validator(root, path):
     previous = {
         ".github/process-validator/config.json": {"c2f6b390559a407754caedf75f0864bd4b7f801c6c5563199d14ee3ead15d66e"},
@@ -162,6 +168,7 @@ def previous_validator(root, path):
         return hashlib.sha256(normalized).hexdigest() in {
             "e00c9a1b922dfe03425f2a0176ea422cbc403c40f7345a88be264112c4e4979e",
             "3614e911591ec0cad8193e86294a89c942db1061867e4316527d62adb67355de",
+            "280b6ed9751f783f94151664362b36830453318bc165e834a8c17c09e6917cb3",
         }
     return False
 
@@ -203,7 +210,7 @@ def project_validator_files(root, *, strict=True):
     as a reviewable change instead. Path safety is checked either way."""
     kit = Path(__file__).resolve().parents[1]
     assets = {root/".github/process-validator"/name: (kit/"scripts"/name).read_bytes()
-              for name in ("agent_logs.py", "train_project.py", "pr-metadata.py")}
+              for name in VALIDATOR_SCRIPTS}
     # Hosted runners have no machine install. Pin their shared settings from this release.
     helper = root / ".github/process-validator/train_project.py"
     config = json.loads((kit / "config.json").read_bytes())

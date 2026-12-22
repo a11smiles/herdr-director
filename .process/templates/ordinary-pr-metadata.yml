@@ -33,7 +33,7 @@ jobs:
           KIT_TAG: ""
           KIT_SHA256: ""
         run: |
-          import base64, hashlib, json, os, re, runpy, shutil, subprocess, sys, tarfile, tempfile
+          import base64, hashlib, json, os, re, runpy, shutil, subprocess, sys, tarfile, tempfile, time
           from pathlib import Path
           event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes())
           pull, repository = event["pull_request"], event["repository"]
@@ -72,8 +72,8 @@ jobs:
               shutil.copytree(trusted/"commands",scripts,dirs_exist_ok=True)
               shutil.copyfile(trusted/"config.json",scripts.parent/"config.json")
               shutil.copytree(trusted/"runtime",scripts.parent/"runtime")
-          for name in ("pr-metadata.py", "agent_logs.py", "train_project.py"):
-              shutil.copyfile(trusted / name, scripts / name)
+          for source in sorted(trusted.glob("*.py")):
+              shutil.copyfile(source, scripts / source.name)
           validator = runpy.run_path(str(scripts / "pr-metadata.py"))
           project_slug, configured_branch, policy = validator["project"]()
           if (project_slug, configured_branch) != (slug, branch):
@@ -90,9 +90,16 @@ jobs:
                   raise SystemExit("superseded PR target")
           description=hashlib.sha256(json.dumps([measured_pull["body"],measured_pull["draft"]]).encode()).hexdigest()
           # Keep PR content in the Git object database; every executed file comes from the base.
-          measured = subprocess.run([sys.executable,"-IB",str(scripts/"pr-metadata.py"),str(number),
-                                     "--notes-only","--expected-head",head,"--validate"],
-                                    stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
+          def measure(command, waits=(5, 20)):
+              # Exit 3 is a gh or git call that failed, or a signed journal GitHub did not serve: measure again, a
+              # bounded number of times with growing waits. Every other code is a verdict and is kept.
+              for wait in (*waits, None):
+                  done = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                  if done.returncode != 3 or wait is None:
+                      return done
+                  time.sleep(wait)
+          measured = measure([sys.executable,"-IB",str(scripts/"pr-metadata.py"),str(number),
+                              "--notes-only","--expected-head",head,"--validate"])
           raw = measured.stdout[:24000]
           if len(measured.stdout)>len(raw):
               raw += b"\n[report truncated]"
