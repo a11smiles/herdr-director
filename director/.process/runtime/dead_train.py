@@ -42,6 +42,7 @@ TRIVIAL=3
 FIRST_WAIT=60
 LAST_WAIT=1800
 FAULT_AT=3
+RECHECK=600
 MARKED="""query($owner:String!,$repo:String!,$number:Int!,$after:String){repository(owner:$owner,name:$repo){
   pullRequest(number:$number){reviewThreads(first:50,after:$after){pageInfo{hasNextPage endCursor}
     nodes{id isResolved path line first:comments(first:1){nodes{body url}}}}}}}"""
@@ -410,8 +411,11 @@ class Carrier:
         from .plans import read_plan
         task=(state.get("tasks") or {}).get(str(key)) or {}
         found,seen=[],set()
-        for digest in dict.fromkeys(name for name in (task.get("correction"),(task.get("gateCorrection") or {}).get("digest"),
-                                                      task.get("threadRider")) if name):
+        digests=list(dict.fromkeys(name for name in (task.get("correction"),(task.get("gateCorrection") or {}).get("digest"),
+                                                     task.get("threadRider")) if name))
+        # What this answer is about: the packets the developer works from and the head the Task published.
+        sig=[*digests,(task.get("publication") or {}).get("head")]
+        for digest in digests:
             try:
                 packet=json.loads(read_plan(self.storage,digest))
             except (OSError,ValueError):
@@ -420,10 +424,29 @@ class Carrier:
                 dead=row.get("thread")
                 if (row.get("train") and (row["train"] or {}).get("pr") and dead and dead not in live and dead not in seen
                         and dead not in (state.get("deadTrainCarry") or {})
-                        and (state.get("deadTrainClosed") or {}).get(str(row["train"]["pr"]),{}).get("state")!="merged"):
+                        and (state.get("deadTrainClosed") or {}).get(str(row["train"]["pr"]),{}).get("state")!="merged"
+                        and not self.known(state,dead,sig)):
                     seen.add(dead)
-                    found.append(row)
+                    found.append((row,sig))
         return found
+
+    def known(self,state,dead,sig):
+        """Whether the train of this named thread was read already for this packet and head: an open one is read again after
+        RECHECK seconds, one closed without merging whose thread owes nothing is not read again."""
+        seen=(state.get("deadTrainSeen") or {}).get(dead) or {}
+        return seen.get("sig")==sig and bool(seen.get("done") or self.clock()-seen.get("at",0)<RECHECK)
+
+    def remember(self,dead,row,sig,pulls):
+        """Record what the pass just read of a named thread's train, so that the next passes do not read it again."""
+        pull=pulls.get(row["train"]["pr"])
+        if pull is None:
+            return
+        closed=pull.get("state")=="closed" and not pull.get("merged") and not pull.get("merged_at")
+        carried=dead in (self.store.read()[1].get("deadTrainCarry") or {})
+        if not closed:
+            self.put("deadTrainSeen",dead,sig=sig,at=self.clock(),done=False)
+        elif not carried:
+            self.put("deadTrainSeen",dead,sig=sig,at=self.clock(),done=True)
 
     def mark_answered(self,binding,pr,dead,posted):
         """Mark the carried general comment answered, so that no train screen counts it again."""
@@ -486,10 +509,14 @@ class Carrier:
                     sorted((state.get("deadTrainCarry") or {}).items())
                     if entry.get("pr")==pr and entry.get("posted") and not (entry.get("replied") and entry.get("resolved"))
                     and dead not in {row["thread"] for row in vanished}]
-        for row in vanished+unfinished+[row for row in self.named(key,live,state) if row["thread"] not in {r["thread"] for r in vanished}]:
+        named=[(row,sig) for row,sig in self.named(key,live,state) if row["thread"] not in {r["thread"] for r in vanished}]
+        signed={row["thread"]:sig for row,sig in named}
+        for row in vanished+unfinished+[row for row,_ in named]:
             owed=self.one(binding,key,pr,head,row,pulls,state)
             if owed:
                 rows.append(owed)
+            if row["thread"] in signed and not owed:
+                self.remember(row["thread"],row,signed[row["thread"]],pulls)
             state=self.store.read()[1]
         seen=set()
         return [row for row in rows if not (row["thread"] in seen or seen.add(row["thread"]))]
