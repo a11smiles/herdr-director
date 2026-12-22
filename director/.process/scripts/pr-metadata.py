@@ -150,6 +150,7 @@ import zipfile
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import agent_logs  # noqa: E402
+import narrow_check  # noqa: E402
 from train_project import effective_project, project_file, shared_argument  # noqa: E402
 
 USAGE = ("usage: pr-metadata <pr> [--notes-only] [--write] [--json] | pr-metadata <pr> --notes-only --check | "
@@ -1203,18 +1204,26 @@ def qa_columns(header):
 def signed_narrow(slug, default_branch, number, head, base, digest=None, *, read=None):
     """Whether the project's signed journal (signed_project_state: the process-state branch, its signature checked against
     the allowed-signers file on the default branch) holds the narrow-correction record of PR #`number`: this head, from
-    `base`, with `digest` as the seal of its last entry. The block in a description is only a claim; this is the proof, and
-    the same mechanism the principal review's evidence uses. An unreadable journal proves nothing."""
+    `base`, with `digest` as the seal of its last entry, and the record still stands by the runtime's own validation
+    (narrow_check.valid: sealed chain, caps, and conformance and QA still approving `base`); a record the runtime would
+    drop proves nothing here. The block in a description is only a claim; this is the proof, and the same mechanism the
+    principal review's evidence uses. A journal that reads and does not hold the record, or does not verify, proves
+    nothing (False); one GitHub failed to serve three times is a Failure, so the check is run again, not failed."""
     try:
         _, state = (read or signed_project_state)(slug, default_branch)
-        for task in (state.get("tasks") or {}).values():
+        for key, task in (state.get("tasks") or {}).items():
             record, published = task.get("narrow"), task.get("publication") or {}
             entries = record.get("entries") if isinstance(record, dict) else None
             if (isinstance(entries, list) and entries and record.get("head") == head and record.get("base") == base
                     and published.get("pr") == number
-                    and (digest is None or (isinstance(entries[-1], dict) and entries[-1].get("digest") == digest))):
+                    and (digest is None or (isinstance(entries[-1], dict) and entries[-1].get("digest") == digest))
+                    and narrow_check.valid(state, key, task, head)):
                 return True
-    except (BadInput, AttributeError, TypeError, KeyError):
+    except BadInput as error:
+        if isinstance(error.__cause__, Failure):
+            raise Failure("the signed journal could not be read to prove the narrow correction: %s" % error) from error
+        return False
+    except (AttributeError, TypeError, KeyError):
         return False
     return False
 

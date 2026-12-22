@@ -42,14 +42,13 @@ class SideOfAThread(unittest.TestCase):
         self.assertIn("no review comment", self.covered(side="LEFT"))
 
     def test_a_stored_row_with_neither_side_nor_left_covers_nothing(self):
-        self.assertIn("no review comment", self.covered())
+        self.assertIn("no review comment", self.covered(side=None))
 
     def test_every_read_of_a_thread_records_its_side(self):
         rows = review_threads.read_threads(dict(slug="o/r"), 5, read=lambda args: gates.GITHUB)["threads"]
         self.assertEqual({row["thread"]: row.get("side") for row in rows},
                          {"T-multi": "RIGHT", "T-outdated": "RIGHT", "T-gone": "RIGHT", "T-left": "LEFT"})
-        node = lambda args: {"data": {"node": {"isResolved": False, "comments": {"nodes": [{"author": {"login": COPILOT}, "body": "b"}]}}}}
-        copied = gate_findings.thread_comments(dict(slug="o/r"), rows, read=node)
+        copied = gate_findings.thread_comments(dict(slug="o/r"), rows, read=gates.thread_node)
         self.assertEqual([row.get("side") for row in copied], ["RIGHT", "RIGHT", "RIGHT", "LEFT"])
 
 

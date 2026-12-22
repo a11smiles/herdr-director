@@ -31,7 +31,7 @@ class Pathway(qg.Fixture):
         self.head = self.repo.commit("correction")
         self.repo.git("push", "-q", "origin", "HEAD:refs/heads/feature")
         self.root = str(self.repo.repo)
-        row = dict(thread="T1", path="docs/x.md", line=11, author=COPILOT, body="x")
+        row = dict(thread="T1", path="docs/x.md", line=11, side="RIGHT", author=COPILOT, body="x")
         self.round = dict(gate="threads", checks=[], mapped=True, head=self.approved, threads=[row])
         self.state = self.world()
 

@@ -356,6 +356,8 @@ def needs_writing(measurement,assess,body,notes=()):
         risk,confidence=held["risk"],held["confidence"]
     except (AttributeError,ValueError,KeyError,TypeError):
         return False
+    if assess.get("narrowCorrection") and json.loads(found.group(1)).get("narrowCorrection")!=assess["narrowCorrection"]:
+        return True
     person=lambda section:str(section.get("assessor")).startswith("human:@")
     defaulted=" ".join(notes)
     return (("risk from" not in defaulted and not person(risk)

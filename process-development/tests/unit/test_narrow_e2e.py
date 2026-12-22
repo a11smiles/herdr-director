@@ -18,6 +18,7 @@ from unittest.mock import Mock, patch
 
 import test_qa_gate_check as qg
 import test_delivery_publish
+from test_narrow_correction import world
 from test_narrow_gates import FIXTURE_POLICY, Record_narrow, COPILOT
 from tests import github_stub
 from kit.runtime import narrow_correction as nc, pull_review, review_threads
@@ -50,8 +51,8 @@ class Narrow(qg.Fixture):
         self.meta = runpy.run_path(str(METADATA))
 
     def journal(self, record):
-        task = dict(narrow=record, publication=dict(pr=5, head=self.head)) if record else dict(publication=dict(pr=5, head=self.head))
-        return dict(tasks={"7": task})
+        task = dict(publication=dict(pr=5, head=self.head), **(dict(narrow=record) if record else {}))
+        return world(self.approved, **task)
 
     def run_script(self, argv, journal):
         """The real qa-gate-check, GitHub answering at the script's own query boundary, the signed journal as `journal`."""
@@ -156,7 +157,7 @@ class PublishedNarrowHead(Narrow):
         gh.thread(number, path="docs/x.md", line=3, author=COPILOT, side="LEFT")
         gh.thread(number, path="docs/x.md", line=12, original=12, outdated=True, author=COPILOT)
         rows = getattr(review_threads, "read_threads")(dict(slug="o/r"), number)["threads"]
-        self.assertEqual([(r["start"] if "start" in r else None, r["line"], bool(r.get("left")), bool(r.get("outdated"))) for r in rows],
+        self.assertEqual([(r["start"] if "start" in r else None, r["line"], r.get("side") == "LEFT", bool(r.get("outdated"))) for r in rows],
                          [(10, 11, False, False), (None, 3, True, False), (None, 12, False, True)])
 
 

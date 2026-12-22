@@ -596,7 +596,7 @@ def inspect_pull(binding, number, head, *, read=query,include_body=False,promoti
                 unresolved.append(dict(thread=key,path=row["path"],
                                        line=row["line"] if row["line"] is not None else row["originalLine"],
                                        **({"start":row["startLine"]} if row.get("startLine") is not None else {}),
-                                       **({"left":True} if row.get("diffSide")=="LEFT" else {}),
+                                       **({"side":row["diffSide"]} if row.get("diffSide") else {}),
                                        **({"outdated":True} if row.get("isOutdated") is True or ("isOutdated" in row and row["line"] is None) else {})))
         info = page["pageInfo"]
         if info["hasNextPage"] is False:

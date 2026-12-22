@@ -708,7 +708,12 @@ def narrow_verified(slug, branch, number, head, named):
     """Whether the project's signed journal records `head` of PR #`number` as a narrow correction of `named`
     (pr-metadata's signed_narrow: the same proof the hosted metadata check uses)."""
     tools = runpy.run_path(os.path.join(os.path.dirname(os.path.realpath(__file__)), "pr-metadata.py"))
-    return tools["signed_narrow"](slug, branch, int(number), head, named)
+    try:
+        return tools["signed_narrow"](slug, branch, int(number), head, named)
+    except Exception as error:  # pr-metadata's own Failure: GitHub did not serve the journal, which is not a missing record
+        if type(error).__name__ != "Failure":
+            raise
+        raise BadInput("the signed journal could not be read: %s" % error)
 
 
 def approved_head(root, head, slug=None, branch="main", number=0):

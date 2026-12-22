@@ -66,7 +66,7 @@ def read_threads(binding,pr,*,read=None):
             rows.append(dict(thread=node["id"],path=node["path"],
                              line=node["line"] if node["line"] is not None else node["originalLine"],
                              **({"start":node["startLine"]} if node.get("startLine") is not None else {}),
-                             **({"left":True} if node.get("diffSide")=="LEFT" else {}),
+                             **({"side":node["diffSide"]} if node.get("diffSide") else {}),
                              **({"outdated":True} if node.get("isOutdated") is True or ("isOutdated" in node and node["line"] is None) else {}),
                              author=(first.get("author") or {}).get("login") or "a reviewer",
                              finding=bool(FINDING.search(first.get("body") or ""))))

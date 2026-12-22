@@ -37,12 +37,18 @@ GITHUB = {"data": {"repository": {"pullRequest": {"headRefOid": "a" * 40, "state
     ]}}}}}
 
 
+def thread_node(args):
+    """What GitHub answers when one thread is read again by its id: the recorded node itself, side and outdated included."""
+    wanted = next(a for a in args if a.startswith("id=")).removeprefix("id=")
+    nodes = GITHUB["data"]["repository"]["pullRequest"]["reviewThreads"]["nodes"]
+    return {"data": {"node": next(node for node in nodes if node["id"] == wanted)}}
+
+
 class ThreadShapes(unittest.TestCase):
     def packet(self):
         rows = review_threads.read_threads(dict(slug="o/r"), 5, read=lambda args: GITHUB)["threads"]
-        node = lambda args: {"data": {"node": {"isResolved": False, "comments": {"nodes": [{"author": {"login": COPILOT}, "body": "b"}]}}}}
         return dict(gate="threads", checks=[], mapped=True, head="a" * 40,
-                    threads=gate_findings.thread_comments(dict(slug="o/r"), rows, read=node))
+                    threads=gate_findings.thread_comments(dict(slug="o/r"), rows, read=thread_node))
 
     def test_the_real_thread_shapes_cover_only_a_current_right_side_range(self):
         cover = nc.covers([self.packet()], "a" * 40)
@@ -220,6 +226,7 @@ class MetadataRows(unittest.TestCase):
     def setUp(self):
         self.m = runpy.run_path(str(METADATA))
         self.g = self.m["qa_rows"].__globals__
+        self.digest = Record_narrow(self.A, self.B)["entries"][0]["digest"]
 
     def pr(self, record=None, number=5):
         rows = ["| Row | Command | Head | Exit | Summary | Result |", "|---|---|---|---|---|---|",
@@ -229,9 +236,9 @@ class MetadataRows(unittest.TestCase):
         return dict(number=number, body=body, comments=dict(nodes=[]), reviews=dict(nodes=[]))
 
     def journal(self, **change):
-        record = dict(base=self.A, head=self.B, rounds=1, lines=2, entries=[dict(digest="d" * 64)])
+        record = Record_narrow(self.A, self.B)
         record.update(change)
-        return dict(tasks={"7": dict(narrow=record, publication=dict(pr=5, head=self.A))})
+        return world(self.A, narrow=record, publication=dict(pr=5, head=self.A))
 
     def rows(self, pr, journal, head=None):
         def reader(slug, branch):
@@ -242,7 +249,7 @@ class MetadataRows(unittest.TestCase):
             return self.m["qa_rows"](pr, head or self.B, "o/r", "main")
 
     def test_a_hand_written_block_gains_nothing_without_the_signed_journals_record(self):
-        record = dict(base=self.A, head=self.B, digest="d" * 64)
+        record = dict(base=self.A, head=self.B, digest=self.digest)
         self.assertEqual(self.rows(self.pr(record), self.journal()), {"unit": "passed"})
         for name, journal in (("no journal record", dict(tasks={})), ("unreadable journal", None),
                               ("another head", self.journal(head="c" * 40)), ("another base", self.journal(base="c" * 40)),
@@ -255,18 +262,18 @@ class MetadataRows(unittest.TestCase):
 
     def test_a_hand_written_block_on_a_wide_head_gains_the_old_rows_today(self):
         # The hole: an author writes the block by hand, naming any ancestor that once had QA rows.
-        record = dict(base=self.A, head=self.B, digest="d" * 64)
+        record = dict(base=self.A, head=self.B, digest=self.digest)
         with patch.dict(self.g, is_ancestor=lambda commit, descendant, number: True):
             self.assertEqual(self.m["qa_rows"](self.pr(record), self.B), {})
 
     def test_the_process_written_assessment_is_trusted_at_once_and_a_stale_one_is_not(self):
-        record = dict(base=self.A, head=self.B, digest="d" * 64)
+        record = dict(base=self.A, head=self.B, digest=self.digest)
         pr = dict(self.pr(), narrowCorrection=record)
         self.assertEqual(self.rows(pr, None), {"unit": "passed"})
         self.assertEqual(self.rows(pr, None, head="c" * 40), {})
 
     def test_the_assessment_file_accepts_a_well_formed_record_only(self):
-        good = dict(base=self.A, head=self.B, digest="d" * 64)
+        good = dict(base=self.A, head=self.B, digest=self.digest)
         with tempfile.TemporaryDirectory() as tmp:
             for record, ok in ((good, True), (dict(good, digest="x"), False), (dict(good, extra=1), False), ("no", False)):
                 path = Path(tmp) / "a.json"
