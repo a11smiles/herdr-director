@@ -697,8 +697,8 @@ PROCESS_HELD=("route-owner-decision",)
 
 
 def refused_receipt_step(action):
+    """What the lead is told about a worker whose handoff the process keeps refusing for the same reason."""
     reason=str(action["receiptRefusal"].get("reason") or "")
-    reason=action["receiptRefusal"]["reason"]
     worker=f"the {action['stage']} worker {action['id'][:12]}"
     if "plan scope" in reason:
         issue=action["issue"]
