@@ -76,6 +76,17 @@ def running_rows(state, job, args, now, at):
         slot = manual_slot(state["project"], job, at)
         if slot in jobs:
             return [dict(receipt(job, slot, jobs[slot]), running=True)]
+        if job == "train-promotion":
+            # A promotion run ahead of its slot takes the slot of its own minute, and waits for the host to show the
+            # renamed train before it records it.
+            minute = at.astimezone(datetime.timezone.utc).replace(second=0, microsecond=0)
+            for name, row in sorted(jobs.items()):
+                when = _instant(name)
+                if row.get("job") == job and row.get("state") != "complete" and when is not None and when >= minute:
+                    return [dict(receipt(job, name, row), running=True)]
+            return [refusal(job, None, None, "not started yet: the promotion is waiting for GitHub to show the renamed train "
+                                              "(it can take several seconds); the run list shows it when it starts, and "
+                                              "running the promotion again takes the renamed train from where it stopped")]
         return [refusal(job, None, None, "not started: the process did not answer in time; the job may still start, "
                                           "and the run list shows it when it does")]
     since = datetime.datetime.fromtimestamp(args.since_ms/1000, datetime.timezone.utc)

@@ -6,25 +6,44 @@ from datetime import datetime, timedelta, timezone
 from unittest import mock
 
 from kit.runtime import job_cli
+from kit.runtime import train_naming
 from kit.runtime.job_cli import collect_now
-from tests.e2e_project import E2E, train_body
+from kit.runtime.promotion import observe_train
+from tests.e2e_project import E2E, TRAIN, train_body
 
 EARLY = datetime(2026, 12, 22, 3, 31, 12, tzinfo=timezone.utc)        # 22:31 on the 21st in New York; the slot is 01:30
 OLD, NEW = "train/2026-12-22-0130", "train/2026-12-21-2231"
 PROMOTE = "o/r/train-promotion/2026-12-22T03:31:00+00:00"
 TITLE = "[train] 2026-12-21-2231: 1 PRs"
+NEXT, LATER = "train/2026-12-21-2232", "o/r/train-promotion/2026-12-22T03:32:00+00:00"
 
 
 class Early(E2E):
-    def promote(self, now=EARLY):
+    def promote(self, now=EARLY, **kw):
         with self.quiet():
-            return collect_now(self.cfg, self.store, now, "train-promotion", director_window=self.window)
+            return collect_now(self.cfg, self.store, now, "train-promotion", director_window=self.window, **kw)
 
     def kinds(self):
         return [(w[0], w[1].split("/")[-1] if w[0] == "PATCH" else w[1]) for w in self.writes()]
 
 
 class StaleRead(Early):
+    def test_two_stale_reads_in_a_row_after_the_rename_never_complete_the_slot_without_its_train(self):
+        number = self.train_branch(OLD)
+        seen = []
+
+        def observe(binding, slot):
+            found = observe_train(binding, slot)
+            if not any(w[0] == "POST" for w in self.writes()):
+                return found
+            seen.append(slot)
+            return dict(found, train=None) if len(seen) in (1, 2) or len(seen) >= 4 else found
+        row, = self.promote(observe=observe)
+        self.assertTrue(row["started"], row.get("reason"))
+        held = self.store.state["jobs"][PROMOTE]
+        self.assertEqual((held["promotion"]["train"] or {}).get("pr"), number)
+        self.assertEqual(held["promotion"]["branch"], NEW)
+
     def test_a_read_that_is_stale_right_after_the_rename_does_not_fail_the_run(self):
         number = self.train_branch(OLD)
         self.gh.switch(eventual_consistency=True)
@@ -46,8 +65,8 @@ class StaleRead(Early):
         self.gh.edit(lambda s: s["faults"].clear())
         second, = self.promote(EARLY + timedelta(minutes=1))
         self.assertTrue(second["started"], second.get("reason"))
-        self.assertEqual(second["slot"], PROMOTE)
-        self.assertEqual([w[0] for w in self.writes()], ["POST", "PATCH"])
+        self.assertEqual(second["slot"], LATER)
+        self.assertEqual([w[0] for w in self.writes()], ["POST", "PATCH", "POST", "PATCH"])
 
 
 class AlreadyRenamed(Early):
@@ -59,11 +78,15 @@ class AlreadyRenamed(Early):
         self.assertEqual(self.writes(), [])
         self.assertEqual(self.store.state["jobs"][PROMOTE]["promotion"]["train"]["pr"], number)
 
-    def test_a_retry_a_minute_later_adopts_it_too(self):
-        self.train_branch(NEW, body=train_body(NEW))
+    def test_a_retry_a_minute_later_adopts_it_and_names_it_for_the_minute_it_is_promoted(self):
+        number = self.train_branch(NEW, body=train_body(NEW))
         row, = self.promote(EARLY + timedelta(minutes=1))
         self.assertTrue(row["started"], row.get("reason"))
-        self.assertEqual(row["slot"], PROMOTE)
+        self.assertEqual(row["slot"], LATER)
+        self.assertEqual([(w[0], w[1]) for w in self.writes()][0],
+                         ("POST", "repos/o/r/branches/train%2F2026-12-21-2231/rename"))
+        self.assertEqual(self.gh.model()["pulls"][str(number)]["head"], NEXT)
+        self.assertEqual(self.store.state["jobs"][LATER]["promotion"]["branch"], NEXT)
 
     def test_a_train_named_for_a_minute_long_past_is_not_adopted(self):
         self.train_branch(NEW, body=train_body(NEW))
@@ -92,20 +115,45 @@ class HalfApplied(Early):
         first, = self.promote()
         self.assertFalse(first["started"])
         self.assertIn("renamed to %s" % NEW, first["reason"])
-        second, = self.promote(EARLY + timedelta(minutes=1))
+        second, = self.promote()
         self.assertTrue(second["started"], second.get("reason"))
         self.assertEqual([(a[0], a[3]) for a in self.gh.attempted_writes()], [("POST", 201), ("PATCH", 500), ("PATCH", 200)])
         sent = self.writes()[1][2]
         self.assertEqual((sent["title"], sent["body"].count('"train": "%s"' % NEW)), (TITLE, 2))
         self.assertEqual(self.gh.model()["pulls"][str(number)]["head"], NEW)
 
-    def test_a_description_already_naming_the_new_train_only_needs_the_branch_renamed(self):
-        number = self.train_branch(OLD, body=train_body(NEW))
-        row, = self.promote()
+    def test_a_title_that_could_not_be_written_is_completed_under_the_current_minutes_name_by_a_later_run(self):
+        number = self.train_branch(OLD)
+        self.gh.fault(r"PATCH repos/o/r/pulls/.*", status=500)
+        self.promote()
+        row, = self.promote(EARLY + timedelta(minutes=1))
         self.assertTrue(row["started"], row.get("reason"))
-        self.assertEqual([(w[0], w[1]) for w in self.writes()],
-                         [("POST", "repos/o/r/branches/train%2F2026-12-22-0130/rename")])
-        self.assertEqual(self.gh.model()["pulls"][str(number)]["head"], NEW)
+        self.assertEqual([(a[0], a[3]) for a in self.gh.attempted_writes()],
+                         [("POST", 201), ("PATCH", 500), ("POST", 201), ("PATCH", 200)])
+        sent = self.writes()[-1][2]
+        self.assertEqual((sent["title"], sent["body"].count('"train": "%s"' % NEXT)), ("[train] 2026-12-21-2232: 1 PRs", 2))
+        self.assertEqual(self.gh.model()["pulls"][str(number)]["head"], NEXT)
+
+
+class RemovedTime(Early):
+    train = dict(TRAIN, promotions=["02:00", "05:30", "09:30"])
+
+    def test_a_draft_named_for_a_time_the_schedule_dropped_is_named_for_the_minute_it_is_promoted(self):
+        number = self.train_branch(OLD)                                            # 01:30 is no longer scheduled
+        at = datetime(2026, 12, 22, 6, 40, 9, tzinfo=timezone.utc)                  # 01:40 in New York
+        row, = self.promote(at)
+        self.assertTrue(row["started"], row.get("reason"))
+        self.assertEqual(row["slot"], "o/r/train-promotion/2026-12-22T06:40:00+00:00")
+        self.assertEqual(self.gh.model()["pulls"][str(number)]["head"], "train/2026-12-22-0140")
+        self.assertEqual(self.store.state["jobs"][row["slot"]]["promotion"]["branch"], "train/2026-12-22-0140")
+
+
+class Faults(Early):
+    def test_a_failure_that_is_not_a_refusal_while_looking_for_a_renamed_train_is_reported_in_its_words(self):
+        with mock.patch.object(train_naming, "open_trains", side_effect=OSError("disk gone")):
+            row, = self.promote()
+        self.assertFalse(row["started"])
+        self.assertIn("disk gone", row["reason"])
 
 
 class SlashName(Early):
