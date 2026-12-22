@@ -374,6 +374,7 @@
   "runtime/qa_progress.py",
   "runtime/task_recovery.py",
   "runtime/manual_merge.py",
+  "runtime/measured_facts.py",
   "runtime/monitor.py",
   "runtime/review_repair.py",
   "runtime/review_coverage.py",
