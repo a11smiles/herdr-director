@@ -1,0 +1,125 @@
+{
+ "recorded": "2026-12-22",
+ "how": "read-only call through the rate-limited gateway; anonymised to key structure (strings become class tokens, lists keep two elements)",
+ "kind": "graphql",
+ "call": "tracker.SELECTION",
+ "answer": {
+  "data": {
+   "node": {
+    "iterationField": {
+     "__typename": "<node-id>",
+     "configuration": {
+      "iterations": [
+       {
+        "id": "<text>",
+        "title": "<text>",
+        "startDate": "<date>",
+        "duration": 14
+       },
+       {
+        "id": "<text>",
+        "title": "<text>",
+        "startDate": "<date>",
+        "duration": 14
+       }
+      ],
+      "completedIterations": [
+       {
+        "id": "<text>",
+        "title": "<text>",
+        "startDate": "<date>",
+        "duration": 14
+       }
+      ]
+     }
+    },
+    "items": {
+     "totalCount": 877,
+     "pageInfo": {
+      "hasNextPage": true,
+      "endCursor": "<node-id>"
+     },
+     "nodes": [
+      {
+       "id": "<node-id>",
+       "isArchived": false,
+       "content": {
+        "__typename": "<text>",
+        "number": 1,
+        "state": "OPEN",
+        "createdAt": "<time>",
+        "updatedAt": "<time>",
+        "repository": {
+         "nameWithOwner": "<text>"
+        },
+        "closedByPullRequestsReferences": {
+         "totalCount": 0,
+         "nodes": []
+        },
+        "labels": {
+         "totalCount": 1,
+         "nodes": [
+          {
+           "name": "<text>"
+          }
+         ]
+        },
+        "issueType": {
+         "name": "<text>"
+        },
+        "parent": null
+       },
+       "status": {
+        "name": "<text>"
+       },
+       "iteration": {
+        "iterationId": "<text>"
+       }
+      },
+      {
+       "id": "<node-id>",
+       "isArchived": false,
+       "content": {
+        "__typename": "<text>",
+        "number": 26,
+        "state": "OPEN",
+        "createdAt": "<time>",
+        "updatedAt": "<time>",
+        "repository": {
+         "nameWithOwner": "<text>"
+        },
+        "closedByPullRequestsReferences": {
+         "totalCount": 0,
+         "nodes": []
+        },
+        "labels": {
+         "totalCount": 1,
+         "nodes": [
+          {
+           "name": "<text>"
+          }
+         ]
+        },
+        "issueType": {
+         "name": "<text>"
+        },
+        "parent": {
+         "number": 1,
+         "repository": {
+          "nameWithOwner": "<text>"
+         }
+        }
+       },
+       "status": {
+        "name": "<text>"
+       },
+       "iteration": {
+        "iterationId": "<text>"
+       }
+      }
+     ]
+    }
+   }
+  }
+ }
+}

@@ -1,0 +1,260 @@
+"""The objects GitHub's GraphQL API serves, built from the stub's repository model (tests/github_stub.py).
+
+Each object is a dict of fields; a callable field takes the field's arguments; a `Conn` is a connection. A field that is
+absent here is an `undefinedField` error to the query that asks for it, so add what a new query needs (and a recording
+of the real shape to fixtures/github/ with a contract check). Shapes: recordings gq-*.json; mutations follow
+https://docs.github.com/en/graphql/reference/mutations ."""
+import json
+
+from github_graphql import Conn
+from github_stub import Failure, invalid, sha_for
+
+
+class Missing(Exception):
+    kind = "NOT_FOUND"
+
+
+def login(name):
+    return {"__typename": "User", "login": name}
+
+
+class Model:
+    def __init__(self, state, write):
+        self.state = state
+        self.m = state["m"] if write or not (state["stale"] > 0 and state["snapshot"] is not None) else state["snapshot"]
+        if not write and state["stale"] > 0 and state["snapshot"] is not None:
+            state["stale"] -= 1
+        self.write = write
+
+    # -- roots ----------------------------------------------------------------------------------------------------
+    def root(self, op):
+        if op == "mutation":
+            return self.mutations()
+        return {"repository": self.repository, "node": self.node, "viewer": lambda a: login("bot")}
+
+    def repository(self, args):
+        m = self.m
+        if "%s/%s" % (args.get("owner"), args.get("name")) != m["slug"]:
+            return Missing("Could not resolve to a Repository with the name '%s/%s'." % (args.get("owner"), args.get("name")))
+        return {"__typename": "Repository", "id": "R_1", "name": m["slug"].split("/")[1], "nameWithOwner": m["slug"],
+                "owner": login(m["slug"].split("/")[0]), "defaultBranchRef": {"__typename": "Ref", "name": m["default"], "target": self.commit(m["branches"][m["default"]]["sha"])},
+                "pullRequest": lambda a: self.pull(a["number"]) if str(a["number"]) in m["pulls"] else Missing(
+                    "Could not resolve to a PullRequest with the number of %s." % a["number"]),
+                "issue": lambda a: self.issue(a["number"]) if str(a["number"]) in m["issues"] else Missing(
+                    "Could not resolve to an Issue with the number of %s." % a["number"]),
+                "issues": self.issues, "pullRequests": self.pulls}
+
+    def issues(self, args):
+        states = args.get("states")
+        states = [states] if isinstance(states, str) else states
+        rows = [i for i in sorted(self.m["issues"].values(), key=lambda i: i["number"])
+                if not states or i["state"].upper() in states]
+        return Conn(self.issue(i["number"]) for i in rows)
+
+    def commit(self, sha):
+        from github_stub import ancestry
+        if not sha:
+            return None
+        tree = sha_for("tree:" + json.dumps(sorted((f["filename"], f.get("patch", "")) for s in sorted(ancestry(self.m, sha))
+                                                  for f in self.m["commits"][s]["files"])))
+        return {"__typename": "Commit", "oid": sha, "tree": {"oid": tree}}
+
+    def pulls(self, args):
+        states = args.get("states")
+        states = [states] if isinstance(states, str) else states
+        rows = [p for p in sorted(self.m["pulls"].values(), key=lambda p: -p["number"])
+                if (not states or self.pr_state(p) in states)
+                and (not args.get("headRefName") or p["head"] == args["headRefName"])
+                and (not args.get("baseRefName") or p["base"] == args["baseRefName"])]
+        return Conn(self.pull(p["number"]) for p in rows)
+
+    def node(self, args):
+        wanted = args.get("id")
+        m = self.m
+        if wanted == m["project"]["id"]:
+            return self.project()
+        for rows in m["threads"].values():
+            for t in rows:
+                if t["id"] == wanted:
+                    return self.thread(t)
+        for i in m["issues"].values():
+            if i["node"] == wanted:
+                return self.issue(i["number"])
+        for number, item in m["project"]["items"].items():
+            if item["id"] == wanted:
+                return self.item(number)
+        return Missing("Could not resolve to a node with the global id of '%s'" % wanted)
+
+    # -- objects --------------------------------------------------------------------------------------------------
+    @staticmethod
+    def pr_state(p):
+        return "MERGED" if p.get("merged") else p["state"].upper()
+
+    def pull(self, number):
+        m = self.m
+        p = m["pulls"][str(number)]
+        head = m["branches"].get(p["head"], {}).get("sha") or p.get("head_sha")
+        base = m["branches"].get(p["base"], {}).get("sha")
+        return {"__typename": "PullRequest", "id": "PR_%d" % number, "number": number, "title": p["title"], "body": p["body"],
+                "state": self.pr_state(p), "isDraft": p["draft"], "merged": bool(p.get("merged")), "headRefName": p["head"],
+                "baseRefName": p["base"], "headRefOid": head, "baseRefOid": base, "mergeable": "MERGEABLE",
+                "url": "https://github.example/%s/pull/%d" % (m["slug"], number), "author": login(p.get("user", "bot")),
+                "updatedAt": "2026-01-01T00:00:00Z", "createdAt": "2026-01-01T00:00:00Z",
+                "headRepository": {"__typename": "Repository", "nameWithOwner": p.get("head_repo", m["slug"])},
+                "headRef": {"__typename": "Ref", "name": p["head"], "target": self.commit(head)} if p["head"] in m["branches"] else None,
+                "baseRef": {"__typename": "Ref", "name": p["base"], "target": self.commit(base)} if p["base"] in m["branches"] else None,
+                "mergeCommit": {"__typename": "Commit", "oid": p["merge_commit"]} if p.get("merge_commit") else None,
+                "labels": Conn({"name": n} for n in p["labels"]),
+                "repository": {"__typename": "Repository", "nameWithOwner": m["slug"]},
+                "reviewThreads": Conn(self.thread(t) for t in m["threads"].get(str(number), [])),
+                "closingIssuesReferences": Conn(self.issue(i["number"]) for i in self.closing(p)),
+                "comments": Conn({"__typename": "IssueComment", "body": c["body"], "author": login(c["user"])}
+                                 for c in m["comments"].get(str(number), []))}
+
+    def closing(self, p):
+        return [i for i in self.m["issues"].values() if i["number"] in p.get("closes", [])]
+
+    def thread(self, t):
+        return {"__typename": "PullRequestReviewThread", "id": t["id"], "isResolved": t["isResolved"],
+                "isOutdated": t["isOutdated"], "diffSide": t.get("diffSide", "RIGHT"), "path": t["path"], "line": t["line"], "startLine": t["startLine"],
+                "originalLine": t["originalLine"], "originalStartLine": t["startLine"],
+                "comments": Conn({"__typename": "PullRequestReviewComment", "id": c["id"], "body": c["body"],
+                                  "author": login(c["author"]), "path": t["path"]} for c in t["comments"])}
+
+    def issue(self, number):
+        m = self.m
+        i = m["issues"][str(number)]
+        pulls = [self.pull(p["number"]) for p in m["pulls"].values() if number in p.get("closes", [])]
+        out = {"__typename": "Issue", "id": i["node"], "number": number, "title": i["title"], "body": i["body"],
+               "state": i["state"].upper(), "createdAt": i["created"], "updatedAt": i["created"], "closedAt": None,
+               "url": "https://github.example/%s/issues/%d" % (m["slug"], number),
+               "repository": {"__typename": "Repository", "nameWithOwner": m["slug"], "name": m["slug"].split("/")[1]},
+               "labels": Conn({"name": n} for n in i["labels"]), "issueType": {"name": i["type"]} if i["type"] else None,
+               "closedByPullRequestsReferences": lambda a: Conn(pulls),
+               "comments": Conn({"__typename": "IssueComment", "id": c["id"], "body": c["body"], "author": login(c["user"])}
+                                for c in m["comments"].get(str(number), [])),
+               "projectItems": lambda a: Conn(self.item(str(number)) for _ in [0] if str(number) in m["project"]["items"])}
+        out["parent"] = self.issue_ref(i["parent"]) if i["parent"] else None
+        out["blockedBy"] = Conn(self.issue_ref(b) for b in i["blocked_by"] if str(b) in m["issues"])
+        out["blocking"] = Conn(self.issue_ref(o["number"]) for o in m["issues"].values() if number in o["blocked_by"])
+        out["subIssues"] = Conn(self.issue_ref(o["number"]) for o in m["issues"].values() if o["parent"] == number)
+        return out
+
+    def issue_ref(self, number):
+        """An issue without the fields that would recurse (parent and the dependency edges are one level deep)."""
+        m = self.m
+        i = m["issues"][str(number)]
+        return {"__typename": "Issue", "id": i["node"], "number": number, "state": i["state"].upper(), "title": i["title"],
+                "issueType": {"name": i["type"]} if i["type"] else None,
+                "repository": {"__typename": "Repository", "nameWithOwner": m["slug"]},
+                "parent": self.issue_ref(i["parent"]) if i["parent"] and i["parent"] != number else None,
+                "blockedBy": Conn({"__typename": "Issue", "number": b, "state": m["issues"][str(b)]["state"].upper()}
+                                  for b in i["blocked_by"] if str(b) in m["issues"])}
+
+    def project(self):
+        m = self.m
+        p = m["project"]
+
+        def items(args):
+            keep = [n for n, it in sorted(p["items"].items(), key=lambda kv: int(kv[0]))]
+            wanted = args.get("query")
+            if wanted:
+                found = __import__("re").fullmatch(r'\s*status:"?(.*?)"?\s*', wanted)
+                if found:
+                    keep = [n for n in keep if p["items"][n]["status"] == found.group(1)]
+            return Conn(self.item(n) for n in keep)
+        return {"__typename": "ProjectV2", "id": p["id"], "number": p["number"], "title": "Board", "items": items,
+                "field": lambda a: self.iteration_field() if a["name"] == "Iteration" else {
+                    "__typename": "ProjectV2SingleSelectField", "id": "F_" + a["name"], "name": a["name"],
+                    "options": [{"id": oid, "name": name} for name, oid in p["options"].items()]}}
+
+    def iteration_field(self):
+        its = self.m["project"]["iterations"]
+        return {"__typename": "ProjectV2IterationField", "id": "F_Iteration", "name": "Iteration",
+                "configuration": {"iterations": [dict(it) for it in its], "completedIterations": []}}
+
+    def item(self, number):
+        m = self.m
+        it = m["project"]["items"][str(number)]
+
+        def field(args):
+            if args["name"] == m["project"]["statusField"]:
+                if it["status"] is None:
+                    return None
+                return {"__typename": "ProjectV2ItemFieldSingleSelectValue", "name": it["status"], "updatedAt": it.get("status_at", "2026-01-01T00:00:00Z"),
+                        "creator": login(it["status_by"]), "optionId": m["project"]["options"].get(it["status"])}
+            if args["name"] == "Iteration":
+                return {"__typename": "ProjectV2ItemFieldIterationValue", "iterationId": it["iteration"]} if it.get("iteration") else None
+            return None
+        return {"__typename": "ProjectV2Item", "id": it["id"], "isArchived": it["archived"], "fieldValueByName": field,
+                "content": lambda a: self.issue(int(number)), "project": {"__typename": "ProjectV2", "number": m["project"]["number"],
+                                                                 "owner": {"login": m["project"]["owner"]}, "id": m["project"]["id"]}}
+
+    # -- mutations ------------------------------------------------------------------------------------------------
+    def mutations(self):
+        m = self.m
+        pr_for = {}
+
+        def resolve(a, resolved):
+            tid = a["input"]["threadId"] if "input" in a and "threadId" in a["input"] else a.get("id")
+            for rows in m["threads"].values():
+                for t in rows:
+                    if t["id"] == tid:
+                        t["isResolved"] = resolved
+                        return {"thread": self.thread(t)}
+            return Missing("Could not resolve to a node with the global id of '%s'" % tid)
+
+        def status_write(a):
+            args = a.get("input") or a
+            item = next((n for n, it in m["project"]["items"].items() if it["id"] == args.get("itemId", args.get("item"))), None)
+            if args.get("projectId", args.get("project")) != m["project"]["id"] or item is None:
+                return Missing("Could not resolve to a node with the global id of '%s'" % args.get("itemId", args.get("item")))
+            it = m["project"]["items"][item]
+            name = next((n for n, oid in m["project"]["options"].items() if oid == args.get("option") or oid == (args.get("value") or {}).get("singleSelectOptionId")), None)
+            iteration = args.get("iteration") or (args.get("value") or {}).get("iterationId")
+            if name is not None:
+                # GitHub keeps the creator of a field value as its first writer; a later write by another login
+                # does not change it.
+                if it["status"] is None:
+                    it["status_by"] = "bot"
+                it["status"] = name
+            elif iteration is not None:
+                it["iteration"] = iteration
+            return {"projectV2Item": {"__typename": "ProjectV2Item", "id": it["id"]}}
+
+        def clear(a):
+            args = a.get("input") or a
+            item = next((n for n, it in m["project"]["items"].items() if it["id"] == args.get("itemId", args.get("item"))), None)
+            if item is None:
+                return Missing("Could not resolve to a node with the global id of '%s'" % args.get("itemId", args.get("item")))
+            m["project"]["items"][item]["iteration"] = None
+            return {"projectV2Item": {"__typename": "ProjectV2Item", "id": m["project"]["items"][item]["id"]}}
+
+        def reply(a):
+            args = a["input"]
+            for rows in m["threads"].values():
+                for t in rows:
+                    if t["id"] == args["pullRequestReviewThreadId"]:
+                        t["comments"].append(dict(author="bot", body=args["body"], id="PRRC_%s_%d" % (t["id"], len(t["comments"]))))
+                        return {"comment": {"__typename": "PullRequestReviewComment", "id": t["comments"][-1]["id"], "body": args["body"]}}
+            return Missing("Could not resolve to a node with the global id of '%s'" % args["pullRequestReviewThreadId"])
+
+        def create_issue(a):
+            args = a["input"]
+            m["seq"] += 1
+            n = m["seq"]
+            m["issues"][str(n)] = dict(number=n, title=args["title"], body=args.get("body", ""), type=None, parent=None, state="open",
+                                       blocked_by=[], labels=[], node="I_%d" % n, iid=n + 5000, created="2026-01-01T00:00:00Z")
+            return {"issue": self.issue_ref(n)}
+
+        def add_sub(a):
+            args = a["input"]
+            parent = next((i for i in m["issues"].values() if i["node"] == args["issueId"]), None)
+            child = next((i for i in m["issues"].values() if i["node"] == args["subIssueId"]), None)
+            if not parent or not child:
+                return Missing("Could not resolve to an Issue")
+            child["parent"] = parent["number"]
+            return {"issue": self.issue_ref(parent["number"])}
+        return {"resolveReviewThread": lambda a: resolve(a, True), "unresolveReviewThread": lambda a: resolve(a, False),
+                "updateProjectV2ItemFieldValue": status_write, "clearProjectV2ItemFieldValue": clear,
+                "addPullRequestReviewThreadReply": reply, "createIssue": create_issue, "addSubIssue": add_sub}

@@ -16,7 +16,9 @@ only when ALL of these hold; the first that fails is the reason it takes the ful
   generated, vendored or pipeline file, and has a comment thread of the round on it;
 - every changed hunk lies, on the old side, inside the thread's range widened by MARGIN lines on both sides. A thread's
   range is its start line to its line; an outdated thread (the host maps its line to no line of the head) covers nothing;
-- a hunk in a test file never removes more lines than it adds;
+- a hunk in a test file only adds lines and removes none (a swapped assertion is the same length as the one it replaces);
+- only threads of the repository's automated reviewer cover lines, on the right (new) side and not outdated; paths are
+  read literally (no pathspec magic);
 - the correction changes at most ROUND_LINES lines, the corrections stacked on one fully reviewed head are at most STACK,
   and together they change at most TOTAL_LINES lines.
 MARGIN is 3: a comment names a line, and the fix for it reaches the statement around it, a guard or an import beside it,
@@ -62,10 +64,19 @@ def canonical(value):
 def _git(repo,*args,ok=(0,)):
     env={k:v for k,v in os.environ.items() if not k.startswith("GIT_")}
     env.update(GIT_CONFIG_NOSYSTEM="1",GIT_CONFIG_GLOBAL=os.devnull)
-    done=subprocess.run(["git","--no-replace-objects","-C",str(repo),*args],env=env,capture_output=True,timeout=60)
+    done=subprocess.run(["git","--no-replace-objects","--literal-pathspecs","-C",str(repo),*args],env=env,capture_output=True,timeout=60)
     if done.returncode not in ok:
         raise NotNarrow("the commits cannot be read here")
     return done.returncode,done.stdout
+
+
+def trusted(row):
+    """Whether a comment's author is a reviewer the process recognises for the comment round (the repository's automated
+    reviewer, comment_rounds.AUTOMATED). A person's comment, a delivery review's finding under the owner's login and a
+    comment whose author is unknown never widen the lines a correction may change: a commenter, the PR's own author
+    included, could otherwise draw the range around any code with a multi-line comment."""
+    from .comment_rounds import automated
+    return automated(row)
 
 
 def covers(packets,base):
@@ -78,7 +89,8 @@ def covers(packets,base):
             raise NotNarrow("the round is not only review comments with measured lines")
         for row in packet["threads"]:
             line,start=row.get("line"),row.get("start")
-            if (not isinstance(row,dict) or row.get("train") or row.get("outdated") or type(line) is not int or line<1
+            if (not isinstance(row,dict) or row.get("train") or row.get("outdated") or row.get("left")
+                    or not trusted(row) or type(line) is not int or line<1
                     or not isinstance(row.get("path"),str) or not row["path"]):
                 continue
             first=start if type(start) is int and 1<=start<=line else line
@@ -153,8 +165,10 @@ def measure(repo,base,head,packets,*,git=_git):
             near=[thread for first,last,thread in cover[path] if first<=low and high<=last]
             if not near:
                 raise NotNarrow(f"a change at {path}:{old} outside every comment's lines")
-            if TESTS.search(path) and old_len>new_len:
-                raise NotNarrow("a test change that removes lines: "+path)
+            if TESTS.search(path) and not (old_len==0 and new_len>0):
+                # An assertion swapped for a no-op has the same length: no change to what a test says or does is narrow,
+                # only lines added beside it.
+                raise NotNarrow("a test change that is not only added lines: "+path)
             used.update(near)
             hunks.append([path,old,old_len,new,new_len])
     if total>ROUND_LINES:
@@ -302,3 +316,15 @@ def limitation(record):
             f"correction of it ({record['rounds']} correction{'' if record['rounds']==1 else 's'}, {record['lines']} changed "
             f"lines, each hunk within {MARGIN} lines of a review comment; record {record['entries'][-1]['digest'][:12]}). "
             "Hosted checks, the code reviewer and the security review ran on this head.")
+
+
+def measuring(state,issue,head,measure):
+    """`measure` (pull_review.review_packet or one shaped like it) bound to the head whose QA rows stand for `head`: the
+    gate script and the metadata validator accept the approved head's rows for it, and only when the Task carries a valid
+    sealed record. Any other head, a forged or stale record: `measure` itself, exactly as before."""
+    task=(state.get("tasks") or {}).get(str(issue)) or {}
+    base=base_for(state,issue,task,head) if task.get("narrow") else None
+    if not base:
+        return measure
+    import functools
+    return functools.partial(measure,approved=base)
