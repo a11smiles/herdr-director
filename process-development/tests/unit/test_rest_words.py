@@ -23,7 +23,7 @@ class RestWordsTests(unittest.TestCase):
     def test_a_resting_task_is_refused_with_the_time_the_rest_ends_not_a_full_project(self):
         said = self.refusal(resting_state(100))
         self.assertNotIn("cap reached", said)
-        self.assertRegex(said, r"^Task #5 is resting until \d\d:\d\d:\d\dZ after giving up an idle seat; the queue and selection have the seat first$")
+        self.assertRegex(said, r"^Task #5 is resting until \d\d:\d\d:\d\dZ after giving up an idle seat: the queue and selection have the seat first$")
         self.assertNotIn("seats free", said)
 
     def test_two_refusals_a_minute_apart_say_the_identical_words_and_the_second_is_no_new_hold(self):

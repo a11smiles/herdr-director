@@ -503,16 +503,15 @@ def kept_slots(state,occupied,*,lent=True):
 
 def rest_words(state,occupied,cap,issue,now):
     """What a refused resting Task is told: it is not a full project. It gave up an idle seat, and the queue and selection have
-    the seat first for the rest (how long, when the rest has a time bound; otherwise until its own state changes)."""
+    the seat first for the rest (until when, when the rest has a time bound; otherwise until its own state changes). The words
+    never change while the rest lasts, so the same refusal is one hold and not a new line every pass."""
     from .seat_yield import HELD_REST,REST,record_of
     record=record_of(state,issue)
     last=(record.get("seatYields") or [{}])[-1]
     since=record.get("slotYielded") or now
     bound=HELD_REST if last.get("kind") in ("held","process","refused") else REST if last.get("kind")!="files" else None
-    left="more seconds" if bound is None else f"{max(0,int(bound-(now-since)))} more seconds"
-    rest=f"resting {left}" if bound is not None else "resting until its own state changes"
-    return (f"Task #{issue} is {rest} after giving up an idle seat; seats free {max(0,cap-len(occupied))} of {cap}: "
-            "the queue and selection have the seat first")
+    rest="resting until its own state changes" if bound is None else "resting until "+time.strftime("%H:%M:%SZ",time.gmtime(int(since+bound)))
+    return f"Task #{issue} is {rest} after giving up an idle seat: the queue and selection have the seat first"
 
 
 def require_slot(state,occupied,cap,issue=None,*,behalf=None):
