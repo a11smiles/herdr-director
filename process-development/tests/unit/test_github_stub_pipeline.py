@@ -124,6 +124,35 @@ class PipelineStubTests(unittest.TestCase):
             code, body, error = self.call("api", "repos/o/r/branches/pushed")
             self.assertEqual(body["commit"]["sha"], sha)
 
+    def test_pr_create_opens_a_pull_request_for_the_pushed_current_branch_and_reads_back_its_closing_issues(self):
+        import subprocess as sp, tempfile
+        # `gh pr create` prints the new pull request's URL (https://cli.github.com/manual/gh_pr_create)
+        self.gh.branch("issue-8-thing")
+        with tempfile.TemporaryDirectory() as tmp:
+            sp.run(["git", "init", "-q", "-b", "issue-8-thing", tmp], check=True)
+            body = tempfile.NamedTemporaryFile("w", suffix=".md", delete=False)
+            body.write("Does the thing.\n\nCloses #7\n")
+            body.close()
+            done = sp.run(["gh", "pr", "create", "--base", "main", "--title", "[area] Do the thing", "--body-file", body.name],
+                          capture_output=True, text=True, cwd=tmp)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            number = int(done.stdout.strip().rsplit("/", 1)[1])
+            self.assertEqual(done.stdout.strip(), "https://github.com/o/r/pull/%d" % number)
+            pull = self.gh.model()["pulls"][str(number)]
+            self.assertEqual((pull["head"], pull["base"], pull["title"], pull["state"], pull["draft"]), ("issue-8-thing", "main", "[area] Do the thing", "open", False))
+            self.assertEqual(pull["closes"], [7])
+            self.assertIn(("PR CREATE", "--base main --title [area] Do the thing --body-file " + body.name, None), [w[:2] + (None,) for w in self.gh.writes() if w[0] == "PR CREATE"])
+            view = sp.run(["gh", "pr", "view", done.stdout.strip(), "--json", "number,closingIssuesReferences,baseRefName,mergeable"],
+                          capture_output=True, text=True)
+            self.assertEqual(view.returncode, 0, view.stderr)
+            got = json.loads(view.stdout)
+            self.assertEqual((got["number"], got["baseRefName"], got["mergeable"], [r["number"] for r in got["closingIssuesReferences"]]),
+                             (number, "main", "MERGEABLE", [7]))
+            sp.run(["git", "-C", tmp, "checkout", "-q", "-b", "never-pushed"], check=True)
+            done = sp.run(["gh", "pr", "create", "--base", "main", "--title", "t", "--body-file", body.name], capture_output=True, text=True, cwd=tmp)
+            self.assertEqual(done.returncode, 1)
+            self.assertIn("you must first push the current branch", done.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
