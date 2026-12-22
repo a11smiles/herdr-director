@@ -259,6 +259,26 @@ def approvals(state,issue,head):
     return found
 
 
+def block_risk(body):
+    """The risk level and rationale a description's pr-metadata block states, or None."""
+    found=re.search(r"<!-- pr-metadata:[ \t]*\r?\n(.*?)\r?\n[ \t]*-->",body or "",re.DOTALL)
+    try:
+        risk=json.loads(found.group(1))["assessments"]["risk"]
+        return dict(level=risk["level"],rationale=risk["rationale"])
+    except (AttributeError,ValueError,KeyError,TypeError):
+        return None
+
+
+def conformance_risk(state,issue,head,archive,*,load=read_plan):
+    """The risk level and rationale the Task's newest approved conformance turn on this head gave, or None."""
+    held=approvals(state,issue,head).get("conformance") or {}
+    try:
+        verdict=json.loads(load(archive,held["assessment"]))["risk"]
+        return dict(level=verdict["level"],rationale=verdict["rationale"])
+    except (OSError,ValueError,KeyError,TypeError):
+        return None
+
+
 def approver(cfg,stage,action):
     """The identity of the role that approved: its registered stage target, with the harness the turn ran on."""
     target=dict(cfg["targets"][stage])
