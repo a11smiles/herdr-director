@@ -8,7 +8,7 @@ from urllib.parse import quote
 
 from .dispatch import Refused
 from .journal import Conflict, turns
-from .planning_filing import verify_current_task
+from .planning_filing import still_current, verify_current_task
 from .requirement_size import requirement_size
 from .task_links import owned_state, require_parent_room, requirement_lock
 from .tracker import query
@@ -198,9 +198,9 @@ def coverage_exempt(cfg, state, parent, gap):
     import json
     from pathlib import Path
     from .plans import read_plan
-    history = (state.get("stages") or {}).get(f"{parent}/requirement-review", [])
-    action = (state.get("actions") or {}).get(history[-1]) if history else None
-    if not action or history[-1] != gap["identity"] or action.get("status") != "settled" or action.get("disposition") != "approved" \
+    action = (state.get("actions") or {}).get(gap["identity"])
+    if not action or not still_current(dict(stages=state.get("stages") or {}, actions=state.get("actions") or {},
+                                           plannedTaskBatches=state.get("plannedTaskBatches") or {}), parent, gap["identity"] ) or action.get("status") != "settled" or action.get("disposition") != "approved" \
             or action.get("issue") != parent or not action.get("assessment"):
         return False
     report = json.loads(read_plan(Path(cfg["witness"]).with_suffix(".requirement-evidence"), action["assessment"]))

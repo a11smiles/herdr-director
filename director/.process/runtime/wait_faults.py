@@ -147,6 +147,14 @@ def faults(state,rows,now,cap=None,seen=None,free=None):
     found+=claim_faults(state,rows,now)
     from .queue_first import faults as queue_faults
     found+=queue_faults(state,rows,now,cap)
+    try:
+        from .undelivered import faults as undelivered_faults
+        found+=undelivered_faults(state,now)
+    except (AttributeError,KeyError,TypeError,ValueError) as error:
+        text="Wait fault check: the Requirement turns no worker delivered are left out: %s"%one_line(error,200)
+        if text not in TOLD:
+            TOLD.add(text)
+            say(text)
     return found
 
 

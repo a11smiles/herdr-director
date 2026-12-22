@@ -481,7 +481,9 @@ def assess_refinement(env):
         narrowed=narrows(approved,paths,resources)
         if not narrowed and (paths!=approved["files"] or (resources is not None and resources!=approved)):
             from .scope_amendment import draft_refusal
-            raise Refused(draft_refusal(action["issue"],sorted(set(paths)-set(approved["files"]))))
+            raise Refused(draft_refusal(action["issue"],sorted(set(paths)-set(approved["files"])),
+                                        missing=sorted(set(approved["files"])-set(paths)),decided=approved["files"],given=paths,
+                                        resources=(approved,resources) if resources is not None else None))
     result=dict(plan=sha,resources=resources)
     if task.get("scopeDecision") and narrowed:
         result["narrow"]=paths
@@ -1056,7 +1058,7 @@ def remember_refusal(store, action_id, reason):
     for _ in range(4):
         tip, state = store.read()
         action = (state or {}).get("actions", {}).get(action_id)
-        if not action or (action.get("stage") != "requirement-review" and not action.get("planningSubject")
+        if not action or (action.get("stage") not in ("requirement-review","refinement") and not action.get("planningSubject")
                           and not (action.get("stage") == "development" and action.get("gateEvidence"))):
             return
         action["lastRefusal"] = " ".join(reason.split())[:600]
@@ -1282,6 +1284,14 @@ class ReceiptCollector:
                 # The refusal is worded by the process itself and tells the worker what to correct.
                 print("Worker settlement refused", action_id, str(refusal)[:400], file=sys.stderr, flush=True)
                 remember_refusal(self.store, action_id, str(refusal))
+                # The same refusal again and again is no silent repeat: it is counted as every other refused receipt is, and at the
+                # third it is recorded on the turn, where the existing steps of its lead, a fresh worker and the Governor take it.
+                try:
+                    for line in note_receipt_refusal(self.cfg, self.store, self.__dict__.setdefault("refused", {}), action_id,
+                                                     "Refused "+" ".join(str(refusal).split())[:400],send=lambda *_:None):
+                        print(line, file=sys.stderr, flush=True)
+                except (OSError, RuntimeError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
+                    print("Worker refusal count pending", action_id, fault(error), file=sys.stderr, flush=True)
                 try:
                     return_settlement(self.cfg, self.store, area, action_id, str(refusal),
                                       example=getattr(refusal,"example",None))

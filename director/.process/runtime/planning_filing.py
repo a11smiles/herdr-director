@@ -146,6 +146,19 @@ def batch_scope(original,fresh,found,pending,repair=None,*,placed=False):
         raise Refused("proposed Tasks exceed the measured family or iteration capacity")
 
 
+def still_current(live,parent,receipt):
+    """Whether `receipt` is still the review whose signed batch is being filed. Filing a proposed Task changes the Requirement, so the
+    process reserves the next review while the batch is still being filed: a successor that has not settled, found after the batch
+    was begun, is the filing's own and does not take the approval away. A settled successor (a verdict of its own) does, and a change
+    anyone else makes to the Requirement is refused where the batch is measured (batch_scope)."""
+    history=live["stages"].get(f"{parent}/requirement-review",[])
+    if receipt not in history:
+        return False
+    later=history[history.index(receipt)+1:]
+    begun=live.get("plannedTaskBatches",{}).get(str(parent),{}).get("receipt")==receipt
+    return not later or (begun and all(live["actions"].get(r,{}).get("status")!="settled" for r in later))
+
+
 def file_missing_tasks(cfg,store,binding,parent,receipt,enabled,**adapters):
     with requirement_lock(cfg,f"planning-{parent}"):
         return run_task_batch(cfg,store,binding,parent,receipt,enabled,**adapters)
@@ -219,7 +232,7 @@ def run_task_batch(cfg,store,binding,parent,receipt,enabled,*,observe=None,find=
     def current():
         tip,live=owned_state(cfg,store,binding,enabled)
         action=live["actions"].get(receipt,{})
-        if (live["epoch"]!=epoch or live.get("retirement") or live["stages"].get(f"{parent}/requirement-review",[])[-1:]!=[receipt]
+        if (live["epoch"]!=epoch or live.get("retirement") or not still_current(live,parent,receipt)
                 or action.get("disposition")!="approved" or action.get("status")!="settled" or action.get("issue")!=parent):
             raise Refused("missing Task filing requires the current signed Requirement assessment")
         return tip,live,action

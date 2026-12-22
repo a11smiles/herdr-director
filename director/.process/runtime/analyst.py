@@ -534,10 +534,18 @@ def assess(cfg,store,binding,number,enabled,capacity,*,observe=requirement_conte
     # Five turns bound the review of one written state. A state written since the last review is reviewed: a Task
     # filed under the Requirement, a corrected criterion and a delivered Task each write one, and none of them is a
     # failed attempt. A review of the present state that ended without a verdict is sent again within those five.
-    tried=[key for key in history if state["actions"][key].get("contextDigest")==context["digest"]
-           and not unstarted(state["actions"][key])]
+    # Only turns a worker delivered count toward the five: a turn that ended with no receipt at all (undelivered) is sent again
+    # after a growing wait, holds every Task meanwhile and is a named fault from the third in a row.
+    from .prior_work import clock
+    from .undelivered import delivered,due,lost,run
+    tried=delivered(state,history,context["digest"])
     if last and len(tried)>=5:
         return spent(last)
+    again=bool(last and lost(last)) or any(lost(state["actions"][key]) and state["actions"][key].get("contextDigest")==context["digest"] for key in history)
+    if last and lost(last):
+        found=run(state,history)
+        if clock()<due(found):
+            return pending(last,"await-requirement-review")
     # A Requirement's review is the analyst's work beside the teams (director.BESIDE_TEAMS): it takes no team seat, and
     # so it never takes the slot kept for the Task a held Task waits on.
     with checkout(binding) as source:
@@ -554,7 +562,7 @@ def assess(cfg,store,binding,number,enabled,capacity,*,observe=requirement_conte
             current=live["stages"].get(f"{number}/{stage}",[])
             if current!=history and (not current or live["actions"][current[-1]]["cause"]!=cause):
                 raise Refused("Requirement assessment changed before dispatch")
-            row=reserve(live,*args,verified_delivery_head=True)
+            row=reserve(live,*args,verified_delivery_head=True,reassessment=again)
             row.update(evidence=evidence,contextDigest=context["digest"],inputHead=head)
             return row
         try:
@@ -571,6 +579,7 @@ def assess(cfg,store,binding,number,enabled,capacity,*,observe=requirement_conte
               f"stands ({' '.join(str(unverified).split())[:300]}); a fresh review of its present state is sent, "
               f"{row['id'][:12]}",file=sys.stderr,flush=True)
     return pending(row,"await-requirement-review")
+
 
 
 def record_transfers(cfg,store,binding,enabled,parent,review,transfers):

@@ -19,6 +19,9 @@ from .journal import Conflict
 
 DRIVEN=("written","dispatched","failed","stale","question")
 EVERY=120
+# A review or correction turn no worker delivered is sent again when its own wait (undelivered.wait) is up: its Requirement is
+# looked at on every bound of the backlog service's loop (fifteen seconds, DebtService.poll), so no wait here adds to it.
+UNDELIVERED=15
 FAILURES=(Conflict,Refused,OSError,ValueError,KeyError,TypeError,RuntimeError,subprocess.SubprocessError)
 
 
@@ -61,6 +64,12 @@ def unrowed(cfg,state,memory):
 def anchor_of(cfg,state,requirement):
     """An open Task of the Requirement as its last review read it, for a Requirement with no correction row to carry it:
     one no team has taken up first, as the correction itself would choose."""
+    options=anchors_of(cfg,state,requirement)
+    return options[0] if options else None
+
+
+def anchors_of(cfg,state,requirement):
+    """The open Tasks of the Requirement as its last review read them, those no team has taken up first."""
     import json
     from pathlib import Path
     from .plans import read_plan
@@ -70,8 +79,46 @@ def anchor_of(cfg,state,requirement):
     if not action.get("evidence"):
         return None
     context=json.loads(read_plan(Path(cfg["witness"]).with_suffix(".requirement-evidence"),action["evidence"]))["context"]
-    options=unstarted_tasks(state,context) or sorted(row["number"] for row in context["tasks"] if row["state"]=="open")
-    return options[0] if options else None
+    first=unstarted_tasks(state,context)
+    return [*first,*sorted(row["number"] for row in context["tasks"] if row["state"]=="open" and row["number"] not in first)]
+
+
+def live_anchor(cfg,state,binding,requirement,read=None):
+    """The Task to carry a Requirement's owed turn, or None when the Requirement is closed or none of its Tasks is open now: the
+    review's own reading is a record of what was open then. A tracker that cannot be read leaves the review's own choice."""
+    options=anchors_of(cfg,state,requirement)
+    if not options:
+        return None
+    if read is None:
+        from .tracker import query as read
+    try:
+        if read(["api",f"repos/{binding['slug']}/issues/{requirement}"]).get("state")=="closed":
+            return None
+        for number in options:
+            if read(["api",f"repos/{binding['slug']}/issues/{number}"]).get("state")!="closed":
+                return number
+        return None
+    except (*FAILURES,AttributeError):
+        return options[0]
+
+
+def drop(cfg,store,binding,enabled,key,turn):
+    """End the standing of a turn nobody will take again: its Requirement is closed or holds no open Task. The turn stays on the
+    journal, marked, and is no longer undelivered, so nothing drives it and its wait fault clears. Only the turn that was read is
+    marked: a turn launched since is not it, and nothing is marked."""
+    from .task_links import owned_state
+    for _ in range(4):
+        tip,live=owned_state(cfg,store,binding,enabled)
+        history=live["stages"].get(key,[])
+        row=live["actions"].get(history[-1]) if history and history[-1]==turn else None
+        if not row or row.get("moot"):
+            return
+        row["moot"]="its Requirement is closed or holds no open Task"
+        try:
+            store.append(tip,live)
+            return
+        except Conflict:
+            continue
 
 
 def faulted(cfg,state,clock):
@@ -106,7 +153,9 @@ def stalled(cfg,state,now):
         review_out=bool(last and last.get("status")!="settled")
         if not isinstance(row,dict) or not (row.get("status") in DRIVEN or review_out):
             continue
+        from .undelivered import counted
         turns=[at for at in row.get("dispatches",[]) if now-at<DAY]
+        delivered=counted(row,now,DAY)
         since=min([*turns,row.get("at") or now,*([last.get("reservedAt") or now] if review_out else [])])
         found=standing(cfg,state,number)
         if now-since<STALL or not found:
@@ -117,10 +166,12 @@ def stalled(cfg,state,now):
         if not held:
             continue
         gap=" ".join(str(row.get("items") or next((g["reason"] for g in verdict.get("gaps",[])),"its review")).split())[:200]
-        step=(f"correction stopped after {len(turns)} turns in a day; its gaps are filed for the architect and hold no Task"
-              if len(turns)>=ROUNDS else
+        step=(f"correction stopped after {len(delivered)} turns in a day; its gaps are filed for the architect and hold no Task"
+              if len(delivered)>=ROUNDS else
               "waiting for the owner's answer to the Question the correction raised" if row.get("status")=="question" else
-              f"correction under way, turn {len(turns)} of {ROUNDS}; a Task no open gap names starts without it")
+              f"correction under way, turn {len(delivered)} of {ROUNDS}"
+              +(f"; {len(turns)-len(delivered)} turn(s) ended with no worker delivering and are sent again after a wait"
+                if len(turns)>len(delivered) else "")+"; a Task no open gap names starts without it")
         lines.append(((number,len(turns),tuple(held)),
                       f"Requirement fault: Requirement #{number} has had its review or correction out for {int((now-since)//60)} min with "
                       f"{len(held)} Task(s) waiting ({', '.join(f'#{n}' for n in held)}): {gap}. Step: {step}"))
@@ -185,6 +236,33 @@ def drive(cfg,store,binding,enabled,capacity,*,memory,review=None,clock=time.tim
         if memory.get(("unrowed","error"))!=said:
             memory[("unrowed","error")]=said
             print(f"Requirements with a correction nobody started not read: {said}",file=out,flush=True)
+    owed={}
+    try:
+        from .undelivered import pending,standing
+        owed=pending(state or {})
+        keys=dict(standing(state or {}))
+        for number in sorted(set(owed)-{n for n,_ in rows}):
+            try:
+                # One reading for each attempt: the Requirement's evidence and its Tasks are read when its latest turn changes.
+                last=(state or {})["stages"][keys[str(number)]][-1]
+                if memory.get(("anchor",number,"at"))!=last:
+                    memory[("anchor",number)]=live_anchor(cfg,state or {},binding,number)
+                    memory[("anchor",number,"at")]=last
+                anchor=memory[("anchor",number)]
+                if anchor is None:
+                    drop(cfg,store,binding,enabled,keys[str(number)],last)
+                    owed.pop(number,None)
+                    continue
+            except (*FAILURES,StopIteration) as error:
+                said=' '.join(str(error).split())[:200]
+                if memory.get(("undelivered",number))!=said:
+                    memory[("undelivered",number)]=said
+                    print(f"Requirement #{number} turn no worker delivered not carried: {said}",file=out,flush=True)
+                continue
+            if anchor:
+                rows.append((number,anchor))
+    except (OSError,ValueError,KeyError,TypeError) as error:
+        print(f"Requirement turns no worker delivered not read: {' '.join(str(error).split())[:200]}",file=out,flush=True)
     try:
         rows+=[row for row in faulted(cfg,state or {},clock) if row[0] not in {n for n,_ in rows}]
     except (OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError) as error:
@@ -206,9 +284,12 @@ def drive(cfg,store,binding,enabled,capacity,*,memory,review=None,clock=time.tim
             memory[("stall","error")]=said
             print(f"Requirement stalls not read: {said}",file=out,flush=True)
     for requirement,anchor in rows:
-        if clock()<memory.get(requirement,0):
+        # A Requirement owed a fresh turn is looked at when its wait is up, and at the latest every minute (its text may have
+        # changed meanwhile and is then sent at once); every other one by its bound.
+        gate=("owed",requirement) if requirement in owed else requirement
+        if clock()<memory.get(gate,0):
             continue
-        memory[requirement]=clock()+EVERY
+        memory[gate]=clock()+(min(max(owed[requirement]-clock(),UNDELIVERED),60) if requirement in owed else EVERY)
         try:
             result=review(cfg,store,binding,anchor,enabled,capacity)
             if isinstance(result,dict):
