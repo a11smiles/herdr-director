@@ -281,6 +281,57 @@ class Advance(unittest.TestCase):
         self.run_pass(launch=self.launcher([]))
         self.assertEqual(self.job()["tries"], dict(metadata=0))
 
+    def spent_round(self, launch):
+        """Two turns of one round end undelivered and the job gives the round up."""
+        self.store.state["jobs"][SLOT]["securityReview"] = dict(action="s", head=HEAD, base="c" * 40, verdict="pass",
+                                                                review="r1", issue=None)
+        self.undelivered_turn("interrupted", 1)
+        self.run_pass(launch=launch)
+        self.run_pass(launch=launch)
+        self.store.state["actions"]["m2"].update(status="settled", disposition="exhausted")
+        self.run_pass(launch=launch)
+        self.run_pass(launch=launch)
+
+    def test_between_rounds_the_job_is_a_named_fault_on_every_reading_until_a_turn_delivers(self):
+        from kit.runtime import wait_faults
+        launch = self.launcher([])
+        self.spent_round(launch)
+        self.assertEqual(validator_job.phase(self.job()), ("faulted", "metadata"))
+        found = wait_faults.faults(self.store.state, [], self.now[0], 3)
+        self.assertEqual([row["kind"] for row in found], ["assessment-undelivered"])
+        for word in ("validator update PR #50", "round 1", "interrupted, exhausted", "1060"):
+            self.assertIn(word, found[0]["text"])
+        self.assertEqual(wait_faults.faults(self.store.state, [], self.now[0] + 7200, 3)[0]["key"], found[0]["key"])
+        self.now[0] = 1061
+        self.run_pass(launch=launch)
+        self.store.state["actions"]["m3"].update(status="settled", disposition="approved")
+        self.assertEqual(validator_job.phase(self.job()), ("faulted", "metadata"))
+        packet = dict(slot=SLOT, pr=50, head=HEAD, body=self.body, actor=ACTOR, evidence=self.observed["evidence"])
+        report = dict(pr=50, head=HEAD, risk="R2", confidence="C2", rationale="Copies.", limitations=[])
+        self.store.state["actions"]["m3"].update(evidence=save_bytes(self.archive, canonical(packet)),
+                                                 assessment=save_bytes(self.archive, canonical(report)))
+        self.run_pass()
+        self.assertEqual(validator_job.phase(self.job()), ("assessing", None))
+        self.assertEqual(wait_faults.faults(self.store.state, [], self.now[0], 3), [])
+
+    def test_a_round_whose_record_lost_a_conflict_is_said_once_when_it_is_recorded(self):
+        from kit.runtime.journal import Conflict
+        launch = self.launcher([])
+        self.store.state["jobs"][SLOT]["securityReview"] = dict(action="s", head=HEAD, base="c" * 40, verdict="pass",
+                                                                review="r1", issue=None)
+        self.undelivered_turn("interrupted", 1)
+        self.run_pass(launch=launch)
+        self.run_pass(launch=launch)
+        self.store.state["actions"]["m2"].update(status="settled", disposition="exhausted")
+        self.run_pass(launch=launch)
+        with patch.object(self.store, "append", side_effect=Conflict("lost")):
+            self.run_pass(launch=launch)
+        self.assertEqual(self.said, [])
+        self.run_pass(launch=launch)
+        self.assertEqual(len(self.said), 1)
+        self.run_pass(launch=launch)
+        self.assertEqual(len(self.said), 1)
+
     def test_a_wait_for_a_seat_is_no_failed_try_and_a_job_that_is_not_in_its_turn_is_left_alone(self):
         asked = []
 
