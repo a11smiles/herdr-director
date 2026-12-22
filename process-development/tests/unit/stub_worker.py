@@ -252,6 +252,7 @@ def _step_lead(self, lead, head, correction=None):
     if stage == "development":
         change = correction or {"src/feature_%d.py" % issue: "RENAMED_VALUE = %d\n" % issue}
         _, new = self.developer(lead, files=change, message="Rename the constant\n\nRefs #%d\nLane: Standard\n" % issue)
+        self.rh.wait(lambda s: s["tasks"][str(issue)]["stage"] != stage, "the Task to leave development", 90)
         return stage, new
     if stage == "conformance":
         self.conformance(lead, head)
@@ -261,6 +262,7 @@ def _step_lead(self, lead, head, correction=None):
         self.completion(lead, head)
     else:
         return None, head
+    self.rh.wait(lambda s: s["tasks"][str(issue)]["stage"] != stage, "the Task to leave " + stage, 90)      # one request per stage
     return stage, head
 
 
