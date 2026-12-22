@@ -309,3 +309,20 @@ class Developing(World):
             self.observe()
         self.assertEqual(self.gh.writes(), [])
         self.assertEqual(len([r for r in self.gh.log() if r["method"] == "GET" and r["path"].endswith("pulls/%d" % self.train)]), 1)
+
+
+class Ruled(World):
+    """The Governor's closing paths reach a general carried comment as they reach a thread."""
+    carry = General.carry
+
+    def test_a_governor_reason_is_posted_once_on_the_pull_request_for_a_general_comment_and_the_round_records_it_answered(self):
+        from kit.runtime import comment_rounds, stop_rulings
+        self.carry()
+        row, = self.owed(456)
+        self.assertTrue(stop_rulings.close_comment(self.binding, 456, self.heads[456], row["thread"], "ruled", body="Ruled: not an issue."))
+        self.assertTrue(stop_rulings.close_comment(self.binding, 456, self.heads[456], row["thread"], "ruled", body="Ruled: not an issue."))
+        self.assertEqual([b for b in self.general(456) if b.startswith("Ruled")], ["Ruled: not an issue."])
+        task = {}
+        comment_rounds.record(task, dict(digest="d", head=self.heads[456]), dict(route="implement", choice=comment_rounds.ANSWER, closure="x"),
+                              3, 1, closed=[row["thread"]])
+        self.assertEqual(task["generalSettled"], [row["thread"]])
