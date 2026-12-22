@@ -25,7 +25,7 @@ from .dispatch import Refused
 from .journal import Conflict
 from .plans import read_plan
 from .task_links import owned_state
-from .tracker import query
+from .tracker import Gone,query
 from .rulings import RulingCovers,as_questions as rulings_as,note_refusal,public as rulings_public,refused_by,ruling_rows
 
 ATTEMPTS=3
@@ -247,68 +247,113 @@ def fault_pairs(state,requirement):
     return {(issue,reason) for issue,reason in [*row.get("faultItems",[]),*row.get("mootItems",[]),*row.get("sealedItems",[])]}
 
 
-def sealed(row):
-    """Whether a Task's body can no longer be corrected whatever the journal says: it carries a criteria ledger (its criteria are
-    ticked and hashed) or its issue is closed. Completed, closed or merged elsewhere is as complete as completed here."""
-    return row.get("state")!="open" or "<!-- criteria-ledger" in (row.get("body") or "")
+SEALS=("sealedItems","sealedTasks","readFailures")
 
 
-def sealing(cfg,store,binding,enabled,requirement,items,*,read=query,out=None):
-    """(items the analyst can write, items whose Task body is sealed). A sealed item is taken out of the analyst's set before any turn is
-    sent and filed once for the architect like a gap on a complete Task; it holds nothing, and the rest of the review goes on in the
-    same pass. A Task that cannot be read now keeps its item: the read is tried again next pass."""
-    prefix=f"repos/{binding['slug']}/issues/"
-    live,kept,gone={},[],[]
-    for row in items:
-        task=row["issue"]
-        if task==requirement:
-            kept.append(row)
-            continue
-        try:
-            if task not in live:
-                live[task]=read(["api",prefix+str(task)])
-        except FAILURES:
-            kept.append(row)
-            continue
-        (gone if sealed(live[task]) else kept).append(row)
-    if gone:
-        from .correction_release import file_texts
-        try:
-            file_texts(cfg,store,binding,enabled,requirement,gone)
-            note_filing(cfg,store,binding,enabled,requirement,None,out=out)
-        except (Conflict,OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError) as error:
-            note_filing(cfg,store,binding,enabled,requirement,error,out=out)
-        lines=[[row["issue"],row["reason"]] for row in gone]
-        _,state=owned_state(cfg,store,binding,enabled)
-        if ((state.get("requirementCorrections",{}).get(str(requirement)) or {}).get("sealedItems") or [])!=lines:
-            update(cfg,store,binding,enabled,requirement,lambda r:r.update(sealedItems=lines))
-    return kept,gone
+def seal_kind(live,task):
+    """How a Task read from the tracker stands: "sealed" when its body can no longer be corrected whatever the journal says (a criteria
+    ledger, a closed issue, or no longer this Task: transferred), "dropped" when it was closed as not planned (nobody is told, nothing is
+    filed), else None."""
+    if live.get("number")!=task:
+        return "sealed"
+    if live.get("state")!="open":
+        return "dropped" if live.get("state_reason")=="not_planned" else "sealed"
+    return "sealed" if "<!-- criteria-ledger" in (live.get("body") or "") else None
 
 
-def note_filing(cfg,store,binding,enabled,requirement,error,*,out=None):
-    """Count consecutive failures of a filing for the architect. After ATTEMPTS in a row the Requirement correction fault line names the
-    failure, once for the streak; a success ends the streak. Nothing is asked of anyone: the filing is tried again on the next pass."""
-    out=out or sys.stderr
-    if error is None:
-        _,state=owned_state(cfg,store,binding,enabled)
-        if (state.get("requirementCorrections",{}).get(str(requirement)) or {}).get("filingFailures"):
-            update(cfg,store,binding,enabled,requirement,lambda r:r.update(filingFailures=0,filingFaulted=False))
+def known_seals(row,receipt):
+    """{Task: kind} sealed for this review's verdict. A seal belongs to one verdict: a new review reads the Tasks again."""
+    return dict(row.get("sealedTasks") or {}) if row.get("sealedReview")==receipt else {}
+
+
+def clear_seals(cfg,store,binding,enabled,requirement,row,receipt):
+    """Forget the seals of an earlier verdict (and the read failures counted for it): a reopened Task goes back to the analyst and is
+    held again like any Task with an open text gap."""
+    if row.get("sealedReview")!=receipt and any(row.get(key) for key in SEALS):
+        update(cfg,store,binding,enabled,requirement,lambda r:r.update(sealedItems=[],sealedTasks={},readFailures={},sealedReview=None))
+        for key in SEALS:
+            row.pop(key,None)
+        row["sealedReview"]=None
+
+
+def file_sealed(cfg,store,binding,enabled,requirement,gone,*,out=None):
+    """File the items of sealed Tasks once for the architect (idempotent, no read); they hold nothing."""
+    if not gone:
         return
-    said=" ".join(str(error).split())[:200]
+    from .correction_release import file_texts
+    try:
+        file_texts(cfg,store,binding,enabled,requirement,gone)
+        note_filing(cfg,store,binding,enabled,requirement,"sealed",None,out=out)
+    except (Conflict,OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError) as error:
+        note_filing(cfg,store,binding,enabled,requirement,"sealed",error,out=out)
+
+
+def sealing(cfg,store,binding,enabled,requirement,items,anchor,receipt,*,read=query,out=None):
+    """Read, just before a turn is sent, the Tasks it would carry (those of the items and the anchor) and seal what can no longer be
+    corrected. Returns (changed, waiting): changed when a seal was recorded (the step is taken again without those Tasks), waiting when a
+    Task could not be read now (the step ends for this pass; after ATTEMPTS passes in a row the Task is taken out and the fault is said).
+    A 404 or a transferred Task is sealed at once. Only a Task never read for this verdict is read: a sealed one never is."""
+    out=out or sys.stderr
+    prefix=f"repos/{binding['slug']}/issues/"
     _,state=owned_state(cfg,store,binding,enabled)
     row=state.get("requirementCorrections",{}).get(str(requirement)) or {}
-    count=row.get("filingFailures",0)+1
-    announce=count>=ATTEMPTS and not row.get("filingFaulted")
-    update(cfg,store,binding,enabled,requirement,lambda r:r.update(filingFailures=count,filingFaulted=bool(r.get("filingFaulted")) or announce))
+    counts=dict(row.get("readFailures") or {})
+    found,waiting={},False
+    for task in sorted(({row_["issue"] for row_ in items}|{anchor})-{requirement}):
+        try:
+            kind=seal_kind(read(["api",prefix+str(task)]),task)
+        except Gone:
+            kind="sealed"
+        except FAILURES as error:
+            n=counts.get(str(task),0)+1
+            if n>=ATTEMPTS:
+                counts.pop(str(task),None)
+                found[task]="dropped"
+                print(f"Requirement correction fault: Requirement #{requirement} could not read Task #{task} {n} passes in a row "
+                      f"({' '.join(str(error).split())[:120]}): its items are taken out of this review's correction and hold no Task. "
+                      "Nobody is asked",file=out,flush=True)
+            else:
+                counts[str(task)]=n
+                waiting=True
+            continue
+        counts.pop(str(task),None)
+        if kind:
+            found[task]=kind
+    def record(r):
+        old=known_seals(r,receipt)
+        r.update(sealedReview=receipt,readFailures=counts,sealedTasks={**old,**{str(t):k for t,k in found.items()},},
+                 sealedItems=[*([] if r.get("sealedReview")!=receipt else r.get("sealedItems") or []),
+                              *([x["issue"],x["reason"]] for x in items if x["issue"] in found)])
+    if found or counts!=dict(row.get("readFailures") or {}):
+        update(cfg,store,binding,enabled,requirement,record)
+    return bool(found),waiting
+
+
+def note_filing(cfg,store,binding,enabled,requirement,filer,error,*,out=None):
+    """Count consecutive failures of one filer for the architect. After ATTEMPTS in a row the Requirement correction fault line names the
+    failure, once for the streak; a success of that filer ends its streak. The journal is written only when the count or the announced
+    state changes. Nothing is asked of anyone: the filing is tried again on every pass."""
+    out=out or sys.stderr
+    _,state=owned_state(cfg,store,binding,enabled)
+    row=state.get("requirementCorrections",{}).get(str(requirement)) or {}
+    fails=row.get("filingStreaks") if isinstance(row.get("filingStreaks"),dict) else {}
+    said=row.get("filingFaulted") if isinstance(row.get("filingFaulted"),dict) else {}
+    if error is None:
+        if fails.get(filer) or said.get(filer):
+            streaks={**fails,filer:0}
+            update(cfg,store,binding,enabled,requirement,lambda r:r.update(filingStreaks=streaks,filingFailures=sum(streaks.values()),
+                                                                         filingFaulted={**said,filer:False}))
+        return
+    count=min(fails.get(filer,0)+1,ATTEMPTS)
+    announce=count>=ATTEMPTS and not said.get(filer)
+    if count!=fails.get(filer,0) or announce:
+        streaks={**fails,filer:count}
+        update(cfg,store,binding,enabled,requirement,lambda r:r.update(filingStreaks=streaks,filingFailures=sum(streaks.values()),
+                                                                     filingFaulted={**said,filer:said.get(filer) or announce}))
     if announce:
-        print(f"Requirement correction fault: Requirement #{requirement} could not file a gap for the architect {count} passes in a row: "
-              f"{said}. Nobody is asked: the filing is tried again on every pass and the gap holds no Task",file=out,flush=True)
-
-
-def stale(state,rec,details):
-    """An Alert of the Requirement correction or review is never asked of the owner any more: one left from an earlier
-    release is withdrawn by the process."""
-    return details["action"].startswith((ALERT,SPENT_REVIEW))
+        print(f"Requirement correction fault: Requirement #{requirement} could not file a gap for the architect ({filer}) {count} passes in a row: "
+              f"{' '.join(str(error).split())[:200]}. Nobody is asked: the filing is tried again on every pass and the gap holds no Task",
+              file=out,flush=True)
 
 
 def observe(binding,anchor,context,items,answers,receipt,state=None,*,read=query,head=None,answer=None,rulings=(),refused=()):
@@ -616,7 +661,7 @@ def idle(requirement,why,receipt,out):
 
 
 def advance(cfg,store,binding,requirement,enabled,result=None,*,read=query,review=None,write=None,number=None,
-            waits=None,head=None,answer=None,raise_question=None,out=None,clock=time.time,comment=None,recorded=None):
+            waits=None,head=None,answer=None,raise_question=None,out=None,clock=time.time,comment=None,recorded=None,_sealed=False):
     """Move the Requirement's correction one step. Without a verdict it only carries a correction already under way.
     Returns what its Tasks wait for, or None when there is nothing the analyst can correct."""
     out=out or sys.stderr
@@ -734,9 +779,18 @@ def advance(cfg,store,binding,requirement,enabled,result=None,*,read=query,revie
     if not items:
         return idle(requirement,"the review's gaps are none the analyst can write (conflicts, other Tasks' or started Tasks' criteria)",
                     result["receipt"],out)
-    candidates=unstarted_tasks(state,context)
-    if not candidates:
-        return idle(requirement,"no open Task of it is left whose criteria may still be corrected",result["receipt"],out)
+    clear_seals(cfg,store,binding,enabled,requirement,row,result["receipt"])
+    held=known_seals(row,result["receipt"])
+    # A Task sealed for this verdict (a criteria ledger, a closed issue, transferred) is no candidate and no item of the analyst: its items
+    # are filed once for the architect and hold nothing; one closed as not planned is dropped without a filing.
+    gone=[item for item in items if held.get(str(item["issue"]))=="sealed"]
+    items=[item for item in items if str(item["issue"]) not in held]
+    file_sealed(cfg,store,binding,enabled,requirement,gone,out=out)
+    candidates=[n for n in unstarted_tasks(state,context) if str(n) not in held]
+    if not candidates or (not items and not gone):
+        return idle(requirement,"no open Task of it is left whose criteria may still be corrected" if not candidates else
+                    "its only gaps are the text of Tasks whose body is sealed (a criteria ledger, a closed issue), which are filed once for the architect "
+                    "(they hold no Task and are no turn of the business analyst)",result["receipt"],out)
     # The turn is recorded on a Task nobody registered when there is one, else on a registered Task the review
     # names: a registered Task that only waits for its seat is not withdrawn to carry somebody else's correction.
     unregistered=[number for number in candidates if str(number) not in state.get("tasks",{})]
@@ -750,11 +804,9 @@ def advance(cfg,store,binding,requirement,enabled,result=None,*,read=query,revie
         from .blockers import blocker_report
         recorded=lambda issue:{r["number"] for r in blocker_report(binding,issue,read=read)["relationships"] if r["state"]=="open"}
     items,moot,routed=dependency_split(items,recorded)
-    items,gone=sealing(cfg,store,binding,enabled,requirement,items,read=read,out=out)
-    if (routed or gone) and not items and not moot:
-        return idle(requirement,"its only gaps are unsupported dependency edges or the text of Tasks whose body is sealed (a criteria ledger, or "
-                    "the issue is closed), which are filed once for the architect (they hold no Task and are no turn of the business analyst)",
-                    result["receipt"],out)
+    if routed and not items and not moot:
+        return idle(requirement,"its only gap is an unsupported dependency edge, which is filed once for the architect (it holds no Task and "
+                    "is no turn of the business analyst)",result["receipt"],out)
     if moot:
         lines=[[row["issue"],row["reason"]] for row in moot]
         said="; ".join(f"#{i} {' '.join(str(t).split())[:110]}" for i,t in lines)
@@ -866,6 +918,13 @@ def advance(cfg,store,binding,requirement,enabled,result=None,*,read=query,revie
     if answer is None:
         from .question_hold import recorded_answer
         answer=lambda question:recorded_answer(cfg,state,question)
+    if not _sealed:
+        changed,waiting=sealing(cfg,store,binding,enabled,requirement,items,anchor,result["receipt"],read=read,out=out)
+        if waiting:
+            return idle(requirement,"a Task it would carry could not be read now; it is read again on the next pass",result["receipt"],out) or CORRECTING
+        if changed:
+            return advance(cfg,store,binding,requirement,enabled,result,read=read,review=review,write=write,number=number,waits=waits,head=head,
+                           answer=answer,raise_question=raise_question,out=out,clock=clock,comment=comment,recorded=recorded,_sealed=True)
     packet=observe(binding,anchor,context,items,answers,result["receipt"],state,read=read,head=head,answer=answer,
                    rulings=ruling_rows(cfg,state,requirement),refused=refused_by(state,anchor))
     # A Task that is registered and nothing more is corrected like one never registered: its turn is the analyst's.
