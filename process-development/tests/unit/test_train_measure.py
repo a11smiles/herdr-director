@@ -248,7 +248,11 @@ class SharedReads(unittest.TestCase):
         import stat
         token = self.asked("auth", "token", secret=b"ghp_DUMMYCREDENTIAL123\n")
         self.assertEqual(token.strip(), b"ghp_DUMMYCREDENTIAL123")
-        self.assertTrue(self.module.token_available())
+        def run(command, **kw):
+            self.calls.append(command)
+            return mock.Mock(returncode=0, stdout=b"ghp_DUMMYCREDENTIAL123\n", stderr=b"")
+        with mock.patch.object(self.module.subprocess, "run", run):
+            self.assertTrue(self.module.token_available())
         self.asked("api", "repos/o/r/git/commits/" + self.SHA)
         for root, folders, files in os.walk(self.folder):
             for name in files:
