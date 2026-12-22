@@ -29,8 +29,9 @@ def note_return(state,issue,task):
     """A Task that has turns of this epoch's planning but no row was returned to the backlog (backlog_structure.withdraw)
     and is registered again. Its row carries what it kept (`returnedPlan`) until its next step reads it (`resolve_return`):
     scope intake writes the Task's resources after this, so what the approved plan measured is put back only then."""
-    turns=state["stages"].get(f"{issue}/refinement",[])
-    if turns and not state["stages"].get(f"{issue}/development"):
+    stages=state.get("stages") or {}
+    turns=stages.get(f"{issue}/refinement",[])
+    if turns and not stages.get(f"{issue}/development"):
         task["returnedPlan"]=dict(count=len(turns),kept=(state.get("withdrawnPlans") or {}).get(str(issue)))
     (state.get("withdrawnPlans") or {}).pop(str(issue),None)
 
@@ -90,9 +91,10 @@ def current(state,issue):
 def delivered_without_plan(state,issue,task):
     """Whether this row is at its first plan step although the architect's draft of this epoch was delivered and reviewed:
     no row of a Task that took that draft lacks its plan, so the row was made again after the Task was returned."""
-    turns=state["stages"].get(f"{issue}/refinement",[])
+    stages=state.get("stages") or {}
+    turns=stages.get(f"{issue}/refinement",[])
     last=state["actions"][turns[-1]] if turns else {}
-    return bool(last and state["stages"].get(f"{issue}/plan") and task["stage"]=="plan" and not task.get("active") and not task.get("candidatePlan")
+    return bool(last and stages.get(f"{issue}/plan") and task["stage"]=="plan" and not task.get("active") and not task.get("candidatePlan")
                 and not task.get("approvedPlan") and not task.get("replanned") and not task.get("scopeDecision")
                 and not task.get("planReturn") and last.get("epoch")==state.get("epoch")
                 and last.get("status")=="settled" and last.get("disposition")=="approved")
