@@ -273,7 +273,6 @@
   "runtime/gate_findings.py",
   "runtime/hosted_validator.py",
   "runtime/host_refusal.py",
-  "runtime/restated_comments.py",
   "runtime/body_repair.py",
   "runtime/fresh_source.py",
   "runtime/head_retarget.py",

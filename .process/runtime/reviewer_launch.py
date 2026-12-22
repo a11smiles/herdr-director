@@ -617,10 +617,11 @@ meets blockAtLevel, use fail and revision-required. Otherwise use pass and appro
                   "Return rechecks in order with id, fixed and concrete evidence. Include a current blocking "
                   "finding for any fix that still fails.")
     if said:
-        brief += (" packet.answered lists points this Task already answered with a recorded reason (path, line, the comment, "
-                  "the answer, the head it was answered at). Do not report again a finding whose path and line are "
-                  "unchanged since that head and whose answer holds; report it only when its body begins 'New evidence:' "
-                  "and states what the answer missed. A finding on changed lines, or on any other line, is reported as usual.")
+        brief += (" packet.answered lists points this Task already answered with a recorded reason: the path, the line number AS IT WAS "
+                  "at the commit measuredAt (not a line of the head you review), the comment, the answer and the head it was "
+                  "answered at. Find that code in the head you review. Do not report again a finding about the same code that is "
+                  "unchanged since measuredAt and whose answer holds; report it only when its body begins 'New evidence:' and "
+                  "states what the answer missed. A finding on changed code, or on any other code, is reported as usual.")
     deliver_train_review(cfg,store,capacity,enabled,binding,args,admit,spec,brief,files,head,fresh,pr=pr)
     return {}
 
@@ -629,13 +630,15 @@ def answered_findings(binding,state,issue,storage,*,limit=12):
     """The points this Task's earlier review comments (the code reviewer's and this review's own) were answered with a reason
     for, so the review does not raise them again on the lines they point at. [] when none or when they cannot be read."""
     from .comment_rounds import answered_before
-    from .restated_comments import reasoned
+    from .review_threads import answer_case
     try:
         rows=answered_before(binding,state,issue,state["tasks"][str(issue)],storage)
-    except Exception:  # an unread record only leaves the review as it was; a restated comment is answered by the process
+    except Exception:  # an unread record only leaves the review as it was; the review is then made as it was
         return []
-    return [dict(path=row["path"],line=row["line"],comment=str(row.get("comment") or "")[:240],answer=str(row["answer"])[:300],
-                 head=row["head"]) for row in rows if row.get("path") and row.get("head") and reasoned(row.get("answer"))][-limit:]
+    return [dict(path=row["path"],line=row["line"],measuredAt=str(row.get("measured") or "")[:40],
+                 comment=str(row.get("comment") or "")[:240],answer=str(row["answer"])[:300],head=row["head"])
+            for row in rows if row.get("path") and row.get("head") and row.get("measured")
+            and (answer_case(row.get("answer"))=="reasoned" or str(row.get("answer")).startswith("Governor ruling:"))][-limit:]
 
 
 def deliver_train_review(cfg,store,capacity,enabled,binding,args,admit,spec,brief,files,head,fresh,*,pr=None):

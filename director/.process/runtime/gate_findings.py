@@ -565,12 +565,6 @@ def route(binding,state,issue,storage,result,*,measure=failed_checks,rerun=rerun
             unresolved=[]
         threads=comments(binding,unresolved)
         threads,elsewhere=handled_elsewhere(binding,state,issue,published,head,threads)
-        if threads:
-            from . import comment_rounds,restated_comments
-            # A comment that restates an answered point on lines no commit has changed since is answered by the process.
-            threads,restated=restated_comments.restate(binding,issue,published,head,threads,
-                comment_rounds.answered_before(binding,state,issue,task,storage,answers=answers))
-            elsewhere=elsewhere+restated
         threads=[dict(row,number=index) for index,row in enumerate(threads,1)]
         if elsewhere and not threads and not checks:
             # Every open comment asks for what this Task carries as not run and has filed: nothing is left to correct.
