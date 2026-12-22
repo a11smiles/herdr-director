@@ -2,6 +2,7 @@
 
 import json
 import fcntl
+import hashlib
 import os
 from contextlib import contextmanager
 from pathlib import Path
@@ -244,8 +245,11 @@ class Journal:
         ):
             raise ValueError("invalid Git object ID")
 
-    def read(self):
-        oid = self.head()
+    def read(self, head=None):
+        """The head and its state. A caller that has just asked for the head passes it, so it is asked for once."""
+        oid = self.head() if head is None else head
+        if head is not None:
+            self._validate_oid(head)
         if oid is None:
             return None, None
         # Readers share the bare cache. FETCH_HEAD can be truncated by another live reader.
@@ -427,8 +431,31 @@ class SignedJournal:
             forget()
         return self.read()
 
+    # The head this process last verified, with its state as JSON. A commit id names its content, so what was verified for
+    # one id stands for it: an unchanged head costs no fetch, no signature check and no provenance check, and any other
+    # id is read and verified in full. The head is still asked for (the shared head record or the remote) on every read.
+    # The signers the owner trusts are part of what was verified: the reuse ends the moment that file differs from the one the
+    # head was verified against, so a key the owner removed stops vouching for a head it signed.
+    _verified = None
+
+    def _trusted(self):
+        """The digest of the trust file as it is now, or None when it cannot be read (nothing is reused then)."""
+        try:
+            return hashlib.sha256(Path(self.authority.allowed_signers).read_bytes()).hexdigest()
+        except (OSError, TypeError, ValueError, AttributeError):
+            return None
+
     def _read_verified(self):
-        head, envelope = self.journal.read()
+        kept = self._verified
+        trusted = self._trusted()
+        if kept is not None and trusted is not None and kept[2] == trusted:
+            current = self.journal.head()
+            if current == kept[0]:
+                self._observe(current)
+                return current, json.loads(kept[1])
+            head, envelope = self.journal.read(current)
+        else:
+            head, envelope = self.journal.read()
         if head is None:
             self._observe(None)
             return None, None
@@ -445,6 +472,7 @@ class SignedJournal:
                 or event.get("state", {}).get("project") != self.project):
             raise ValueError("invalid journal provenance")
         self._observe(head)
+        self._verified = None if trusted is None else (head, json.dumps(event["state"]), trusted)
         return head, event["state"]
 
     def append(self, parent, state):

@@ -222,7 +222,10 @@ def measured_readiness(*args,sleep=time.sleep,**kwargs):
 
 
 def require_task_review(*args,**kwargs):
-    result=measured_readiness(*args,**kwargs)
+    # The start gate measures the Task itself: it never takes an answer a selection pass kept for its own candidates.
+    from .pass_reads import fresh
+    with fresh():
+        result=measured_readiness(*args,**kwargs)
     if not result["ready"]:
         detail=", ".join(f"#{gap['issue']} {gap['reason']}"+
                          (" ("+" / ".join(gap["outcomes"])+")" if gap.get("outcomes") else "")
