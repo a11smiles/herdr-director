@@ -244,6 +244,35 @@ class PipelineStubTests(unittest.TestCase):
             self.call("api", "repos/o/r/pulls/%d" % number)
             self.assertEqual(run("git", "--git-dir", bare, "rev-parse", "refs/pull/%d/head" % number), run("git", "-C", work, "rev-parse", "HEAD"))
 
+    def test_issue_or_pull_request_answers_both_kinds_in_a_slurped_page_list_with_the_recorded_structure(self):
+        import importlib.util
+        import kit
+        spec = importlib.util.spec_from_file_location("provenance_query", Path(list(kit.__path__)[0]) / "scripts/provenance-check.py")
+        script = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(script)
+        self.gh.mutate(lambda m: m["pulls"][str(self.pr)].update(closes=[7]))
+        self.gh.mutate(lambda m: m["comments"].setdefault("7", []).append(dict(id="IC_7", body="note on seven", user="bot")))
+        def ask(number):
+            code, body, error = self.call("api", "graphql", "--paginate", "--slurp", "-f", "owner=o", "-f", "name=r", "-F", "number=%d" % number,
+                                          "-f", "query=" + script.QUERY)
+            self.assertEqual(code, 0, error)
+            return body
+        recorded = self.recorded("gq-issue-or-pull")
+        pull = ask(self.pr)
+        base.same_structure(self, pull, recorded["pull"])
+        node = pull[0]["data"]["repository"]["issueOrPullRequest"]
+        self.assertEqual((node["__typename"], node["headRefOid"], [n["number"] for n in node["closingIssuesReferences"]["nodes"]]),
+                         ("PullRequest", self.gh.model()["branches"]["work"]["sha"], [7]))
+        issue = ask(7)
+        base.same_structure(self, {k: v for k, v in issue[0]["data"]["repository"]["issueOrPullRequest"].items() if k != "comments"},
+                            {k: v for k, v in recorded["issue"][0]["data"]["repository"]["issueOrPullRequest"].items() if k != "comments"})
+        comment = issue[0]["data"]["repository"]["issueOrPullRequest"]["comments"]["nodes"][0]
+        self.assertEqual((comment["body"], sorted(comment)), ("note on seven", ["body", "createdAt", "url"]))
+        self.assertEqual(issue[0]["data"]["repository"]["issueOrPullRequest"]["parent"], {"number": 6})
+        code, body, error = self.call("api", "graphql", "--paginate", "--slurp", "-f", "owner=o", "-f", "name=r", "-F", "number=404", "-f", "query=" + script.QUERY)
+        self.assertEqual(code, 1)
+        self.assertIn("Could not resolve to an issue or pull request with the number of 404", error)       # GitHub's NOT_FOUND error
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,0 +1,72 @@
+{
+ "recorded": "2026-12-22",
+ "how": "read-only calls through the rate-limited gateway (--paginate --slurp: the answer is a list of pages); anonymised to key structure",
+ "kind": "graphql",
+ "call": "provenance-check.QUERY for a pull request and for an issue",
+ "answer": {
+  "pull": [
+   {
+    "data": {
+     "repository": {
+      "issueOrPullRequest": {
+       "__typename": "<text>",
+       "state": "<text>",
+       "body": "<text>",
+       "headRefOid": "<text>",
+       "labels": {
+        "nodes": []
+       },
+       "closingIssuesReferences": {
+        "nodes": [
+         {
+          "number": 924
+         }
+        ]
+       },
+       "comments": {
+        "nodes": [],
+        "pageInfo": {
+         "hasNextPage": false,
+         "endCursor": null
+        }
+       }
+      }
+     }
+    }
+   }
+  ],
+  "issue": [
+   {
+    "data": {
+     "repository": {
+      "issueOrPullRequest": {
+       "__typename": "<text>",
+       "state": "<text>",
+       "body": "<text>",
+       "labels": {
+        "nodes": [
+         {
+          "name": "<text>"
+         },
+         {
+          "name": "<text>"
+         }
+        ]
+       },
+       "parent": {
+        "number": 479
+       },
+       "comments": {
+        "nodes": [],
+        "pageInfo": {
+         "hasNextPage": false,
+         "endCursor": null
+        }
+       }
+      }
+     }
+    }
+   }
+  ]
+ }
+}
