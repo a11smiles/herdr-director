@@ -85,10 +85,10 @@ def read_record(cfg,turn):
     from .worker_receipts import action_area
     try:
         fd=os.open(action_area(cfg,turn)/"outbox"/RECORD,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
-    except OSError:
+        with os.fdopen(fd,"rb") as file:
+            return file.read(RECORD_LIMIT).decode("utf-8","replace").strip() or None
+    except (OSError,ValueError):
         return None
-    with os.fdopen(fd,"rb") as file:
-        return file.read(RECORD_LIMIT).decode("utf-8","replace").strip() or None
 
 
 def push_brief(cfg,state,task):
