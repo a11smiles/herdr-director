@@ -146,7 +146,10 @@ def waiting_ahead(state,issue,files,now=None):
 
 def files_free(state,issue,files,now=None):
     """Whether a dispatch of this Task for these files would be admitted now, as far as the journal tells: nobody
-    else edits them and nobody who can take them stands before it in the line."""
+    else edits them and nobody who can take them stands before it in the line. The files it waits over are the ones
+    check_files asks about (seat_chain.contested): the seat is never refused for what the dispatch would admit."""
+    from .seat_chain import contested
+    files=contested(state,issue,files)
     return held_by(state,issue,files) is None and waiting_ahead(state,issue,files,now) is None
 
 
